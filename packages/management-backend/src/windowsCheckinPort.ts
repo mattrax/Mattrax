@@ -1,17 +1,16 @@
 import { Cause, Effect, Layer, Predicate, Schema } from "effect";
-import {
-  WindowsCheckinError,
-  WindowsCheckinPort,
-} from "@mattrax/dm-windows/port";
+import { WindowsCheckinError, WindowsCheckinPort } from "@mattrax/dm-windows/port";
 import type {
   WindowsCheckinPortContract,
   WindowsDiscoveryResult as ProtocolWindowsDiscoveryResult,
   WindowsEnrollmentPolicy as ProtocolWindowsEnrollmentPolicy,
   WindowsFailureReport as ProtocolWindowsFailureReport,
-  WindowsManagementRequest as ProtocolWindowsManagementRequest,
-  WindowsManagementResponse as ProtocolWindowsManagementResponse,
   WindowsManagementScope,
 } from "@mattrax/dm-windows/port";
+import type {
+  WindowsManagementRequest as ProtocolWindowsManagementRequest,
+  WindowsManagementResponse as ProtocolWindowsManagementResponse,
+} from "@mattrax/dm-windows/syncml-schema";
 import type {
   WindowsDiscoveryResponse,
   WindowsEnrollmentPolicy as BackendWindowsEnrollmentPolicy,
@@ -33,9 +32,7 @@ const recorded = (cause: unknown): boolean =>
  * failure is already in the durable history.
  */
 const protocolError = (cause: unknown): WindowsCheckinError | undefined =>
-  Predicate.isTagged(cause, "WindowsCheckinError")
-    ? (cause as WindowsCheckinError)
-    : undefined;
+  Predicate.isTagged(cause, "WindowsCheckinError") ? (cause as WindowsCheckinError) : undefined;
 
 const checkinFailure = (cause: unknown): WindowsCheckinError => {
   const existing = protocolError(cause);
@@ -162,9 +159,7 @@ export const makeWindowsCheckinPort = (
     }),
 
   recordFailure: (report) =>
-    backend.windowsRecordFailure === undefined
-      ? Effect.void
-      : backend.windowsRecordFailure(report),
+    backend.windowsRecordFailure === undefined ? Effect.void : backend.windowsRecordFailure(report),
 });
 
 const toBackendScope = (scope: WindowsManagementScope) => ({

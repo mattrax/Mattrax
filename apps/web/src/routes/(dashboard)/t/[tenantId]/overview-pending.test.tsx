@@ -9,7 +9,7 @@ import TenantOverviewPage from "./index";
 
 const originalFetch = globalThis.fetch;
 
-/** Hold every request open so the dashboards query stays pending. */
+/** Hold every request open so the single overview query stays pending. */
 const holdRequests = () => {
   globalThis.fetch = (() => new Promise<Response>(() => {})) as typeof fetch;
 };
@@ -56,7 +56,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-describe("overview while the dashboards query is pending", () => {
+describe("overview while the overview query is pending", () => {
   it("shows a loading shell without previewing a dashboard or offering creation", async () => {
     const host = mount();
 

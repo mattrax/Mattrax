@@ -133,26 +133,36 @@ test.describe("application catalogue", () => {
 
     const assignmentRequests: unknown[] = [];
     await page.route(
-      `**/api/v1/tenants/${tenant.id}/applications/${application.id}/assignments`,
+      `**/api/v1/tenants/${tenant.id}/applications/${application.id}`,
       async (route) => {
+        if (route.request().method() !== "PATCH") {
+          await route.continue();
+          return;
+        }
+
         assignmentRequests.push(route.request().postDataJSON());
         await route.continue();
       },
     );
 
+    // Groups load on demand (#701): open the bounded picker before selecting.
+    await page.getByRole("button", { name: "Load groups", exact: true }).click();
     const assignment = page.getByRole("checkbox", { name: "Deployment group", exact: true });
     await assignment.check();
     await page.getByRole("button", { name: "Save changes" }).click();
 
     await expect(page.getByText("Application and assignments saved.")).toBeVisible();
     expect(assignmentRequests).toEqual([
-      {
-        assign: { groups: [group.id], userGroups: [], devices: [] },
-        unassign: { groups: [], userGroups: [], devices: [] },
-      },
+      expect.objectContaining({
+        assignments: {
+          assign: { groups: [group.id], userGroups: [], devices: [] },
+          unassign: { groups: [], userGroups: [], devices: [] },
+        },
+      }),
     ]);
 
     await page.reload();
+    await page.getByRole("button", { name: "Load groups", exact: true }).click();
     await expect(assignment).toBeChecked();
     await expect(
       page.getByRole("button", { name: "Install on assigned devices", exact: true }),

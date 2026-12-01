@@ -6,7 +6,6 @@ import { LoadingState } from "@mattrax/ui";
 import { Dynamic } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import {
-  Activity,
   ArrowRightLeft,
   BookOpen,
   Boxes,
@@ -23,8 +22,9 @@ import {
   SlidersHorizontal,
   UsersRound,
 } from "~/components/ui/app-icons";
-import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions, useCan } from "~/lib/permissions";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions } from "~/lib/settings-permissions";
+import { useCan } from "~/lib/permissions";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { queryClient } from "~/lib/query-client";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
@@ -57,7 +57,6 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   attributes: SlidersHorizontal,
   management: Boxes,
   migration: ArrowRightLeft,
-  delivery: Activity,
   "os-updates": Download,
   integrations: LinkIcon,
   audit: BookOpen,

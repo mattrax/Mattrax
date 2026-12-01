@@ -2,12 +2,17 @@ import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { scriptTriggerLabel } from "@mattrax/enterprise-domain/client";
 import { DataTable, ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { ScriptEditor } from "~/components/mdm/script-editor";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import type { ScriptDraftValues } from "~/components/mdm/script-editor";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { copyToClipboard, toast, toastFailure } from "~/components/toast";
@@ -16,13 +21,15 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ChevronDown } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   ScriptAssignmentsResponse,
   ScriptDetail,
   ScriptExecutionInfo,
   ScriptInfo,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import {
   combineRestores,
   optimisticallyRemoveCollectionItems,
@@ -61,6 +68,43 @@ export const route = {
       },
     ]);
   },
+};
+
+/**
+ * Re-seed on a script change even with unsaved edits; a background refetch of
+ * the same script must not discard them.
+ */
+export const shouldSeedScriptAssignments = (
+  seededScriptId: string | undefined,
+  scriptId: string | undefined,
+  dirty: boolean,
+) => seededScriptId !== scriptId || !dirty;
+
+export type ScriptAssignmentSeed = {
+  readonly seededScriptId: string | undefined;
+  readonly dirty: boolean;
+  readonly groupIds: ReadonlySet<string>;
+  readonly deviceIds: ReadonlySet<string>;
+};
+
+/**
+ * The effect seam for assignment seeding: return the next state, or the same
+ * object when a refetch must keep unsaved edits.
+ */
+export const seedScriptAssignments = (
+  state: ScriptAssignmentSeed,
+  scriptId: string | undefined,
+  data: ScriptAssignmentsResponse | undefined,
+): ScriptAssignmentSeed => {
+  if (!data || !shouldSeedScriptAssignments(state.seededScriptId, scriptId, state.dirty))
+    return state;
+
+  return {
+    seededScriptId: scriptId,
+    dirty: false,
+    groupIds: new Set(data.groups.map((group) => group.id)),
+    deviceIds: new Set(data.devices.map((device) => device.id)),
+  };
 };
 
 const statusVariant = (status: string) => {
@@ -119,26 +163,101 @@ export default function ScriptDetailPage() {
     ),
   );
 
-  const groups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
+  // Assignment pickers load one bounded, searchable page when opened; the
+  // script and its saved assignments are the only reads on mount.
+  const [groupPickerOpen, setGroupPickerOpen] = createSignal(false);
+  const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
+  const [groupSearch, setGroupSearch] = createSignal("");
+  const [deviceSearch, setDeviceSearch] = createSignal("");
+  const groupTerm = createDebouncedSignal(groupSearch);
+  const deviceTerm = createDebouncedSignal(deviceSearch);
+
+  const groups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { q: groupTerm(), limit: 50 }),
+    enabled: writable() && groupPickerOpen(),
   }));
 
-  const devices = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "device"),
-    queryFn: () => enterprise.list(params.tenantId, "device"),
+  const devices = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: deviceTerm(),
+      view: "options",
+      limit: 50,
+    }),
+    enabled: writable() && devicePickerOpen(),
   }));
 
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [selectedDeviceIds, setSelectedDeviceIds] = createSignal<Set<string>>(new Set());
-  const [message, setMessage] = createSignal<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [assignmentsDirty, setAssignmentsDirty] = createSignal(false);
+
+  const groupOptions = createMemo(() =>
+    (groups.isSuccess ? groups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({ id: group.id, name: group.name, badge: group.kind })),
+    ),
+  );
+  const deviceOptions = createMemo(() =>
+    (devices.isSuccess ? devices.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+
+  const groupIndex = createPickerOptionIndex();
+  const deviceIndex = createPickerOptionIndex();
+  createEffect(
+    () => groupOptions(),
+    (options) => {
+      groupIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => deviceOptions(),
+    (options) => {
+      deviceIndex.remember(options);
+    },
+  );
 
   createEffect(
     () => assignments.data,
     (data) => {
-      setGroupIds(new Set(data?.groups.map((group) => group.id) ?? []));
-      setSelectedDeviceIds(new Set(data?.devices.map((device) => device.id) ?? []));
+      if (!data) return;
+      groupIndex.remember(data.groups);
+      deviceIndex.remember(data.devices);
+    },
+  );
+
+  const groupPickerOptions = createMemo(() =>
+    mergePickerOptions(groupOptions(), groupIds(), groupIndex.known()),
+  );
+  const devicePickerOptions = createMemo(() =>
+    mergePickerOptions(deviceOptions(), selectedDeviceIds(), deviceIndex.known()),
+  );
+  const [message, setMessage] = createSignal<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
+
+  let seededScriptId: string | undefined;
+  createEffect(
+    () => ({ scriptId: params.scriptId, data: assignments.data }),
+    ({ scriptId, data }) => {
+      const state: ScriptAssignmentSeed = {
+        seededScriptId,
+        dirty: assignmentsDirty(),
+        groupIds: groupIds(),
+        deviceIds: selectedDeviceIds(),
+      };
+      const next = seedScriptAssignments(state, scriptId, data);
+
+      // A background refetch must not discard unsaved selection changes, but a
+      // different script must reseed so script A's targets never leak to B.
+      if (next === state) return;
+      seededScriptId = next.seededScriptId;
+      setGroupIds(new Set(next.groupIds));
+      setSelectedDeviceIds(new Set(next.deviceIds));
+      setAssignmentsDirty(next.dirty);
     },
   );
 
@@ -266,13 +385,11 @@ export default function ScriptDetailPage() {
       });
     },
     onMutate: async () => {
-      // Names come from the assignment payload, then the catalogue lists for
-      // anything only the local checkbox state knows about.
+      // Names come from the assignment payload, then the rows a picker has
+      // loaded for anything only the local checkbox state knows about.
       const names = new Map<string, string>([
-        ...(assignments.data?.groups ?? []).map((group) => [group.id, group.name] as const),
-        ...(groups.data?.rows ?? []).map((group) => [group.id, group.name] as const),
-        ...(assignments.data?.devices ?? []).map((device) => [device.id, device.name] as const),
-        ...(devices.data?.rows ?? []).map((device) => [device.id, device.name] as const),
+        ...[...groupIndex.known()].map(([id, option]) => [id, option.name] as const),
+        ...[...deviceIndex.known()].map(([id, option]) => [id, option.name] as const),
       ]);
 
       const groupRelation = (ids: Set<string>) =>
@@ -297,10 +414,12 @@ export default function ScriptDetailPage() {
       );
     },
     onError: (_error, _variables, restore) => restore?.(),
-    onSuccess: () =>
+    onSuccess: () => {
+      setAssignmentsDirty(false);
       toast.success("Assignments saved", {
         description: "Devices receive the profile on their next check-in.",
-      }),
+      });
+    },
     onSettled: () => void invalidate(),
   }));
 
@@ -617,53 +736,149 @@ export default function ScriptDetailPage() {
                       <div class="space-y-4">
                         <div>
                           <p class="mb-2 text-xs font-medium text-foreground">Groups</p>
-                          <div class="max-h-52 space-y-1.5 overflow-y-auto">
-                            <For each={groups.data?.rows ?? []}>
-                              {(group) => (
-                                <label class="flex cursor-pointer items-center gap-2 text-xs">
+                          <Show
+                            when={groupPickerOpen()}
+                            fallback={
+                              <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                                <p class="text-xs text-muted-foreground">
+                                  Load the group list to assign this script.
+                                </p>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={!writable()}
+                                  onClick={() => setGroupPickerOpen(true)}
+                                >
+                                  Load groups
+                                </Button>
+                              </div>
+                            }
+                          >
+                            <PagedPicker
+                              options={groupPickerOptions()}
+                              total={groups.data?.pages.at(-1)?.total}
+                              search={groupSearch()}
+                              onSearch={setGroupSearch}
+                              label="Search groups"
+                              placeholder="Search groups…"
+                              loading={groups.isPending}
+                              fetching={groups.isFetching}
+                              error={groupOptions().length === 0 ? groups.error : undefined}
+                              onRetry={() => void groups.refetch()}
+                              hasMore={groups.hasNextPage}
+                              loadingMore={groups.isFetchingNextPage}
+                              loadMoreError={groups.isFetchNextPageError}
+                              onLoadMore={() => {
+                                if (groups.hasNextPage && !groups.isFetchingNextPage)
+                                  void groups.fetchNextPage().catch(() => {});
+                              }}
+                              viewportHeight={208}
+                              rowHeight={30}
+                              empty={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No groups match that search.
+                                </p>
+                              }
+                              emptyIdle={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No groups yet.
+                                </p>
+                              }
+                            >
+                              {(option) => (
+                                <label class="flex cursor-pointer items-center gap-2 px-2.5 text-xs">
                                   <Checkbox
-                                    checked={groupIds().has(group.id)}
+                                    checked={groupIds().has(option.id)}
                                     onCheckedChange={(checked) =>
                                       setGroupIds((current) => {
                                         const next = new Set(current);
+                                        setAssignmentsDirty(true);
 
-                                        if (checked === true) next.add(group.id);
-                                        else next.delete(group.id);
+                                        if (checked === true) next.add(option.id);
+                                        else next.delete(option.id);
 
                                         return next;
                                       })
                                     }
                                   />
-                                  <span class="truncate">{group.name}</span>
+                                  <span class="truncate">{option.name}</span>
                                 </label>
                               )}
-                            </For>
-                          </div>
+                            </PagedPicker>
+                          </Show>
                         </div>
                         <div>
                           <p class="mb-2 text-xs font-medium text-foreground">Devices</p>
-                          <div class="max-h-60 space-y-1.5 overflow-y-auto">
-                            <For each={devices.data?.rows ?? []}>
-                              {(device) => (
-                                <label class="flex cursor-pointer items-center gap-2 text-xs">
+                          <Show
+                            when={devicePickerOpen()}
+                            fallback={
+                              <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                                <p class="text-xs text-muted-foreground">
+                                  Load the device list to assign this script.
+                                </p>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={!writable()}
+                                  onClick={() => setDevicePickerOpen(true)}
+                                >
+                                  Load devices
+                                </Button>
+                              </div>
+                            }
+                          >
+                            <PagedPicker
+                              options={devicePickerOptions()}
+                              total={devices.data?.pages.at(-1)?.total}
+                              search={deviceSearch()}
+                              onSearch={setDeviceSearch}
+                              label="Search devices"
+                              placeholder="Search devices…"
+                              loading={devices.isPending}
+                              fetching={devices.isFetching}
+                              error={deviceOptions().length === 0 ? devices.error : undefined}
+                              onRetry={() => void devices.refetch()}
+                              hasMore={devices.hasNextPage}
+                              loadingMore={devices.isFetchingNextPage}
+                              loadMoreError={devices.isFetchNextPageError}
+                              onLoadMore={() => {
+                                if (devices.hasNextPage && !devices.isFetchingNextPage)
+                                  void devices.fetchNextPage().catch(() => {});
+                              }}
+                              viewportHeight={240}
+                              rowHeight={30}
+                              empty={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No devices match that search.
+                                </p>
+                              }
+                              emptyIdle={
+                                <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                                  No devices enrolled yet.
+                                </p>
+                              }
+                            >
+                              {(option) => (
+                                <label class="flex cursor-pointer items-center gap-2 px-2.5 text-xs">
                                   <Checkbox
-                                    checked={selectedDeviceIds().has(device.id)}
+                                    checked={selectedDeviceIds().has(option.id)}
                                     onCheckedChange={(checked) =>
                                       setSelectedDeviceIds((current) => {
                                         const next = new Set(current);
+                                        setAssignmentsDirty(true);
 
-                                        if (checked === true) next.add(device.id);
-                                        else next.delete(device.id);
+                                        if (checked === true) next.add(option.id);
+                                        else next.delete(option.id);
 
                                         return next;
                                       })
                                     }
                                   />
-                                  <span class="truncate">{device.name}</span>
+                                  <span class="truncate">{option.name}</span>
                                 </label>
                               )}
-                            </For>
-                          </div>
+                            </PagedPicker>
+                          </Show>
                         </div>
                         <Button
                           disabled={saveAssignments.isPending}

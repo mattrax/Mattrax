@@ -6,13 +6,12 @@ import type {
   DeviceListResponse as DeviceListResponseSchema,
   GroupListResponse as GroupListResponseSchema,
   IdResponse as IdResponseSchema,
-  PatchGroupMembersRequest as PatchGroupMembersRequestSchema,
-  PatchGroupRequest as PatchGroupRequestSchema,
   PolicyListResponse as PolicyListResponseSchema,
+  SaveGroupRequest as SaveGroupRequestSchema,
 } from "@mattrax/enterprise-domain/client";
 import { DynamicGroupKind, DynamicGroupRules } from "@mattrax/enterprise-domain/client";
 import type { DeviceRow, GroupNode, GroupRow, PolicyRow } from "@mattrax/enterprise-domain/client";
-import { CliFailure } from "./settings.ts";
+import { CliFailure } from "./failure.ts";
 import { formatPolicyIssues, stableJson } from "./policyDocument.ts";
 import type { PolicyDocumentIssue } from "./policyDocument.ts";
 
@@ -20,9 +19,9 @@ type GroupList = typeof GroupListResponseSchema.Type;
 
 type GroupPayload = typeof CreateGroupRequestSchema.Type;
 
-type PatchGroupPayload = typeof PatchGroupRequestSchema.Type;
+type SaveGroupPayload = typeof SaveGroupRequestSchema.Type;
 
-type PatchGroupMembersPayload = typeof PatchGroupMembersRequestSchema.Type;
+type GroupMembershipPayload = NonNullable<SaveGroupPayload["membership"]>;
 
 type PolicyList = typeof PolicyListResponseSchema.Type;
 
@@ -178,13 +177,10 @@ export interface GroupApplyTarget {
   readonly listGroups: () => Effect.Effect<GroupList, CliFailure>;
   readonly getGroup: (groupId: string) => Effect.Effect<GroupNode, CliFailure>;
   readonly createGroup: (payload: GroupPayload) => Effect.Effect<IdResponse, CliFailure>;
-  readonly patchGroup: (
+  /** Header and membership are applied by one atomic request. */
+  readonly saveGroup: (
     groupId: string,
-    payload: PatchGroupPayload,
-  ) => Effect.Effect<void, CliFailure>;
-  readonly patchGroupMembers: (
-    groupId: string,
-    payload: PatchGroupMembersPayload,
+    payload: SaveGroupPayload,
   ) => Effect.Effect<void, CliFailure>;
   readonly listPolicies: () => Effect.Effect<PolicyList, CliFailure>;
   readonly listDevices: () => Effect.Effect<DeviceList, CliFailure>;
@@ -331,7 +327,7 @@ interface MutableGroupPatch {
 }
 
 interface GroupPatchPlan {
-  readonly payload: PatchGroupPayload;
+  readonly payload: SaveGroupPayload;
   readonly fields: ReadonlyArray<string>;
 }
 
@@ -446,7 +442,7 @@ const applyOne = (
       policies: policyDiff.unassign.length ? [...policyDiff.unassign] : undefined,
     };
 
-    const members: PatchGroupMembersPayload = {
+    const members: GroupMembershipPayload = {
       assign: assign.devices || assign.policies ? assign : undefined,
       unassign: unassign.devices || unassign.policies ? unassign : undefined,
     };
@@ -458,11 +454,11 @@ const applyOne = (
     if (fields.length === 0)
       return { action: "unchanged" as const, name: group.name, id: existing.id, fields: [] };
 
-    if (!options.dryRun) {
-      if (patch.fields.length > 0) yield* target.patchGroup(existing.id, patch.payload);
-
-      if (membersChanged) yield* target.patchGroupMembers(existing.id, members);
-    }
+    if (!options.dryRun)
+      yield* target.saveGroup(existing.id, {
+        ...patch.payload,
+        ...(membersChanged ? { membership: members } : {}),
+      });
 
     return { action: "updated" as const, name: group.name, id: existing.id, fields };
   });

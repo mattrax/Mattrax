@@ -26,6 +26,24 @@ export const createSoftwareQueries = (api: Enterprise) => {
       queryFn: () => api.listScripts(tenantId),
       enabled: Boolean(tenantId) && !isServer,
     }),
+  patchPolicies: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.patchPolicies(tenantId),
+      queryFn: () => api.listPatchPolicies(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  patchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.patchPolicy(tenantId, id),
+      queryFn: () => api.getPatchPolicy(tenantId, id),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
+  devicePatchStatus: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.devicePatchStatus(tenantId, id),
+      queryFn: () => api.getDevicePatchStatus(tenantId, id),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
   restrictedSoftware: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.restrictedSoftware(tenantId),
@@ -57,22 +75,7 @@ export const createSoftwareQueries = (api: Enterprise) => {
       queryFn: () => api.getDeviceRestrictedSoftware(tenantId, id),
       enabled: Boolean(tenantId && id) && !isServer,
     }),
-  restrictedSoftwareTargets: (tenantId: RouteParam) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.restrictedSoftwareTargets(tenantId),
-      queryFn: async () => {
-        const [devices, groups] = await Promise.all([
-          api.list(tenantId, "device"),
-          api.list(tenantId, "group"),
-        ]);
 
-        return {
-          devices: devices.rows.map((row) => ({ id: row.id, name: row.name })),
-          groups: groups.rows.map((row) => ({ id: row.id, name: row.name })),
-        };
-      },
-      enabled: Boolean(tenantId) && !isServer,
-    }),
   script: (tenantId: RouteParam, id: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.script(tenantId, id),

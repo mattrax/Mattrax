@@ -13,7 +13,41 @@ import { PolicyRow } from "./Policy.js";
 import { ApplicationRow } from "./Application.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
 
-export const DeviceListResponse = Schema.Struct({ rows: Schema.Array(DeviceRow) });
+/**
+ * Page size the legacy complete-list endpoints return when a caller asks for
+ * none. They used to return the whole tenant collection; a bounded default
+ * keeps one tenant's fleet from deciding the response size.
+ */
+export const LEGACY_LIST_DEFAULT_LIMIT = 100;
+
+/** Largest page a legacy complete-list endpoint will serve in one response. */
+export const LEGACY_LIST_MAX_LIMIT = 500;
+
+/**
+ * Offset page for the legacy collection endpoints.
+ *
+ * These endpoints predate the server-paginated search endpoints and still back
+ * tables, exports and pickers. They now serve a bounded, ordered page and
+ * report the tenant total, so a caller that needs the complete set can page
+ * through it explicitly instead of receiving it by accident.
+ */
+export const LegacyListQuery = Schema.Struct({
+  limit: Schema.optional(Schema.Number),
+  offset: Schema.optional(Schema.Number),
+});
+
+export type LegacyListQuery = typeof LegacyListQuery.Type;
+
+/** Fields every legacy list response adds to describe its page. */
+export const LegacyListPage = {
+  /** Rows in the whole tenant collection, ignoring the page window. */
+  total: Schema.Number,
+};
+
+export const DeviceListResponse = Schema.Struct({
+  rows: Schema.Array(DeviceRow),
+  ...LegacyListPage,
+});
 
 export const DevicePreRegistrationRow = Schema.Struct({
   id: PreRegistrationId.schema,
@@ -73,7 +107,10 @@ export const DevicePreRegistrationImportResponse = Schema.Struct({
 
 export type DevicePreRegistrationImportResponse = typeof DevicePreRegistrationImportResponse.Type;
 
-export const GroupListResponse = Schema.Struct({ rows: Schema.Array(GroupRow) });
+export const GroupListResponse = Schema.Struct({
+  rows: Schema.Array(GroupRow),
+  ...LegacyListPage,
+});
 
 /**
  * A group named by another group's rules, with the membership the preview
@@ -110,14 +147,18 @@ export const SortDirection = Schema.Literals(["asc", "desc"]);
 
 export type SortDirection = typeof SortDirection.Type;
 
-export const PolicyListResponse = Schema.Struct({ rows: Schema.Array(PolicyRow) });
+export const PolicyListResponse = Schema.Struct({
+  rows: Schema.Array(PolicyRow),
+  ...LegacyListPage,
+});
 
 /**
  * Server-side entity list pagination.
  *
- * The three catalogue lists share one query shape: a bounded offset page with
- * a deterministic order, free-text search and the table's encoded filter
- * conditions. Each entity narrows `sort` to the columns it can order in SQL.
+ * The catalogue and directory lists share one query shape: a bounded offset
+ * page with a deterministic order, free-text search and the table's encoded
+ * filter conditions. Each entity narrows `sort` to the columns it can order
+ * in SQL.
  */
 const EntityListQueryFields = {
   /** Free text, matched against the columns the table shows. */
@@ -199,6 +240,45 @@ export const ApplicationSearchResponse = Schema.Struct({
 
 export type ApplicationSearchResponse = typeof ApplicationSearchResponse.Type;
 
+export const USER_LIST_SORTS = ["name", "email", "source", "updatedAt", "createdAt"] as const;
+
+export const UserListSort = Schema.Literals(USER_LIST_SORTS);
+
+export type UserListSort = typeof UserListSort.Type;
+
+export const USER_SEARCH_STATUSES = ["active", "disabled", "all"] as const;
+
+export const UserSearchStatus = Schema.Literals(USER_SEARCH_STATUSES);
+
+export type UserSearchStatus = typeof UserSearchStatus.Type;
+
+/** Paged, searchable directory people for assignment pickers. */
+export const UserSearchQuery = Schema.Struct({
+  ...EntityListQueryFields,
+  sort: Schema.optional(UserListSort),
+  /**
+   * Defaults to active people. Pickers ignore leavers unless the caller asks
+   * for them, so the page count and empty state describe the same rows.
+   */
+  status: Schema.optional(UserSearchStatus),
+});
+
+export type UserSearchQuery = typeof UserSearchQuery.Type;
+
+export const DIRECTORY_GROUP_LIST_SORTS = ["name", "source", "updatedAt", "createdAt"] as const;
+
+export const DirectoryGroupListSort = Schema.Literals(DIRECTORY_GROUP_LIST_SORTS);
+
+export type DirectoryGroupListSort = typeof DirectoryGroupListSort.Type;
+
+/** Paged, searchable directory (IdP) groups for user-assignment pickers. */
+export const DirectoryGroupSearchQuery = Schema.Struct({
+  ...EntityListQueryFields,
+  sort: Schema.optional(DirectoryGroupListSort),
+});
+
+export type DirectoryGroupSearchQuery = typeof DirectoryGroupSearchQuery.Type;
+
 export const DeviceSearchSort = Schema.Literals([
   "name",
   "lastSeenAt",
@@ -250,6 +330,18 @@ export const DeviceSearchQuery = Schema.Struct({
    * four-digit year.
    */
   q: Schema.optional(Schema.String),
+  /**
+   * How `q` is matched.
+   *
+   * `substring` (the API default) keeps the historical `LIKE '%text%'` coverage
+   * across every searchable column. Selective terms use the ngram FULLTEXT
+   * index with LIKE verification; broad or very short terms keep LIKE.
+   * `prefix` matches `LIKE 'text%'` through per-column `UNION ALL` branches on
+   * the tenant-leading indexes for name, serial and dmIdentifier. The device
+   * table offers it as an opt-in "Starts with" mode. See
+   * `docs/manage/devices.md`.
+   */
+  match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   /** Shareable structured filter encoded by `formatDeviceQueryText`. */
   query: Schema.optional(Schema.String),
   status: Schema.optional(DeviceStatus),
@@ -295,6 +387,13 @@ export const DeviceSearchQuery = Schema.Struct({
   offset: Schema.optional(Schema.Number),
   sort: Schema.optional(DeviceSearchSort),
   direction: Schema.optional(SortDirection),
+  /**
+   * Return only the fields a picker renders, skipping the per-row setup,
+   * Android, attribute, OS-update and group enrichment. The response shape is
+   * unchanged; an options row carries empty `groups` and no attributes. The
+   * default (no view) response is untouched.
+   */
+  view: Schema.optional(Schema.Literals(["options"])),
 });
 
 export type DeviceSearchQuery = typeof DeviceSearchQuery.Type;

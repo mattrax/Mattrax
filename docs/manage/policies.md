@@ -110,23 +110,23 @@ touches the current tenant.
 
 ## Configuration kinds
 
-| Kind                           | Platform | Payload                                              |
-| ------------------------------ | -------- | ---------------------------------------------------- |
-| `mttx.apple.device`            | Apple    | Built-in settings; currently `{ "camera": boolean }` |
-| `mttx.apple.custom.<id>`       | Apple    | Base64 `.mobileconfig`                               |
-| `mttx.apple.certificate.<id>`  | Apple    | Trusted root PEM for DDM                             |
-| `mttx.apple.pkcs.<id>`         | Apple    | PKCS certificate profile with sealed PKCS#12         |
-| `mttx.apple.pfx.<id>`          | Apple    | Imported PFX identity (device or user channel)       |
-| `mttx.apple.mail.<id>`         | Apple    | Mail account with optional S/MIME settings           |
-| `mttx.apple.declaration.<id>`  | Apple    | Raw DDM declaration                                  |
-| `mttx.apple.application.<id>`  | Apple    | App install: catalogue reference or inline app       |
-| `mttx.apple.lockScreenMessage` | Apple    | Lock screen default: message and include-asset-tag   |
-| `mttx.windows.custom.<id>`     | Windows  | OMA-URI node or `{ nodes: [...] }`                   |
-| `mttx.windows.certificate.<id>` | Windows | Trusted root certificate                            |
-| `mttx.windows.pkcs.<id>`       | Windows  | PKCS certificate profile with sealed PKCS#12         |
-| `mttx.windows.pfx.<id>`        | Windows  | Imported PFX identity (device or user store)          |
-| `mttx.android.policy.<id>`     | Android  | AMAPI policy fragment                                |
-| `mttx.android.certificate.<id>` | Android | Trusted root as an ONC user CA                      |
+| Kind                            | Platform | Payload                                              |
+| ------------------------------- | -------- | ---------------------------------------------------- |
+| `mttx.apple.device`             | Apple    | Built-in settings; currently `{ "camera": boolean }` |
+| `mttx.apple.custom.<id>`        | Apple    | Base64 `.mobileconfig`                               |
+| `mttx.apple.certificate.<id>`   | Apple    | Trusted root PEM for DDM                             |
+| `mttx.apple.pkcs.<id>`          | Apple    | PKCS certificate profile with sealed PKCS#12         |
+| `mttx.apple.pfx.<id>`           | Apple    | Imported PFX identity (device or user channel)       |
+| `mttx.apple.mail.<id>`          | Apple    | Mail account with optional S/MIME settings           |
+| `mttx.apple.declaration.<id>`   | Apple    | Raw DDM declaration                                  |
+| `mttx.apple.application.<id>`   | Apple    | App install: catalogue reference or inline app       |
+| `mttx.apple.lockScreenMessage`  | Apple    | Lock screen default: message and include-asset-tag   |
+| `mttx.windows.custom.<id>`      | Windows  | OMA-URI node or `{ nodes: [...] }`                   |
+| `mttx.windows.certificate.<id>` | Windows  | Trusted root certificate                             |
+| `mttx.windows.pkcs.<id>`        | Windows  | PKCS certificate profile with sealed PKCS#12         |
+| `mttx.windows.pfx.<id>`         | Windows  | Imported PFX identity (device or user store)         |
+| `mttx.android.policy.<id>`      | Android  | AMAPI policy fragment                                |
+| `mttx.android.certificate.<id>` | Android  | Trusted root as an ONC user CA                       |
 
 An Apple application configuration installs on every device in the policy's scope. It
 references a catalogue row (`{ "applicationId": "…" }`) or carries its own manifest, store
@@ -140,12 +140,12 @@ Certificate profiles are scoped and delivered like every other configuration. A 
 root is the prerequisite for any certificate a device should trust, including the SCEP
 device identity Mattrax issues itself.
 
-| Profile              | Apple                        | Windows                              | Android                       | Use it for                                        |
-| -------------------- | ---------------------------- | ------------------------------------ | ----------------------------- | ------------------------------------------------- |
-| Trusted root         | `mttx.apple.certificate`     | `mttx.windows.certificate`          | `mttx.android.certificate`    | Trust the enterprise CA before issuing anything    |
-| PKCS certificate     | `mttx.apple.pkcs`            | `mttx.windows.pkcs`                 | Not supported                 | Wi-Fi/VPN/email identities issued by an enterprise CA |
-| Imported PFX         | `mttx.apple.pfx`             | `mttx.windows.pfx`                  | Not supported                 | A shared or per-user PKCS#12, especially S/MIME     |
-| S/MIME mail account  | `mttx.apple.mail`            | Not supported                        | Not supported                 | Signing/encrypting mail with a PFX or PKCS identity |
+| Profile             | Apple                    | Windows                    | Android                    | Use it for                                            |
+| ------------------- | ------------------------ | -------------------------- | -------------------------- | ----------------------------------------------------- |
+| Trusted root        | `mttx.apple.certificate` | `mttx.windows.certificate` | `mttx.android.certificate` | Trust the enterprise CA before issuing anything       |
+| PKCS certificate    | `mttx.apple.pkcs`        | `mttx.windows.pkcs`        | Not supported              | Wi-Fi/VPN/email identities issued by an enterprise CA |
+| Imported PFX        | `mttx.apple.pfx`         | `mttx.windows.pfx`         | Not supported              | A shared or per-user PKCS#12, especially S/MIME       |
+| S/MIME mail account | `mttx.apple.mail`        | Not supported              | Not supported              | Signing/encrypting mail with a PFX or PKCS identity   |
 
 The certificate payload is:
 
@@ -202,11 +202,19 @@ from the same policy:
   "mttx.apple.mail.work": {
     "visibleName": "Work Mail",
     "emailAddress": "person@example.com",
-    "incoming": { "serverType": "IMAP", "hostName": "imap.example.com", "authenticationMethod": "None" },
+    "incoming": {
+      "serverType": "IMAP",
+      "hostName": "imap.example.com",
+      "authenticationMethod": "None"
+    },
     "outgoing": { "hostName": "smtp.example.com", "authenticationMethod": "None" },
     "smime": {
       "signing": { "enabled": true, "certificateKind": "mttx.apple.pfx.smime" },
-      "encryption": { "enabled": true, "encryptByDefault": true, "certificateKind": "mttx.apple.pfx.smime" }
+      "encryption": {
+        "enabled": true,
+        "encryptByDefault": true,
+        "certificateKind": "mttx.apple.pfx.smime"
+      }
     }
   }
 }
@@ -275,12 +283,14 @@ See [Policy catalogue](/reference/policy-catalogue) for file sizes and regenerat
 ### To a group
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "assign": { "policies": [{ "id": "policy_id", "mode": "include" }] },
-    "unassign": { "policies": [] }
+    "membership": {
+      "assign": { "policies": [{ "id": "policy_id", "mode": "include" }] },
+      "unassign": { "policies": [] }
+    }
   }'
 ```
 

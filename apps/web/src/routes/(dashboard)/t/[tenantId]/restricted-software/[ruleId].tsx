@@ -1,17 +1,27 @@
 import { DeviceId, GroupId } from "@mattrax/crypto";
 import { useParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
+import PagedPicker, {
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input, Label, NativeSelect, Textarea } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast, toastFailure } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { RestrictedSoftwareAssignmentInfo, RestrictedSoftwareDetail } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type {
+  RestrictedSoftwareAssignmentInfo,
+  RestrictedSoftwareDetail,
+} from "@mattrax/enterprise-domain/client";
 import {
   CreateRestrictedSoftwareRequest,
   PatchRestrictedSoftwareRequest,
@@ -138,21 +148,51 @@ function RestrictedSoftwareEditor() {
     };
   });
   const [targetPickerOpen, setTargetPickerOpen] = createSignal(false);
-  const targets = useQuery(() => {
-    const options = enterpriseQueries.restrictedSoftwareTargets(params.tenantId);
+  const [targetType, setTargetType] = createSignal<"device" | "group">("device");
+  const [targetSearch, setTargetSearch] = createSignal("");
+  const targetTerm = createDebouncedSignal(targetSearch);
 
-    return {
-      ...options,
-      enabled: options.enabled && queryAccess().targets && targetPickerOpen(),
-    };
-  });
+  const targetDevices = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: targetTerm(),
+      view: "options",
+      limit: 50,
+    }),
+    enabled: queryAccess().targets && targetPickerOpen() && targetType() === "device",
+  }));
+  const targetGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { q: targetTerm(), limit: 50 }),
+    enabled: queryAccess().targets && targetPickerOpen() && targetType() === "group",
+  }));
+
+  const targetDeviceOptions = createMemo(() =>
+    (targetDevices.isSuccess ? targetDevices.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+  const targetGroupOptions = createMemo(() =>
+    (targetGroups.isSuccess ? targetGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({ id: group.id, name: group.name, badge: group.kind })),
+    ),
+  );
+  const targetIndex = createPickerOptionIndex();
+  createEffect(
+    () => [...targetDeviceOptions(), ...targetGroupOptions()],
+    (options) => {
+      targetIndex.remember(options);
+    },
+  );
 
   const [draft, setDraft] = createSignal<Draft>(emptyDraft());
   const [assignments, setAssignments] = createSignal<RestrictedSoftwareAssignmentInfo[]>([]);
   const [savedAssignments, setSavedAssignments] = createSignal<RestrictedSoftwareAssignmentInfo[]>(
     [],
   );
-  const [targetType, setTargetType] = createSignal<"device" | "group">("device");
   const [targetId, setTargetId] = createSignal("");
   const [targetMode, setTargetMode] = createSignal<"include" | "exclude">("include");
   const [confirmDelete, setConfirmDelete] = createSignal(false);
@@ -182,13 +222,48 @@ function RestrictedSoftwareEditor() {
       ] ?? [],
   );
 
-  const targetOptions = createMemo(() => {
-    const data = settledQueryData(targets);
+  const targetPickerOptions = createMemo(() =>
+    mergePickerOptions(
+      targetType() === "device" ? targetDeviceOptions() : targetGroupOptions(),
+      new Set(targetId() ? [targetId()] : []),
+      targetIndex.known(),
+    ),
+  );
 
-    if (!data) return [];
+  const targetTotal = () =>
+    targetType() === "device"
+      ? targetDevices.data?.pages.at(-1)?.total
+      : targetGroups.data?.pages.at(-1)?.total;
 
-    return targetType() === "device" ? data.devices : data.groups;
-  });
+  const targetLoading = () =>
+    targetType() === "device" ? targetDevices.isPending : targetGroups.isPending;
+
+  const targetFetching = () =>
+    targetType() === "device" ? targetDevices.isFetching : targetGroups.isFetching;
+
+  const targetError = () => (targetType() === "device" ? targetDevices.error : targetGroups.error);
+
+  const targetHasMore = () =>
+    targetType() === "device" ? targetDevices.hasNextPage : targetGroups.hasNextPage;
+
+  const targetLoadingMore = () =>
+    targetType() === "device" ? targetDevices.isFetchingNextPage : targetGroups.isFetchingNextPage;
+
+  const targetLoadMoreError = () =>
+    targetType() === "device"
+      ? targetDevices.isFetchNextPageError
+      : targetGroups.isFetchNextPageError;
+
+  const loadMoreTargets = () => {
+    if (targetType() === "device") {
+      if (targetDevices.hasNextPage && !targetDevices.isFetchingNextPage)
+        void targetDevices.fetchNextPage().catch(() => {});
+      return;
+    }
+
+    if (targetGroups.hasNextPage && !targetGroups.isFetchingNextPage)
+      void targetGroups.fetchNextPage().catch(() => {});
+  };
 
   const validation = createMemo(() =>
     restrictedSoftwareProblem({
@@ -342,7 +417,7 @@ function RestrictedSoftwareEditor() {
             : row,
         );
 
-      const option = targetOptions().find((row) => row.id === id);
+      const option = targetPickerOptions().find((row) => row.id === id);
 
       return [
         ...current,
@@ -655,44 +730,84 @@ function RestrictedSoftwareEditor() {
                     </div>
                   }
                 >
-                  <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <div class="sm:w-32">
-                      <NativeSelect
-                        value={targetType()}
-                        onChange={(event) => {
-                          setTargetType(event.currentTarget.value as "device" | "group");
-                          setTargetId("");
-                        }}
-                      >
-                        <option value="device">Device</option>
-                        <option value="group">Group</option>
-                      </NativeSelect>
+                  <div class="mt-4 space-y-2">
+                    <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div class="sm:w-32">
+                        <NativeSelect
+                          value={targetType()}
+                          onChange={(event) => {
+                            setTargetType(event.currentTarget.value as "device" | "group");
+                            setTargetId("");
+                            setTargetSearch("");
+                          }}
+                        >
+                          <option value="device">Device</option>
+                          <option value="group">Group</option>
+                        </NativeSelect>
+                      </div>
+                      <div class="sm:w-30">
+                        <NativeSelect
+                          value={targetMode()}
+                          onChange={(event) =>
+                            setTargetMode(event.currentTarget.value as "include" | "exclude")
+                          }
+                        >
+                          <option value="include">Include</option>
+                          <option value="exclude">Exclude</option>
+                        </NativeSelect>
+                      </div>
+                      <Button variant="outline" onClick={addTarget} disabled={!targetId()}>
+                        Add
+                      </Button>
                     </div>
-                    <div class="min-w-0 sm:flex-1">
-                      <NativeSelect
-                        value={targetId()}
-                        onChange={(event) => setTargetId(event.currentTarget.value)}
-                      >
-                        <option value="">Select a {targetType()}…</option>
-                        <For each={targetOptions()}>
-                          {(option) => <option value={option.id}>{option.name}</option>}
-                        </For>
-                      </NativeSelect>
-                    </div>
-                    <div class="sm:w-30">
-                      <NativeSelect
-                        value={targetMode()}
-                        onChange={(event) =>
-                          setTargetMode(event.currentTarget.value as "include" | "exclude")
-                        }
-                      >
-                        <option value="include">Include</option>
-                        <option value="exclude">Exclude</option>
-                      </NativeSelect>
-                    </div>
-                    <Button variant="outline" onClick={addTarget} disabled={!targetId()}>
-                      Add
-                    </Button>
+                    <PagedPicker
+                      options={targetPickerOptions()}
+                      total={targetTotal()}
+                      search={targetSearch()}
+                      onSearch={setTargetSearch}
+                      label={`Search ${targetType()}s`}
+                      placeholder={`Search ${targetType()}s…`}
+                      loading={targetLoading()}
+                      fetching={targetFetching()}
+                      error={targetPickerOptions().length === 0 ? targetError() : undefined}
+                      onRetry={() =>
+                        void (targetType() === "device"
+                          ? targetDevices.refetch()
+                          : targetGroups.refetch())
+                      }
+                      hasMore={targetHasMore()}
+                      loadingMore={targetLoadingMore()}
+                      loadMoreError={targetLoadMoreError()}
+                      onLoadMore={loadMoreTargets}
+                      viewportHeight={224}
+                      rowHeight={32}
+                      empty={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No {targetType()}s match that search.
+                        </p>
+                      }
+                      emptyIdle={
+                        <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                          No {targetType()}s available.
+                        </p>
+                      }
+                    >
+                      {(option) => (
+                        <label class="flex cursor-pointer items-center gap-2 px-2.5 text-xs transition-colors duration-140 ease-swift hover:bg-muted/30">
+                          <Input
+                            type="radio"
+                            name="restricted-software-target"
+                            class="size-3.5"
+                            checked={targetId() === option.id}
+                            onChange={() => setTargetId(option.id)}
+                          />
+                          <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                          <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
+                            {option.badge}
+                          </span>
+                        </label>
+                      )}
+                    </PagedPicker>
                   </div>
                 </Show>
               </Show>

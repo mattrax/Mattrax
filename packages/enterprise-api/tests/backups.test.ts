@@ -15,6 +15,7 @@ import {
   listTenantBackups,
   backupObjectKey,
   describeBackupError,
+  readArtifact,
 } from "@mattrax/enterprise-backend";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import {
@@ -31,15 +32,6 @@ const origin = "https://enterprise.test";
 const headers = { cookie: "mattrax_session=test" };
 
 const DAY = 24 * 60 * 60 * 1000;
-
-/** The physical table a fake insert targets, for statement-count assertions. */
-const drizzleTableName = (table: any): string | undefined => {
-  const symbol = Object.getOwnPropertySymbols(table).find(
-    (candidate) => candidate.description === "drizzle:Name",
-  );
-
-  return symbol ? table[symbol] : undefined;
-};
 
 const now = new Date("2026-11-11T03:17:00.000Z");
 
@@ -209,7 +201,8 @@ describe("tenant backup runs", () => {
     expect(result.r2Key).toContain("backups/org-1/2026-11-11T03-17-00-000Z-");
     expect(result.sizeBytes).toBeGreaterThan(0);
 
-    const body = storage.objects.get(result.r2Key!)!;
+    const artifact = await runEffect(readArtifact(R2.make(storage), result.r2Key!));
+    const body = artifact.text;
     const bundle = JSON.parse(body);
     expect(bundle.version).toBe(1);
     expect(bundle.tenant.name).toBe("Acme");
@@ -401,8 +394,11 @@ describe("scheduled backup sweep", () => {
       "failed",
       "succeeded",
     ]);
-    expect([...storage.objects.keys()]).toHaveLength(1);
-    expect([...storage.objects.keys()][0]).toContain("backups/org-1/2026-11-11T03-17-00-000Z-");
+    const keys = [...storage.objects.keys()];
+    expect(keys.some((key) => key.includes("backups/org-1/2026-11-11T03-17-00-000Z-"))).toBe(true);
+    // A chunked artifact writes one or more parts plus its manifest.
+    expect(keys.filter((key) => key.includes("backups/org-1/")).length).toBeGreaterThan(1);
+    expect(keys.some((key) => key.includes("backups/org-2/"))).toBe(false);
   });
 });
 
@@ -410,9 +406,15 @@ describe("backup API", () => {
   it("allows an owner to run and download a backup", async () => {
     const { service } = makeContext();
     const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
-    expect(run.status).toBe("succeeded");
+    expect(run.jobId).toBeTruthy();
+
+    const job = await runEffect(
+      service.getTenantJob(request(headers), "org-1", run.jobId!),
+    );
+    expect(job.status).toBe("succeeded");
 
     const list = await runEffect(service.listTenantBackups(request(headers), "org-1"));
+    expect(list.backups[0]?.status).toBe("succeeded");
     expect(list.backups).toHaveLength(1);
     expect(list.backups[0].id).toBe(run.id);
 
@@ -424,6 +426,29 @@ describe("backup API", () => {
     expect(JSON.parse(download.content).tenant.slug).toBe("acme");
   });
 
+  it("queues an export job, reports its progress and serves the artifact", async () => {
+    const { service } = makeContext();
+
+    const started = await runEffect(service.exportTenant(request(headers), "org-1", {}));
+    expect(started.jobId).toBeTruthy();
+    expect(started.kind).toBe("export");
+
+    const job = await runEffect(
+      service.getTenantJob(request(headers), "org-1", started.jobId),
+    );
+    expect(job.status).toBe("succeeded");
+    expect(job.progress?.total).toBeGreaterThan(0);
+
+    const jobs = await runEffect(service.listTenantJobs(request(headers), "org-1", {}));
+    expect(jobs.jobs.map((row) => row.id)).toContain(started.jobId);
+
+    const artifact = await runEffect(
+      service.downloadTenantJobArtifact(request(headers), "org-1", started.jobId),
+    );
+    expect(artifact.filename).toMatch(/^tenant-acme-\d{4}-\d{2}-\d{2}\.json$/);
+    expect(JSON.parse(artifact.content).tenant.slug).toBe("acme");
+  });
+
   it("restores an uploaded backup bundle and reports the pre-restore snapshot", async () => {
     const { service } = makeContext();
     const run = await runEffect(service.runTenantBackup(request(headers), "org-1"));
@@ -432,13 +457,19 @@ describe("backup API", () => {
     );
     const bundle = JSON.parse(download.content);
 
-    const result = await runEffect(
+    const started = await runEffect(
       service.restoreTenantBackupFromUpload(request(headers), "org-1", {
         confirm: "acme",
         bundle,
       }),
     );
+    const job = await runEffect(
+      service.getTenantJob(request(headers), "org-1", started.jobId),
+    );
 
+    expect(job.status).toBe("succeeded");
+
+    const result = job.result as any;
     expect(result).not.toHaveProperty("backupId");
     expect(result.preRestoreBackupId).toBeTruthy();
     expect(result.counts.groups).toBe(bundle.groups.length);
@@ -478,20 +509,23 @@ describe("backup API", () => {
     );
     const bundle = JSON.parse(download.content);
 
-    const insert = db.insert.bind(db);
-    const statements: Array<string | undefined> = [];
-    db.insert = ((table: any) => {
-      statements.push(drizzleTableName(table));
+    const writesBefore = db.writes.length;
 
-      return insert(table);
-    }) as typeof db.insert;
-
-    const result = await runEffect(
+    const started = await runEffect(
       service.restoreTenantBackupFromUpload(request(headers), "org-1", {
         confirm: "acme",
         bundle,
       }),
     );
+    const job = await runEffect(
+      service.getTenantJob(request(headers), "org-1", started.jobId),
+    );
+    const result = job.result as any;
+
+    const statements = db.writes
+      .slice(writesBefore)
+      .filter((write) => write.operation === "insert")
+      .map((write) => write.table);
 
     expect(result.counts).toMatchObject({ policies: 3, groups: 3 });
     // The restore writes the whole bundle in chunks, not one row at a time.
@@ -561,8 +595,11 @@ describe("backup API", () => {
         { confirm: "acme", bundle: bundleA },
       ),
     );
+    const matchedJob = await runEffect(
+      service.getTenantJob(request(headers), "org-1", matched.jobId),
+    );
 
-    expect(matched.preRestoreBackupId).toBeTruthy();
+    expect((matchedJob.result as any).preRestoreBackupId).toBeTruthy();
   });
 
   it("rejects an oversized uploaded restore before creating an approval", async () => {

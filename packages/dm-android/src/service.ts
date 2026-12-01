@@ -245,7 +245,6 @@ function enterpriseResourceName(
   );
 }
 
-/** Accept a full device resource name only. */
 function deviceResourceName(
   value: string,
 ): Effect.Effect<string, AndroidManagementValidationError> {

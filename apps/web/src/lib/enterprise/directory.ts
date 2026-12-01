@@ -2,15 +2,20 @@ import type { RouteParam } from "./transport";
 import { required, endpoint, attributeEndpoint, userEndpoint, identityEndpoint } from "./transport";
 import { DeviceId, GroupId, ProfileId, TokenId, UserId } from "@mattrax/crypto";
 import type { AppleUserActionName } from "@mattrax/enterprise-domain/client";
-import type { AutopilotImportRequest, CreateAutopilotProfileRequest, UpdateAutopilotProfileRequest } from "@mattrax/enterprise-domain/client";
+import type { AutopilotImportRequest, CreateAutopilotProfileRequest, LegacyListQuery, UpdateAutopilotProfileRequest } from "@mattrax/enterprise-domain/client";
+import { COMPLETE_LIST_PAGE } from "./search";
 
 /** Directory users, Apple identities, SSO, SCIM and directory sync. */
 export const createDirectoryClient = () => ({
-  listDirectory: (tenantId: RouteParam) =>
-    endpoint((api) => api.listDirectory({ params: { tenantId: required(tenantId, "tenantId") } })),
+  listDirectory: (tenantId: RouteParam, query: LegacyListQuery = COMPLETE_LIST_PAGE) =>
+    endpoint((api) =>
+      api.listDirectory({ params: { tenantId: required(tenantId, "tenantId") }, query }),
+    ),
   /** Directory people in this tenant, with group and (permitted) device counts. */
-  listUsers: (tenantId: RouteParam) =>
-    userEndpoint((api) => api.listUsers({ params: { tenantId: required(tenantId, "tenantId") } })),
+  listUsers: (tenantId: RouteParam, query: LegacyListQuery = COMPLETE_LIST_PAGE) =>
+    userEndpoint((api) =>
+      api.listUsers({ params: { tenantId: required(tenantId, "tenantId") }, query }),
+    ),
   /** One directory person, their groups, devices and policy assignments. */
   getUser: (tenantId: RouteParam, userId: RouteParam) =>
     userEndpoint((api) =>

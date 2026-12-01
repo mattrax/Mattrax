@@ -73,6 +73,7 @@ const context = () => {
         id: "enrollment-1",
         organizationId,
         code: null,
+        enrollmentAccess: "open",
         enabledApple: true,
         enabledWindows: true,
         enabledAndroid: false,

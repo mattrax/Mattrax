@@ -196,7 +196,7 @@ first use, and resetting or reconfiguring the enrollment invalidates it.
 | `TokenUpdate`           | Stores push token, push magic and topic; moves `enrolling → enrolled`; writes `device.enrolled`. A user channel is stored per user                                                                                                                                                          |
 | `CheckOut`              | Marks the device `unenrolled`, clears push credentials, revokes device certificates; a user channel removes only that user                                                                                                                                                                  |
 | `DeclarativeManagement` | Requires an enrolled/enrolling device and its active, device-bound SCEP certificate. Serves DDM tokens, declaration items, declarations and status; an unbound user channel gets an empty declaration set                                                                                   |
-| `GetToken`              | Rejected with `400`: the Managed Apple Account and watch-pairing token services are not implemented, and the profile does not advertise `com.apple.mdm.token`                                                                                                                               |
+| `GetToken`              | Serves `com.apple.watch.pairing` (see [Apple Watch](#apple-watch)). `com.apple.maid` remains a `400` because the MAID JWT needs the ABM-assigned server UUID and Apple's registered signing certificate. `com.apple.mdm.token` is advertised only when Apple Business Manager is connected and the tenant has enabled Apple Watch enrollment. |
 | Command result          | Updates the command row, parses `SecurityInfo` and `InstalledApplicationList`; a user result only touches that user's rows                                                                                                                                                                  |
 
 A new identity cannot take over an already-enrolled UDID with a different certificate
@@ -338,9 +338,42 @@ cannot prove Apple's client behaviour or a real custom-hostname/DNS/TLS setup.
 What a BYOD device gets after enrollment is the full user-enrollment check-in:
 `Authenticate`, `TokenUpdate` (device and `EnrollmentUserID` user channel), `CheckOut`,
 per-user push, per-user commands and a user row on the device page.
-`GetToken` (`com.apple.maid` access management and Apple Watch pairing) is not implemented,
-so the enrollment profile no longer advertises `com.apple.mdm.token`; Apple requires a `400`
-for a token service the server does not support.
+`GetToken` serves `com.apple.watch.pairing` (see [Apple Watch](#apple-watch)).
+`com.apple.maid` remains a `400` because Mattrax does not issue the MAID JWT. The
+`com.apple.mdm.token` capability is advertised only when ABM is connected and the tenant
+has enabled Apple Watch enrollment.
+
+### Apple Watch
+
+An Apple Watch has no standalone MDM enrolment. On watchOS 10 with a supervised iPhone on
+iOS 17, Apple's flow is:
+
+1. The watch's first `Authenticate` has no pairing token. Mattrax answers `403` with
+   `ErrorCodePairingTokenMissing` and a random `security-token`.
+2. The watch passes that token to the paired iPhone. The iPhone sends `GetToken` with
+   `TokenServiceType: com.apple.watch.pairing` and `TokenParameters` containing
+   `SecurityToken`, `PhoneUDID` and `WatchUDID`.
+3. Mattrax confirms the requesting identity is an enrolled, non-BYOD iPhone and returns a
+   short-lived token signed with `AUTH_SECRET`, bound to both UDIDs and the security
+   token. Apple leaves this token format to the MDM server.
+4. The watch retries `Authenticate` with `PAIRING_TOKEN`. Mattrax verifies the signature,
+   expiry and watch UDID, then enrols the watch as a normal Apple device and records the
+   paired iPhone's UDID on the watch row.
+
+The iPhone's device page lists the watches that paired through it, and a watch's page
+links back to its iPhone. Watch inventory (model, watchOS version, passcode and compliance
+status) is collected like any other Apple device.
+
+**Limitations.** Apple exposes no command to install, remove or update watch apps, and
+Mattrax does not manage watchOS software updates. WatchOS applies a subset of the paired
+iPhone's restrictions as Apple documents, but Mattrax does not deliver watch-specific
+declarations or verify which settings reach the watch; test the exact policy on hardware.
+The `com.apple.mdm.token` capability is advertised only when Apple Business Manager is
+connected **and** the tenant has explicitly enabled Apple Watch enrollment in settings,
+because the same capability makes Managed Apple Account sign-in ask for a MAID token
+Mattrax does not issue. Automatic `com.apple.configuration.watch.enrollment` delivery is
+not shipped; a custom declaration policy can carry the declaration for a pilot, but
+validate the full flow on real hardware before enabling it for a fleet.
 
 ### SCEP
 
@@ -542,9 +575,10 @@ pending actions, and a reported inventory reconciles installs that already lande
   discovery document, tenant SSO sign-in, one-time token and BYOD profile, but real-device
   validation and a tenant-controlled discovery domain are required before it is supported. See
   [User channel and BYOD](/platforms/apple/#apple-user-enrollment-byod).
-- `GetToken` is not implemented: the Managed Apple Account access token needs the
-  ABM-assigned server UUID, and Apple Watch pairing is not managed. The enrollment profile
-  does not advertise `com.apple.mdm.token`.
+- `GetToken` serves Apple Watch pairing; `com.apple.maid` (Managed Apple Account
+  access) is not implemented because it needs the ABM-assigned server UUID and Apple's
+  registered signing certificate. The profile advertises `com.apple.mdm.token` only with
+  ABM connected and the tenant flag enabled.
 - User-scoped declarations are published only to a user channel that is bound to a
   directory person; an unbound channel is told it has an empty declaration set. The device
   channel never receives user-scoped configurations. See

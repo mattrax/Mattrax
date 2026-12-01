@@ -15,7 +15,6 @@ export type SettingsTabId =
   | "management"
   | "migration"
   | "backups"
-  | "delivery"
   | "os-updates"
   | "integrations"
   | "audit"
@@ -90,7 +89,8 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     id: "management",
     label: "Management",
     group: "Fleet",
-    description: "Fleet integrations: Apple push, ABM, Apps and Books, Android and Windows.",
+    description:
+      "Fleet integrations by platform: Apple push and ABM, Windows Autopilot and Graph, and Android Enterprise.",
   },
   {
     id: "migration",
@@ -98,12 +98,6 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     group: "Fleet",
     description:
       "Track a fleet leaving Jamf, Intune or Kandji, or move this tenant to another deployment.",
-  },
-  {
-    id: "delivery",
-    label: "Delivery",
-    group: "Fleet",
-    description: "Check that notification delivery to devices is healthy.",
   },
   {
     id: "os-updates",

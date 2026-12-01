@@ -1,7 +1,6 @@
 import type { RouteParam } from "./transport";
 import { required, endpoint } from "./transport";
 
-/** Tenant storage and billing. */
 export const createBillingClient = () => ({
   storageUsage: (tenantId: RouteParam, refresh = false) =>
     endpoint((api) =>

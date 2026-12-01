@@ -31,11 +31,19 @@ export type ScriptDraftValues = {
   trigger: ScriptTrigger;
 };
 
+/** Starter body for a language; used only while the body is untouched. */
+const bodyTemplate = (language: ScriptLanguage): string =>
+  language === "typescript"
+    ? "// TypeScript runs in mattraxd's embedded runtime.\n\nconsole.log(\"hello\");\n"
+    : language === "pwsh"
+      ? "# PowerShell\n\n"
+      : `#!/bin/${language}\n\n`;
+
 export const emptyScriptDraft = (): ScriptDraftValues => ({
   name: "",
   description: "",
   language: "bash",
-  body: "#!/bin/bash\n\n",
+  body: bodyTemplate("bash"),
   runAs: "user",
   timeoutSeconds: 300,
   environment: [],
@@ -49,7 +57,11 @@ const runAsHint = (runAs: ScriptRunAs) =>
     : "Runs as the logged-in console user. Timer and install triggers run without a console user and are skipped.";
 
 const languageHint = (language: ScriptLanguage) =>
-  language === "pwsh" ? "PowerShell requires mattraxd on Windows." : `Uses /bin/${language}.`;
+  language === "pwsh"
+    ? "PowerShell requires mattraxd on Windows."
+    : language === "typescript"
+      ? "Runs in mattraxd's JavaScript runtime. No shell, filesystem or network access."
+      : `Uses /bin/${language}.`;
 
 /**
  * Shared script editor. The new page and the detail page submit the same shape,
@@ -189,17 +201,30 @@ export function ScriptEditor(props: {
       </Show>
 
       <div class="grid gap-4 sm:grid-cols-3">
-        <Field label="Shell" hint={languageHint(draft().language)}>
+        <Field label="Language" hint={languageHint(draft().language)}>
           <Select
             items={SCRIPT_LANGUAGE_OPTIONS}
             value={draft().language}
             disabled={props.disabled}
             onValueChange={(value: string | null) => {
-              // SAFETY: the list only contains supported shells.
-              if (value) patch({ language: value as ScriptLanguage });
+              // SAFETY: the list only contains supported languages.
+              if (!value) return;
+
+              const current = draft();
+              const language = value as ScriptLanguage;
+
+              // Replace the starter body only while it is still the untouched
+              // template, so switching languages never discards real work.
+              patch({
+                language,
+                body:
+                  current.body === bodyTemplate(current.language)
+                    ? bodyTemplate(language)
+                    : current.body,
+              });
             }}
           >
-            <SelectTrigger aria-label="Shell" class="h-9">
+            <SelectTrigger aria-label="Language" class="h-9">
               <SelectValue />
               <SelectChevron />
             </SelectTrigger>
@@ -254,7 +279,14 @@ export function ScriptEditor(props: {
         />
       </Field>
 
-      <Field label="Script body" hint="Maximum 32 KiB. Stored and delivered verbatim.">
+      <Field
+        label="Script body"
+        hint={
+          draft().language === "typescript"
+            ? "Maximum 32 KiB. Compiled and checked when you save."
+            : "Maximum 32 KiB. Stored and delivered verbatim."
+        }
+      >
         <ScriptCodeEditor
           value={draft().body}
           language={draft().language}

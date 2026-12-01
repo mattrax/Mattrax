@@ -19,8 +19,8 @@ school and consumer titles with vendor, identifiers, supported platforms and dep
 Adding a title creates ordinary application entries with the right source for each platform; it
 does not introduce a second installer. Catalogue-created Apple entries also record their OS target,
 so a macOS App Store title is not queued on an iPhone or vice versa. See [Software catalogue](/manage/software-catalogue) for
-the platform matrix, the data contract and the limits (notably #568 for Windows Win32/MSIX/Store
-and #589 for versioned vendor feeds).
+the platform matrix, the data contract, the macOS versioned release feed and the limits (notably
+#568 for Windows Win32/MSIX/Store and #561 for updating installed titles).
 
 ## Sources
 
@@ -121,17 +121,27 @@ finds the app in none of its storefronts.
 
 ## Assign
 
+Assignments are saved with the application record in one request, so metadata,
+installers and assignment changes commit or roll back together:
+
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/applications/$APP_ID/assignments" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/applications/$APP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "assign": { "groups": ["group_id"], "devices": [] }, "unassign": {} }'
+  -d '{ "assignments": {
+        "assign": { "groups": ["group_id"], "devices": [] },
+        "unassign": {}
+      } }'
 ```
+
+Send just the fields that changed. The optional `expectedUpdatedAt` field carries the
+`updatedAt` the caller loaded; a mismatch returns `412` with the current record instead
+of overwriting a newer edit.
 
 Assignments are evaluated for the platform the device reports: an Apple entry only reaches
 Apple devices, and so on. Saving an Android assignment immediately repushes the Managed
 Google Play policy; saving a Windows or Apple assignment makes the app eligible for the
-next install.
+next install. A metadata-only save delivers nothing.
 
 ## Install
 
@@ -149,8 +159,9 @@ Nothing is reported as successful without a queued command or policy push.
 - A **manifest** entry queues `InstallApplication` with `ManifestURL`, `InstallAsManaged`
   and `ManagementFlags: 1`. If the URL ends in `.pkg` (or the entry came from the catalogue's
   `apple-pkg` method), Mattrax instead queues `InstallEnterpriseApplication` with an inline
-  manifest and the device downloads the vendor package. The vendor controls those bytes and no
-  SHA-256 is recorded; use an uploaded package when hash pinning is required.
+  manifest and the device downloads the vendor package. A catalogue release feed adds the
+  published SHA-256 to that manifest, so changed vendor bytes fail the install. A hand-typed
+  vendor "latest" URL still has no digest; upload a package when hash pinning is required.
 - A **store** entry consumes a VPP licence when Apps & Books is configured, then queues
   `InstallApplication` with `iTunesStoreID` and `PurchaseMethod: 1`. A configured but
   inactive token fails closed instead of silently using an Apple ID install.
@@ -394,6 +405,12 @@ Inventory is collected from every platform without an administrator pressing any
 Each refresh replaces the device's rows, and the device page shows when the last report
 arrived and whether it is stale. `publisher` is reported by Windows inventory.
 
+Installed inventory is not usage. The **Usage & licences** tab compares what is
+installed with aggregate foreground time from the endpoint agent and with the
+seats the tenant owns. See [Application usage and software
+licences](/manage/software-licences) for the report contract, privacy rules and
+platform limits.
+
 ## Limitations
 
 - An uploaded `.ipa` is installed as-is: Mattrax does not re-sign it, so an expired or
@@ -423,20 +440,19 @@ arrived and whether it is stale. `publisher` is reported by Windows inventory.
 
 ## API endpoints
 
-| Method             | Path                                                             | Purpose                  |
-| ------------------ | ---------------------------------------------------------------- | ------------------------ |
-| `GET/POST`         | `/api/v1/tenants/:tenantId/applications`                         | List / create            |
-| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/applications/:id`                     | Detail / update / delete |
-| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/assignments`         | Assign                   |
-| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/storefronts`         | Storefront mapping       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/storefronts/refresh` | Check availability       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/unlink`              | Unlink assignments       |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/install`             | Queue install            |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/uninstall`           | Queue uninstall          |
-| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/upload`              | Upload package           |
-| `GET`              | `/api/v1/tenants/:tenantId/applications/:id/download/:sha256`    | Download package         |
-| `GET`              | `/api/v1/tenants/:tenantId/applications/inventory`               | Fleet inventory          |
-| `POST`             | `/api/v1/tenants/:tenantId/policies/:id/applications`            | Upload a policy package  |
+| Method             | Path                                                             | Purpose                 |
+| ------------------ | ---------------------------------------------------------------- | ----------------------- |
+| `GET/POST`         | `/api/v1/tenants/:tenantId/applications`                         | List / create           |
+| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/applications/:id`                     | Detail / save / delete  |
+| `PATCH`            | `/api/v1/tenants/:tenantId/applications/:id/storefronts`         | Storefront mapping      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/storefronts/refresh` | Check availability      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/unlink`              | Unlink assignments      |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/install`             | Queue install           |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/uninstall`           | Queue uninstall         |
+| `POST`             | `/api/v1/tenants/:tenantId/applications/:id/upload`              | Upload package          |
+| `GET`              | `/api/v1/tenants/:tenantId/applications/:id/download/:sha256`    | Download package        |
+| `GET`              | `/api/v1/tenants/:tenantId/applications/inventory`               | Fleet inventory         |
+| `POST`             | `/api/v1/tenants/:tenantId/policies/:id/applications`            | Upload a policy package |
 
 ## Next
 

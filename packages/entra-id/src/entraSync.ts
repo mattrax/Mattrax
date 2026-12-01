@@ -1,4 +1,5 @@
 import { Effect, Exit, Predicate, Schema } from "effect";
+import { ENTRA_SYNC_STALE_MS } from "@mattrax/enterprise-domain";
 import { and, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import {
   isDirectorySyncDue,
@@ -43,12 +44,7 @@ const entraErrorLogFields = (error: unknown): EntraErrorLogFields => {
 
 const normalizedDomain = (domain: string) => domain.trim().toLowerCase().replace(/\.$/, "");
 
-/**
- * How long a `running` sync may sit before another request may take over.
- * Long enough for a large tenant's pages, short enough that a crashed Worker
- * does not wedge directory sync until someone edits the database.
- */
-export const ENTRA_SYNC_STALE_MS = 15 * 60_000;
+export { ENTRA_SYNC_STALE_MS };
 
 export type EntraSyncLockState = {
   /** True when this caller now owns the sync slot. */

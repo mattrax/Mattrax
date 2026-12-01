@@ -6,6 +6,7 @@ import {
   DEVICE_SEARCH_DEFAULT_LIMIT,
   DEVICE_SEARCH_MAX_LIMIT,
   csvEscape,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
@@ -45,6 +46,11 @@ describe("normalizeDeviceSearchQuery", () => {
     });
     expect(DEVICE_SEARCH_MAX_LIMIT).toBe(200);
     expect(DEVICE_EXPORT_MAX_ROWS).toBe(10_000);
+  });
+
+  it("carries the picker projection only when requested", () => {
+    expect(normalizeDeviceSearchQuery({}, now).view).toBeUndefined();
+    expect(normalizeDeviceSearchQuery({ view: "options" }, now).view).toBe("options");
   });
 
   it("clamps limit and floors offset", () => {
@@ -149,6 +155,17 @@ describe("csv", () => {
     expect(csvEscape("\rpayload")).toBe('"\'\rpayload"');
     // A formula-looking value that also needs quoting keeps both protections.
     expect(csvEscape('=HYPERLINK("x")')).toBe('"\'=HYPERLINK(""x"")"');
+  });
+
+  it("defaults to substring matching and passes an explicit mode through", () => {
+    const now = new Date("2026-11-10T12:00:00.000Z");
+
+    expect(normalizeDeviceSearchQuery({ q: "mac" }, now).match).toBeUndefined();
+    expect(deviceSearchMatchMode(normalizeDeviceSearchQuery({ q: "mac" }, now))).toBe("substring");
+    expect(
+      deviceSearchMatchMode(normalizeDeviceSearchQuery({ q: "mac", match: "prefix" }, now)),
+    ).toBe("prefix");
+    expect(normalizeDeviceSearchQuery({ q: "mac", match: "prefix" }, now).match).toBe("prefix");
   });
 
   it("passes the health filters through", () => {

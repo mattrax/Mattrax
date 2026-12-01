@@ -3,7 +3,8 @@ import { Argument, Command, Flag } from "effect/cli";
 import type { DeviceSearchRow } from "@mattrax/enterprise-domain/client";
 import { decodeMattraxArchive } from "../handover.ts";
 import { formatJson, formatKeyValues, formatTable, line, rawLine } from "../output.ts";
-import { CliFailure, environmentValue } from "../settings.ts";
+import { CliFailure } from "../failure.ts";
+import { environmentValue } from "../settings.ts";
 import { CliSecureFileStore } from "../secureFileStore.ts";
 import { commandContext, requireConfirmation, resolveGroupId, resolveTenantId } from "./shared.ts";
 

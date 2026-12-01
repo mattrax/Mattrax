@@ -7,7 +7,8 @@ import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { Skeleton } from "@mattrax/ui";
 import { authClient } from "~/lib/auth";
-import { enterprise, enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise/queries";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { routes } from "~/lib/routes";
 import { preloadAccountPage } from "~/lib/route-preload";
@@ -166,15 +167,13 @@ export default function DeleteAccountPage() {
                   management profile removed by hand.
                 </li>
                 <li>The tenant's subscription is cancelled during the deletion.</li>
-                <li>
-                  An account audit entry is kept so the deletion can still be answered later.
-                </li>
+                <li>An account audit entry is kept so the deletion can still be answered later.</li>
               </ul>
 
               <Show when={check().lastAccount}>
                 <p class="mt-3 rounded-lg border border-warning/25 bg-warning/[0.07] px-3 py-2 text-xs leading-relaxed text-warning-foreground">
-                  This is the last account on this deployment. Sign-up stays open; a new account
-                  can create a fresh tenant.
+                  This is the last account on this deployment. Sign-up stays open; a new account can
+                  create a fresh tenant.
                 </p>
               </Show>
             </Panel>
@@ -191,7 +190,10 @@ export default function DeleteAccountPage() {
                     <For each={check().blockers}>
                       {(blocker) => (
                         <li class="flex gap-2 text-xs leading-relaxed text-warning-foreground">
-                          <span aria-hidden="true" class="mt-0.75 size-1.5 rounded-full bg-warning" />
+                          <span
+                            aria-hidden="true"
+                            class="mt-0.75 size-1.5 rounded-full bg-warning"
+                          />
                           <span>{blocker.message}</span>
                         </li>
                       )}

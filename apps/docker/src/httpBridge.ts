@@ -4,8 +4,6 @@ import { Effect, Option, Scope } from "effect";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { ApiRuntime, RuntimeContext } from "./runtimeBundle.js";
 
-export type { ApiRuntime, RuntimeContext, ScheduledController } from "./runtimeBundle.js";
-
 /**
  * The failure the API would have produced for an unexpected exception: the
  * documented tagged body (see docs/api/index.md#errors) plus a request id the

@@ -1,3 +1,4 @@
+import { DeviceId } from "@mattrax/crypto";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
@@ -9,6 +10,10 @@ import {
   normalizeDeviceCommandStatus,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceActionName, AttributeDefinitionRow } from "@mattrax/enterprise-domain/client";
+import {
+  APPLE_WATCH_MANAGEMENT_LIMITATIONS,
+  isAppleWatchDevice,
+} from "@mattrax/enterprise-domain/client";
 import { Option, Schema } from "effect";
 import { createEffect, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { Badge } from "@mattrax/ui";
@@ -33,7 +38,10 @@ import {
   Settings as SettingsIcon,
   Smartphone,
 } from "~/components/ui/app-icons";
-import { enterpriseKeys, enterpriseQueries, entitySummaryPlaceholder } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import { entitySummaryPlaceholder } from "~/lib/enterprise/entity-cache";
+import { routes } from "~/lib/routes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { commandStatusTone } from "~/lib/device-activity";
@@ -45,11 +53,8 @@ import {
 import { reportRenderFailure } from "~/components/error-boundary";
 import TimeHoverCard from "~/components/time-hover-card";
 import { raisedFailure } from "~/lib/errors";
-import {
-  decodeSoftwareUpdate,
-  isMacOsUpdateTracked,
-  softwareUpdateReason,
-} from "~/lib/software-updates";
+import { decodeSoftwareUpdate, isMacOsUpdateTracked } from "~/lib/software-updates";
+import { softwareUpdateReason } from "@mattrax/enterprise-domain/client";
 import { decodeOsCompliance } from "~/lib/os-compliance";
 import { useDevicePageDeps } from "./device-page-deps";
 import AbmPanel from "./detail/panels/abm-panel";
@@ -130,7 +135,7 @@ function WindowsSecurityCard(props: {
 }) {
   // Test seam: lookups and presentational helpers come from the page context.
   const deps = useDevicePageDeps();
-  const { enterprise } = deps;
+  const { enterprise, enterpriseQueries } = deps;
   const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = createSignal<string | null>(null);
@@ -733,6 +738,11 @@ export const route = {
           ),
       },
       {
+        permission: "applications.read",
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.devicePatchStatus(tenantId, deviceId)),
+      },
+      {
         // Windows-only panels need the device row to know whether to open.
         permission: "devices.read",
         load: async () => {
@@ -916,6 +926,11 @@ function DeviceDetailContent() {
   const localAccounts = () => decodeAccounts(appleState()?.localAccounts) ?? [];
   const {
     directory,
+    directoryUsers,
+    directoryTotal,
+    userSearch,
+    setUserSearch,
+    loadMoreUsers,
     selectedUsers,
     usersMessage,
     usersDirty,
@@ -1071,10 +1086,50 @@ function DeviceDetailContent() {
   const windowsFailures = useDeviceWindowsFailures(detailScope, platform);
   const { effectivePolicy, resolved } = useDeviceEffectivePolicy(detailScope);
 
-  const { applications, restrictedSoftware, appNames } = useDeviceApplications(detailScope, {
-    canReadRestricted: () => can("restricted_software.read"),
-    overview: () => tab() === "overview",
-  });
+  const { applications, restrictedSoftware, patchStatus, appNames, catalogue } =
+    useDeviceApplications(detailScope, {
+      canReadRestricted: () => can("restricted_software.read"),
+      canReadPatch: () => can("applications.read"),
+      overview: () => tab() === "overview",
+    });
+
+  const queuePatch = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (policyId: string) =>
+      enterprise.queuePatchPolicyUpdates(params.tenantId, policyId, {
+        deviceIds: [DeviceId.fromParam(params.deviceId!)],
+      }),
+    onSuccess: async (result) => {
+      toast.success("Patch update requested", {
+        description:
+          result.message ?? "The device receives the update on its next management check-in.",
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.devicePatchStatus(params.tenantId, params.deviceId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.patchPolicies(params.tenantId),
+        }),
+      ]);
+    },
+  }));
+
+  const vppAssignments = useQuery(() => ({
+    ...enterpriseQueries.vppAssignments(params.tenantId),
+    enabled: can("management.read"),
+  }));
+  const releaseDeviceLicence = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (input: { adamId: string }) =>
+      enterprise.releaseVppAsset(params.tenantId, input.adamId, {
+        devices: [params.deviceId!],
+      }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.vppAssignments(params.tenantId),
+      }),
+  }));
 
   /**
    * Device detail does not include group memberships, but the tenant-scoped
@@ -1086,6 +1141,7 @@ function DeviceDetailContent() {
     groupMemberships,
     membershipState,
     groupDirectory,
+    groupDirectoryTotal,
     membershipRows,
     joinableGroups,
     selectedGroupId,
@@ -2035,6 +2091,220 @@ function DeviceDetailContent() {
                       canReveal={canRevealKey()}
                     />
                   </Show>
+                  <Show when={catalogue().length > 0}>
+                    <DetailCard
+                      flush
+                      title="Catalogue apps"
+                      description="Managed by the software catalogue: installed version, target release and the last install attempt."
+                    >
+                      <ul class="max-h-80 divide-y divide-border overflow-auto">
+                        <For each={catalogue()}>
+                          {(state) => (
+                            <li class="space-y-1 px-4 py-2.5 text-xs sm:px-5">
+                              <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="min-w-0 flex-1">
+                                  <span class="block truncate font-medium text-foreground">
+                                    {state.applicationName}
+                                  </span>
+                                  <span class="block truncate font-mono text-xs text-muted-foreground">
+                                    {state.titleId ?? state.bundleId}
+                                  </span>
+                                </span>
+                                <span class="flex shrink-0 items-center gap-1.5">
+                                  <Chip
+                                    tone={
+                                      state.state === "current"
+                                        ? "success"
+                                        : state.state === "unknown"
+                                          ? "muted"
+                                          : "warning"
+                                    }
+                                  >
+                                    {state.state === "current"
+                                      ? "Current"
+                                      : state.state === "behind"
+                                        ? "Behind"
+                                        : state.state === "updating"
+                                          ? "Updating"
+                                          : state.state === "failed"
+                                            ? "Failed"
+                                            : "Unknown"}
+                                  </Chip>
+                                </span>
+                              </div>
+                              <p class="text-muted-foreground">
+                                {state.installedVersion ?? "Not reported"}
+                                {" → "}
+                                {state.targetVersion ?? "No target"}
+                              </p>
+                              <Show when={state.lastAttemptAt}>
+                                <p class="text-muted-foreground">
+                                  Last attempt{" "}
+                                  <TimeHoverCard
+                                    label="Last attempt"
+                                    value={state.lastAttemptAt}
+                                    class="inline w-auto"
+                                  />
+                                  <Show when={state.lastAttemptStatus}>
+                                    {" · "}
+                                    {state.lastAttemptStatus}
+                                  </Show>
+                                  <Show when={state.lastAttemptReason}>
+                                    {" · "}
+                                    {state.lastAttemptReason}
+                                  </Show>
+                                </p>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </DetailCard>
+                  </Show>
+                  <Show when={row()!.proto === "apple"}>
+                    <DetailCard
+                      title="Apple Watch"
+                      description={
+                        isAppleWatchDevice(row()!)
+                          ? "This device is an Apple Watch paired through an iPhone. Apple does not support standalone watch management or watch app installs."
+                          : "Watches pair through a supervised iPhone and then appear here with their own inventory and compliance state."
+                      }
+                    >
+                      <div class="space-y-3 p-4">
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                          {APPLE_WATCH_MANAGEMENT_LIMITATIONS}
+                        </p>
+                        <Show when={(row()!.pairedWatches ?? []).length > 0}>
+                          <ul class="divide-y divide-border rounded-lg border border-border">
+                            <For each={row()!.pairedWatches ?? []}>
+                              {(watch) => (
+                                <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                                  <a
+                                    href={routes.tenant(params.tenantId).device(watch.id)}
+                                    class="min-w-0 flex-1 truncate text-xs font-medium text-foreground hover:underline"
+                                  >
+                                    {watch.name}
+                                  </a>
+                                  <span class="text-xs text-muted-foreground">
+                                    {watch.model ?? "Apple Watch"}
+                                  </span>
+                                  <span class="text-xs text-muted-foreground">
+                                    watchOS {watch.osVersion ?? "unknown"}
+                                  </span>
+                                  <Badge variant="outline">{watch.status}</Badge>
+                                  <span class="text-xs text-muted-foreground">
+                                    Last seen{" "}
+                                    <TimeHoverCard
+                                      label="Last seen"
+                                      value={watch.lastSeenAt}
+                                      display="local"
+                                      class="inline w-auto"
+                                    />
+                                  </span>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Show when={row()!.pairedPhone}>
+                          {(phone) => (
+                            <p class="text-xs text-muted-foreground">
+                              Paired with{" "}
+                              <a
+                                class="font-medium text-foreground hover:underline"
+                                href={routes.tenant(params.tenantId).device(phone().id)}
+                              >
+                                {phone().name}
+                              </a>
+                              {phone().serial ? ` (${phone().serial})` : ""}.
+                            </p>
+                          )}
+                        </Show>
+                        <Show
+                          when={
+                            isAppleWatchDevice(row()!) &&
+                            (row()!.pairedWatches ?? []).length === 0 &&
+                            !row()!.pairedPhone
+                          }
+                        >
+                          <p class="text-xs leading-relaxed text-warning-foreground">
+                            No paired iPhone is recorded for this watch. It enrolled without the
+                            Apple Watch pairing token, so Mattrax cannot confirm which iPhone owns
+                            it. Start pairing again from the supervised iPhone so the relationship
+                            is verified.
+                          </p>
+                        </Show>
+                        <Show
+                          when={
+                            !isAppleWatchDevice(row()!) && (row()!.pairedWatches ?? []).length === 0
+                          }
+                        >
+                          <p class="text-xs leading-relaxed text-muted-foreground">
+                            No paired watch has reported through this iPhone yet. Apple sends a
+                            watch to Mattrax only after it enrols with a pairing token from this
+                            phone.
+                          </p>
+                        </Show>
+                      </div>
+                    </DetailCard>
+                  </Show>
+                  <Show
+                    when={
+                      row()!.proto === "apple" &&
+                      (vppAssignments.data?.assignments ?? []).some(
+                        (assignment) => assignment.deviceId === params.deviceId,
+                      )
+                    }
+                  >
+                    <DetailCard
+                      flush
+                      title="Apps & Books licences"
+                      description="VPP seats consumed by this device. Releasing one returns it to the tenant pool; it does not uninstall the app."
+                    >
+                      <ul class="divide-y divide-border">
+                        <For
+                          each={(vppAssignments.data?.assignments ?? []).filter(
+                            (assignment) => assignment.deviceId === params.deviceId,
+                          )}
+                        >
+                          {(assignment) => (
+                            <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+                              <span class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                                {assignment.adamId}
+                              </span>
+                              <Badge variant="outline">{assignment.state}</Badge>
+                              <span class="text-xs text-muted-foreground">
+                                Updated{" "}
+                                <TimeHoverCard
+                                  label="Licence updated"
+                                  value={assignment.updatedAt}
+                                  display="local"
+                                  class="inline w-auto"
+                                />
+                              </span>
+                              <Show
+                                when={can("management.write") && assignment.state === "assigned"}
+                              >
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={releaseDeviceLicence.isPending}
+                                  onClick={() =>
+                                    releaseDeviceLicence.mutate({ adamId: assignment.adamId })
+                                  }
+                                >
+                                  Release
+                                </Button>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                      <div class="px-4 py-2">
+                        <ErrorText error={releaseDeviceLicence.error} />
+                      </div>
+                    </DetailCard>
+                  </Show>
                   <DetailCard
                     flush
                     title="Applications"
@@ -2137,6 +2407,71 @@ function DeviceDetailContent() {
                       </Show>
                     </Show>
                   </DetailCard>
+                  <Show
+                    when={
+                      (settledQueryData(patchStatus)?.policies.length ?? 0) > 0 &&
+                      can("applications.read")
+                    }
+                  >
+                    <DetailCard
+                      flush
+                      title="Patch management"
+                      description="Third-party patch policies that apply to this device, with the installed and target versions."
+                    >
+                      <ul class="divide-y divide-border">
+                        <For each={settledQueryData(patchStatus)!.policies}>
+                          {(patch) => (
+                            <li class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs sm:px-5">
+                              <span class="min-w-0 flex-1">
+                                <a
+                                  href={routes.tenant(params.tenantId).patchPolicy(patch.policyId)}
+                                  class="block truncate font-medium text-foreground hover:underline"
+                                >
+                                  {patch.applicationName}
+                                </a>
+                                <span class="mt-0.5 block text-xs text-muted-foreground">
+                                  {patch.policyName} · installed{" "}
+                                  {patch.reportedVersion ?? "unknown"} · target{" "}
+                                  {patch.targetVersion ?? "newest installer"}
+                                </span>
+                                <Show when={patch.updateStatus}>
+                                  <span class="mt-0.5 block text-xs text-muted-foreground">
+                                    Last attempt: {patch.updateStatus}
+                                    {patch.deadline
+                                      ? " · due " + new Date(patch.deadline).toLocaleDateString()
+                                      : ""}
+                                  </span>
+                                </Show>
+                              </span>
+                              <span class="flex shrink-0 items-center gap-2">
+                                <Chip
+                                  tone={
+                                    patch.state === "current"
+                                      ? "success"
+                                      : patch.state === "below-minimum"
+                                        ? "warning"
+                                        : "muted"
+                                  }
+                                >
+                                  {patch.stateLabel}
+                                </Chip>
+                                <Show when={can("applications.write") && patch.state !== "current"}>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={queuePatch.isPending}
+                                    onClick={() => queuePatch.mutate(patch.policyId)}
+                                  >
+                                    Queue update
+                                  </Button>
+                                </Show>
+                              </span>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </DetailCard>
+                  </Show>
                   <Show
                     when={
                       settledQueryData(restrictedSoftware) &&
@@ -2300,7 +2635,7 @@ function DeviceDetailContent() {
                                 <code class="font-mono text-xs text-foreground">{reference}</code>.{" "}
                                 <a
                                   class="font-medium text-foreground underline underline-offset-2"
-                                  href={`/t/${params.tenantId}/settings/management`}
+                                  href={`/t/${params.tenantId}/settings/management/apple`}
                                 >
                                   Open Apple Business Manager settings
                                 </a>
@@ -2618,8 +2953,16 @@ function DeviceDetailContent() {
                     </Show>
                   </DetailCard>
                   <UsersPanel
-                    directoryLoaded={settledQueryData(directory) !== undefined}
-                    directoryUsers={settledQueryData(directory)?.users ?? []}
+                    directoryUsers={directoryUsers()}
+                    directoryTotal={directoryTotal()}
+                    directorySearch={userSearch()}
+                    onDirectorySearch={setUserSearch}
+                    directoryLoading={directory.isPending}
+                    directoryFetching={directory.isFetching}
+                    directoryHasMore={directory.hasNextPage}
+                    directoryLoadingMore={directory.isFetchingNextPage}
+                    directoryLoadMoreError={directory.isFetchNextPageError}
+                    onLoadMoreDirectory={loadMoreUsers}
                     directoryIsError={directory.isError}
                     directoryError={directory.error}
                     onRetryDirectory={() => void directory.refetch()}
@@ -2829,6 +3172,7 @@ function DeviceDetailContent() {
                   membershipBusy={membershipBusy()}
                   onRemove={startRemoveFromGroup}
                   directoryLoaded={settledQueryData(groupDirectory) !== undefined}
+                  groupsTotal={groupDirectoryTotal()}
                   joinableGroups={joinableGroups()}
                   selectedGroupId={selectedGroupId()}
                   onSelectGroupId={setSelectedGroupId}

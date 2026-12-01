@@ -22,7 +22,9 @@ import OsComplianceTag from "~/components/os-compliance-badge";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { toast } from "~/components/toast";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
@@ -534,18 +536,18 @@ export default function OsVersionsPage() {
                                           </>
                                         ) : (
                                           osComplianceReasonText({
-                                              status: row.status,
-                                              reason: row.reason,
-                                              platform: platform.platform,
-                                              currentVersion: row.currentVersion,
-                                              minimumVersion: platform.minimumVersion,
-                                              targetVersion: row.targetVersion,
-                                              latestVersion: null,
-                                              enforcement: platform.enforcement,
-                                              enforced: false,
-                                              updateKnowledge: "unknown",
-                                              deferralEndsAt: row.deferralEndsAt,
-                                            })
+                                            status: row.status,
+                                            reason: row.reason,
+                                            platform: platform.platform,
+                                            currentVersion: row.currentVersion,
+                                            minimumVersion: platform.minimumVersion,
+                                            targetVersion: row.targetVersion,
+                                            latestVersion: null,
+                                            enforcement: platform.enforcement,
+                                            enforced: false,
+                                            updateKnowledge: "unknown",
+                                            deferralEndsAt: row.deferralEndsAt,
+                                          })
                                         )}
                                       </td>
                                       <td class="px-2 py-1.5">

@@ -100,7 +100,13 @@ services:
     # when upgrading an existing `mattrax-mysql` volume. See self-hosting.md.
     image: mysql:26.10
     restart: unless-stopped
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+      # Device substring search uses the ngram FULLTEXT index. The token
+      # size is a startup-only setting; 2 is MySQL's default and what the
+      # query term normalisation assumes.
+      - "--ngram-token-size=2"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       MYSQL_DATABASE: mattrax

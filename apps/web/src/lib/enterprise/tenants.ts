@@ -1,13 +1,28 @@
-import { BackupId, EnrollmentId } from "@mattrax/crypto";
+import { BackupId, EnrollmentId, JobId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, cutoverEndpoint, download } from "./transport";
 import { Schema } from "effect";
-import type { CutoverExportRequest, CutoverImportRequest, CutoverPreviewRequest, CutoverPreflightQuery, TenantImportRequest, BackupUploadRestorePreviewResponse, BackupUploadRestoreResponse } from "@mattrax/enterprise-domain/client";
+import type {
+  CutoverExportRequest,
+  CutoverImportRequest,
+  CutoverPreviewRequest,
+  CutoverPreflightQuery,
+  TenantImportRequest,
+  BackupUploadRestorePreviewResponse,
+  TenantJobInfo,
+  TenantJobListQuery,
+  TenantJobStarted,
+} from "@mattrax/enterprise-domain/client";
 
 /** Tenants, backups, import/export, cutover and onboarding. */
 export const createTenantsClient = () => ({
   getEnrollment: (id: RouteParam, code?: string) =>
-    endpoint((api) => api.getEnrollment({ params: { id: EnrollmentId.fromParam(required(id, "id")) }, query: { code } })),
+    endpoint((api) =>
+      api.getEnrollment({
+        params: { id: EnrollmentId.fromParam(required(id, "id")) },
+        query: { code },
+      }),
+    ),
   listTenants: (context: EnterpriseRequestContext = {}) =>
     endpoint((api) => api.listTenants({}), { ...context }),
   createTenant: (payload: {
@@ -19,7 +34,7 @@ export const createTenantsClient = () => ({
     brandColor?: string | null;
     metadata?: Record<string, Schema.Json>;
   }) => endpoint((api) => api.createTenant({ payload })),
-  /** Returns the versioned JSON bundle; callers turn it into a file download. */
+  /** Queues a versioned JSON export job; poll it, then download the artifact. */
   exportTenant: (tenantId: RouteParam, query: { includeAudit?: boolean } = {}) =>
     endpoint((api) =>
       api.exportTenant({
@@ -27,12 +42,33 @@ export const createTenantsClient = () => ({
         query: query.includeAudit ? { includeAudit: "true" } : {},
       }),
     ),
-  /** Header-preserving export; only the browser adapter turns it into a file. */
-  exportTenantDownload: (tenantId: RouteParam, includeAudit = false) =>
+  /** One durable job, including progress and the terminal error. */
+  getTenantJob: (tenantId: RouteParam, jobId: RouteParam): Promise<TenantJobInfo> =>
+    endpoint((api) =>
+      api.getTenantJob({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          jobId: JobId.fromParam(required(jobId, "jobId")),
+        },
+      }),
+    ),
+  listTenantJobs: (tenantId: RouteParam, query: TenantJobListQuery = {}) =>
+    endpoint((api) =>
+      api.listTenantJobs({
+        params: { tenantId: required(tenantId, "tenantId") },
+        query,
+      }),
+    ),
+  /** Header-preserving artifact download once the job has succeeded. */
+  downloadTenantJobArtifact: (
+    tenantId: RouteParam,
+    jobId: RouteParam,
+    options: { readonly stepUp?: false | "cutover-export" } = {},
+  ) =>
     download(
       () =>
-        `/api/v1/tenants/${encodeURIComponent(required(tenantId, "tenantId"))}/export${includeAudit ? "?includeAudit=true" : ""}`,
-      { stepUp: false, approvalAction: "tenant.export" },
+        `/api/v1/tenants/${encodeURIComponent(required(tenantId, "tenantId"))}/jobs/${encodeURIComponent(required(jobId, "jobId"))}/download`,
+      { stepUp: options.stepUp ?? false, approvalAction: "tenant.export" },
     ),
   /** Creates a new tenant owned by the caller from an exported bundle. */
   importTenant: (payload: TenantImportRequest) => endpoint((api) => api.importTenant({ payload })),
@@ -85,7 +121,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.pinTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-pin" },
     ),
@@ -94,7 +133,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.unpinTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-pin" },
     ),
@@ -103,7 +145,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.deleteTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-delete" },
     ),
@@ -126,7 +171,7 @@ export const createTenantsClient = () => ({
     tenantId: RouteParam,
     bundle: TenantImportRequest,
     confirm: string,
-  ): Promise<BackupUploadRestoreResponse> =>
+  ): Promise<TenantJobStarted> =>
     endpoint(
       (api) =>
         api.restoreTenantBackupFromUpload({
@@ -167,6 +212,9 @@ export const createTenantsClient = () => ({
       metadata: Record<string, Schema.Json> | null;
       appStoreRegion: string | null;
       autoUnlinkUnavailableApplications: boolean;
+      applicationUsageEnabled: boolean;
+      applicationUsageRetentionDays: number;
+      appleWatchEnrollmentEnabled: boolean;
     }>,
   ) =>
     endpoint((api) =>

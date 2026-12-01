@@ -13,6 +13,7 @@ import {
   request,
   runEffect,
   schema,
+  makeMemoryR2Bucket,
   makeTestR2,
   makeTestEnterpriseConfig,
 } from "./helpers.js";
@@ -59,8 +60,7 @@ const makeContext = () => {
       db,
       schema,
       origin,
-      // SAFETY: this test never reaches R2; the service only stores the binding.
-      r2: makeTestR2(),
+      r2: makeTestR2(makeMemoryR2Bucket()),
       // SAFETY: the fake only implements the auth methods these tests exercise.
       auth: auth as any,
       authSecret: "tenant-export-test-secret",
@@ -117,13 +117,17 @@ const seedTenant = async (context: ReturnType<typeof makeContext>) => {
   );
 
   await runEffect(
-    service.patchApplicationAssignments(request(headers), tenant.id, application.id, {
-      assign: { groups: [group.id] },
+    service.saveApplication(request(headers), tenant.id, application.id, {
+      assignments: {
+        assign: { groups: [group.id] },
+      },
     }),
   );
   await runEffect(
     service.patchTenantEnrollment(request(headers), tenant.id, {
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledAssetTag: true,
       maxDevices: 42,
     }),
@@ -138,14 +142,18 @@ const seedTenant = async (context: ReturnType<typeof makeContext>) => {
 };
 
 const exportBundle = async (context: ReturnType<typeof makeContext>, tenantId: string) => {
-  const result = await runEffect(
+  const started = await runEffect(
     context.service.exportTenant(request(headers), tenantId, { includeAudit: "true" }),
   );
+  const job = await runEffect(
+    context.service.getTenantJob(request(headers), tenantId, started.jobId),
+  );
+  const artifact = await runEffect(
+    context.service.downloadTenantJobArtifact(request(headers), tenantId, started.jobId),
+  );
+  const bundle = Schema.decodeUnknownSync(TenantImportRequest)(JSON.parse(artifact.content));
 
-  return {
-    ...result,
-    bundle: Schema.decodeUnknownSync(TenantImportRequest)(JSON.parse(result.body)),
-  };
+  return { job, bundle, filename: artifact.filename, version: bundle.version };
 };
 
 describe("tenant export", () => {
@@ -247,6 +255,8 @@ describe("tenant export", () => {
     });
     expect(bundle.enrollment).toMatchObject({
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledApple: true,
       enabledAssetTag: true,
       maxDevices: 42,
@@ -459,6 +469,8 @@ describe("tenant import", () => {
     expect(importedEnrollment).toMatchObject({
       id: expect.stringMatching(/^en_/),
       code: "enroll-acme",
+      enrollmentAccess: "directory",
+      directoryEnrollmentEnabled: false,
       enabledAssetTag: true,
       maxDevices: 42,
     });

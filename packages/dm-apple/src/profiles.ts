@@ -131,6 +131,8 @@ export class AppleEnrollmentProfiles extends Context.Service<
       readonly identifier?: string;
       /** Issue an Apple User Enrollment (BYOD) profile for this Managed Apple Account. */
       readonly managedAppleAccount?: string;
+      /** Advertise Apple Watch pairing tokens for a tenant that supports them. */
+      readonly watchEnrollment?: boolean;
     }): Effect.Effect<string, MdmError> =>
       serializePlist(
         Schema.decodeUnknownSync(PlistValue)(
@@ -143,6 +145,7 @@ export class AppleEnrollmentProfiles extends Context.Service<
             challenge: options?.challenge ?? crypto.randomUUID(),
             displayName: options?.displayName,
             identifier: options?.identifier,
+            watchEnrollment: options?.watchEnrollment,
             userEnrollment: options?.managedAppleAccount
               ? { managedAppleAccount: options.managedAppleAccount }
               : undefined,
@@ -179,6 +182,8 @@ export declare namespace AppleEnrollmentProfiles {
       readonly identifier?: string;
       /** Issue an Apple User Enrollment (BYOD) profile for this Managed Apple Account. */
       readonly managedAppleAccount?: string;
+      /** Advertise Apple Watch pairing tokens for a tenant that supports them. */
+      readonly watchEnrollment?: boolean;
     }) => Effect.Effect<string, MdmError>;
   };
 }

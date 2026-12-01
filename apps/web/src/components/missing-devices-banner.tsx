@@ -1,11 +1,10 @@
-import { useQuery } from "@tanstack/solid-query";
 import { DEVICE_MISSING_AFTER_DAYS } from "@mattrax/enterprise-domain/client";
 import { isServer } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
 import { CircleAlert, X } from "~/components/ui/app-icons";
 import { missingDeviceCount } from "~/lib/device-health";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { useOverviewHealthSummary } from "~/components/dashboard/overview-health";
 import {
   readMiaBannerDismissed,
   shouldShowMiaBanner,
@@ -52,10 +51,7 @@ export default function MissingDevicesBanner(props: { tenantId: string }) {
     dismissedTenant() === props.tenantId ||
     readMiaBannerDismissed(browserSessionStorage(), props.tenantId);
 
-  const summary = useQuery(() => ({
-    ...enterpriseQueries.deviceHealthSummary(props.tenantId),
-    enabled: can("devices.read"),
-  }));
+  const summary = useOverviewHealthSummary(props.tenantId, can("devices.read"));
 
   const count = () => missingDeviceCount(settledQueryData(summary)?.counts);
 

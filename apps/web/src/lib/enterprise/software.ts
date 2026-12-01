@@ -1,7 +1,27 @@
-import { DeviceId, RestrictedSoftwareId, ScriptId } from "@mattrax/crypto";
+import { DeviceId, PatchPolicyId, RestrictedSoftwareId, ScriptId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
-import { required, migrationEndpoint, restrictedSoftwareEndpoint, scriptEndpoint } from "./transport";
-import type { CreateFleetMigrationRequest, IssueFleetMigrationUnenrolRequest, CreateScriptRequest, PatchScriptRequest, PatchScriptAssignmentsRequest, RunScriptRequest, ScriptSettings, CreateRestrictedSoftwareRequest, PatchRestrictedSoftwareRequest, PatchRestrictedSoftwareAssignmentsRequest } from "@mattrax/enterprise-domain/client";
+import {
+  required,
+  migrationEndpoint,
+  patchPolicyEndpoint,
+  restrictedSoftwareEndpoint,
+  scriptEndpoint,
+} from "./transport";
+import type {
+  CreateFleetMigrationRequest,
+  IssueFleetMigrationUnenrolRequest,
+  CreateScriptRequest,
+  PatchScriptRequest,
+  PatchScriptAssignmentsRequest,
+  RunScriptRequest,
+  ScriptSettings,
+  CreateRestrictedSoftwareRequest,
+  PatchRestrictedSoftwareRequest,
+  PatchRestrictedSoftwareAssignmentsRequest,
+  CreatePatchPolicyRequest,
+  PatchPatchPolicyRequest,
+  QueuePatchPolicyUpdatesRequest,
+} from "@mattrax/enterprise-domain/client";
 
 /** Scripts, restricted software and fleet migrations. */
 export const createSoftwareClient = () => ({
@@ -76,6 +96,76 @@ export const createSoftwareClient = () => ({
   getDeviceRestrictedSoftware: (tenantId: RouteParam, id: RouteParam) =>
     restrictedSoftwareEndpoint((api) =>
       api.getDeviceRestrictedSoftware({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: DeviceId.fromParam(required(id, "id")),
+        },
+      }),
+    ),
+  listPatchPolicies: (tenantId: RouteParam) =>
+    patchPolicyEndpoint((api) =>
+      api.listPatchPolicies({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  getPatchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    patchPolicyEndpoint((api) =>
+      api.getPatchPolicy({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          id: PatchPolicyId.fromParam(required(id, "id")),
+        },
+      }),
+    ),
+  createPatchPolicy: (tenantId: RouteParam, payload: CreatePatchPolicyRequest) =>
+    patchPolicyEndpoint(
+      (api) =>
+        api.createPatchPolicy({
+          params: { tenantId: required(tenantId, "tenantId") },
+          payload,
+        }),
+      { stepUp: "patch-policy-change" },
+    ),
+  patchPatchPolicy: (tenantId: RouteParam, id: RouteParam, payload: PatchPatchPolicyRequest) =>
+    patchPolicyEndpoint(
+      (api) =>
+        api.patchPatchPolicy({
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: PatchPolicyId.fromParam(required(id, "id")),
+          },
+          payload,
+        }),
+      { stepUp: "patch-policy-change" },
+    ),
+  deletePatchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    patchPolicyEndpoint(
+      (api) =>
+        api.deletePatchPolicy({
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: PatchPolicyId.fromParam(required(id, "id")),
+          },
+        }),
+      { stepUp: "patch-policy-change" },
+    ),
+  queuePatchPolicyUpdates: (
+    tenantId: RouteParam,
+    id: RouteParam,
+    payload: QueuePatchPolicyUpdatesRequest = {},
+  ) =>
+    patchPolicyEndpoint(
+      (api) =>
+        api.queuePatchPolicyUpdates({
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: PatchPolicyId.fromParam(required(id, "id")),
+          },
+          payload,
+        }),
+      { stepUp: "patch-policy-change" },
+    ),
+  getDevicePatchStatus: (tenantId: RouteParam, id: RouteParam) =>
+    patchPolicyEndpoint((api) =>
+      api.getDevicePatchStatus({
         params: {
           tenantId: required(tenantId, "tenantId"),
           id: DeviceId.fromParam(required(id, "id")),

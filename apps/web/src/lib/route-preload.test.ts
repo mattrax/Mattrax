@@ -4,7 +4,7 @@ import type { Location, RoutePreloadFuncArgs } from "@solidjs/router";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MeResponse } from "@mattrax/enterprise-domain/client";
 import { recorder } from "../../../../packages/config/testing/recorder.ts";
-import { enterpriseKeys } from "./enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { queryClient } from "./query-client";
 import { preloadAccountPage, preloadPageWithPermissions } from "./route-preload";
 

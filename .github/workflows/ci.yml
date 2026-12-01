@@ -280,6 +280,9 @@ jobs:
             sudo service mysql status || true
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
       # Vitest keys its on-disk module cache by source content, so restoring
       # the cache cannot serve a stale transform when a file changes.
       - name: Restore the Vitest module cache
@@ -296,16 +299,69 @@ jobs:
         # cannot leave a shard running a stale slice of the suite. Vitest
         # applies the shard across every configured project.
         run: pnpm test --shard="${{ matrix.shard }}/${{ strategy.job-total }}"
-      # The only MySQL suite the default suite runs. The older opt-in MySQL
-      # suites are excluded here because they are not green yet (they have
-      # never run in CI); enabling them wholesale would mask this check.
-      - name: Policy aggregate MySQL parity
+      # Every opt-in MySQL suite. They create and drop their own uniquely
+      # named databases, so they can share this server and run in one pass.
+      - name: MySQL integration suites
         env:
           TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
         run: |
           mysqladmin -h127.0.0.1 -uroot -proot ping
           mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
-          npx vitest run packages/enterprise-api/tests/policySummaryMysql.test.ts
+          npx vitest run \
+            apps/cloud/src/osPolicyMigration.mysql.test.ts \
+            apps/docker/src/cronLock.mysql.test.ts \
+            packages/enterprise-api/tests/policySummaryMysql.test.ts \
+            packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
+            packages/enterprise-api/tests/policyDeploymentHandlerMysql.test.ts \
+            packages/enterprise-api/tests/deviceSearchPrefixMysql.test.ts \
+            packages/enterprise-api/tests/deviceFullTextParityMysql.test.ts \
+            packages/enterprise-api/tests/deviceFullTextMigrationMysql.test.ts \
+            packages/enterprise-api/tests/invitationsEmailMysql.test.ts \
+            packages/enterprise-backend/tests/deploymentIdentity.mysql.test.ts \
+            packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
+            packages/enterprise-backend/tests/billingSecurity.mysql.test.ts \
+            packages/enterprise-backend/tests/stepUpTotp.mysql.test.ts \
+            packages/enterprise-backend/tests/providerInventory.mysql.test.ts \
+            packages/enterprise-backend/tests/vppAssignments.mysql.test.ts \
+            --reporter=default --reporter=json \
+            --outputFile="$RUNNER_TEMP/mysql-report.json"
+          # These suites skip when TEST_MYSQL_URL is absent, so a lost env
+          # var would leave this step green without executing any MySQL SQL.
+          # Vitest treats a positional argument as a filter, so a renamed or
+          # deleted suite would match nothing and still exit 0. Check that every
+          # expected file produced at least one result as well as the totals.
+          node -e '
+            const path = require("node:path");
+            const report = require(path.join(process.env.RUNNER_TEMP, "mysql-report.json"));
+            const expected = [
+              "osPolicyMigration.mysql.test.ts",
+              "cronLock.mysql.test.ts",
+              "policySummaryMysql.test.ts",
+              "policyDeploymentMysql.test.ts",
+              "policyDeploymentHandlerMysql.test.ts",
+              "deviceSearchPrefixMysql.test.ts",
+              "deviceFullTextParityMysql.test.ts",
+              "deviceFullTextMigrationMysql.test.ts",
+              "invitationsEmailMysql.test.ts",
+              "deploymentIdentity.mysql.test.ts",
+              "passkeyRegistration.mysql.test.ts",
+              "billingSecurity.mysql.test.ts",
+              "stepUpTotp.mysql.test.ts",
+              "providerInventory.mysql.test.ts",
+              "vppAssignments.mysql.test.ts",
+            ];
+            const ran = new Map(
+              report.testResults.map((file) => [
+                path.basename(file.name),
+                file.assertionResults.length,
+              ]),
+            );
+            const missing = expected.filter((name) => !(ran.get(name) > 0));
+            if (missing.length > 0 || report.numPassedTests === 0 || report.numPendingTests !== 0) {
+              console.error({ missing, report });
+              process.exit(1);
+            }
+          '
       - name: Save the Vitest module cache
         if: always() && steps.vitest-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -417,6 +473,9 @@ jobs:
             echo "::error::MySQL did not answer after ${attempt} attempts"
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
           mysql -uroot -proot <<'SQL'
           CREATE DATABASE IF NOT EXISTS mattraxe;
           CREATE USER IF NOT EXISTS 'mattrax'@'%' IDENTIFIED BY 'mattrax';
@@ -655,6 +714,9 @@ jobs:
             echo "MySQL did not answer after ${attempt} attempts"
             exit 1
           fi
+          # The device FULLTEXT migration installs triggers; CI MySQL enables
+          # binary logging, which requires this to create routines as root.
+          mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
           mysql -uroot -proot <<'SQL'
           CREATE DATABASE IF NOT EXISTS mattraxe;
           CREATE USER IF NOT EXISTS 'mattrax'@'%' IDENTIFIED BY 'mattrax';

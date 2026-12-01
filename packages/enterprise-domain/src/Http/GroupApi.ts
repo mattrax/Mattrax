@@ -6,13 +6,8 @@ import {
   EnterpriseTenantReadErrors,
   EnterpriseTenantWriteErrors,
 } from "../Errors.js";
-import {
-  CreateGroupRequest,
-  GroupNode,
-  PatchGroupMembersRequest,
-  PatchGroupRequest,
-} from "../Group.js";
-import { GroupListResponse, GroupPreviewResponse } from "../Search.js";
+import { CreateGroupRequest, GroupNode, SaveGroupRequest } from "../Group.js";
+import { GroupListResponse, GroupPreviewResponse, LegacyListQuery } from "../Search.js";
 import { TenantGroupParam, TenantParam } from "./Params.js";
 
 /**
@@ -30,6 +25,7 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
     HttpApiEndpoint.get("listGroups", "/v1/tenants/:tenantId/groups", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: GroupListResponse,
     }),
   )
@@ -64,18 +60,10 @@ export const enterpriseGroupApi = HttpApiGroup.make("EnterpriseGroup")
     }),
   )
   .add(
-    HttpApiEndpoint.patch("patchGroup", "/v1/tenants/:tenantId/groups/:id", {
+    HttpApiEndpoint.patch("saveGroup", "/v1/tenants/:tenantId/groups/:id", {
       error: EnterpriseConditionalWriteErrors,
       params: TenantGroupParam,
-      payload: PatchGroupRequest,
-      success: GroupOkResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.patch("patchGroupMembers", "/v1/tenants/:tenantId/groups/:id/members", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantGroupParam,
-      payload: PatchGroupMembersRequest,
+      payload: SaveGroupRequest,
       success: GroupOkResponse,
     }),
   )

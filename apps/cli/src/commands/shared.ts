@@ -5,7 +5,7 @@ import type { MattraxApi } from "../client.ts";
 import { rootCommand } from "../global.ts";
 import type { GlobalFlags } from "../global.ts";
 import { CliRuntime } from "../runtime.ts";
-import { CliFailure } from "../settings.ts";
+import { CliFailure } from "../failure.ts";
 import type { ResolvedSettings } from "../settings.ts";
 
 export interface CommandContext {

@@ -168,8 +168,10 @@ describe("directory-linked device groups", () => {
     // Manual edits of a derived group are rejected rather than silently lost.
     await expect(
       runEffect(
-        context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-          assign: { devices: ["device-1"] },
+        context.service.saveGroup(request(headers), tenant.id, group.id, {
+          membership: {
+            assign: { devices: ["device-1"] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
@@ -241,8 +243,10 @@ describe("directory-linked device groups", () => {
     );
 
     await runEffect(
-      context.service.patchApplicationAssignments(request(headers), tenant.id, application.id, {
-        assign: { userGroups: [directoryGroupId] },
+      context.service.saveApplication(request(headers), tenant.id, application.id, {
+        assignments: {
+          assign: { userGroups: [directoryGroupId] },
+        },
       }),
     );
 

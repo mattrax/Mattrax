@@ -671,24 +671,21 @@ describe("attribute CSV import", () => {
     for (const [index, serial] of serials.entries())
       db.store.device.push({ ...device, id: `csv-device-${index}`, serial });
 
-    let attributeInserts = 0;
-    let auditInserts = 0;
-    const insert = db.insert.bind(db);
-
-    (db as any).insert = (table: any) => {
-      if (table === schema.deviceAttribute) attributeInserts++;
-      if (table === schema.auditLog) auditInserts++;
-
-      return insert(table);
-    };
+    const writesBefore = db.writes.length;
 
     const result = await runEffect(
       service.importDeviceAttributes(request(headers), orgId, { csv: csvFor(serials) }),
     );
 
+    const writes = db.writes.slice(writesBefore);
+
     expect(result).toMatchObject({ updated: 12, skipped: 0, failed: 0 });
-    expect(attributeInserts).toBe(1);
-    expect(auditInserts).toBe(1);
+    expect(
+      writes.filter((write) => write.operation === "insert" && write.table === "device_attribute"),
+    ).toHaveLength(1);
+    expect(
+      writes.filter((write) => write.operation === "insert" && write.table === "audit_log"),
+    ).toHaveLength(1);
     expect(db.store.device_attribute).toHaveLength(12);
     expect(
       db.store.audit_log.filter((row: any) => row.action === "device.attributes_updated"),
@@ -713,9 +710,9 @@ describe("attribute CSV import", () => {
     expect(result.failed).toBe(50);
     expect(db.store.device_attribute).toHaveLength(10);
     expect(
-      result.results.filter((row: any) => row.status === "error").every(
-        (row: any) => row.error && row.serial.startsWith("BATCH-"),
-      ),
+      result.results
+        .filter((row: any) => row.status === "error")
+        .every((row: any) => row.error && row.serial.startsWith("BATCH-")),
     ).toBe(true);
   });
 });

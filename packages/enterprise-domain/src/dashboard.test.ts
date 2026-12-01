@@ -8,6 +8,8 @@ import {
   DashboardTableConfig,
   DashboardWidget,
   WidgetLayout,
+  DASHBOARD_ICON_MAX_LENGTH,
+  dashboardIconProblem,
   dashboardQueryForWidget,
 } from "./dashboard.ts";
 
@@ -53,6 +55,18 @@ describe("dashboard widget config", () => {
       Schema.decodeUnknownSync(DashboardStatConfig)({ dataset: "devices", query: { all: [] } })
         .dataset,
     ).toBe("devices");
+
+    expect(
+      Schema.decodeUnknownSync(DashboardTableConfig)({
+        dataset: "usage",
+        query: { all: [] },
+        licenceStatus: "over-allocated",
+      }),
+    ).toEqual({
+      dataset: "usage",
+      query: { all: [] },
+      licenceStatus: "over-allocated",
+    });
   });
 
   it("rejects an unknown dataset instead of storing it as unknown JSON", () => {
@@ -73,12 +87,35 @@ describe("dashboard widget config", () => {
   });
 
   it("shares one grid cell schema with the client", () => {
+    expect(Schema.decodeUnknownSync(WidgetLayout)({ x: 1, y: 2, w: 3, h: 4 })).toEqual({
+      x: 1,
+      y: 2,
+      w: 3,
+      h: 4,
+    });
+    expect(() => Schema.decodeUnknownSync(WidgetLayout)({ x: 1, y: 2, w: 3, h: "4" })).toThrow();
+  });
+});
+
+describe("dashboard icon validation", () => {
+  it("accepts image URLs and inline image data", () => {
+    expect(dashboardIconProblem(undefined)).toBeNull();
+    expect(dashboardIconProblem(null)).toBeNull();
+    expect(dashboardIconProblem("https://cdn.example/icon.png")).toBeNull();
+    expect(dashboardIconProblem("/assets/dashboard.svg")).toBeNull();
+    expect(dashboardIconProblem("data:image/png;base64,iVBORw0KGgo=")).toBeNull();
+  });
+
+  it("rejects executable or non-image sources", () => {
+    expect(dashboardIconProblem("javascript:alert(1)")).toMatch(/http\(s\) URL/);
+    expect(dashboardIconProblem("data:text/html;base64,PHNjcmlwdD4=")).toMatch(/http\(s\) URL/);
+    expect(dashboardIconProblem("//evil.example/icon.png")).toMatch(/http\(s\) URL/);
+  });
+
+  it("bounds the stored data URL to the shared image budget", () => {
     expect(
-      Schema.decodeUnknownSync(WidgetLayout)({ x: 1, y: 2, w: 3, h: 4 }),
-    ).toEqual({ x: 1, y: 2, w: 3, h: 4 });
-    expect(() =>
-      Schema.decodeUnknownSync(WidgetLayout)({ x: 1, y: 2, w: 3, h: "4" }),
-    ).toThrow();
+      dashboardIconProblem(`data:image/png;base64,${"a".repeat(DASHBOARD_ICON_MAX_LENGTH)}`),
+    ).toMatch(/too large/);
   });
 });
 
@@ -97,6 +134,30 @@ describe("dashboardQueryForWidget", () => {
       limit: undefined,
       countOnly: false,
     });
+  });
+
+  it("carries the usage licence filter only when one is set", () => {
+    expect(
+      dashboardQueryForWidget({
+        type: "table",
+        config: { dataset: "usage", licenceStatus: "unused", columns: ["name"] },
+      }),
+    ).toEqual({
+      dataset: "usage",
+      query: { all: [] },
+      licenceStatus: "unused",
+      groupBy: undefined,
+      limit: undefined,
+      countOnly: false,
+    });
+
+    expect(
+      "licenceStatus" in
+        dashboardQueryForWidget({
+          type: "table",
+          config: { dataset: "usage", columns: ["name"] },
+        }),
+    ).toBe(false);
   });
 
   it("passes the pie dimension as the bucket group", () => {

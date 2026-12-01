@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import { and, asc, count, eq, inArray } from "drizzle-orm";
 import { deriveDeviceHealth, evaluateDeviceQuery } from "@mattrax/enterprise-domain";
+import { loadPatchDeviceStates } from "@mattrax/enterprise-core";
+import type { PatchDeviceState } from "@mattrax/enterprise-core";
 import type {
   DashboardQueryRequest,
   DashboardQueryResponse,
@@ -9,7 +11,15 @@ import type {
 } from "@mattrax/enterprise-domain";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb } from "../schema.ts";
-import { deviceBucket, softwareBucket, toBuckets } from "../Policy/dashboardQuery.ts";
+import { deviceBucket, platformBucket, softwareBucket, toBuckets } from "../Policy/dashboardQuery.ts";
+import {
+  loadSoftwareComplianceOrganization,
+  loadSoftwareComplianceReport,
+} from "../Software/complianceReport.ts";
+import type {
+  LicenceComplianceStatus,
+  SoftwareComplianceReport,
+} from "@mattrax/enterprise-domain";
 
 /**
  * Dashboard widget evaluation.
@@ -275,7 +285,6 @@ const groupBucketOrder = (groupBy: string | undefined): ReadonlyArray<string> | 
   }
 };
 
-/** Whether any clause of a dashboard query needs installed-application data. */
 export const deviceQueryNeedsApplications = (query: DeviceQuery): boolean =>
   (query.all ?? [])
     .concat(query.any ?? [], query.none ?? [])
@@ -292,8 +301,13 @@ const dashboardCountOnly = (payload: DashboardQueryRequest): boolean =>
 
 const needsDeviceSnapshot = (payload: DashboardQueryRequest): boolean =>
   payload.dataset !== "users" &&
+  payload.dataset !== "usage" &&
   (payload.dataset === "software" ||
+    payload.dataset === "patch" ||
     !(dashboardCountOnly(payload) && isUnfilteredDeviceQuery(payload.query)));
+
+const needsPatchStates = (payloads: ReadonlyArray<DashboardQueryRequest>): boolean =>
+  payloads.some((payload) => payload.dataset === "patch");
 
 const needsApplicationInventory = (payload: DashboardQueryRequest): boolean =>
   payload.dataset === "devices" && deviceQueryNeedsApplications(payload.query);
@@ -474,6 +488,259 @@ const projectSoftwareDashboardQuery = (
     };
   });
 
+const patchPlatformLabel = (value: string): string => {
+  if (value === "apple") return "Apple";
+  if (value === "win") return "Windows";
+  if (value === "android") return "Android";
+
+  return value;
+};
+
+const PATCH_STATE_LABELS = {
+  current: "Up to date",
+  "update-available": "Update available",
+  "below-minimum": "Below minimum",
+  unknown: "Unknown",
+  "not-installed": "Not installed",
+} as const;
+
+const PATCH_STATE_ORDER = [
+  "Below minimum",
+  "Update available",
+  "Unknown",
+  "Not installed",
+  "Up to date",
+];
+
+const patchStateLabel = (state: PatchDeviceState["state"]): string => PATCH_STATE_LABELS[state];
+
+/**
+ * Patch compliance projection.
+ *
+ * Counts come from the shared patch read model, so the dashboard, scheduled
+ * reports and dynamic groups agree with the patch policy page. Rows are one
+ * title/state bucket ordered by severity, which answers both "how many devices
+ * are in each state" (buckets and the stat total) and "which titles are most
+ * behind" (the table).
+ */
+const projectPatchDashboardQuery = (
+  payload: DashboardQueryRequest,
+  matches: ReadonlyArray<DeviceDashboardSnapshot>,
+  states: ReadonlyArray<PatchDeviceState>,
+): DashboardQueryResponse => {
+  const matchingIds = new Set(matches.map((snapshot) => snapshot.row.id));
+  const scoped = states.filter((state) => matchingIds.has(state.deviceId));
+  const limit = Math.min(Math.max(Math.trunc(Number(payload.limit ?? 100)) || 100, 1), 500);
+  const buckets = payload.groupBy
+    ? toBuckets(
+        payload.groupBy === "application" || payload.groupBy === "name"
+          ? scoped.map((state) => state.applicationName)
+          : payload.groupBy === "policy"
+            ? scoped.map((state) => state.policyName)
+            : payload.groupBy === "platform"
+              ? scoped.map((state) => patchPlatformLabel(state.platform))
+              : payload.groupBy === "device"
+                ? scoped.map(
+                    (state) =>
+                      matches.find((snapshot) => snapshot.row.id === state.deviceId)?.row.name ??
+                      state.deviceId,
+                  )
+                : scoped.map((state) => patchStateLabel(state.state)),
+        payload.groupBy === "state" || payload.groupBy === "patchState"
+          ? PATCH_STATE_ORDER
+          : undefined,
+      )
+    : toBuckets(
+        scoped.map((state) => patchStateLabel(state.state)),
+        PATCH_STATE_ORDER,
+      );
+
+  if (dashboardCountOnly(payload)) return { total: scoped.length, buckets: [], rows: [] };
+
+  const groups = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      bundleId: string;
+      version: string | null;
+      status: string;
+      state: PatchDeviceState["state"];
+      devices: Set<string>;
+    }
+  >();
+
+  for (const state of scoped) {
+    const key = state.applicationId + ":" + state.state;
+    const group = groups.get(key) ?? {
+      id: key,
+      name: state.applicationName,
+      bundleId: state.bundleId,
+      version: state.targetVersion,
+      status: patchStateLabel(state.state),
+      state: state.state,
+      devices: new Set<string>(),
+    };
+
+    group.devices.add(state.deviceId);
+    groups.set(key, group);
+  }
+
+  const severity = new Map(PATCH_STATE_ORDER.map((label, index) => [label, index]));
+  const rows = [...groups.values()]
+    .sort(
+      (left, right) =>
+        (severity.get(left.status) ?? 99) - (severity.get(right.status) ?? 99) ||
+        right.devices.size - left.devices.size ||
+        left.name.localeCompare(right.name),
+    )
+    .slice(0, limit)
+    .map((group) => ({
+      id: group.id,
+      name: group.name,
+      bundleId: group.bundleId ?? undefined,
+      version: group.version,
+      status: group.status,
+      deviceCount: group.devices.size,
+    }));
+
+  return { total: scoped.length, buckets, rows };
+};
+
+const LICENCE_STATUS_LABELS = {
+  compliant: "Compliant",
+  "over-allocated": "Over-allocated",
+  unused: "Unused",
+  unknown: "Unknown",
+} satisfies Record<LicenceComplianceStatus, string>;
+
+const licenceStatusLabel = (status: LicenceComplianceStatus) => LICENCE_STATUS_LABELS[status];
+
+const USAGE_STATUS_ORDER = ["Compliant", "Over-allocated", "Unused", "Unknown"];
+
+/**
+ * Project the usage and licence compliance report into dashboard rows.
+ *
+ * Rows are applications (top by reported foreground time) with the licence
+ * that matches them, plus licence-only titles that have no installed app, so
+ * an unused entitlement is visible too. A status filter makes a dedicated
+ * "over-allocated" or "unused" widget cheap without another dataset.
+ */
+const projectUsageDashboardQuery = (
+  report: SoftwareComplianceReport,
+  payload: DashboardQueryRequest,
+  limit: number,
+) => {
+  const licenceById = new Map(report.licences.map((licence) => [licence.id, licence] as const));
+  const matchedLicenceIds = new Set<string>();
+  const statusFilter = payload.licenceStatus;
+
+  type UsageRow = {
+    id: string;
+    name: string;
+    platform: string | null;
+    bundleId: string | null;
+    deviceCount: number;
+    usageSeconds: number;
+    usedLast30Days: number;
+    usedLast90Days: number;
+    lastUsedAt: string | null;
+    licenceStatus: LicenceComplianceStatus;
+    seatsOwned: number | null;
+    seatsAvailable: number | null;
+    renewalAt: string | null;
+    usageReported: boolean;
+  };
+
+  const rows: UsageRow[] = [];
+
+  for (const application of report.applications) {
+    if (application.licence) matchedLicenceIds.add(application.licence.id);
+    if (statusFilter && application.licence?.status !== statusFilter) continue;
+
+    const licence = application.licence ? licenceById.get(application.licence.id) : undefined;
+
+    rows.push({
+      id: (application.platform ?? "unknown") + ":" + application.applicationId,
+      name: application.name ?? application.applicationId,
+      platform: application.platform,
+      bundleId: application.applicationId,
+      deviceCount: application.installedDevices,
+      usageSeconds: application.activeSeconds,
+      usedLast30Days: application.usedLast30Days,
+      usedLast90Days: application.usedLast90Days,
+      lastUsedAt: application.lastUsedAt,
+      licenceStatus: application.licence?.status ?? "unknown",
+      seatsOwned: licence?.seatsOwned ?? null,
+      seatsAvailable: licence?.seatsAvailable ?? null,
+      renewalAt: licence?.renewalAt ?? null,
+      usageReported: application.usageReported,
+    });
+  }
+
+  // A licence for a title that is not installed still matters: it may be a
+  // renewal that can be dropped, or an entitlement nobody uses.
+  for (const licence of report.licences) {
+    if (matchedLicenceIds.has(licence.id)) continue;
+    if (statusFilter && licence.status !== statusFilter) continue;
+
+    rows.push({
+      id: "licence:" + licence.id,
+      name: licence.name,
+      platform: licence.platform,
+      bundleId: licence.identifier,
+      deviceCount: licence.installedDevices,
+      usageSeconds: 0,
+      usedLast30Days: licence.usedLast30Days,
+      usedLast90Days: licence.usedLast90Days,
+      lastUsedAt: licence.lastUsedAt,
+      licenceStatus: licence.status,
+      seatsOwned: licence.seatsOwned,
+      seatsAvailable: licence.seatsAvailable,
+      renewalAt: licence.renewalAt,
+      usageReported: licence.usageReported,
+    });
+  }
+
+  rows.sort(
+    (left, right) =>
+      right.usageSeconds - left.usageSeconds ||
+      right.deviceCount - left.deviceCount ||
+      left.name.localeCompare(right.name),
+  );
+
+  const bucketLabel = (row: UsageRow) => {
+    switch (payload.groupBy) {
+      case "licenceStatus":
+      case "status":
+        return licenceStatusLabel(row.licenceStatus);
+      case "platform":
+        return platformBucket(row.platform);
+      case "renewal":
+        return row.renewalAt ? "Renewal set" : "No renewal date";
+      default:
+        return row.name;
+    }
+  };
+
+  const buckets = payload.groupBy
+    ? toBuckets(
+        rows.map(bucketLabel),
+        payload.groupBy === "licenceStatus" || payload.groupBy === "status"
+          ? USAGE_STATUS_ORDER
+          : payload.groupBy === "platform"
+            ? ["Apple", "Windows", "Android", "Unknown"]
+            : undefined,
+      )
+    : [];
+
+  return {
+    total: rows.length,
+    buckets,
+    rows: rows.slice(0, limit).map((row) => ({ ...row })),
+  };
+};
+
 type DashboardUserRow = typeof s.user.$inferSelect;
 
 /**
@@ -589,6 +856,9 @@ const evaluateDashboardQuery = (
   shared?: {
     readonly applications?: ReadonlyMap<string, ReadonlyArray<DeviceApplicationRow>>;
     readonly users?: ReadonlyArray<DashboardUserRow>;
+    readonly patchStates?: ReadonlyArray<PatchDeviceState>;
+    /** Loaded once per batch for every usage widget. */
+    readonly usageReport?: SoftwareComplianceReport;
   },
 ): Effect.Effect<DashboardQueryResponse, unknown> =>
   Effect.gen(function* () {
@@ -597,6 +867,26 @@ const evaluateDashboardQuery = (
         payload,
         shared?.users ?? (yield* loadUserDirectory(db, organizationId)),
       );
+
+    if (payload.dataset === "patch") {
+      const matches = matchingSnapshots(snapshots ?? [], payload, timestamp);
+
+      return projectPatchDashboardQuery(
+        payload,
+        matches,
+        shared?.patchStates ?? (yield* loadPatchDeviceStates(db, organizationId)),
+      );
+    }
+
+    // Permission-gated by the caller: without applications.read the report is
+    // never loaded and the widget shows its empty state without leaking data.
+    if (payload.dataset === "usage") {
+      if (!shared?.usageReport) return { total: 0, buckets: [], rows: [] };
+
+      const limit = Math.min(Math.max(Math.trunc(Number(payload.limit ?? 100)) || 100, 1), 500);
+
+      return projectUsageDashboardQuery(shared.usageReport, payload, limit);
+    }
 
     if (
       payload.dataset === "devices" &&
@@ -625,10 +915,22 @@ const evaluateDashboardQuery = (
         );
   });
 
+const loadUsageReport = (db: EnterpriseDb, organizationId: string, at: Date) =>
+  Effect.gen(function* () {
+    const organization = yield* loadSoftwareComplianceOrganization(db, organizationId);
+
+    return yield* loadSoftwareComplianceReport(db, organization, at);
+  });
+
 export const runDashboardQuery = (
   db: EnterpriseDb,
   organizationId: string,
   payload: DashboardQueryRequest,
+  /**
+   * False when the caller lacks `applications.read`. Usage is then evaluated
+   * as an empty result rather than being silently omitted from the response.
+   */
+  canReadUsage = true,
 ): Effect.Effect<DashboardQueryResponse, unknown> =>
   Effect.gen(function* () {
     const timestamp = new Date();
@@ -638,43 +940,69 @@ export const runDashboardQuery = (
           includeApplications: needsApplicationInventory(payload),
         })
       : null;
+    const patchStates =
+      payload.dataset === "patch" ? yield* loadPatchDeviceStates(db, organizationId) : undefined;
 
-    return yield* evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp);
+    const usageReport =
+      payload.dataset === "usage" && canReadUsage
+        ? yield* loadUsageReport(db, organizationId, timestamp)
+        : undefined;
+
+    return yield* evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp, {
+      patchStates,
+      usageReport,
+    });
   });
 
 /**
- * Evaluate every widget of a dashboard against one tenant snapshot.
+ * Evaluate a dashboard's widgets against one tenant snapshot.
  *
- * Each widget used to be its own request and its own whole-fleet read, so a
- * default overview paid for the device table (and health/declaration reads)
- * five times. Queries share the snapshot here and are evaluated in memory;
- * only unfiltered stat cards still need their own `COUNT(*)`.
+ * The batch endpoint and scheduled reports use this so every widget shares one
+ * fleet read; the overview endpoint goes further and shares that same snapshot
+ * with its health and software rollups. Only unfiltered stat cards still need
+ * their own `COUNT(*)`.
  */
 export const runDashboardQueryBatch = (
   db: EnterpriseDb,
   organizationId: string,
   payloads: ReadonlyArray<DashboardQueryRequest>,
+  /**
+   * A caller that already loaded the tenant snapshot may share it here. The
+   * overview endpoint derives the health summary and every widget from one
+   * read, so the batch must not load the fleet a second time. Pass `null` only
+   * when no widget needs devices.
+   */
+  sharedSnapshot?: ReadonlyArray<DeviceDashboardSnapshot> | null,
+  /** Forwarded to {@link runDashboardQuery}; reports default to permitted. */
+  canReadUsage = true,
 ): Effect.Effect<{ results: DashboardQueryResponse[] }, unknown> =>
   Effect.gen(function* () {
     if (payloads.length === 0) return { results: [] };
 
     const timestamp = new Date();
 
-    // The device snapshot and the user directory are independent; one wave so
-    // a mixed dashboard does not serialise them.
-    const [snapshots, sharedUsers] = yield* Effect.all(
+    // The device snapshot, user directory and usage report are independent;
+    // one wave so a mixed dashboard does not serialise them.
+    const [snapshots, sharedUsers, usageReport] = yield* Effect.all(
       [
-        payloads.some(needsDeviceSnapshot)
-          ? queryEffect(
-              loadDeviceSnapshots(db, organizationId, undefined, {
-                includeApplications: payloads.some(needsApplicationInventory),
-              }),
-            )
-          : Effect.succeed(null),
+        sharedSnapshot !== undefined &&
+        (sharedSnapshot !== null || !payloads.some(needsDeviceSnapshot))
+          ? Effect.succeed(sharedSnapshot)
+          : payloads.some(needsDeviceSnapshot)
+            ? queryEffect(
+                loadDeviceSnapshots(db, organizationId, undefined, {
+                  includeApplications: payloads.some(needsApplicationInventory),
+                }),
+              )
+            : Effect.succeed(null),
         // Every user widget would otherwise select the same full directory.
         // One read for the batch keeps a 24-widget dashboard at one scan.
         payloads.some((payload) => payload.dataset === "users")
           ? queryEffect(loadUserDirectory(db, organizationId))
+          : Effect.succeed(undefined),
+        // Several usage widgets ask about the same report; read it once.
+        canReadUsage && payloads.some((payload) => payload.dataset === "usage")
+          ? loadUsageReport(db, organizationId, timestamp)
           : Effect.succeed(undefined),
       ],
       { concurrency: "unbounded" },
@@ -690,6 +1018,12 @@ export const runDashboardQueryBatch = (
           )
         : undefined;
 
+    // Patch widgets share one compliance read, just like software widgets
+    // share one inventory read.
+    const sharedPatchStates = needsPatchStates(payloads)
+      ? yield* loadPatchDeviceStates(db, organizationId)
+      : undefined;
+
     // Duplicate payloads (the same chart repeated) are evaluated once and the
     // result is shared, so the batch costs unique queries rather than widgets.
     const keys = payloads.map(dashboardPayloadKey);
@@ -701,6 +1035,8 @@ export const runDashboardQueryBatch = (
         evaluateDashboardQuery(db, organizationId, payload, snapshots, timestamp, {
           applications: sharedApplications,
           users: sharedUsers,
+          patchStates: sharedPatchStates,
+          usageReport,
         }),
       ),
       { concurrency: "unbounded" },

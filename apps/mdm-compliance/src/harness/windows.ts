@@ -15,9 +15,9 @@ import type {
   WindowsEnrollmentRequest,
   WindowsEnrollmentResult,
   WindowsManagementCheckin,
-  WindowsManagementResponse,
   WindowsManagementScope,
 } from "@mattrax/dm-windows";
+import type { WindowsManagementResponse } from "@mattrax/management-backend";
 import {
   DiscoverResponse,
   GetPoliciesResponse,

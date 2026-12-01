@@ -5,6 +5,7 @@ import { GroupRelation } from "./Group.js";
 import { NullableString } from "./Errors.js";
 
 import { ApplicationAvailability } from "./appleStorefront.js";
+import { CatalogueDeviceState, CatalogueDeviceStateCounts } from "./catalogueState.js";
 
 export { ApplicationAvailability };
 
@@ -90,6 +91,9 @@ export const ApplicationRow = Schema.Struct({
   lastSeenAt: Schema.optional(NullableString),
   /** Remove the app from devices that lose their assignment. */
   removeOnUnassign: Schema.optional(Schema.Boolean),
+  /** Set when the application was created from the curated catalogue. */
+  catalogueTitleId: Schema.optional(NullableString),
+  catalogueMethodId: Schema.optional(NullableString),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -130,6 +134,8 @@ export type ApplicationRow = typeof ApplicationRow.Type;
 
 export const ApplicationListResponse = Schema.Struct({
   applications: Schema.Array(ApplicationRow),
+  /** Applications in the whole tenant collection, ignoring the page window. */
+  total: Schema.Number,
 });
 
 /**
@@ -159,6 +165,15 @@ export const ApplicationNode = Schema.Struct({
   resolvedDevicesCount: Schema.optional(Schema.Number),
   /** Per-storefront availability and id mapping, ordered by region. */
   storefronts: Schema.Array(ApplicationStorefrontRow),
+  /**
+   * Per-device installed/target version state for a catalogue application.
+   * Empty for a hand-built application or before any inventory is reported.
+   */
+  catalogueDevices: Schema.optional(Schema.Array(CatalogueDeviceState)),
+  /** Roll-up of `catalogueDevices`; present when this is a catalogue app. */
+  catalogueSummary: Schema.optional(CatalogueDeviceStateCounts),
+  /** Installer version the catalogue currently targets for this application. */
+  catalogueTargetVersion: Schema.optional(NullableString),
 });
 
 export type ApplicationNode = typeof ApplicationNode.Type;
@@ -189,24 +204,6 @@ export const CreateApplicationRequest = Schema.Struct({
 });
 
 export type CreateApplicationRequest = typeof CreateApplicationRequest.Type;
-
-export const PatchApplicationRequest = Schema.Struct({
-  /** The application's `updatedAt` when the caller loaded it; a mismatch is a 412. */
-  expectedUpdatedAt: Schema.optional(Schema.String),
-  name: Schema.optional(Schema.String),
-  bundleId: Schema.optional(NullableString),
-  version: Schema.optional(NullableString),
-  source: Schema.optional(ApplicationSource),
-  manifestUrl: Schema.optional(NullableString),
-  storeId: Schema.optional(NullableString),
-  notes: Schema.optional(NullableString),
-  /** Replace the installer set. Omit to keep it unchanged. */
-  installers: Schema.optional(Schema.Array(ApplicationInstallerInput)),
-  /** Remove the app from devices that lose their assignment. */
-  removeOnUnassign: Schema.optional(Schema.Boolean),
-});
-
-export type PatchApplicationRequest = typeof PatchApplicationRequest.Type;
 
 export const ApplicationStorefrontInput = Schema.Struct({
   /** ISO 3166-1 alpha-2 storefront, for example `US` or `GB`. */
@@ -299,6 +296,34 @@ export const PatchApplicationAssignmentsRequest = Schema.Struct({
 });
 
 export type PatchApplicationAssignmentsRequest = typeof PatchApplicationAssignmentsRequest.Type;
+
+/**
+ * Save an application and its assignments in one request.
+ *
+ * Metadata and installers are optional patches: omitted fields keep their
+ * current value, and an omitted installer list keeps the current set. The
+ * assignment patch is applied in the same transaction as the metadata and
+ * installer writes, so a failure leaves the application exactly as it was.
+ */
+export const SaveApplicationRequest = Schema.Struct({
+  /** The application's `updatedAt` when the caller loaded it; a mismatch is a 412. */
+  expectedUpdatedAt: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  bundleId: Schema.optional(NullableString),
+  version: Schema.optional(NullableString),
+  source: Schema.optional(ApplicationSource),
+  manifestUrl: Schema.optional(NullableString),
+  storeId: Schema.optional(NullableString),
+  notes: Schema.optional(NullableString),
+  /** Replace the installer set. Omit to keep it unchanged. */
+  installers: Schema.optional(Schema.Array(ApplicationInstallerInput)),
+  /** Remove the app from devices that lose their assignment. */
+  removeOnUnassign: Schema.optional(Schema.Boolean),
+  /** Group, directory-group and device assignment adds and removes. */
+  assignments: Schema.optional(PatchApplicationAssignmentsRequest),
+});
+
+export type SaveApplicationRequest = typeof SaveApplicationRequest.Type;
 
 export const ApplicationInstallResult = Schema.Struct({
   status: Schema.Literal("ok"),

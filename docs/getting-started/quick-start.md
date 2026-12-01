@@ -58,11 +58,15 @@ For a first test, a custom profile with a harmless restriction is enough. See
 
 1. Open **Devices → Enrollment**.
 2. Enable **Apple**.
-3. Optionally set an enrollment password and a device cap.
+3. Under **Who can enroll**, choose **Open self-service**, **Mattrax account**, or
+   **Directory account**, and optionally set an enrollment password and a device cap.
 4. Copy the enrollment link or show the QR code.
 
-The link is public but rate-limited. If a password is set, the user must enter it before
-the profile can be downloaded. The password is not embedded in the QR code.
+New organizations require a signed-in Mattrax account by default; choose **Open
+self-service** explicitly if the link alone should be enough. A directory policy instead
+requires an account linked to the organization's directory. The link is rate-limited, and an
+optional password is checked before the profile can be downloaded; the password is not
+embedded in the QR code either way.
 
 ## 6. Enroll the device
 

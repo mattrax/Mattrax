@@ -27,8 +27,11 @@ describe("settings tab permissions", () => {
   it("does not gate General on backups", () => {
     expect(settingsTabPermission("")).toBe("tenant.read");
   });
-});
 
+  it("gates the legacy Delivery route with Management access", () => {
+    expect(permissionForTenantPath("/t/acme/settings/delivery", "acme")).toBe("management.read");
+  });
+});
 
 describe("first readable settings tab", () => {
   const allowed = (permissions: ReadonlyArray<string>) => (permission: string) =>

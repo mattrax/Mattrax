@@ -4,11 +4,7 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
-import type {
-  PatchApplicationAssignmentsRequest,
-  PatchApplicationRequest,
-} from "@mattrax/enterprise-domain/client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import StaleWriteBanner from "~/components/stale-write-banner";
@@ -24,14 +20,28 @@ import {
   QueryError,
 } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
-import VirtualSelectionList from "~/components/mdm/virtual-selection-list";
+import PagedPicker, {
+  PickerSelectionSummary,
+  createDebouncedSignal,
+  createPickerOptionIndex,
+  mergePickerOptions,
+} from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import {
+  applicationAssignmentDiff,
+  applicationMetadataPatch,
+  buildApplicationSaveRequest,
+  installerDraft,
+} from "~/lib/enterprise/application-save";
+import type { ApplicationSaveDraft, InstallerDraft } from "~/lib/enterprise/application-save";
+import type { ApplicationRow } from "@mattrax/enterprise-domain/client";
 import {
   combineRestores,
   optimisticallyRemoveCollectionItems,
@@ -43,6 +53,7 @@ import { queryClient } from "~/lib/query-client";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { errorMessage, raisedFailure } from "~/lib/errors";
+import { routes } from "~/lib/routes";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
@@ -79,161 +90,6 @@ type StorefrontDraft = {
   region: string;
   storeId: string;
 };
-
-type InstallerDraft = {
-  id?: string;
-  platform: "apple" | "win" | "android";
-  source: "manifest" | "store" | "upload";
-  bundleId: string;
-  version: string;
-  manifestUrl: string;
-  storeId: string;
-  minOsVersion: string;
-  requiredCapability: string;
-  priority: string;
-};
-
-type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
-
-/** Diff against the loaded row before an optimistic write can hide the change. */
-const applicationAssignmentDiff = (
-  current:
-    | {
-        readonly groups: ReadonlyArray<{ readonly id: string }>;
-        readonly userGroups: ReadonlyArray<{ readonly id: string }>;
-        readonly devices: ReadonlyArray<{ readonly id: string }>;
-      }
-    | undefined,
-  next: {
-    readonly groups: ReadonlySet<string>;
-    readonly userGroups: ReadonlySet<string>;
-    readonly devices: ReadonlySet<string>;
-  },
-): ApplicationAssignmentPatch | undefined => {
-  const oldGroups = current?.groups.map((group) => group.id) ?? [];
-  const oldUserGroups = current?.userGroups.map((group) => group.id) ?? [];
-  const oldDevices = current?.devices.map((device) => device.id) ?? [];
-  const assignGroups = [...next.groups].filter((id) => !oldGroups.includes(id));
-  const assignUserGroups = [...next.userGroups].filter((id) => !oldUserGroups.includes(id));
-  const assignDevices = [...next.devices].filter((id) => !oldDevices.includes(id));
-  const unassignGroups = oldGroups.filter((id) => !next.groups.has(id));
-  const unassignUserGroups = oldUserGroups.filter((id) => !next.userGroups.has(id));
-  const unassignDevices = oldDevices.filter((id) => !next.devices.has(id));
-
-  if (
-    assignGroups.length +
-      assignUserGroups.length +
-      assignDevices.length +
-      unassignGroups.length +
-      unassignUserGroups.length +
-      unassignDevices.length ===
-    0
-  )
-    return undefined;
-
-  return {
-    assign: {
-      groups: assignGroups.map((id) => GroupId.fromParam(id)),
-      userGroups: assignUserGroups.map((id) => GroupId.fromParam(id)),
-      devices: assignDevices.map((id) => DeviceId.fromParam(id)),
-    },
-    unassign: {
-      groups: unassignGroups.map((id) => GroupId.fromParam(id)),
-      userGroups: unassignUserGroups.map((id) => GroupId.fromParam(id)),
-      devices: unassignDevices.map((id) => DeviceId.fromParam(id)),
-    },
-  };
-};
-
-type ApplicationSaveDraft = {
-  name: string;
-  notes: string | null;
-  removeOnUnassign: boolean;
-  expectedUpdatedAt?: string;
-  installers: InstallerDraft[];
-  groups: ApplicationNode["groups"];
-  userGroups: ApplicationNode["userGroups"];
-  devices: ApplicationNode["devices"];
-  /** Omitted when the save only changes assignments. */
-  metadataPatch?: PatchApplicationRequest;
-  assignmentPatch?: ApplicationAssignmentPatch;
-};
-
-/** Comparable form of an installer draft; empty text is the same as absent. */
-const installerDraftSignature = (installer: InstallerDraft) =>
-  JSON.stringify([
-    installer.id ?? null,
-    installer.platform,
-    installer.source,
-    installer.bundleId.trim(),
-    installer.version.trim(),
-    installer.manifestUrl.trim(),
-    installer.storeId.trim(),
-    installer.minOsVersion.trim(),
-    installer.requiredCapability.trim(),
-    Number(installer.priority) || 0,
-  ]);
-
-const installerDraftsChanged = (
-  current: ApplicationNode["installers"],
-  next: ReadonlyArray<InstallerDraft>,
-) =>
-  current.length !== next.length ||
-  current.some(
-    (installer, index) =>
-      installerDraftSignature(installerDraft(installer)) !== installerDraftSignature(next[index]!),
-  );
-
-const installerDraftPayload = (installer: InstallerDraft) => ({
-  ...(installer.id ? { id: InstallerId.fromParam(installer.id) } : {}),
-  platform: installer.platform,
-  source: installer.source,
-  bundleId: installer.bundleId || null,
-  version: installer.version || null,
-  manifestUrl: installer.manifestUrl || null,
-  storeId: installer.storeId || null,
-  minOsVersion: installer.minOsVersion || null,
-  requiredCapability: installer.requiredCapability || null,
-  priority: Number(installer.priority) || 0,
-});
-
-/**
- * Build the metadata/installer patch, or nothing when only assignments moved.
- * The dashboard always holds the full record, so comparing against the loaded
- * row is what keeps an assignment-only save from rewriting metadata first.
- */
-const applicationMetadataPatch = (
-  current: ApplicationNode | undefined,
-  draft: Pick<ApplicationSaveDraft, "name" | "notes" | "removeOnUnassign" | "installers">,
-): PatchApplicationRequest | undefined => {
-  if (!current) return undefined;
-
-  const patch = {
-    ...(draft.name !== current.name ? { name: draft.name } : {}),
-    ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
-    ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
-      ? { removeOnUnassign: draft.removeOnUnassign }
-      : {}),
-    ...(installerDraftsChanged(current.installers, draft.installers)
-      ? { installers: draft.installers.map(installerDraftPayload) }
-      : {}),
-  } satisfies PatchApplicationRequest;
-
-  return Object.keys(patch).length > 0 ? patch : undefined;
-};
-
-const installerDraft = (value: ApplicationNode["installers"][number]): InstallerDraft => ({
-  id: value.id,
-  platform: value.platform,
-  source: value.source,
-  bundleId: value.bundleId ?? "",
-  version: value.version ?? "",
-  manifestUrl: value.manifestUrl ?? "",
-  storeId: value.storeId ?? "",
-  minOsVersion: value.minOsVersion ?? "",
-  requiredCapability: value.requiredCapability ?? "",
-  priority: String(value.priority),
-});
 
 const sourceLabel = (source: ApplicationNode["source"]) =>
   Match.value(source).pipe(
@@ -333,21 +189,99 @@ export default function ApplicationDetailPage() {
   const writable = () => can("applications.write");
   const app = useQuery(() => enterpriseQueries.application(params.tenantId, params.applicationId));
 
-  const groups = useQuery(() => enterpriseQueries.list(params.tenantId, "group"));
-
-  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
-
-  // The device picker is collapsed until opened: the fleet collection is not
-  // needed to render the application, and hovering or navigating here must not
-  // download every device.
+  // Each assignment picker loads one bounded, searchable page when opened.
+  // The application and its saved assignments are the only reads on mount.
+  const [groupPickerOpen, setGroupPickerOpen] = createSignal(false);
+  const [userGroupPickerOpen, setUserGroupPickerOpen] = createSignal(false);
   const [devicePickerOpen, setDevicePickerOpen] = createSignal(false);
-  const devices = useQuery(() => ({
-    ...enterpriseQueries.list(params.tenantId, "device"),
-    enabled: devicePickerOpen(),
+
+  const [groupSearch, setGroupSearch] = createSignal("");
+  const [userGroupSearch, setUserGroupSearch] = createSignal("");
+  const [deviceSearch, setDeviceSearch] = createSignal("");
+  const groupTerm = createDebouncedSignal(groupSearch);
+  const userGroupTerm = createDebouncedSignal(userGroupSearch);
+  const deviceTerm = createDebouncedSignal(deviceSearch);
+
+  const groups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchGroups(params.tenantId, { q: groupTerm(), limit: 50 }),
+    enabled: writable() && groupPickerOpen(),
   }));
 
+  const userGroups = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDirectoryGroups(params.tenantId, {
+      q: userGroupTerm(),
+      limit: 50,
+    }),
+    enabled: writable() && userGroupPickerOpen(),
+  }));
+
+  const devices = useInfiniteQuery(() => ({
+    ...enterpriseQueries.searchDevices(params.tenantId, {
+      q: deviceTerm(),
+      view: "options",
+      limit: 50,
+    }),
+    enabled: writable() && devicePickerOpen(),
+  }));
+
+  const groupOptions = createMemo(() =>
+    (groups.isSuccess ? groups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({ id: group.id, name: group.name, badge: group.kind })),
+    ),
+  );
+
+  const userGroupOptions = createMemo(() =>
+    (userGroups.isSuccess ? userGroups.data.pages : []).flatMap((page) =>
+      page.groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        detail: `${group.memberCount} member${group.memberCount === 1 ? "" : "s"}`,
+        badge: group.source,
+      })),
+    ),
+  );
+
+  const deviceOptions = createMemo(() =>
+    (devices.isSuccess ? devices.data.pages : []).flatMap((page) =>
+      page.devices.map((device) => ({
+        id: device.id,
+        name: device.name,
+        detail: device.serial ?? undefined,
+        badge: device.proto,
+      })),
+    ),
+  );
+
+  const groupIndex = createPickerOptionIndex();
+  const userGroupIndex = createPickerOptionIndex();
+  const deviceIndex = createPickerOptionIndex();
+
+  createEffect(
+    () => groupOptions(),
+    (options) => {
+      groupIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => userGroupOptions(),
+    (options) => {
+      userGroupIndex.remember(options);
+    },
+  );
+  createEffect(
+    () => deviceOptions(),
+    (options) => {
+      deviceIndex.remember(options);
+    },
+  );
+
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
+  const compliance = useQuery(() =>
+    enterpriseQueries.applicationCompliance(params.tenantId, row()?.bundleId ?? ""),
+  );
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
+  const vppAssignments = useQuery(() => enterpriseQueries.vppAssignments(params.tenantId));
+  const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
 
   // The query's data proxy keeps its identity across responses, so decode by
   // the query's update counter rather than identity. Kept per component so
@@ -376,6 +310,31 @@ export default function ApplicationDetailPage() {
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [userGroupIds, setUserGroupIds] = createSignal<Set<string>>(new Set());
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
+  const [vppUserIds, setVppUserIds] = createSignal<Set<string>>(new Set());
+
+  const groupPickerOptions = createMemo(() =>
+    mergePickerOptions(groupOptions(), groupIds(), groupIndex.known()),
+  );
+  const userGroupPickerOptions = createMemo(() =>
+    mergePickerOptions(userGroupOptions(), userGroupIds(), userGroupIndex.known()),
+  );
+  const devicePickerOptions = createMemo(() =>
+    mergePickerOptions(deviceOptions(), deviceIds(), deviceIndex.known()),
+  );
+
+  // The saved assignments are part of the application payload, so an assigned
+  // row keeps its name even when the current page or search excludes it.
+  createEffect(
+    () => row(),
+    (value) => {
+      if (!value) return;
+      groupIndex.remember(value.groups.map((group) => ({ id: group.id, name: group.name })));
+      userGroupIndex.remember(
+        value.userGroups.map((group) => ({ id: group.id, name: group.name })),
+      );
+      deviceIndex.remember(value.devices.map((device) => ({ id: device.id, name: device.name })));
+    },
+  );
   const [message, setMessage] = createSignal<string | null>(null);
 
   createEffect(
@@ -433,52 +392,42 @@ export default function ApplicationDetailPage() {
     return Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(latest))?.updatedAt;
   };
 
-  /** Group relations for the checkboxes, named from the cached group list. */
+  /** Group relations for the checkboxes, named from the loaded rows and detail. */
   const optimisticGroups = () => {
-    const names = new Map(
-      (settledQueryData(groups)?.rows ?? []).map(
-        (group: GroupRow) => [group.id, group.name] as const,
-      ),
-    );
+    const names = new Map(groupIndex.known());
 
     for (const group of row()?.groups ?? [])
-      if (!names.has(group.id)) names.set(group.id, group.name);
+      if (!names.has(group.id)) names.set(group.id, { id: group.id, name: group.name });
 
     return [...groupIds()].map((id) => ({
       id: GroupId.fromParam(id),
-      name: names.get(GroupId.fromParam(id)) ?? id,
+      name: names.get(GroupId.fromParam(id))?.name ?? id,
     }));
   };
 
-  /** Directory group relations for the checkboxes, named from the directory. */
+  /** Directory group relations for the checkboxes, named from loaded rows and detail. */
   const optimisticUserGroups = () => {
-    const names = new Map(
-      (settledQueryData(directory)?.groups ?? []).map((group) => [group.id, group.name] as const),
-    );
+    const names = new Map(userGroupIndex.known());
 
     for (const group of row()?.userGroups ?? [])
-      if (!names.has(group.id)) names.set(group.id, group.name);
+      if (!names.has(group.id)) names.set(group.id, { id: group.id, name: group.name });
 
     return [...userGroupIds()].map((id) => ({
       id: GroupId.fromParam(id),
-      name: names.get(GroupId.fromParam(id)) ?? id,
+      name: names.get(GroupId.fromParam(id))?.name ?? id,
     }));
   };
 
-  /** Device relations for the checkboxes, named from the cached device list. */
+  /** Device relations for the checkboxes, named from loaded rows and detail. */
   const optimisticDevices = () => {
-    const names = new Map(
-      (settledQueryData(devices)?.rows ?? []).map(
-        (device: DeviceRow) => [device.id, device.name] as const,
-      ),
-    );
+    const names = new Map(deviceIndex.known());
 
     for (const device of row()?.devices ?? [])
-      if (!names.has(device.id)) names.set(device.id, device.name);
+      if (!names.has(device.id)) names.set(device.id, { id: device.id, name: device.name });
 
     return [...deviceIds()].map((id) => ({
       id: DeviceId.fromParam(id),
-      name: names.get(DeviceId.fromParam(id)) ?? id,
+      name: names.get(DeviceId.fromParam(id))?.name ?? id,
     }));
   };
 
@@ -487,21 +436,16 @@ export default function ApplicationDetailPage() {
   const save = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: async (draft: ApplicationSaveDraft) => {
-      // Skip the metadata request entirely when the save only moved
-      // assignments: an unchanged write would burn a second round trip and a
-      // stale precondition could reject an otherwise valid assignment change.
-      if (draft.metadataPatch)
-        await enterprise.patchApplication(params.tenantId, params.applicationId, {
-          ...draft.metadataPatch,
-          expectedUpdatedAt: draft.expectedUpdatedAt,
-        });
+      // Clicking save on an unchanged draft must not bump the row version.
+      if (!draft.metadataPatch && !draft.assignmentPatch) return;
 
-      if (draft.assignmentPatch)
-        await enterprise.patchApplicationAssignments(
-          params.tenantId,
-          params.applicationId,
-          draft.assignmentPatch,
-        );
+      // One request writes the metadata, installers and assignments in one
+      // transaction, so a failure cannot leave the application half-saved.
+      await enterprise.saveApplication(
+        params.tenantId,
+        params.applicationId,
+        buildApplicationSaveRequest(draft),
+      );
     },
     onMutate: async (draft: ApplicationSaveDraft) => {
       const restores = await Promise.all([
@@ -834,9 +778,55 @@ export default function ApplicationDetailPage() {
     row()?.storefronts.find((storefront) => storefront.available && storefront.storeId)?.storeId ??
     "";
 
+  const licenceUsage = createMemo(() => compliance.data?.application ?? undefined);
+
   const vppAsset = createMemo(() =>
     (settledQueryData(vppAssets)?.assets ?? []).find((asset) => asset.adamId === storeId()),
   );
+
+  const userAssignments = createMemo(() =>
+    (settledQueryData(vppAssignments)?.userAssignments ?? []).filter(
+      (assignment) => assignment.adamId === storeId(),
+    ),
+  );
+
+  const assignableUsers = createMemo(() =>
+    (settledQueryData(directory)?.users ?? []).filter((user) => !user.disabled),
+  );
+
+  const refreshVpp = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vpp(params.tenantId) }),
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vppAssets(params.tenantId) }),
+      qc.invalidateQueries({ queryKey: enterpriseKeys.vppAssignments(params.tenantId) }),
+    ]);
+  };
+
+  const assignVppUsers = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.assignVppUsers(params.tenantId, storeId(), {
+        users: [...vppUserIds()],
+      }),
+    onSuccess: async (result) => {
+      setVppUserIds(new Set<string>());
+      setMessage(
+        result.message ??
+          `Assigned ${result.assigned} user licence(s)${result.pending ? `, ${result.pending} pending Apple confirmation` : ""}; queued ${result.queued} install(s).`,
+      );
+      await refreshVpp();
+    },
+  }));
+
+  const releaseVppUser = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (userId: string) =>
+      enterprise.releaseVppUsers(params.tenantId, storeId(), { users: [userId] }),
+    onSuccess: async (result) => {
+      setMessage(result.message ?? `Released ${result.released} user licence(s).`);
+      await refreshVpp();
+    },
+  }));
 
   const reloadLatest = async () => {
     await app.refetch();
@@ -1030,6 +1020,132 @@ export default function ApplicationDetailPage() {
                             returned or purchased.
                           </p>
                         </Show>
+                        <div class="mt-3 border-t border-border pt-3">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-xs font-medium text-foreground">User licences</p>
+                            <span class="text-xs text-muted-foreground">
+                              {
+                                userAssignments().filter(
+                                  (assignment) => assignment.state === "assigned",
+                                ).length
+                              }{" "}
+                              assigned
+                            </span>
+                          </div>
+                          <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                            A user licence follows the person's Apple Account. It is required for
+                            personally owned (User Enrollment) devices and for books.
+                          </p>
+                          <Show when={userAssignments().length > 0}>
+                            <ul class="mt-2 space-y-1">
+                              <For each={userAssignments()}>
+                                {(assignment) => (
+                                  <li class="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5">
+                                    <div class="min-w-0">
+                                      <p class="truncate text-xs font-medium text-foreground">
+                                        {assignment.userName ?? assignment.userEmail}
+                                      </p>
+                                      <p class="truncate text-xs text-muted-foreground">
+                                        {assignment.clientUserId} · {assignment.state}
+                                      </p>
+                                    </div>
+                                    <Show
+                                      when={
+                                        writable() &&
+                                        assignment.state === "assigned" &&
+                                        asset().revocable
+                                      }
+                                    >
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={releaseVppUser.isPending}
+                                        onClick={() => releaseVppUser.mutate(assignment.userId)}
+                                      >
+                                        Release
+                                      </Button>
+                                    </Show>
+                                  </li>
+                                )}
+                              </For>
+                            </ul>
+                          </Show>
+                          <Show when={writable()}>
+                            <details class="mt-2">
+                              <summary class="cursor-pointer text-xs font-medium text-foreground">
+                                Assign to directory people
+                              </summary>
+                              <div class="mt-2 max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                                <For each={assignableUsers()}>
+                                  {(user) => (
+                                    <label class="flex items-center gap-2 text-xs text-foreground">
+                                      <Checkbox
+                                        checked={vppUserIds().has(user.id)}
+                                        onCheckedChange={() =>
+                                          toggle(vppUserIds, setVppUserIds, user.id)
+                                        }
+                                      />
+                                      <span class="min-w-0 truncate">{user.name}</span>
+                                      <span class="min-w-0 truncate text-muted-foreground">
+                                        {user.email}
+                                      </span>
+                                    </label>
+                                  )}
+                                </For>
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                class="mt-2"
+                                disabled={
+                                  assignVppUsers.isPending ||
+                                  vppUserIds().size === 0 ||
+                                  asset().availableLicenses === 0
+                                }
+                                onClick={() => assignVppUsers.mutate()}
+                              >
+                                {assignVppUsers.isPending ? "Assigning…" : "Assign user licences"}
+                              </Button>
+                              <ErrorText error={assignVppUsers.error ?? releaseVppUser.error} />
+                            </details>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+
+                  <Show when={licenceUsage()}>
+                    {(row) => (
+                      <div class="rounded-lg border border-border bg-surface p-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Badge variant={row().licence?.status === "over-allocated" ? "warning" : "outline"}>
+                            {row().licence ? "Licensed" : "No licence record"}
+                          </Badge>
+                          <span class="font-mono text-xs text-muted-foreground">
+                            {row().applicationId}
+                          </span>
+                        </div>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          {row().installedDevices} installed · {row().usedLast30Days} used in 30 days ·{" "}
+                          {row().usedLast90Days} used in 90 days
+                          <Show when={!row().usageReported}>
+                            {" "}· usage is not reported on this platform
+                          </Show>
+                        </p>
+                        <Show when={row().licence}>
+                          {(licence) => (
+                            <p class="mt-1 text-xs text-muted-foreground">
+                              {licence().name} · {licence().seatsOwned} seats owned ·{" "}
+                              {licence().status.replace("-", " ")}
+                              <Show when={licence().renewalDue}> · renewal due</Show>
+                            </p>
+                          )}
+                        </Show>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          <a class="underline" href={routes.tenant(params.tenantId).softwareLicences()}>
+                            Manage licence records
+                          </a>
+                        </p>
                       </div>
                     )}
                   </Show>
@@ -1128,7 +1244,6 @@ export default function ApplicationDetailPage() {
                                           ? {
                                               ...item,
                                               // SAFETY: the <select> only offers the three
-                                              // InstallerDraft platform values.
                                               platform: event.currentTarget
                                                 .value as InstallerDraft["platform"],
                                             }
@@ -1423,8 +1538,78 @@ export default function ApplicationDetailPage() {
                         : "Uploaded files are kept for download; Windows installs from the MSI URL and Android installs from Managed Google Play."}
                     </p>
                   </Show>
+                  <Show when={application().catalogueTitleId}>
+                    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-brand/25 bg-brand/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                      <Badge variant="secondary">Managed by catalogue</Badge>
+                      <span class="font-mono">{application().catalogueTitleId}</span>
+                      <Show when={application().catalogueTargetVersion}>
+                        {" "}
+                        · target {application().catalogueTargetVersion}
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </Panel>
+
+              <Show when={(application().catalogueDevices ?? []).length > 0}>
+                <Panel
+                  title="Catalogue devices"
+                  description="Installed version against the current catalogue target. A behind device is still on an older release."
+                  actions={
+                    <Badge variant="secondary">
+                      {application().catalogueSummary?.behind ?? 0} behind
+                    </Badge>
+                  }
+                  flush
+                >
+                  <ul class="max-h-96 divide-y divide-border overflow-auto">
+                    <For each={application().catalogueDevices}>
+                      {(state) => (
+                        <li class="space-y-1 px-4 py-2.5 text-xs">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <a
+                              class="min-w-0 flex-1 truncate font-medium text-foreground hover:underline"
+                              href={routes.tenant(params.tenantId).device(state.deviceId)}
+                            >
+                              {state.deviceName}
+                            </a>
+                            <Badge variant={state.state === "current" ? "outline" : "secondary"}>
+                              {state.state === "current"
+                                ? "Current"
+                                : state.state === "behind"
+                                  ? "Behind"
+                                  : state.state === "updating"
+                                    ? "Updating"
+                                    : state.state === "failed"
+                                      ? "Failed"
+                                      : "Unknown"}
+                            </Badge>
+                          </div>
+                          <p class="text-muted-foreground">
+                            {state.installedVersion ?? "Not reported"}
+                            {" → "}
+                            {state.targetVersion ?? "No target"}
+                          </p>
+                          <Show when={state.lastAttemptAt}>
+                            <p class="text-muted-foreground">
+                              Last attempt{" "}
+                              <TimeHoverCard
+                                label="Last attempt"
+                                value={state.lastAttemptAt}
+                                class="inline w-auto"
+                              />
+                              <Show when={state.lastAttemptReason}>
+                                {" · "}
+                                {state.lastAttemptReason}
+                              </Show>
+                            </p>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Panel>
+              </Show>
             </div>
 
             <div class="space-y-5">
@@ -1440,24 +1625,77 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{groupIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(groups)?.rows.length ?? 0) > 0}
-                      fallback={<p class="text-xs text-muted-foreground">No groups yet.</p>}
+                      when={writable()}
+                      fallback={
+                        <PickerSelectionSummary
+                          options={optimisticGroups().map((group) => ({
+                            id: group.id,
+                            name: group.name,
+                          }))}
+                          empty="No groups assigned."
+                        />
+                      }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(groups)?.rows ?? []}>
-                          {(group: GroupRow) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                      <Show
+                        when={groupPickerOpen()}
+                        fallback={
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the group list to change group assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setGroupPickerOpen(true)}
+                            >
+                              Load groups
+                            </Button>
+                          </div>
+                        }
+                      >
+                        <PagedPicker
+                          options={groupPickerOptions()}
+                          total={groups.data?.pages.at(-1)?.total}
+                          search={groupSearch()}
+                          onSearch={setGroupSearch}
+                          label="Search groups"
+                          placeholder="Search groups…"
+                          loading={groups.isPending}
+                          fetching={groups.isFetching}
+                          error={groupOptions().length === 0 ? groups.error : undefined}
+                          onRetry={() => void groups.refetch()}
+                          hasMore={groups.hasNextPage}
+                          loadingMore={groups.isFetchingNextPage}
+                          loadMoreError={groups.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (groups.hasNextPage && !groups.isFetchingNextPage)
+                              void groups.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No groups match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">No groups yet.</p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
                               <Checkbox
                                 class="size-3.5"
-                                checked={groupIds().has(group.id)}
+                                checked={groupIds().has(option.id)}
                                 disabled={!writable()}
-                                onCheckedChange={() => toggle(groupIds, setGroupIds, group.id)}
+                                onCheckedChange={() => toggle(groupIds, setGroupIds, option.id)}
                               />
-                              <span class="min-w-0 truncate">{group.name}</span>
+                              <span class="min-w-0 truncate">{option.name}</span>
                             </label>
                           )}
-                        </For>
-                      </div>
+                        </PagedPicker>
+                      </Show>
                     </Show>
                   </div>
                   <div>
@@ -1466,31 +1704,84 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{userGroupIds().size}</span>
                     </p>
                     <Show
-                      when={(settledQueryData(directory)?.groups.length ?? 0) > 0}
+                      when={writable()}
                       fallback={
-                        <p class="text-xs text-muted-foreground">No directory groups synced yet.</p>
+                        <PickerSelectionSummary
+                          options={optimisticUserGroups().map((group) => ({
+                            id: group.id,
+                            name: group.name,
+                          }))}
+                          empty="No directory groups assigned."
+                        />
                       }
                     >
-                      <div class="max-h-48 divide-y divide-border/60 overflow-auto rounded-lg border border-border">
-                        <For each={settledQueryData(directory)?.groups ?? []}>
-                          {(group) => (
-                            <label class="flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                      <Show
+                        when={userGroupPickerOpen()}
+                        fallback={
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the directory to change directory-group assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setUserGroupPickerOpen(true)}
+                            >
+                              Load directory groups
+                            </Button>
+                          </div>
+                        }
+                      >
+                        <PagedPicker
+                          options={userGroupPickerOptions()}
+                          total={userGroups.data?.pages.at(-1)?.total}
+                          search={userGroupSearch()}
+                          onSearch={setUserGroupSearch}
+                          label="Search directory groups"
+                          placeholder="Search directory groups…"
+                          loading={userGroups.isPending}
+                          fetching={userGroups.isFetching}
+                          error={userGroupOptions().length === 0 ? userGroups.error : undefined}
+                          onRetry={() => void userGroups.refetch()}
+                          hasMore={userGroups.hasNextPage}
+                          loadingMore={userGroups.isFetchingNextPage}
+                          loadMoreError={userGroups.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (userGroups.hasNextPage && !userGroups.isFetchingNextPage)
+                              void userGroups.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No directory groups match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No directory groups synced yet.
+                            </p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
                               <Checkbox
                                 class="size-3.5"
-                                checked={userGroupIds().has(group.id)}
+                                checked={userGroupIds().has(option.id)}
                                 disabled={!writable()}
                                 onCheckedChange={() =>
-                                  toggle(userGroupIds, setUserGroupIds, group.id)
+                                  toggle(userGroupIds, setUserGroupIds, option.id)
                                 }
                               />
-                              <span class="min-w-0 flex-1 truncate">{group.name}</span>
+                              <span class="min-w-0 flex-1 truncate">{option.name}</span>
                               <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                                {group.memberCount}
+                                {option.detail}
                               </span>
                             </label>
                           )}
-                        </For>
-                      </div>
+                        </PagedPicker>
+                      </Show>
                     </Show>
                     <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
                       Members' linked devices receive the application. Directory group membership
@@ -1503,50 +1794,81 @@ export default function ApplicationDetailPage() {
                       <span class="tabular-nums">{deviceIds().size}</span>
                     </p>
                     <Show
-                      when={devicePickerOpen()}
+                      when={writable()}
                       fallback={
-                        <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
-                          <p class="text-xs text-muted-foreground">
-                            Load the device list to change direct assignments.
-                          </p>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setDevicePickerOpen(true)}
-                          >
-                            Load devices
-                          </Button>
-                        </div>
+                        <PickerSelectionSummary
+                          options={optimisticDevices().map((device) => ({
+                            id: device.id,
+                            name: device.name,
+                          }))}
+                          empty="No devices assigned."
+                        />
                       }
                     >
                       <Show
-                        when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
+                        when={devicePickerOpen()}
                         fallback={
-                          <p class="text-xs text-muted-foreground">No devices enrolled yet.</p>
+                          <div class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2.5">
+                            <p class="text-xs text-muted-foreground">
+                              Load the device list to change direct assignments.
+                            </p>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!writable()}
+                              onClick={() => setDevicePickerOpen(true)}
+                            >
+                              Load devices
+                            </Button>
+                          </div>
                         }
                       >
-                        <div class="rounded-lg border border-border">
-                          <VirtualSelectionList
-                            items={settledQueryData(devices)?.rows ?? []}
-                            viewportHeight={192}
-                            rowHeight={32}
-                          >
-                            {(device: DeviceRow) => (
-                              <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
-                                <Checkbox
-                                  class="size-3.5"
-                                  checked={deviceIds().has(device.id)}
-                                  disabled={!writable()}
-                                  onCheckedChange={() => toggle(deviceIds, setDeviceIds, device.id)}
-                                />
-                                <span class="min-w-0 flex-1 truncate">{device.name}</span>
-                                <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
-                                  {device.proto}
-                                </span>
-                              </label>
-                            )}
-                          </VirtualSelectionList>
-                        </div>
+                        <PagedPicker
+                          options={devicePickerOptions()}
+                          total={devices.data?.pages.at(-1)?.total}
+                          search={deviceSearch()}
+                          onSearch={setDeviceSearch}
+                          label="Search devices"
+                          placeholder="Search devices…"
+                          loading={devices.isPending}
+                          fetching={devices.isFetching}
+                          error={deviceOptions().length === 0 ? devices.error : undefined}
+                          onRetry={() => void devices.refetch()}
+                          hasMore={devices.hasNextPage}
+                          loadingMore={devices.isFetchingNextPage}
+                          loadMoreError={devices.isFetchNextPageError}
+                          onLoadMore={() => {
+                            if (devices.hasNextPage && !devices.isFetchingNextPage)
+                              void devices.fetchNextPage().catch(() => {});
+                          }}
+                          viewportHeight={192}
+                          rowHeight={32}
+                          empty={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No devices match that search.
+                            </p>
+                          }
+                          emptyIdle={
+                            <p class="px-2.5 py-3 text-xs text-muted-foreground">
+                              No devices enrolled yet.
+                            </p>
+                          }
+                        >
+                          {(option) => (
+                            <label class="flex items-center gap-2 px-2.5 text-xs transition-colors duration-150 ease-swift hover:bg-muted/30">
+                              <Checkbox
+                                class="size-3.5"
+                                checked={deviceIds().has(option.id)}
+                                disabled={!writable()}
+                                onCheckedChange={() => toggle(deviceIds, setDeviceIds, option.id)}
+                              />
+                              <span class="min-w-0 flex-1 truncate">{option.name}</span>
+                              <span class="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
+                                {option.badge}
+                              </span>
+                            </label>
+                          )}
+                        </PagedPicker>
                       </Show>
                     </Show>
                   </div>

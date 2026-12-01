@@ -51,6 +51,7 @@ const seedOrganization = (db: Db, org: EnterpriseOrganization) => {
     id: org.id,
     organizationId: org.id,
     code: "enroll-acme",
+    enrollmentAccess: "open",
     enabledApple: true,
     enabledWindows: true,
     enabledAndroid: false,

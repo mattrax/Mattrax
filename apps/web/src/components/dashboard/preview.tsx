@@ -2,7 +2,7 @@ import { Option, Schema } from "effect";
 import { For, Show, createMemo } from "solid-js";
 import { useDashboardWidgetBatch } from "~/components/dashboard/widget";
 import { LayoutDashboard } from "~/components/ui/app-icons";
-import type { DashboardQueryResponse, DashboardWidget } from "~/lib/enterprise";
+import type { DashboardQueryResponse, DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { cn } from "~/lib/utils";
 
 /** The accent ramp used only in gallery previews; detail widgets keep the app's quieter chart ramp. */

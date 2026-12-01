@@ -714,6 +714,8 @@ const ensureUnenrolScript = (
           "Created by a fleet migration cohort. Removes the incumbent MDM profile before the device re-enrols in Mattrax.",
         language: recipe.script.language,
         body: recipe.script.body,
+        // The built-in unenrol recipes are shell scripts only.
+        compiledBody: null,
         runAs: recipe.script.runAs,
         timeoutSeconds: recipe.script.timeoutSeconds,
         environment: null,

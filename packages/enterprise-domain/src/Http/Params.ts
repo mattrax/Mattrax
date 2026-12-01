@@ -12,7 +12,9 @@ import {
   GroupId,
   InstallerId,
   InvitationId,
+  JobId,
   MigrationEntryId,
+  PatchPolicyId,
   PolicyId,
   PreRegistrationId,
   ReportId,
@@ -35,6 +37,11 @@ export { AppleUserActionName };
 export const IdParam = { id: Schema.String };
 
 export const TenantParam = { tenantId: TenantId.schema };
+
+export const TenantJobParam = {
+  tenantId: TenantId.schema,
+  jobId: JobId.schema,
+};
 
 export const TenantDeviceParam = {
   tenantId: TenantId.schema,
@@ -59,6 +66,11 @@ export const TenantApplicationParam = {
 export const TenantScriptParam = {
   tenantId: TenantId.schema,
   id: ScriptId.schema,
+};
+
+export const TenantPatchPolicyParam = {
+  tenantId: TenantId.schema,
+  id: PatchPolicyId.schema,
 };
 
 export const TenantRestrictedSoftwareParam = {

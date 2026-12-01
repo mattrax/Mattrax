@@ -90,7 +90,8 @@ to translate every payload.
 ## Apps
 
 - **VPP** — upload the same Apps & Books location token. Mattrax syncs the existing asset
-  pool. Licences are device-based; user-based licences are not supported.
+  pool. Assign a licence to a device serial or to a directory person's Apple Account
+  (device-based and user-based managed distribution).
 - **Manifest apps** — create catalogue entries with the manifest URL.
 - **Store apps** — create entries with the iTunes Store id.
 - **Uploaded packages** — Mattrax stores the package and generates the OTA manifest for

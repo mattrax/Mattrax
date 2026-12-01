@@ -609,8 +609,10 @@ describe("application uninstall", () => {
     const { db, service, headers } = makeContext({ removeOnUnassign: true });
 
     await runEffect(
-      service.patchApplicationAssignments(request(headers), organizationId, "app-1", {
-        unassign: { devices: ["device-1"] },
+      service.saveApplication(request(headers), organizationId, "app-1", {
+        assignments: {
+          unassign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -630,8 +632,10 @@ describe("application uninstall", () => {
     const { db, service, headers } = makeContext();
 
     await runEffect(
-      service.patchApplicationAssignments(request(headers), organizationId, "app-1", {
-        unassign: { devices: ["device-1"] },
+      service.saveApplication(request(headers), organizationId, "app-1", {
+        assignments: {
+          unassign: { devices: ["device-1"] },
+        },
       }),
     );
 

@@ -5,11 +5,22 @@ import type { DashboardQueryRequest, DashboardReportFormat, CreateDashboardRepor
 
 /** Dashboards, widgets, saved queries and reports. */
 export const createDashboardsClient = () => ({
+  /** The overview's dashboard, health rollup and widgets in one request. */
+  getTenantOverview: (tenantId: RouteParam) =>
+    dashboardEndpoint((api) =>
+      api.getTenantOverview({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
   listDashboards: (tenantId: RouteParam) =>
     endpoint((api) => api.listDashboards({ params: { tenantId: required(tenantId, "tenantId") } })),
   createDashboard: (
     tenantId: RouteParam,
-    payload: { name: string; description?: string | null; template?: "overview" },
+    payload: {
+      name: string;
+      description?: string | null;
+      icon?: "devices" | "it" | "school" | "business" | null;
+      iconUrl?: string | null;
+      template?: "overview";
+    },
   ) =>
     endpoint((api) =>
       api.createDashboard({ params: { tenantId: required(tenantId, "tenantId") }, payload }),
@@ -26,7 +37,9 @@ export const createDashboardsClient = () => ({
   patchDashboard: (
     tenantId: RouteParam,
     id: RouteParam,
-    payload: Partial<Pick<DashboardSummary, "name" | "description" | "isDefault">>,
+    payload: Partial<
+      Pick<DashboardSummary, "name" | "description" | "icon" | "iconUrl" | "isDefault">
+    >,
   ) =>
     endpoint((api) =>
       api.patchDashboard({

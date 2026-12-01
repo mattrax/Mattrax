@@ -7,6 +7,7 @@ import { EmptyState, ErrorText, Page, PageHeader, QueryError } from "~/component
 import TimeHoverCard from "~/components/time-hover-card";
 import { DashboardWidgetBatchProvider } from "~/components/dashboard/widget";
 import DashboardPreview from "~/components/dashboard/preview";
+import DashboardIcon from "~/components/dashboard/dashboard-icon";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import {
@@ -36,8 +37,10 @@ import {
   Search,
   Star,
 } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardSummary } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardSummary } from "@mattrax/enterprise-domain/client";
 import { errorMessage } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
@@ -48,9 +51,10 @@ import {
   isDashboardPinned,
   prunePinnedDashboards,
   togglePinnedDashboard,
-} from "~/lib/pinned-dashboards";
+} from "~/lib/sidebar-preference";
 import { resolveTenantId } from "~/lib/tenant";
 import { isSubmitEnter } from "~/lib/ime";
+import { toast } from "~/components/toast";
 
 export const route = {
   preload: ({ params, intent }: RoutePreloadFuncArgs) => {
@@ -62,12 +66,11 @@ export const route = {
   },
 };
 
-type Filter = "all" | "pinned" | "custom";
+type Filter = "all" | "custom";
 type Sort = "name" | "recent" | "widgets";
 
 const FILTER_LABELS: Record<Filter, string> = {
   all: "All",
-  pinned: "Pinned",
   custom: "Custom",
 };
 
@@ -102,14 +105,12 @@ export default function DashboardsPage() {
 
   const counts = createMemo(() => ({
     all: all().length,
-    pinned: all().filter((dashboard) => isDashboardPinned(tenantId(), dashboard.id)).length,
     custom: all().filter((dashboard) => !dashboard.isDefault).length,
   }));
 
   const visible = createMemo(() => {
     const query = search().trim().toLowerCase();
     const filtered = all().filter((dashboard) => {
-      if (filter() === "pinned" && !isDashboardPinned(tenantId(), dashboard.id)) return false;
       if (filter() === "custom" && dashboard.isDefault) return false;
       if (!query) return true;
 
@@ -134,7 +135,12 @@ export default function DashboardsPage() {
   );
 
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+      // The overview renders the default dashboard and its widgets from its
+      // own response, so a create/default/delete must refresh it too.
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+    ]);
 
   const create = useMutation(() => ({
     meta: { inlineError: true },
@@ -149,8 +155,12 @@ export default function DashboardsPage() {
       setCreateOpen(false);
       setName("");
       setError(null);
-      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }));
-      void invalidate();
+      // The destination page refreshes the dashboard list once it has landed:
+      // invalidating from this action holds the router's transition open, so the
+      // destination renders once and then never updates.
+      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }), {
+        state: { refreshDashboardCaches: true },
+      });
     },
     onError: (cause) => setError(errorMessage(cause, "Could not create the dashboard. Try again.")),
   }));
@@ -221,10 +231,17 @@ export default function DashboardsPage() {
   };
 
   const pin = (dashboard: DashboardSummary) =>
-    togglePinnedDashboard({
+    void togglePinnedDashboard({
       tenantId: tenantId(),
       dashboardId: dashboard.id,
       name: dashboard.name,
+      icon: dashboard.icon,
+      iconUrl: dashboard.iconUrl,
+    }).then((saved) => {
+      if (!saved)
+        toast.error("Could not update the sidebar", {
+          description: "Your previous dashboard pins were kept.",
+        });
     });
 
   return (
@@ -236,10 +253,6 @@ export default function DashboardsPage() {
           <Show when={dashboards.data}>
             <span class="tabular-nums">
               {counts().all} dashboard{counts().all === 1 ? "" : "s"}
-              <Show when={counts().pinned > 0}>
-                <span class="px-1.5 text-subtle-foreground/40">·</span>
-                {counts().pinned} pinned
-              </Show>
             </span>
           </Show>
         }
@@ -394,6 +407,11 @@ export default function DashboardsPage() {
 
                       <div class="flex flex-1 flex-col p-4">
                         <div class="flex min-w-0 items-center gap-2">
+                          <DashboardIcon
+                            icon={dashboard.icon}
+                            iconUrl={dashboard.iconUrl}
+                            class="size-4 text-muted-foreground"
+                          />
                           <span class="label-caps inline-flex items-center gap-1 rounded-full border border-border bg-surface px-1.5 py-0.5 text-xs">
                             <Show when={dashboard.isDefault}>
                               <Star class="size-2.5" />

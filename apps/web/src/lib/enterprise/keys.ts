@@ -1,7 +1,20 @@
 import type { RouteParam } from "./transport";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import { resolveTenantId } from "~/lib/tenant";
-import type { ApplicationInventoryQuery, ApplicationSearchQuery, CatalogueSearchQuery, AuditSearchQuery, DeviceSearchQuery, DashboardQueryRequest, Entity, GroupSearchQuery, PolicySearchQuery, ApprovalRequestQuery } from "@mattrax/enterprise-domain/client";
+import type {
+  ApplicationInventoryQuery,
+  ApplicationSearchQuery,
+  CatalogueSearchQuery,
+  AuditSearchQuery,
+  DeviceSearchQuery,
+  DashboardQueryRequest,
+  DirectoryGroupSearchQuery,
+  Entity,
+  GroupSearchQuery,
+  PolicySearchQuery,
+  ApprovalRequestQuery,
+  UserSearchQuery,
+} from "@mattrax/enterprise-domain/client";
 
 export const keyTenant = (tenantId: RouteParam) =>
   tenantId ? (resolveTenantId(tenantId) ?? tenantId) : "";
@@ -36,6 +49,17 @@ export const enterpriseKeys = {
     ["enterprise", "device-search", keyTenant(tenantId)] as const,
   deviceSearch: (tenantId: RouteParam, query: DeviceSearchQuery = {}) =>
     ["enterprise", "device-search", keyTenant(tenantId), query] as const,
+  /** One bounded group page for the device Scope panel; not the infinite table key. */
+  deviceGroupScopeDirectory: (tenantId: RouteParam) =>
+    ["enterprise", "device-group-scope-directory", keyTenant(tenantId)] as const,
+  userSearchPrefix: (tenantId: RouteParam) =>
+    ["enterprise", "user-search", keyTenant(tenantId)] as const,
+  userSearch: (tenantId: RouteParam, query: UserSearchQuery = {}) =>
+    ["enterprise", "user-search", keyTenant(tenantId), query] as const,
+  directoryGroupSearchPrefix: (tenantId: RouteParam) =>
+    ["enterprise", "directory-group-search", keyTenant(tenantId)] as const,
+  directoryGroupSearch: (tenantId: RouteParam, query: DirectoryGroupSearchQuery = {}) =>
+    ["enterprise", "directory-group-search", keyTenant(tenantId), query] as const,
   deviceViews: (tenantId: RouteParam) =>
     ["enterprise", "device-views", keyTenant(tenantId)] as const,
   deviceHealth: (tenantId: RouteParam, id: RouteParam) =>
@@ -43,6 +67,8 @@ export const enterpriseKeys = {
   deviceHealthSummary: (tenantId: RouteParam) =>
     ["enterprise", "device-health-summary", keyTenant(tenantId)] as const,
   osPolicy: (tenantId: RouteParam) => ["enterprise", "os-policy", keyTenant(tenantId)] as const,
+  windowsUpdatePolicy: (tenantId: RouteParam) =>
+    ["enterprise", "windows-update-policy", keyTenant(tenantId)] as const,
   osFleet: (tenantId: RouteParam) => ["enterprise", "os-fleet", keyTenant(tenantId)] as const,
   devicePushHealth: (tenantId: RouteParam) =>
     ["enterprise", "device-push-health", keyTenant(tenantId)] as const,
@@ -109,6 +135,10 @@ export const enterpriseKeys = {
     ["enterprise", "search", keyTenant(tenantId), term, limit] as const,
   mcpConnections: () => ["enterprise", "mcp-connections"] as const,
   dashboards: (tenantId: RouteParam) => ["enterprise", "dashboards", keyTenant(tenantId)] as const,
+  sidebarPreference: (tenantId: RouteParam) =>
+    ["enterprise", "sidebar-preference", keyTenant(tenantId)] as const,
+  /** The single overview response: dashboard, widgets and health rollups. */
+  overview: (tenantId: RouteParam) => ["enterprise", "overview", keyTenant(tenantId)] as const,
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
   dashboard: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "dashboard", keyTenant(tenantId), id ?? ""] as const,
@@ -159,6 +189,10 @@ export const enterpriseKeys = {
     ["enterprise", "software-catalogue", keyTenant(tenantId), "title", titleId ?? ""] as const,
   softwareCataloguePrefix: (tenantId: RouteParam) =>
     ["enterprise", "software-catalogue", keyTenant(tenantId)] as const,
+  applicationCompliance: (tenantId: RouteParam, applicationId: string) =>
+    ["enterprise", "application-compliance", keyTenant(tenantId), applicationId] as const,
+  softwareCompliance: (tenantId: RouteParam) =>
+    ["enterprise", "software-compliance", keyTenant(tenantId)] as const,
   applicationInventory: (tenantId: RouteParam, query: ApplicationInventoryQuery = {}) =>
     ["enterprise", "application-inventory", keyTenant(tenantId), query] as const,
   deviceApplications: (tenantId: RouteParam, id: RouteParam) =>
@@ -168,6 +202,12 @@ export const enterpriseKeys = {
   application: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "application", keyTenant(tenantId), id ?? ""] as const,
   scripts: (tenantId: RouteParam) => ["enterprise", "scripts", keyTenant(tenantId)] as const,
+  patchPolicies: (tenantId: RouteParam) =>
+    ["enterprise", "patch-policies", keyTenant(tenantId)] as const,
+  patchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "patch-policy", keyTenant(tenantId), id ?? ""] as const,
+  devicePatchStatus: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "device-patch-status", keyTenant(tenantId), id ?? ""] as const,
   restrictedSoftware: (tenantId: RouteParam) =>
     ["enterprise", "restricted-software", keyTenant(tenantId)] as const,
   restrictedSoftwareRule: (tenantId: RouteParam, id: RouteParam) =>
@@ -186,8 +226,6 @@ export const enterpriseKeys = {
     ] as const,
   deviceRestrictedSoftware: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "device-restricted-software", keyTenant(tenantId), id ?? ""] as const,
-  restrictedSoftwareTargets: (tenantId: RouteParam) =>
-    ["enterprise", "restricted-software-targets", keyTenant(tenantId)] as const,
   fleetMigrations: (tenantId: RouteParam) =>
     ["enterprise", "fleet-migrations", keyTenant(tenantId)] as const,
   fleetMigration: (tenantId: RouteParam, migrationId: RouteParam) =>

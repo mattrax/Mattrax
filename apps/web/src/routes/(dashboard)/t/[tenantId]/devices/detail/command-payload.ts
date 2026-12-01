@@ -1,4 +1,4 @@
-import type { enterprise } from "~/lib/enterprise";
+import type { enterprise } from "~/lib/enterprise/clients";
 
 /**
  * Payload accepted by the device command mutation, derived from the facade so

@@ -90,6 +90,7 @@ import { DeviceHealthResponse } from "../Device.js";
 import { DeviceHealthSummaryResponse } from "../Device.js";
 import { DeviceIdentityRevokeResponse } from "../Device.js";
 import { DeviceListResponse } from "../Search.js";
+import { LegacyListQuery } from "../Search.js";
 import { DeviceLocalAdminResponse } from "../Device.js";
 import { DevicePreRegistrationImportRequest } from "../Search.js";
 import { DevicePreRegistrationImportResponse } from "../Search.js";
@@ -169,7 +170,7 @@ import { RequestTenantOwnershipTransferRequest } from "../Tenant.js";
 import { RequestTenantOwnershipTransferResponse } from "../Tenant.js";
 import { TenantOwnershipTransferResponse } from "../Tenant.js";
 
-import { PatchApplicationRequest } from "../Application.js";
+import { SaveApplicationRequest } from "../Application.js";
 import { PatchDeviceRequest } from "../Device.js";
 import { PatchEntraDirectorySyncRequest } from "../Tenant.js";
 import { PatchGoogleDirectorySyncRequest } from "../Tenant.js";
@@ -232,7 +233,7 @@ import { CreateScimTokenRequest } from "../Scim.js";
 import { CreateTenantRequest } from "../Tenant.js";
 import { IdResponse } from "../Common.js";
 import { IdsRequest } from "../Common.js";
-import { PatchApplicationAssignmentsRequest } from "../Application.js";
+
 import { PatchPolicyAssignmentsRequest } from "../Policy.js";
 import { PatchTenantEnrollmentRequest } from "../Enrollment.js";
 import { PatchTenantRequest } from "../Tenant.js";
@@ -1184,6 +1185,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDevices", "/v1/tenants/:tenantId/devices", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DeviceListResponse,
     }),
   )
@@ -1555,6 +1557,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDirectory", "/v1/tenants/:tenantId/directory", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DirectoryResponse,
     }),
   )
@@ -1584,6 +1587,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listPolicies", "/v1/tenants/:tenantId/policies", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: PolicyListResponse,
     }),
   )
@@ -1637,6 +1641,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listApplications", "/v1/tenants/:tenantId/applications", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: ApplicationListResponse,
     }),
   )
@@ -1664,10 +1669,10 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     }),
   )
   .add(
-    HttpApiEndpoint.patch("patchApplication", "/v1/tenants/:tenantId/applications/:id", {
+    HttpApiEndpoint.patch("saveApplication", "/v1/tenants/:tenantId/applications/:id", {
       error: EnterpriseConditionalWriteErrors,
       params: TenantApplicationParam,
-      payload: PatchApplicationRequest,
+      payload: SaveApplicationRequest,
       success: OkResponse,
     }),
   )
@@ -1712,18 +1717,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
         params: TenantApplicationParam,
         payload: UnlinkApplicationRequest,
         success: UnlinkApplicationResult,
-      },
-    ),
-  )
-  .add(
-    HttpApiEndpoint.patch(
-      "patchApplicationAssignments",
-      "/v1/tenants/:tenantId/applications/:id/assignments",
-      {
-        error: EnterpriseTenantWriteErrors,
-        params: TenantApplicationParam,
-        payload: PatchApplicationAssignmentsRequest,
-        success: OkResponse,
       },
     ),
   )

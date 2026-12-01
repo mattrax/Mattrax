@@ -104,6 +104,45 @@ const plural = (count: number, singular: string, pluralForm: string) =>
 
 const kindList = (kinds: ReadonlyArray<string>) => kinds.join(", ");
 
+/**
+ * The one sentence each device status shows.
+ *
+ * The set-based deployment query builds statuses in SQL and maps its page rows
+ * back through these helpers, so the database path and the in-memory resolver
+ * cannot word the same evidence differently.
+ */
+export const deploymentDeviceReason = {
+  failed: (kinds: ReadonlyArray<string>) =>
+    kinds.length === 0
+      ? "This device reports an invalid declaration for this version."
+      : "Invalid declaration: " + kindList(kinds) + ".",
+  delivered: (configurations: number) =>
+    configurations === 1
+      ? "The configuration is reported valid and active."
+      : "All " +
+        plural(configurations, "configuration is", "configurations are") +
+        " reported valid and active.",
+  overridden: () => "Every configuration is provided by another policy.",
+  pending: (deliveredKinds: number, applicableKinds: number) =>
+    deliveredKinds === 0
+      ? "No report for this version yet."
+      : String(deliveredKinds) + " of " + String(applicableKinds) + " configurations reported.",
+  untracked: (platform: "windows" | "android") =>
+    platform === "windows"
+      ? "Windows does not report declaration status."
+      : "Android does not report declaration status.",
+  legacy: (installed: boolean) =>
+    installed
+      ? "A legacy profile install succeeded, but legacy profiles do not report declaration status."
+      : "Legacy profiles do not report declaration status.",
+  noDeclarableKinds: (hasUserScoped: boolean) =>
+    hasUserScoped
+      ? "This policy only has user-channel settings."
+      : "This version has no Apple configuration kinds.",
+  notInScope: () =>
+    "No longer in the policy's scope, but still reports this version's declarations.",
+} as const;
+
 /** Status rank: the devices an operator has to act on come first. */
 const statusRank: Record<PolicyDeploymentDeviceStatus, number> = {
   failed: 0,
@@ -137,7 +176,7 @@ const trackedRow = (args: {
         applicableKinds,
         deliveredKinds: delivery.deliveredKinds,
         lastEvidenceAt: delivery.lastEvidenceAt,
-        reason: "Invalid declaration: " + kindList(delivery.failedKinds) + ".",
+        reason: deploymentDeviceReason.failed(delivery.failedKinds),
       };
     case "delivered":
       return {
@@ -148,12 +187,7 @@ const trackedRow = (args: {
         applicableKinds,
         deliveredKinds: delivery.deliveredKinds,
         lastEvidenceAt: delivery.lastEvidenceAt,
-        reason:
-          configurations === 1
-            ? "The configuration is reported valid and active."
-            : "All " +
-              plural(configurations, "configuration is", "configurations are") +
-              " reported valid and active.",
+        reason: deploymentDeviceReason.delivered(configurations),
       };
     case "not-applicable":
       return {
@@ -164,7 +198,7 @@ const trackedRow = (args: {
         applicableKinds: 0,
         deliveredKinds: 0,
         lastEvidenceAt: delivery.lastEvidenceAt,
-        reason: "Every configuration is provided by another policy.",
+        reason: deploymentDeviceReason.overridden(),
       };
     case "pending":
       return {
@@ -175,13 +209,7 @@ const trackedRow = (args: {
         applicableKinds,
         deliveredKinds: delivery.deliveredKinds,
         lastEvidenceAt: delivery.lastEvidenceAt,
-        reason:
-          delivery.deliveredKinds === 0
-            ? "No report for this version yet."
-            : String(delivery.deliveredKinds) +
-              " of " +
-              String(applicableKinds) +
-              " configurations reported.",
+        reason: deploymentDeviceReason.pending(delivery.deliveredKinds, applicableKinds),
       };
   }
 };
@@ -195,7 +223,9 @@ const trackedRow = (args: {
 export const resolvePolicyDeployment = (
   input: PolicyDeploymentInput,
 ): PolicyDeploymentResolution => {
-  const configurations = input.configurations.filter((row) => isDeclarableAppleKind(row.kind));
+  const configurations = input.configurations.filter((row) =>
+    isDeclarableAppleKind(row.kind, row.data),
+  );
   const scopedIds = new Set(input.devices.map((device) => device.id));
 
   const declarationsByDevice = new Map<string, Array<PolicyDeclarationReport>>();
@@ -240,10 +270,7 @@ export const resolvePolicyDeployment = (
         applicableKinds: 0,
         deliveredKinds: 0,
         lastEvidenceAt: null,
-        reason:
-          platform === "windows"
-            ? "Windows does not report declaration status."
-            : "Android does not report declaration status.",
+        reason: deploymentDeviceReason.untracked(platform),
       });
       continue;
     }
@@ -259,9 +286,7 @@ export const resolvePolicyDeployment = (
         applicableKinds: 0,
         deliveredKinds: 0,
         lastEvidenceAt: installedAt,
-        reason: installedAt
-          ? "A legacy profile install succeeded, but legacy profiles do not report declaration status."
-          : "Legacy profiles do not report declaration status.",
+        reason: deploymentDeviceReason.legacy(installedAt !== null),
       });
       continue;
     }
@@ -275,10 +300,9 @@ export const resolvePolicyDeployment = (
         applicableKinds: 0,
         deliveredKinds: 0,
         lastEvidenceAt: null,
-        reason:
-          input.configurations.length === 0
-            ? "This policy only has user-channel settings."
-            : "This version has no Apple configuration kinds.",
+        reason: deploymentDeviceReason.noDeclarableKinds(
+          input.configurations.length === 0 ? !!input.hasUserScopedConfigurations : false,
+        ),
       });
       continue;
     }
@@ -315,7 +339,7 @@ export const resolvePolicyDeployment = (
       applicableKinds: 0,
       deliveredKinds: delivery.deliveredKinds,
       lastEvidenceAt: delivery.lastEvidenceAt,
-      reason: "No longer in the policy's scope, but still reports this version's declarations.",
+      reason: deploymentDeviceReason.notInScope(),
     });
   }
 

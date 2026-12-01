@@ -1,4 +1,4 @@
-import { useParams, useSearchParams } from "@solidjs/router";
+import { useLocation, useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -33,8 +33,10 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -42,7 +44,11 @@ import { queryClient as appQueryClient } from "~/lib/query-client";
 import { cn } from "~/lib/utils";
 import { useCan } from "~/lib/permissions";
 import PinDashboardButton from "~/components/pin-dashboard-button";
+import DashboardIcon from "~/components/dashboard/dashboard-icon";
+import DashboardIconPicker from "~/components/dashboard/icon-picker";
+import type { DashboardIconValue } from "~/components/dashboard/icon-picker";
 import { routes } from "~/lib/routes";
+import { removePinnedDashboard } from "~/lib/sidebar-preference";
 import { resolveTenantId } from "~/lib/tenant";
 import { createDashboardLayoutResolver } from "./dashboard-layout";
 import type { DashboardLayout } from "./dashboard-layout";
@@ -104,6 +110,12 @@ const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
 
 const isDataset = Schema.is(DashboardDataset);
 
+/** A dashboard just created from the overview or the gallery asks us to refresh them. */
+const requestsDashboardCacheRefresh = (state: unknown): boolean =>
+  typeof state === "object" &&
+  state !== null &&
+  (state as { refreshDashboardCaches?: unknown }).refreshDashboardCaches === true;
+
 const configString = (config: MutableJsonObject, key: string) => {
   const value = config[key];
 
@@ -124,6 +136,10 @@ const configUserStatus = (config: MutableJsonObject) => {
     ? filter.status
     : "all";
 };
+
+/** The usage dataset's licence-status filter; `all` is the absent value. */
+const configLicenceStatus = (config: MutableJsonObject) =>
+  Schema.is(Schema.String)(config.licenceStatus) ? config.licenceStatus : "all";
 
 const rowHeight = 64;
 
@@ -199,6 +215,21 @@ const softwareColumns = [
   ["bundleId", "Bundle ID"],
 ] as const;
 
+const patchDimensions = [
+  ["state", "Patch state"],
+  ["application", "Application"],
+  ["policy", "Patch policy"],
+  ["platform", "Platform"],
+] as const;
+
+const patchColumns = [
+  ["name", "Application"],
+  ["status", "Patch state"],
+  ["version", "Target version"],
+  ["deviceCount", "Devices"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const userDimensions = [
   ["status", "Status"],
   ["source", "Identity provider"],
@@ -211,10 +242,40 @@ const userColumns = [
   ["source", "Source"],
 ] as const;
 
+const usageDimensions = [
+  ["licenceStatus", "Licence status"],
+  ["platform", "Platform"],
+  ["renewal", "Renewal date"],
+] as const;
+
+const usageColumns = [
+  ["name", "Application"],
+  ["platform", "Platform"],
+  ["usageSeconds", "Usage (30d)"],
+  ["usedLast30Days", "Used 30d"],
+  ["usedLast90Days", "Used 90d"],
+  ["lastUsedAt", "Last used"],
+  ["licenceStatus", "Licence status"],
+  ["seatsOwned", "Seats"],
+  ["seatsAvailable", "Seats free"],
+  ["deviceCount", "Installed"],
+  ["renewalAt", "Renewal"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
+    Match.when("patch", () => ["name", "status", "version", "deviceCount"]),
+    Match.when("usage", () => [
+      "name",
+      "usageSeconds",
+      "usedLast30Days",
+      "licenceStatus",
+      "seatsOwned",
+      "deviceCount",
+    ]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
@@ -222,6 +283,8 @@ const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
+    Match.when("patch", () => "state"),
+    Match.when("usage", () => "licenceStatus"),
     Match.orElse(() => "platform"),
   );
 
@@ -272,6 +335,7 @@ function DashboardWidgetsSkeleton() {
 export default function DashboardPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { can } = useCan();
@@ -316,6 +380,7 @@ export default function DashboardPage() {
   const [formError, setFormError] = createSignal<string | null>(null);
   const [name, setName] = createSignal("");
   const [description, setDescription] = createSignal("");
+  const [icon, setIcon] = createSignal<DashboardIconValue>({ icon: null, iconUrl: null });
   const [settingsError, setSettingsError] = createSignal<string | null>(null);
   const [makeDefaultError, setMakeDefaultError] = createSignal<unknown>(null);
   const [removeDashboardError, setRemoveDashboardError] = createSignal<unknown>(null);
@@ -333,12 +398,37 @@ export default function DashboardPage() {
 
   const currentLayout = (widget: DashboardWidget): DashboardLayout => layout()[widget.id] ?? widget;
 
+  // A dashboard created from the overview or the gallery is opened by an action
+  // that is still settling. Refreshing those caches from that action holds the
+  // router's transition open, so this page would render once and then never
+  // update. Wait until this page has its data, then refresh them.
+  let refreshedCreatedDashboardCaches = false;
+  createEffect(
+    () => ({
+      data: settledQueryData(dashboard),
+      refreshLists: requestsDashboardCacheRefresh(location.state),
+    }),
+    ({ data, refreshLists }) => {
+      if (!data || !refreshLists || refreshedCreatedDashboardCaches) return;
+
+      refreshedCreatedDashboardCaches = true;
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      ]);
+    },
+  );
+
   createEffect(
     () => settledQueryData(dashboard),
     (data) => {
       if (!data) return;
       setName(data.name);
       setDescription(data.description ?? "");
+      setIcon({
+        icon: (data.icon ?? null) as DashboardIconValue["icon"],
+        iconUrl: data.iconUrl ?? null,
+      });
       setLayout(
         Object.fromEntries(
           data.widgets.map((widget) => [
@@ -357,6 +447,11 @@ export default function DashboardPage() {
         queryKey: enterpriseKeys.dashboard(params.tenantId, params.dashboardId),
       }),
       queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+      queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      // A rename or new icon changes the pinned rail's cached label/artwork.
+      queryClient.invalidateQueries({
+        queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+      }),
     ]);
   };
 
@@ -366,15 +461,24 @@ export default function DashboardPage() {
       enterprise.patchDashboard(params.tenantId, params.dashboardId, {
         name: name(),
         description: description() || null,
+        icon: icon().icon,
+        iconUrl: icon().iconUrl,
       }),
     onMutate: async () => {
       setSettingsError(null);
 
-      const restore = await optimisticUpdate<{ name: string; description?: string | null }>(
-        queryClient,
-        enterpriseKeys.dashboard(params.tenantId, params.dashboardId),
-        (current) => ({ ...current, name: name(), description: description() || null }),
-      );
+      const restore = await optimisticUpdate<{
+        name: string;
+        description?: string | null;
+        icon?: string | null;
+        iconUrl?: string | null;
+      }>(queryClient, enterpriseKeys.dashboard(params.tenantId, params.dashboardId), (current) => ({
+        ...current,
+        name: name(),
+        description: description() || null,
+        icon: icon().icon,
+        iconUrl: icon().iconUrl,
+      }));
 
       return { restore };
     },
@@ -444,9 +548,25 @@ export default function DashboardPage() {
 
       return { restore };
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       setRemoveDashboardError(null);
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
+      const saved = await removePinnedDashboard(
+        resolveTenantId(params.tenantId ?? "") ?? params.tenantId ?? "",
+        params.dashboardId!,
+      );
+
+      if (!saved)
+        toast.error("Could not remove the dashboard from the sidebar", {
+          description: "It may stay pinned until the page reloads.",
+        });
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+        queryClient.invalidateQueries({
+          queryKey: enterpriseKeys.sidebarPreference(params.tenantId),
+        }),
+      ]);
     },
     onError: (cause, _payload, context) => {
       context?.restore();
@@ -723,6 +843,8 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareDimensions),
       Match.when("users", () => userDimensions),
+      Match.when("patch", () => patchDimensions),
+      Match.when("usage", () => usageDimensions),
       Match.orElse(() => deviceDimensions),
     );
 
@@ -730,6 +852,8 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareColumns),
       Match.when("users", () => userColumns),
+      Match.when("patch", () => patchColumns),
+      Match.when("usage", () => usageColumns),
       Match.orElse(() => deviceColumns),
     );
 
@@ -762,6 +886,11 @@ export default function DashboardPage() {
             ← Dashboards
           </a>
           <div class="mt-1 flex flex-wrap items-center gap-2">
+            <DashboardIcon
+              icon={settledQueryData(dashboard)?.icon}
+              iconUrl={settledQueryData(dashboard)?.iconUrl}
+              class="size-4 text-muted-foreground"
+            />
             <h1 class="truncate text-lg font-semibold tracking-tight">
               {settledQueryData(dashboard)?.name ?? "Dashboard"}
             </h1>
@@ -795,6 +924,8 @@ export default function DashboardPage() {
                 tenantId={resolveTenantId(params.tenantId) ?? params.tenantId ?? ""}
                 dashboardId={current().id}
                 name={current().name}
+                icon={current().icon}
+                iconUrl={current().iconUrl}
                 size="sm"
               />
             )}
@@ -865,6 +996,13 @@ export default function DashboardPage() {
             >
               Delete dashboard
             </Button>
+          </div>
+          <div class="mt-2 border-t border-border/70 pt-2">
+            <DashboardIconPicker
+              value={icon()}
+              disabled={saveSettings.isPending}
+              onChange={setIcon}
+            />
           </div>
           <Show when={settingsError()}>
             <p role="alert" class="mt-1.5 text-xs text-destructive">
@@ -1095,6 +1233,8 @@ export default function DashboardPage() {
                         } else {
                           delete config.userFilter;
                           config.query = { all: [] };
+
+                          if (nextDataset !== "usage") delete config.licenceStatus;
                         }
 
                         return {
@@ -1106,7 +1246,11 @@ export default function DashboardPage() {
                   >
                     <option value="devices">Devices</option>
                     <option value="software">Software inventory</option>
+                    <option value="patch">Patch compliance</option>
                     <option value="users">Users (directory)</option>
+                    <Show when={can("applications.read")}>
+                      <option value="usage">Usage &amp; licences</option>
+                    </Show>
                   </select>
                 </label>
                 <Show when={draft().type === "pie"}>
@@ -1151,37 +1295,77 @@ export default function DashboardPage() {
               </div>
 
               <Show
-                when={dataset() !== "users"}
+                when={dataset() !== "users" && dataset() !== "usage"}
                 fallback={
-                  <div class="rounded-lg border border-border bg-surface p-2.5">
-                    <label class="block">
-                      <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                        Directory filter
-                      </span>
-                      <select
-                        class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                        value={configUserStatus(draft().config)}
-                        onChange={(event) => {
-                          const status = event.currentTarget.value;
+                  <Show
+                    when={dataset() === "usage"}
+                    fallback={
+                      <div class="rounded-lg border border-border bg-surface p-2.5">
+                        <label class="block">
+                          <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                            Directory filter
+                          </span>
+                          <select
+                            class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            value={configUserStatus(draft().config)}
+                            onChange={(event) => {
+                              const status = event.currentTarget.value;
 
-                          const userFilter: MutableJsonObject = status === "all" ? {} : { status };
+                              const userFilter: MutableJsonObject =
+                                status === "all" ? {} : { status };
 
-                          setDraft((value) => ({
-                            ...value,
-                            config: { ...value.config, userFilter },
-                          }));
-                        }}
-                      >
-                        <option value="all">All users</option>
-                        <option value="active">Active only</option>
-                        <option value="disabled">Inactive only</option>
-                      </select>
-                    </label>
-                    <p class="mt-1.5 text-xs text-muted-foreground">
-                      The tenant directory, including people who have never signed in. Inactive
-                      people are accounts an administrator disabled.
-                    </p>
-                  </div>
+                              setDraft((value) => ({
+                                ...value,
+                                config: { ...value.config, userFilter },
+                              }));
+                            }}
+                          >
+                            <option value="all">All users</option>
+                            <option value="active">Active only</option>
+                            <option value="disabled">Inactive only</option>
+                          </select>
+                        </label>
+                        <p class="mt-1.5 text-xs text-muted-foreground">
+                          The tenant directory, including people who have never signed in. Inactive
+                          people are accounts an administrator disabled.
+                        </p>
+                      </div>
+                    }
+                  >
+                    <div class="rounded-lg border border-border bg-surface p-2.5">
+                      <label class="block">
+                        <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                          Licence status
+                        </span>
+                        <select
+                          class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                          value={configLicenceStatus(draft().config)}
+                          onChange={(event) => {
+                            const status = event.currentTarget.value;
+
+                            setDraft((value) => {
+                              const config = { ...value.config };
+
+                              if (status === "all") delete config.licenceStatus;
+                              else config.licenceStatus = status;
+
+                              return { ...value, config };
+                            });
+                          }}
+                        >
+                          <option value="all">All titles</option>
+                          <option value="over-allocated">Over-allocated only</option>
+                          <option value="unused">Unused only</option>
+                          <option value="compliant">Compliant only</option>
+                          <option value="unknown">Unknown only</option>
+                        </select>
+                      </label>
+                      <p class="mt-1.5 text-xs text-muted-foreground">
+                        Aggregated foreground time from macOS agents, compared with each
+                        licence's seats. Platforms without a sampler stay unknown, never zero.
+                      </p>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="rounded-lg border border-border bg-surface p-2.5">

@@ -16,7 +16,8 @@ import {
   Download,
   MonitorSmartphone,
 } from "~/components/ui/app-icons";
-import { enterprise, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { billingUsageRemaining, billingUsageState } from "~/lib/billing-usage";
 import type { BillingUsageState } from "~/lib/billing-usage";
 import { preloadPage } from "~/lib/page-data";
@@ -196,137 +197,140 @@ export default function BillingSettingsPage() {
         <div class="grid gap-4 xl:grid-cols-5">
           <Card role="region" aria-labelledby={usageHeadingId} class="min-w-0 xl:col-span-3">
             <div class="p-4 sm:p-5">
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <div class="label-caps">Plan usage</div>
-                <h2
-                  id={usageHeadingId}
-                  class="mt-1 text-lg font-semibold tracking-tight text-foreground"
-                >
-                  Usage & limits
-                </h2>
-                <p class="mt-1 text-xs leading-5 text-muted-foreground">
-                  See how much of your plan this account is using.
-                </p>
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <div class="label-caps">Plan usage</div>
+                  <h2
+                    id={usageHeadingId}
+                    class="mt-1 text-lg font-semibold tracking-tight text-foreground"
+                  >
+                    Usage & limits
+                  </h2>
+                  <p class="mt-1 text-xs leading-5 text-muted-foreground">
+                    See how much of your plan this account is using.
+                  </p>
+                </div>
+                <Show when={billing.data && !billing.data.limitsConfigured}>
+                  <Chip tone="neutral">Unlimited</Chip>
+                </Show>
               </div>
-              <Show when={billing.data && !billing.data.limitsConfigured}>
-                <Chip tone="neutral">Unlimited</Chip>
-              </Show>
-            </div>
 
-            <div class="mt-6 grid gap-6 sm:grid-cols-2 sm:gap-5">
-              <UsageMeter
-                label="Device usage"
-                icon={<MonitorSmartphone class="size-4" />}
-                used={billing.data?.devicesUsed ?? 0}
-                limit={billing.data?.deviceLimit}
-                overLimit={billing.data?.overDeviceLimit ?? false}
-                detail={`${billing.data?.billableDevices ?? 0} billable ${billing.data?.billableDevices === 1 ? "device" : "devices"}`}
-              />
-              <UsageMeter
-                label="Tenant usage"
-                icon={<Building2 class="size-4" />}
-                used={billing.data?.tenantsUsed ?? 0}
-                limit={billing.data?.tenantLimit}
-                overLimit={billing.data?.overTenantLimit ?? false}
-                detail={
-                  billing.data?.tenantsUsed === 1
-                    ? "1 organisation owned"
-                    : `${billing.data?.tenantsUsed ?? 0} organisations owned`
-                }
-              />
-            </div>
+              <div class="mt-6 grid gap-6 sm:grid-cols-2 sm:gap-5">
+                <UsageMeter
+                  label="Device usage"
+                  icon={<MonitorSmartphone class="size-4" />}
+                  used={billing.data?.devicesUsed ?? 0}
+                  limit={billing.data?.deviceLimit}
+                  overLimit={billing.data?.overDeviceLimit ?? false}
+                  detail={`${billing.data?.billableDevices ?? 0} billable ${billing.data?.billableDevices === 1 ? "device" : "devices"}`}
+                />
+                <UsageMeter
+                  label="Tenant usage"
+                  icon={<Building2 class="size-4" />}
+                  used={billing.data?.tenantsUsed ?? 0}
+                  limit={billing.data?.tenantLimit}
+                  overLimit={billing.data?.overTenantLimit ?? false}
+                  detail={
+                    billing.data?.tenantsUsed === 1
+                      ? "1 organisation owned"
+                      : `${billing.data?.tenantsUsed ?? 0} organisations owned`
+                  }
+                />
+              </div>
 
-            <div class="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-              <p class="max-w-prose text-xs leading-5 text-muted-foreground">
-                Only enrolled devices are billable. Checked-out devices stop counting toward the
-                next billing period.
-              </p>
-              <Button as="a" href={`/t/${params.tenantId}/devices`} variant="ghost" size="sm">
-                View devices
-                <ArrowRight class="size-3.5" />
-              </Button>
-            </div>
+              <div class="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+                <p class="max-w-prose text-xs leading-5 text-muted-foreground">
+                  Only enrolled devices are billable. Checked-out devices stop counting toward the
+                  next billing period.
+                </p>
+                <Button as="a" href={`/t/${params.tenantId}/devices`} variant="ghost" size="sm">
+                  View devices
+                  <ArrowRight class="size-3.5" />
+                </Button>
+              </div>
             </div>
           </Card>
 
           <Card role="region" aria-labelledby={planHeadingId} class="min-w-0 xl:col-span-2">
             <div class="p-4 sm:p-5">
-            <div class="flex items-center justify-between gap-3">
-              <h2 id={planHeadingId} class="label-caps">
-                Current plan
-              </h2>
-              <Chip capitalize tone={statusTone(billing.data?.status, configured())}>
-                {billing.data?.configured === false
-                  ? "unavailable"
-                  : (billing.data?.status ?? "inactive")}
-              </Chip>
-            </div>
-            <p class="mt-3 text-3xl font-semibold leading-none tracking-tight capitalize text-foreground">
-              {billing.data?.plan ?? "Free"}
-            </p>
-            <p class="mt-2 text-xs leading-5 text-muted-foreground">
-              Current plan and renewal details.
-            </p>
+              <div class="flex items-center justify-between gap-3">
+                <h2 id={planHeadingId} class="label-caps">
+                  Current plan
+                </h2>
+                <Chip capitalize tone={statusTone(billing.data?.status, configured())}>
+                  {billing.data?.configured === false
+                    ? "unavailable"
+                    : (billing.data?.status ?? "inactive")}
+                </Chip>
+              </div>
+              <p class="mt-3 text-3xl font-semibold leading-none tracking-tight capitalize text-foreground">
+                {billing.data?.plan ?? "Free"}
+              </p>
+              <p class="mt-2 text-xs leading-5 text-muted-foreground">
+                Current plan and renewal details.
+              </p>
 
-            <dl class="mt-6 divide-y divide-border text-xs">
-              <DefinitionRow
-                label="Current period ends"
-                value={
-                  <TimeHoverCard
-                    label="Current period ends"
-                    value={billing.data?.periodEnd}
-                    display="local"
-                    class="w-auto"
-                  />
-                }
-              />
-              <DefinitionRow label="Billable devices" value={billing.data?.billableDevices ?? 0} />
-              <DefinitionRow
-                label="Cancellation"
-                value={billing.data?.cancelAtPeriodEnd ? "At period end" : "Not scheduled"}
-              />
-            </dl>
+              <dl class="mt-6 divide-y divide-border text-xs">
+                <DefinitionRow
+                  label="Current period ends"
+                  value={
+                    <TimeHoverCard
+                      label="Current period ends"
+                      value={billing.data?.periodEnd}
+                      display="local"
+                      class="w-auto"
+                    />
+                  }
+                />
+                <DefinitionRow
+                  label="Billable devices"
+                  value={billing.data?.billableDevices ?? 0}
+                />
+                <DefinitionRow
+                  label="Cancellation"
+                  value={billing.data?.cancelAtPeriodEnd ? "At period end" : "Not scheduled"}
+                />
+              </dl>
 
-            <div class="mt-6">
-              <Show when={can("billing.write")}>
-                <div class="flex flex-wrap gap-2">
-                  <Show when={!subscribed()}>
+              <div class="mt-6">
+                <Show when={can("billing.write")}>
+                  <div class="flex flex-wrap gap-2">
+                    <Show when={!subscribed()}>
+                      <Button
+                        onClick={() => checkout.mutate()}
+                        disabled={checkout.isPending || billing.isLoading || !sellable()}
+                      >
+                        {checkout.isPending ? "Opening checkout…" : "Choose a plan"}
+                      </Button>
+                    </Show>
                     <Button
-                      onClick={() => checkout.mutate()}
-                      disabled={checkout.isPending || billing.isLoading || !sellable()}
+                      variant={subscribed() ? "default" : "outline"}
+                      onClick={() => portal.mutate()}
+                      disabled={portal.isPending || billing.isLoading || !sellable()}
                     >
-                      {checkout.isPending ? "Opening checkout…" : "Choose a plan"}
+                      {portal.isPending
+                        ? "Opening…"
+                        : subscribed()
+                          ? "Manage plan in Stripe"
+                          : "Open billing portal"}
+                      <ArrowUpRight class="size-3.5" />
                     </Button>
-                  </Show>
-                  <Button
-                    variant={subscribed() ? "default" : "outline"}
-                    onClick={() => portal.mutate()}
-                    disabled={portal.isPending || billing.isLoading || !sellable()}
-                  >
-                    {portal.isPending
-                      ? "Opening…"
-                      : subscribed()
-                        ? "Manage plan in Stripe"
-                        : "Open billing portal"}
-                    <ArrowUpRight class="size-3.5" />
-                  </Button>
-                </div>
-                <p class="mt-2 text-xs leading-5 text-muted-foreground">
-                  Stripe handles payment methods, plan changes and cancellations. Seat counts follow
-                  your fleet automatically.
-                </p>
-              </Show>
-              <Show when={!sellable()}>
-                <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                  {configured()
-                    ? "This deployment has no plan catalogue configured, so Checkout is unavailable."
-                    : "Checkout and the billing portal are unavailable until Stripe is configured for this deployment."}
-                </p>
-              </Show>
-              <ErrorText error={checkout.error} />
-              <ErrorText error={portal.error} />
-            </div>
+                  </div>
+                  <p class="mt-2 text-xs leading-5 text-muted-foreground">
+                    Stripe handles payment methods, plan changes and cancellations. Seat counts
+                    follow your fleet automatically.
+                  </p>
+                </Show>
+                <Show when={!sellable()}>
+                  <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    {configured()
+                      ? "This deployment has no plan catalogue configured, so Checkout is unavailable."
+                      : "Checkout and the billing portal are unavailable until Stripe is configured for this deployment."}
+                  </p>
+                </Show>
+                <ErrorText error={checkout.error} />
+                <ErrorText error={portal.error} />
+              </div>
             </div>
           </Card>
         </div>
@@ -608,9 +612,15 @@ function Callout(props: {
     <div class={cn("flex items-start gap-2.5 rounded-lg border p-4", tone().box, props.class)}>
       <Show
         when={props.tone === "success"}
-        fallback={<span class={cn("mt-0.5 size-4 shrink-0", tone().text)}><CircleAlert class="size-4" /></span>}
+        fallback={
+          <span class={cn("mt-0.5 size-4 shrink-0", tone().text)}>
+            <CircleAlert class="size-4" />
+          </span>
+        }
       >
-        <span class={cn("mt-0.5 size-4 shrink-0", tone().text)}><CheckCircle2 class="size-4" /></span>
+        <span class={cn("mt-0.5 size-4 shrink-0", tone().text)}>
+          <CheckCircle2 class="size-4" />
+        </span>
       </Show>
       <div class={cn("min-w-0 text-xs leading-relaxed", tone().text)}>{props.children}</div>
     </div>

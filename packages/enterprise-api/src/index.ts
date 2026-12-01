@@ -14,6 +14,8 @@ export * from "./mcpOAuth.js";
 
 export * from "./policyDeployment.js";
 
+export * from "./policyDeploymentSql.js";
+
 export * from "./policyList.js";
 
 export * from "./policySummary.js";

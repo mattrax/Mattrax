@@ -18,15 +18,17 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups" \
 Add devices and policies:
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "assign": {
-      "devices": ["device_id"],
-      "policies": ["policy_id", { "id": "other_policy", "mode": "exclude" }]
-    },
-    "unassign": { "devices": [], "policies": [] }
+    "membership": {
+      "assign": {
+        "devices": ["device_id"],
+        "policies": ["policy_id", { "id": "other_policy", "mode": "exclude" }]
+      },
+      "unassign": { "devices": [], "policies": [] }
+    }
   }'
 ```
 
@@ -82,6 +84,7 @@ no `none` condition may match. An empty rule set matches nothing.
 | `userExternalId`           | `contains`, `eq`, `ne`, `prefix`                                         |
 | `userSource`               | `eq`, `ne` (`entra`, `scim`, `manual`)                                   |
 | `group`                    | `in`, `notIn` (one or more tenant group ids)                             |
+| `catalogueRelease`        | `behind`, `current`, `unknown` (catalogue title id or bundle id)        |
 
 Missing device values never match.
 
@@ -136,6 +139,23 @@ group. A device excluded from the referenced group is not in its materialised
 membership, so it does not match `in` either. Group references are
 tenant-scoped; cross-tenant ids are rejected.
 
+### Catalogue versions
+
+The **Catalogue version** criterion targets a catalogue app whose installed
+inventory is behind the version the tenant currently targets. Its value is a
+catalogue title id (for example `zoom-workplace`) or the app's bundle id.
+
+- `behind` matches an installed version older than the target, including a device
+  whose last update attempt failed.
+- `current` matches when the reported version is equal to the target.
+- `unknown` matches when inventory for that title is missing or cannot be compared.
+
+A device with no state for the referenced title fails every operator, so a rule
+cannot sweep in devices that do not have the catalogue app. This criterion is
+offered by the dynamic-group builder only; device tables do not load the
+per-device release state. The application page shows the same per-device state
+and counts.
+
 ### Conditions on linked people
 
 `user*` conditions read the directory users linked to a device through
@@ -187,10 +207,10 @@ A group can contain other device groups. Membership is the transitive union of t
 group's own members and every child group's members, including children of children.
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$PARENT_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$PARENT_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "assign": { "childGroups": ["child_group_id"] } }'
+  -d '{ "membership": { "assign": { "childGroups": ["child_group_id"] } } }'
 ```
 
 Inherited devices are materialised into `group_device` with `source = 'nested'`, so
@@ -215,12 +235,14 @@ Exclusions always win over manual membership, rule matches, directory-derived me
 and inherited membership.
 
 ```bash
-curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID/members" \
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
   -H "Authorization: Bearer $MATTRAX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "exclude": { "devices": ["device_id"], "users": ["directory_user_id"] },
-    "unexclude": { "devices": [], "users": [] }
+    "membership": {
+      "exclude": { "devices": ["device_id"], "users": ["directory_user_id"] },
+      "unexclude": { "devices": [], "users": [] }
+    }
   }'
 ```
 
@@ -254,6 +276,28 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/sync" \
 
 Windows devices poll. Android policies are pushed directly when assignments change.
 
+## Save
+
+`PATCH /groups/:id` writes the header and membership in one transaction. Send only the
+changed header fields and an optional `membership` patch:
+
+```bash
+curl -X PATCH "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/groups/$GROUP_ID" \
+  -H "Authorization: Bearer $MATTRAX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "Engineering",
+        "membership": {
+          "assign": { "devices": ["device_id"], "policies": ["policy_id"] },
+          "unassign": { "devices": [] }
+        } }'
+```
+
+Derived membership (dynamic rules, directory links, nesting and dependent groups) is
+recomputed from the final state inside the same transaction. A save that only changes
+`name` or `notes` recomputes nothing and wakes no devices. An optional
+`expectedUpdatedAt` returns `412` with the current record when the group changed since
+it was loaded.
+
 ## Duplicate and delete
 
 ```bash
@@ -283,14 +327,13 @@ Bulk delete returns `{ deleted, failed }`.
 
 ## API endpoints
 
-| Method             | Path                                             | Purpose                |
-| ------------------ | ------------------------------------------------ | ---------------------- |
-| `GET/POST`         | `/api/v1/tenants/:tenantId/groups`               | List / create          |
-| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/groups/:id`           | Read / update / delete |
-| `GET`              | `/api/v1/tenants/:tenantId/groups/:id/preview`   | Dynamic preview        |
-| `PATCH`            | `/api/v1/tenants/:tenantId/groups/:id/members`   | Assign/unassign        |
-| `POST`             | `/api/v1/tenants/:tenantId/groups/sync`          | Wake affected devices  |
-| `POST`             | `/api/v1/tenants/:tenantId/groups/:id/duplicate` | Duplicate              |
+| Method             | Path                                             | Purpose               |
+| ------------------ | ------------------------------------------------ | --------------------- |
+| `GET/POST`         | `/api/v1/tenants/:tenantId/groups`               | List / create         |
+| `GET/PATCH/DELETE` | `/api/v1/tenants/:tenantId/groups/:id`           | Read / save / delete  |
+| `GET`              | `/api/v1/tenants/:tenantId/groups/:id/preview`   | Dynamic preview       |
+| `POST`             | `/api/v1/tenants/:tenantId/groups/sync`          | Wake affected devices |
+| `POST`             | `/api/v1/tenants/:tenantId/groups/:id/duplicate` | Duplicate             |
 
 ## Next
 

@@ -1,6 +1,7 @@
 import { useBeforeLeave } from "@solidjs/router";
-import { createSignal, onSettled } from "solid-js";
+import { createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { createEventListener } from "@solid-primitives/event-listener";
 import { Button } from "@mattrax/ui";
 import {
   Dialog,
@@ -61,17 +62,15 @@ export function useUnsavedChanges(
     setPending({ run: () => event.retry(true) });
   });
 
-  onSettled(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
+  createEventListener(
+    () => (typeof window === "undefined" ? undefined : window),
+    "beforeunload",
+    (event: BeforeUnloadEvent) => {
       if (!dirty()) return;
       event.preventDefault();
       event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", beforeUnload);
-
-    return () => window.removeEventListener("beforeunload", beforeUnload);
-  });
+    },
+  );
 
   const discard = () => {
     const action = pending();

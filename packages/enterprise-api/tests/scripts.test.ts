@@ -8,6 +8,8 @@ import {
   StepUpRequired,
   EnterpriseUnauthorized,
   hasPermission,
+  scriptConfigurationKind,
+  scriptPolicySystemKey,
 } from "@mattrax/enterprise-domain";
 import {
   createScript,
@@ -203,6 +205,95 @@ describe("script persistence", () => {
       await runEffect(listScripts(db, { ...otherOrganization, scriptsEnabled: true }, [])),
     ).toMatchObject({ scripts: [] });
     expect(await runEffect(deleteScript(db, otherOrgId, id))).toEqual({ deleted: false });
+  });
+});
+
+describe("TypeScript scripts", () => {
+  const typescriptScript = {
+    ...scriptValues,
+    name: "Typed inventory",
+    language: "typescript" as const,
+    body: [
+      "interface Report { hostname: string }",
+      "const report: Report = { hostname: \"mac-1\" };",
+      "console.log(JSON.stringify(report));",
+    ].join("\n"),
+  };
+
+  it("stores the source and the compiled JavaScript at save time", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    const row = db.store.script.find((entry: any) => entry.id === result.id);
+
+    expect(row.body).toBe(typescriptScript.body);
+    expect(row.language).toBe("typescript");
+    expect(row.compiledBody).toContain("const report =");
+    expect(row.compiledBody).not.toContain("interface Report");
+    expect(row.compiledBody).not.toContain(": Report");
+  });
+
+  it("rejects a TypeScript body that does not compile without saving it", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    const result = await runEffect(
+      updateScript(
+        db,
+        orgId,
+        id,
+        { language: "typescript", body: "const answer: number = ;" },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ problem: expect.stringContaining("TypeScript line 1") });
+    expect(db.store.script.find((row: any) => row.id === id)?.language).toBe("bash");
+  });
+
+  it("clears the compiled body when a script switches back to a shell", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    expect(db.store.script.find((row: any) => row.id === result.id)?.compiledBody).toBeTruthy();
+
+    await runEffect(updateScript(db, orgId, result.id, { language: "bash", body: "echo hi" }, now));
+
+    const row = db.store.script.find((entry: any) => entry.id === result.id);
+
+    expect(row.language).toBe("bash");
+    expect(row.compiledBody).toBeNull();
+  });
+
+  it("delivers the compiled body to the agent, never the source", async () => {
+    const db = await seed();
+    const result = await runEffect(
+      createScript(db, orgId, user.id, typescriptScript, now),
+    );
+
+    if (!("id" in result)) throw new Error(result.problem);
+
+    db.store.script_assignment.push({
+      scriptId: result.id,
+      organizationId: orgId,
+      targetType: "device",
+      targetId: "dv_device-1",
+      createdAt: now,
+    });
+
+    const sync = await runEffect(scriptAgentSync(db, orgId, "dv_device-1", now));
+
+    expect(sync.scripts[0]?.language).toBe("typescript");
+    expect(sync.scripts[0]?.body).toContain("const report =");
+    expect(sync.scripts[0]?.body).not.toContain("interface Report");
   });
 });
 
@@ -921,5 +1012,130 @@ describe("handler enforcement", () => {
     );
 
     expect(denied).toBeInstanceOf(EnterpriseUnauthorized);
+  });
+});
+
+describe("policy-delivered scripts", () => {
+  const seedPolicyScript = (db: any, scriptId: string, deviceIds: ReadonlyArray<string>) => {
+    db.store.policy.push({
+      id: `pl_script_${scriptId}`,
+      organizationId: orgId,
+      name: "Rotate logs",
+      notes: null,
+      priority: 0,
+      systemKey: scriptPolicySystemKey(scriptId),
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: `pl_script_${scriptId}`,
+      kind: scriptConfigurationKind(scriptId),
+      scope: "device",
+      data: {},
+      hash: "script-hash",
+    });
+
+    for (const deviceId of deviceIds)
+      db.store.device_policy.push({
+        deviceId,
+        policyId: `pl_script_${scriptId}`,
+        mode: "include",
+      });
+  };
+
+  it("authorises ingestion and fans out from a policy edge without a shim row", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    seedPolicyScript(db, id, ["dv_device-1"]);
+
+    expect(db.store.script_assignment).toEqual([]);
+    expect((await runEffect(scriptAssignedDeviceIds(db, orgId, id))).map((row) => row.id)).toEqual([
+      "dv_device-1",
+    ]);
+
+    const result = await runEffect(
+      recordScriptAgentResult(
+        db,
+        { id: "dv_device-1", organizationId: orgId },
+        {
+          runId: ExecutionId.fromParam("exe_policy-run"),
+          scriptId: id,
+          trigger: "interval",
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "succeeded" });
+    expect(db.store.script_execution).toHaveLength(1);
+  });
+
+  it("creates a policy edge on the first assignment of a new script", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    const result = await runEffect(
+      patchScriptAssignments(
+        db,
+        orgId,
+        id,
+        { assign: { devices: [DeviceId.fromParam("dv_device-1")] } },
+        now,
+      ),
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(
+      db.store.policy.find((row: any) => row.systemKey === scriptPolicySystemKey(id)),
+    ).toBeTruthy();
+    expect(
+      db.store.configuration.find(
+        (row: any) => row.kind === scriptConfigurationKind(id),
+      ),
+    ).toBeTruthy();
+    expect(db.store.device_policy).toContainEqual(
+      expect.objectContaining({ deviceId: "dv_device-1" }),
+    );
+  });
+
+  it("removes the migrated policy edge on unassign", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    seedPolicyScript(db, id, ["dv_device-1"]);
+
+    const result = await runEffect(
+      patchScriptAssignments(
+        db,
+        orgId,
+        id,
+        { unassign: { devices: [DeviceId.fromParam("dv_device-1")] } },
+        now,
+      ),
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(db.store.device_policy).toEqual([]);
+    expect(await runEffect(scriptAssignedDeviceIds(db, orgId, id))).toEqual([]);
+  });
+
+  it("deletes the delivery kind when the script is deleted", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    seedPolicyScript(db, id, ["dv_device-1"]);
+
+    expect(await runEffect(deleteScript(db, orgId, id))).toEqual({ deleted: true });
+    expect(
+      db.store.configuration.filter((row: any) => row.kind === scriptConfigurationKind(id)),
+    ).toEqual([]);
+    expect(
+      db.store.policy.filter((row: any) => row.systemKey === scriptPolicySystemKey(id)),
+    ).toEqual([]);
   });
 });

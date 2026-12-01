@@ -24,13 +24,15 @@ import { Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { toast } from "~/components/toast";
 import { downloadBlob } from "~/lib/download";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   DashboardReport,
   DashboardReportFormat,
   DashboardReportFrequency,
   DashboardReportRun,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { useTenantPermissions } from "~/lib/permissions";
 import { cn } from "~/lib/utils";

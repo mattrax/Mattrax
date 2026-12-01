@@ -48,7 +48,8 @@ import {
 } from "~/components/ui/app-icons";
 import StaleWriteBanner from "~/components/stale-write-banner";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import {
   optimisticallyPatchItem,
@@ -87,7 +88,7 @@ import {
 import type { WifiSecurity } from "~/lib/policy-designer/presets";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 
 const decodePolicyRow = Schema.decodeUnknownOption(PolicyRow);
 
@@ -254,6 +255,24 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
       platforms: ["apple"],
     };
 
+  if (kind === "mttx.windows.update") {
+    const target =
+      isString(record.featureTargetProduct) && isString(record.featureTargetVersion)
+        ? `${record.featureTargetProduct} ${record.featureTargetVersion}`
+        : isString(record.featureTargetVersion)
+          ? record.featureTargetVersion
+          : null;
+
+    return {
+      title: "Windows update ring",
+      subtitle: [
+        target ? `Feature target ${target}` : "Scoped ring, no feature target",
+        record.driverMode === "defer" ? "drivers excluded" : "drivers included",
+      ].join(" · "),
+      collections: [],
+      platforms: ["windows"],
+    };
+  }
   if (kind === "mttx.windows.laps")
     return {
       title: "Windows LAPS",
@@ -349,7 +368,8 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
       },
       {
         permission: "policies.read",
@@ -1013,9 +1033,7 @@ export default function PolicyDetailPage() {
           description="Payloads delivered to devices in this policy's scope."
           actions={
             <div class="flex flex-wrap items-center gap-2">
-              <Badge variant="secondary">
-                {visibleConfigurations().length}
-              </Badge>
+              <Badge variant="secondary">{visibleConfigurations().length}</Badge>
               <Button
                 as="a"
                 size="sm"
@@ -1065,7 +1083,7 @@ export default function PolicyDetailPage() {
                   <span>
                     Android delivery is not available for this tenant. This policy is saved, but no
                     Android device will receive it until Android Enterprise is connected in{" "}
-                    <a class="underline" href={`/t/${params.tenantId}/settings/management`}>
+                    <a class="underline" href={`/t/${params.tenantId}/settings/management/android`}>
                       Settings → Management
                     </a>
                     .
@@ -1097,21 +1115,13 @@ export default function PolicyDetailPage() {
                 <span class="flex flex-wrap items-center justify-end gap-1.5">
                   <For each={data().platforms}>
                     {(platform) => (
-                      <Badge variant="outline">
-                        {policyScopePlatformLabel(platform)}
-                      </Badge>
+                      <Badge variant="outline">{policyScopePlatformLabel(platform)}</Badge>
                     )}
                   </For>
                   <Show when={policyOsRangeLabel(data())}>
-                    {(range) => (
-                      <Badge variant="secondary">
-                        {range()}
-                      </Badge>
-                    )}
+                    {(range) => <Badge variant="secondary">{range()}</Badge>}
                   </Show>
-                  <Badge variant="outline">
-                    {policyScopeChannelLabel(data().channels)}
-                  </Badge>
+                  <Badge variant="outline">{policyScopeChannelLabel(data().channels)}</Badge>
                 </span>
               )}
             </Show>
@@ -1382,9 +1392,7 @@ export default function PolicyDetailPage() {
                         class="rounded-xs outline-none hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/30"
                         href={`/t/${params.tenantId}/policies/${params.policyId}/deployment?version=${deployment.version}`}
                       >
-                        <Badge variant="secondary">
-                          Version {deployment.version}
-                        </Badge>
+                        <Badge variant="secondary">Version {deployment.version}</Badge>
                       </a>
                       <TimeHoverCard
                         label="Deployed"
@@ -1514,11 +1522,7 @@ function ConfigurationCard(props: {
         </span>
         <span class="flex shrink-0 items-center gap-1.5">
           <For each={info().platforms}>
-            {(platform) => (
-              <Badge variant="outline">
-                {platformLabel(platform)}
-              </Badge>
-            )}
+            {(platform) => <Badge variant="outline">{platformLabel(platform)}</Badge>}
           </For>
           <span class="disclosure-chevron">
             <ChevronDown class="size-3.5 shrink-0" />
@@ -1809,32 +1813,32 @@ function AddConfigurationDialog(props: {
             <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={autoJoin()}
- onCheckedChange={(checked) => setAutoJoin(checked === true)}
-/>
+                  checked={autoJoin()}
+                  onCheckedChange={(checked) => setAutoJoin(checked === true)}
+                />
                 Join automatically
               </label>
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={hidden()}
- onCheckedChange={(checked) => setHidden(checked === true)}
-/>
+                  checked={hidden()}
+                  onCheckedChange={(checked) => setHidden(checked === true)}
+                />
                 Hidden network
               </label>
             </div>
             <div class="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={apple()}
- onCheckedChange={(checked) => setApple(checked === true)}
-/>
+                  checked={apple()}
+                  onCheckedChange={(checked) => setApple(checked === true)}
+                />
                 Apple
               </label>
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={windows()}
- onCheckedChange={(checked) => setWindows(checked === true)}
-/>
+                  checked={windows()}
+                  onCheckedChange={(checked) => setWindows(checked === true)}
+                />
                 Windows
               </label>
             </div>
@@ -1855,16 +1859,16 @@ function AddConfigurationDialog(props: {
             <div class="flex flex-col gap-2 text-xs text-muted-foreground">
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={requireAlphanumeric()}
- onCheckedChange={(checked) => setRequireAlphanumeric(checked === true)}
-/>
+                  checked={requireAlphanumeric()}
+                  onCheckedChange={(checked) => setRequireAlphanumeric(checked === true)}
+                />
                 Require letters and numbers
               </label>
               <label class="flex items-center gap-2">
                 <Checkbox
- checked={allowSimple()}
- onCheckedChange={(checked) => setAllowSimple(checked === true)}
-/>
+                  checked={allowSimple()}
+                  onCheckedChange={(checked) => setAllowSimple(checked === true)}
+                />
                 Allow simple passcodes (e.g. 1111)
               </label>
             </div>

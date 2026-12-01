@@ -12,7 +12,8 @@ import { Checkbox, LoadingState } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { ArrowLeft } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { isPolicyEnabled } from "~/lib/policy-delivery";
 import { createStaleWriteGuard } from "~/lib/stale-write";
@@ -26,7 +27,7 @@ import {
 import type { PolicyDraft } from "~/lib/policy-designer/build";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 
 /**
  * The designer carries the policy schema, ADMX import and preview engine. It

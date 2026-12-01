@@ -387,8 +387,12 @@ export const loadCollectionEffect = (platform: PlatformId, collectionId: string)
 export const loadCollection = (platform: PlatformId, collectionId: string) =>
   runCatalogue(loadCollectionEffect(platform, collectionId));
 
-/** The identity a selection stores for a property; mirrors `valueKey` in `build.ts`. */
-const searchValueKey = (property: Property, platform: PlatformId) =>
+/**
+ * The identity a selection stores for a property. Windows vector/CSP settings
+ * are identified by OMA-URI, not just the key; an ADMX field overrides the key
+ * with its element id so it stays individually addressable.
+ */
+export const valueKey = (property: Property, platform: PlatformId) =>
   property.valueKey ?? (platform === "windows" ? (property.address ?? property.key) : property.key);
 
 const buildSearchIndex = (data: PlatformData): SearchIndex => ({
@@ -397,7 +401,7 @@ const buildSearchIndex = (data: PlatformData): SearchIndex => ({
     data.collections.map((collection) => [
       collection.id,
       collectionProperties(collection).map((property) => [
-        searchValueKey(property, data.id),
+        valueKey(property, data.id),
         searchableText(property),
       ]),
     ]),

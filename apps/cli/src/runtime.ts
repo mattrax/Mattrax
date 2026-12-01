@@ -2,7 +2,7 @@ import { Context, Effect, FileSystem, Layer, Path } from "effect";
 import { HttpClient } from "effect/http";
 import { createHttpApi } from "./client.ts";
 import type { MattraxApi } from "./client.ts";
-import type { CliFailure } from "./settings.ts";
+import type { CliFailure } from "./failure.ts";
 import {
   configPath,
   environmentValue,

@@ -12,11 +12,9 @@ import { flush } from "solid-js";
 import { Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceRow } from "@mattrax/enterprise-domain/client";
-import {
-  enterprise as realEnterprise,
-  enterpriseKeys,
-  enterpriseQueries as realEnterpriseQueries,
-} from "~/lib/enterprise";
+import { enterprise as realEnterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries as realEnterpriseQueries } from "~/lib/enterprise/queries";
 import { asFake, recorder } from "../../../../../../../../packages/config/testing/recorder.ts";
 import DeviceDetailPage from "./[deviceId]";
 import DevicesPage from "./index";
@@ -32,7 +30,10 @@ const makeApi = () => ({
   searchDevices: recorder<unknown[], Promise<{ devices: DeviceRow[]; total: number }>>(
     async () => ({ devices: [], total: 0 }),
   ),
-  list: recorder<unknown[], Promise<{ rows: unknown[] }>>(async () => ({ rows: [] })),
+  list: recorder<unknown[], Promise<{ rows: unknown[]; total: number }>>(async () => ({
+    rows: [],
+    total: 0,
+  })),
   deviceHandoverImpact: recorder<unknown[], Promise<{ devices: unknown[]; canExport: boolean }>>(
     async () => ({ devices: [], canExport: true }),
   ),
@@ -74,6 +75,10 @@ const makeApi = () => ({
   listDirectory: recorder<unknown[], Promise<{ users: unknown[]; groups: unknown[] }>>(
     async () => ({ users: [], groups: [] }),
   ),
+  searchUsers: recorder<unknown[], Promise<{ users: unknown[]; total: number }>>(async () => ({
+    users: [],
+    total: 0,
+  })),
   getDeviceUsers: recorder<unknown[], Promise<{ users: unknown[] }>>(async () => ({ users: [] })),
   listDeviceAppleUsers: recorder<unknown[], Promise<{ users: unknown[]; enrollmentMode: string }>>(
     async () => ({ users: [], enrollmentMode: "device" }),
@@ -111,7 +116,7 @@ const makeApi = () => ({
     unknown[],
     Promise<{ violations: unknown[]; rules: unknown[] }>
   >(async () => ({ violations: [], rules: [] })),
-  patchGroupMembers: recorder<unknown[], Promise<unknown>>(async () => undefined),
+  saveGroup: recorder<unknown[], Promise<unknown>>(async () => undefined),
 });
 
 let api = makeApi();
@@ -249,6 +254,15 @@ const makeDeps = (): DevicePageDeps =>
       listAttributes: api.listAttributes,
       listDeviceAttributeCollection: api.listDeviceAttributeCollection,
       listDirectory: api.listDirectory,
+      searchUsers: api.searchUsers,
+      searchGroups: async () => {
+        const result = await api.list();
+
+        return {
+          groups: result.rows,
+          total: result.rows.length,
+        } as Awaited<ReturnType<typeof realEnterprise.searchGroups>>;
+      },
       getDeviceUsers: api.getDeviceUsers,
       listDeviceAppleUsers: api.listDeviceAppleUsers,
       getAppleBusinessManager: api.getAppleBusinessManager,
@@ -256,7 +270,7 @@ const makeDeps = (): DevicePageDeps =>
       getDeviceEffectivePolicy: api.getDeviceEffectivePolicy,
       listDeviceApplications: api.listDeviceApplications,
       getDeviceRestrictedSoftware: api.getDeviceRestrictedSoftware,
-      patchGroupMembers: api.patchGroupMembers,
+      saveGroup: api.saveGroup,
     },
     decodeDeviceRow: (data: unknown) =>
       Option.getOrUndefined(Schema.decodeUnknownOption(DeviceRow)(data)),
@@ -280,6 +294,28 @@ const makeDeps = (): DevicePageDeps =>
         settled(enterpriseKeys.deviceUsers(tenantId, deviceId), { users: [] }),
       directory: (tenantId: string | undefined) =>
         settled(enterpriseKeys.directory(tenantId), { users: [], groups: [] }),
+      vppAssignments: (tenantId: string | undefined) =>
+        settled(enterpriseKeys.vppAssignments(tenantId), {
+          assignments: [
+            {
+              deviceId: "dv_device-apple",
+              serial: "SERIAL-apple",
+              adamId: "361309726",
+              state: "assigned",
+              eventId: null,
+              lastError: null,
+              updatedAt: at,
+            },
+          ],
+          userAssignments: [],
+        }),
+      searchUsers: (
+        tenantId: string | undefined,
+        query: Parameters<typeof realEnterpriseQueries.searchUsers>[1] = {},
+      ) => ({
+        ...realEnterpriseQueries.searchUsers(tenantId, query),
+        queryFn: async () => api.searchUsers(tenantId, query),
+      }),
       deviceAppleUsers: (tenantId: string | undefined, deviceId: string | undefined) =>
         settled(enterpriseKeys.deviceAppleUsers(tenantId, deviceId), {
           users: [],
@@ -601,6 +637,7 @@ describe("device detail async boundary", () => {
           updatedAt: at,
         },
       ],
+      total: 3,
     });
     const client = makeClient();
     const { host } = mount(() => <DeviceDetailPage />, client);
@@ -624,7 +661,7 @@ describe("device detail async boundary", () => {
     });
 
     const add = deferred<unknown>();
-    api.patchGroupMembers.mockReturnValueOnce(add.promise);
+    api.saveGroup.mockReturnValueOnce(add.promise);
     const select = host.querySelector<HTMLSelectElement>("#device-group-select")!;
     select.value = "group-new";
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -632,7 +669,7 @@ describe("device detail async boundary", () => {
     const addButton = textButton(host, "Add")!;
     addButton.click();
 
-    await vi.waitFor(() => expect(api.patchGroupMembers).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(api.saveGroup).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => {
       expect(host.querySelector('a[href$="/groups/group-new"]')).not.toBeNull();
     });
@@ -642,7 +679,7 @@ describe("device detail async boundary", () => {
       expect(textButton(host, "Remove")?.disabled).toBe(true);
     });
     textButton(host, "Remove")!.click();
-    expect(api.patchGroupMembers).toHaveBeenCalledTimes(1);
+    expect(api.saveGroup).toHaveBeenCalledTimes(1);
 
     add.reject(new Error("add rejected"));
     flush();
@@ -653,7 +690,7 @@ describe("device detail async boundary", () => {
     });
 
     const remove = deferred<unknown>();
-    api.patchGroupMembers.mockReturnValueOnce(remove.promise);
+    api.saveGroup.mockReturnValueOnce(remove.promise);
     textButton(host, "Remove")!.click();
 
     await vi.waitFor(() => {
@@ -661,7 +698,7 @@ describe("device detail async boundary", () => {
     });
     await vi.waitFor(() => expect(textButton(host, "Add")!.disabled).toBe(true));
     textButton(host, "Add")!.click();
-    expect(api.patchGroupMembers).toHaveBeenCalledTimes(2);
+    expect(api.saveGroup).toHaveBeenCalledTimes(2);
 
     remove.reject(new Error("remove rejected"));
     flush();
@@ -677,7 +714,7 @@ describe("device detail async boundary", () => {
     ] as const;
     // The two deferred calls above used one-shot return values; the recorder's
     // persistent implementation now handles this final, fast rejection.
-    api.patchGroupMembers.mockImplementation(() => {
+    api.saveGroup.mockImplementation(() => {
       const current = client.getQueryData<{
         groups: ReadonlyArray<{ id: string }>;
       }>(membershipKey);
@@ -847,6 +884,7 @@ describe("device detail async boundary", () => {
         expect(host.querySelector('[aria-label="Sync device now"]')).not.toBeNull();
       });
       expect(host.textContent).toContain("Device inventory");
+      if (platform.proto === "apple") expect(host.textContent).toContain("Apps & Books licences");
       expect(host.textContent).toContain("Health");
       expect(host.textContent).toContain("Healthy");
       expect(host.textContent).toContain("Remote actions");

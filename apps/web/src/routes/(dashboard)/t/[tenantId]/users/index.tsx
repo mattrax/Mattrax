@@ -6,8 +6,8 @@ import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/commo
 import { MdmPersistentColumnsTable } from "~/components/mdm/entity-table";
 import type { MdmColumn } from "~/components/mdm/entity-table";
 import { User } from "~/components/ui/app-icons";
-import { enterpriseQueries } from "~/lib/enterprise";
-import type { UserListRow } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { UserListRow } from "@mattrax/enterprise-domain/client";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";
@@ -44,6 +44,11 @@ export default function UsersPage() {
 
   const users = useQuery(() => enterpriseQueries.users(params.tenantId));
   const rows = () => users.data?.rows ?? [];
+  /**
+   * The legacy people list serves one bounded page. Say so explicitly instead
+   * of letting a large tenant believe the page shows everyone.
+   */
+  const truncated = () => (users.data?.total ?? 0) > rows().length;
 
   /** The device column is only meaningful to a role that can read devices. */
   const columns = (): MdmColumn<UserListRow>[] => {
@@ -138,6 +143,13 @@ export default function UsersPage() {
         title="Users"
         description="People synced from your directory providers. Open a person to see their groups, linked devices and assigned policies."
       />
+      <Show when={truncated()}>
+        <p class="rounded-lg border border-warning/30 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed text-warning-foreground">
+          Showing the first {rows().length} of {users.data?.total} directory people. This tenant has
+          more people than one page serves; the directory page and the API can page through the
+          rest.
+        </p>
+      </Show>
       <MdmPersistentColumnsTable<UserListRow>
         rows={rows()}
         columns={columns()}
