@@ -14,6 +14,8 @@ export const ENROLLMENT_ATTEMPT_OUTCOMES = [
   "ok",
   /** The page required an account or directory sign-in that was not present. */
   "unauthorized",
+  /** Signed in, but the session no longer meets the account's assurance policy. */
+  "reauth_required",
   "bad_code",
   "disabled",
   "limit",

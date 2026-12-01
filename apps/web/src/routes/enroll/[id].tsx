@@ -21,6 +21,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@matt
 import { Label } from "@mattrax/ui";
 import { ChevronRight, KeyRound, ShieldCheck } from "~/components/ui/app-icons";
 import type { EnrollmentResponse } from "~/lib/enterprise";
+import { authClient } from "~/lib/auth";
 import { lookupPublicEnrollment } from "~/lib/enrollment.server";
 import {
   deviceLimitCardDescription,
@@ -94,6 +95,40 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
     const value = found();
 
     return isLockedEnrollment(value) ? value : undefined;
+  };
+
+  const lockCopy = () => {
+    const value = locked();
+
+    if (value?.accessDeniedReason === "insufficient_assurance")
+      return "You are signed in, but this session does not meet the organization's verification requirements. Sign out and sign in again to continue.";
+
+    if (value?.accessDeniedReason === "not_member")
+      return "The account you are signed in with is not a member of this organization. Sign in with a different account.";
+
+    if (value?.accessDeniedReason === "directory_link_required")
+      return "Your account is not linked to this organization's directory. Sign in with an account linked to it, or contact your administrator.";
+
+    return value?.accessRequired === "directory"
+      ? "This organization requires a directory account. Sign in with the account your administrator configured."
+      : "This organization requires a Mattrax account. Sign in with an account that belongs to it.";
+  };
+
+  const needsSignOut = () => {
+    const reason = locked()?.accessDeniedReason;
+
+    return (
+      reason === "insufficient_assurance" ||
+      reason === "not_member" ||
+      reason === "directory_link_required"
+    );
+  };
+
+  const signOutAndContinue = async () => {
+    if (isServer) return;
+
+    await authClient.signOut().catch(() => undefined);
+    window.location.assign(locked()?.signInUrl ?? "/login");
   };
   const brandName = () => branding()?.displayName ?? "Mattrax";
   const brandColor = () => branding()?.brandColor ?? DEFAULT_BRAND_COLOR;
@@ -203,20 +238,29 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
                   <span class="mt-0.5 text-brand">
                     <ShieldCheck class="size-4 shrink-0" aria-hidden="true" />
                   </span>
-                  <p class="text-sm leading-6 text-muted-foreground">
-                    {locked()?.accessRequired === "directory"
-                      ? "This organization requires a directory account. Sign in with the account your administrator configured."
-                      : "This organization requires a Mattrax account. Sign in with an account that belongs to it."}
-                  </p>
+                  <p class="text-sm leading-6 text-muted-foreground">{lockCopy()}</p>
                 </div>
-                <Button
-                  as="a"
-                  href={locked()?.signInUrl ?? "/login"}
-                  class="min-h-11 w-full"
+                <Show
+                  when={!needsSignOut()}
+                  fallback={
+                    <Button
+                      variant="outline"
+                      class="min-h-11 w-full"
+                      onClick={() => void signOutAndContinue()}
+                    >
+                      Sign out and try again
+                    </Button>
+                  }
                 >
-                  Sign in to continue
-                  <ChevronRight class="size-4" aria-hidden="true" />
-                </Button>
+                  <Button
+                    as="a"
+                    href={locked()?.signInUrl ?? "/login"}
+                    class="min-h-11 w-full"
+                  >
+                    Sign in to continue
+                    <ChevronRight class="size-4" aria-hidden="true" />
+                  </Button>
+                </Show>
               </div>
             </Show>
 

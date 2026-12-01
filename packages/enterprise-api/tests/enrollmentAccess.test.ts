@@ -104,6 +104,18 @@ const makeContext = () => {
           session: session("user-1", 2),
         });
 
+      if (requestHeaders.cookie === "mattrax_session=oauth")
+        return Effect.succeed({
+          user: db.store.account[0],
+          oauth: { accountId: "user-1", connectionId: "connection-1" },
+        });
+
+      if (requestHeaders.cookie === "mattrax_session=no-assurance")
+        return Effect.succeed({
+          user: db.store.account[0],
+          session: { sessionId: "session-1", subjectId: "user-1" },
+        });
+
       return Effect.fail(new EnterpriseUnauthorized({ message: "Unauthenticated" }));
     },
     listApiTokens: () => Effect.succeed({ tokens: [] }),
@@ -175,9 +187,11 @@ describe("enrollment access policy", () => {
       authenticated: true,
     });
 
-    // A password already entered survives the sign-in round trip.
+    // The submitted password (and any other query state) must not travel
+    // through the identity provider round trip.
     await expect(lookup(service, id, { code: "shared-code" })).resolves.toMatchObject({
-      signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${id}?code=shared-code`)}`,
+      accessDeniedReason: "not_signed_in",
+      signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${id}`)}`,
     });
   });
 
@@ -202,6 +216,7 @@ describe("enrollment access policy", () => {
     expect(anonymous).toMatchObject({
       authenticated: false,
       accessRequired: "account",
+      accessDeniedReason: "not_signed_in",
       signInUrl: "/login?returnTo=%2Fenroll%2F" + encodeURIComponent(id),
     });
     expect(anonymous).not.toHaveProperty("apple");
@@ -218,7 +233,11 @@ describe("enrollment access policy", () => {
 
     const denied = await lookup(service, id, { headers: outsiderHeaders });
 
-    expect(denied).toMatchObject({ authenticated: false, accessRequired: "account" });
+    expect(denied).toMatchObject({
+      authenticated: false,
+      accessRequired: "account",
+      accessDeniedReason: "not_member",
+    });
   });
 
   it("allows a signed-in member", async () => {
@@ -245,11 +264,34 @@ describe("enrollment access policy", () => {
 
     await expect(
       lookup(service, id, { headers: { cookie: "mattrax_session=mfa-one" } }),
-    ).resolves.toMatchObject({ authenticated: false, accessRequired: "account" });
+    ).resolves.toMatchObject({
+      authenticated: false,
+      accessRequired: "account",
+      accessDeniedReason: "insufficient_assurance",
+    });
 
     await expect(
       lookup(service, id, { headers: { cookie: "mattrax_session=mfa-two" } }),
     ).resolves.toMatchObject({ authenticated: true });
+  });
+
+  it("rejects OAuth and sessions without assurance evidence", async () => {
+    const { db, service } = makeContext();
+    const id = await enrollmentId(service);
+    await patchAccess(service, { enrollmentAccess: "account" });
+
+    await expect(
+      lookup(service, id, { headers: { cookie: "mattrax_session=oauth" } }),
+    ).resolves.toMatchObject({ authenticated: false, accessDeniedReason: "not_signed_in" });
+
+    await expect(
+      lookup(service, id, { headers: { cookie: "mattrax_session=no-assurance" } }),
+    ).resolves.toMatchObject({
+      authenticated: false,
+      accessDeniedReason: "insufficient_assurance",
+    });
+
+    expect(attempts(db).some((row) => row.outcome === "reauth_required")).toBe(true);
   });
 
   it("still requires the password after the account check", async () => {
@@ -288,7 +330,23 @@ describe("enrollment access policy", () => {
     // A member who signed in with a password is not a directory identity.
     const memberOnly = await lookup(service, id, { headers });
 
-    expect(memberOnly).toMatchObject({ authenticated: false, accessRequired: "directory" });
+    expect(memberOnly).toMatchObject({
+      authenticated: false,
+      accessRequired: "directory",
+      accessDeniedReason: "directory_link_required",
+    });
+
+    // A link belonging to a different tenant must not satisfy this one.
+    db.store.sso_identity.push({
+      organizationId: "org-2",
+      objectId: "other-object",
+      accountId: "user-1",
+      createdAt: now,
+    });
+    await expect(lookup(service, id, { headers })).resolves.toMatchObject({
+      authenticated: false,
+      accessDeniedReason: "directory_link_required",
+    });
 
     db.store.sso_identity.push({
       organizationId: "org-1",

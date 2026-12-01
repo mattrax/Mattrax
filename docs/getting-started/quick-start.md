@@ -62,10 +62,11 @@ For a first test, a custom profile with a harmless restriction is enough. See
    **Directory account**, and optionally set an enrollment password and a device cap.
 4. Copy the enrollment link or show the QR code.
 
-Open self-service is the default: the link alone is enough, but it is rate-limited and an
-optional password is checked before the profile can be downloaded. A Mattrax or directory
-policy instead requires the person to sign in first; the password is not embedded in the QR
-code either way.
+New organizations require a signed-in Mattrax account by default; choose **Open
+self-service** explicitly if the link alone should be enough. A directory policy instead
+requires an account linked to the organization's directory. The link is rate-limited, and an
+optional password is checked before the profile can be downloaded; the password is not
+embedded in the QR code either way.
 
 ## 6. Enroll the device
 

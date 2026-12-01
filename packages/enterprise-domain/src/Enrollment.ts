@@ -72,6 +72,15 @@ export const EnrollmentResponse = Schema.Union([
      * enrollment password. The page renders a sign-in prompt for it.
      */
     accessRequired: Schema.optional(Schema.Literals(["account", "directory"])),
+    /** Why the identity check failed, when it is not simply anonymous. */
+    accessDeniedReason: Schema.optional(
+      Schema.Literals([
+        "not_signed_in",
+        "insufficient_assurance",
+        "not_member",
+        "directory_link_required",
+      ]),
+    ),
     /** Relative sign-in URL that returns to this enrollment page. */
     signInUrl: Schema.optional(Schema.String),
   }),
@@ -114,6 +123,8 @@ export const EnrollmentAttemptOutcome = Schema.Literals([
   "ok",
   /** The page required an account or directory sign-in that was not present. */
   "unauthorized",
+  /** Signed in, but the session no longer meets the account's assurance policy. */
+  "reauth_required",
   "bad_code",
   "disabled",
   "limit",

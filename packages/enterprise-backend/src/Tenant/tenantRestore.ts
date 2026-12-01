@@ -1515,10 +1515,6 @@ export const applyTenantBundle = (
       if (bundle.enrollment) {
         const value = {
           code: bundle.enrollment.code,
-          // A legacy bundle predates the access policy and was captured while
-          // enrollment was open, so restore preserves that explicit behaviour.
-          enrollmentAccess: bundle.enrollment.enrollmentAccess ?? "open",
-          directoryEnrollmentEnabled: bundle.enrollment.directoryEnrollmentEnabled ?? true,
           enabledApple: bundle.enrollment.enabledApple,
           enabledWindows: bundle.enrollment.enabledWindows,
           enabledAndroid: bundle.enrollment.enabledAndroid,
@@ -1526,17 +1522,32 @@ export const applyTenantBundle = (
           maxDevices: bundle.enrollment.maxDevices,
           updatedAt: timestamp,
         };
+        const access = bundle.enrollment.enrollmentAccess;
+        const directoryEnabled = bundle.enrollment.directoryEnrollmentEnabled;
 
         if (enrollment)
+          // A legacy bundle predates the access policy. Updating an existing
+          // tenant must leave its current policy untouched rather than
+          // downgrading an authenticated tenant to the legacy open link.
           yield* tx
             .update(schema.enterpriseEnrollment)
-            .set(value)
+            .set({
+              ...value,
+              ...(access !== undefined ? { enrollmentAccess: access } : {}),
+              ...(directoryEnabled !== undefined
+                ? { directoryEnrollmentEnabled: directoryEnabled }
+                : {}),
+            })
             .where(eq(schema.enterpriseEnrollment.organizationId, organization.id));
         else
           yield* tx.insert(schema.enterpriseEnrollment).values({
             id: EnrollmentId.make(),
             organizationId: organization.id,
             ...value,
+            // A new tenant created from a legacy bundle keeps the behaviour
+            // that bundle was captured under.
+            enrollmentAccess: access ?? "open",
+            directoryEnrollmentEnabled: directoryEnabled ?? true,
             createdAt: timestamp,
           });
       }

@@ -1130,7 +1130,8 @@ export default function EnrollmentSettingsPage() {
 
 const outcomeLabels = new Map<string, string>([
   ["ok", "Success"],
-  ["unauthorized", "Not signed in"],
+  ["unauthorized", "Not authorized"],
+  ["reauth_required", "Verification required"],
   ["bad_code", "Bad password"],
   ["disabled", "Disabled"],
   ["limit", "Device limit"],
@@ -1143,6 +1144,7 @@ const outcomeTone = (outcome: string) =>
   Match.value(outcome).pipe(
     Match.when("ok", () => "success" as const),
     Match.when("unauthorized", () => "warning" as const),
+    Match.when("reauth_required", () => "warning" as const),
     Match.when("bad_code", () => "warning" as const),
     Match.when("disabled", () => "neutral" as const),
     Match.when("limit", () => "warning" as const),

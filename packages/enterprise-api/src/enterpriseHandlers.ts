@@ -8719,15 +8719,6 @@ const createEnterpriseServiceImpl = ({
     });
 
   /**
-   * Resolve the person viewing the public enrollment page from the forwarded
-   * session cookie. Returns null for an anonymous or expired session, an
-   * account that is not a member of this tenant, or any auth failure — the
-   * route is public, so every failure is simply "not signed in".
-   *
-   * `directory` records whether the account is linked to this tenant's
-   * configured identity provider, which is what the stricter policy requires.
-   */
-  /**
    * The subset of a verified session needed to decide whether the person
    * completed the assurance its account requires. An API token has no session
    * and therefore can never satisfy an enrollment gate.
@@ -8770,11 +8761,28 @@ const createEnterpriseServiceImpl = ({
     );
   };
 
+  type EnrollmentIdentityResult =
+    | {
+        readonly kind: "authenticated";
+        readonly accountId: string;
+        readonly directory: boolean;
+      }
+    | { readonly kind: "anonymous" }
+    | { readonly kind: "insufficient_assurance" }
+    | { readonly kind: "not_member" };
+
+  /**
+   * Resolve the person viewing the public enrollment page from the forwarded
+   * session cookie. "anonymous" covers every non-interactive or absent
+   * credential; a real session that no longer satisfies the account's current
+   * assurance policy is reported separately so the page can tell the person to
+   * sign in again instead of implying they are logged out.
+   */
   const resolveEnrollmentIdentity = (
     inputHeaders: Readonly<Record<string, string | undefined>> | undefined,
     organizationId: string,
     directoryProviderConfigured: boolean,
-  ) =>
+  ): Effect.Effect<EnrollmentIdentityResult> =>
     Effect.gen(function* () {
       const headers = Object.fromEntries(
         Object.entries(inputHeaders ?? {}).filter(
@@ -8784,26 +8792,27 @@ const createEnterpriseServiceImpl = ({
 
       // The public page is served from the same origin as the API, so the
       // session cookie arrives only when the person is signed in.
-      if (!headers.cookie) return null;
+      if (!headers.cookie) return { kind: "anonymous" } as const;
 
       const resolved = yield* auth.requireUser({ headers }).pipe(Effect.option);
 
-      if (Option.isNone(resolved)) return null;
+      if (Option.isNone(resolved)) return { kind: "anonymous" } as const;
 
       // Enrollment is an interactive, browser-bound action. Bearer/API/OAuth
       // credentials and a session that has not satisfied the account's current
       // assurance requirement (for example an MFA-pending or downgraded
       // session) must not authorise it.
-      if (!resolved.value.session || resolved.value.apiToken || resolved.value.oauth) return null;
+      if (!resolved.value.session || resolved.value.apiToken || resolved.value.oauth)
+        return { kind: "anonymous" } as const;
 
       if (!sessionSatisfiesAccountRequirement(resolved.value.user, resolved.value.session))
-        return null;
+        return { kind: "insufficient_assurance" } as const;
       const accountId = resolved.value.user.id;
       const member = yield* db.query.member.findFirst({
         where: { organizationId, accountId },
       });
 
-      if (!member) return null;
+      if (!member) return { kind: "not_member" } as const;
       const directory = directoryProviderConfigured
         ? Boolean(
             yield* db.query.ssoIdentity.findFirst({
@@ -8812,8 +8821,61 @@ const createEnterpriseServiceImpl = ({
           )
         : false;
 
-      return { accountId, directory };
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+      return { kind: "authenticated", accountId, directory } as const;
+    }).pipe(Effect.catchCause(() => Effect.succeed({ kind: "anonymous" } as const)));
+
+  /**
+   * Explain a denied enrollment and choose the activity-log outcome. Keeping
+   * this in one place stops the page copy and the recorded audit from drifting.
+   */
+  type EnrollmentDenial = {
+    readonly reason:
+      | "not_signed_in"
+      | "insufficient_assurance"
+      | "not_member"
+      | "directory_link_required";
+    readonly outcome: "unauthorized" | "reauth_required";
+    readonly detail: string;
+  };
+
+  const enrollmentDenial = (
+    identity: EnrollmentIdentityResult,
+    requiredAccess: "account" | "directory",
+  ): EnrollmentDenial => {
+    if (identity.kind === "insufficient_assurance")
+      return {
+        reason: "insufficient_assurance",
+        outcome: "reauth_required",
+        detail: "The signed-in session does not satisfy the enrollment assurance policy",
+      };
+
+    if (identity.kind === "not_member")
+      return {
+        reason: "not_member",
+        outcome: "unauthorized",
+        detail: "Enrollment requires an account that is a member of this organization",
+      };
+
+    if (
+      identity.kind === "authenticated" &&
+      requiredAccess === "directory" &&
+      !identity.directory
+    )
+      return {
+        reason: "directory_link_required",
+        outcome: "unauthorized",
+        detail: "Enrollment requires an account linked to the organization's directory",
+      };
+
+    return {
+      reason: "not_signed_in",
+      outcome: "unauthorized",
+      detail:
+        requiredAccess === "directory"
+          ? "Enrollment requires a signed-in directory account"
+          : "Enrollment requires a signed-in Mattrax account",
+    };
+  };
 
   /**
    * Resolve the tenant's configured enrollment requirement. Directory access
@@ -19178,26 +19240,25 @@ const createEnterpriseServiceImpl = ({
             directoryProviderConfigured,
           );
           const allowed =
-            identity !== null && (requiredAccess === "account" || identity.directory);
+            identity.kind === "authenticated" &&
+            (requiredAccess === "account" || identity.directory);
 
           if (!allowed) {
-            yield* record(
-              "unauthorized",
-              requiredAccess === "directory"
-                ? "Enrollment requires a signed-in directory account"
-                : "Enrollment requires a signed-in Mattrax account",
-            );
+            const denial = enrollmentDenial(identity, requiredAccess);
 
-            const returnTo = code
-              ? `/enroll/${enrollment.id}?code=${encodeURIComponent(code)}`
-              : `/enroll/${enrollment.id}`;
+            yield* record(denial.outcome, denial.detail);
 
+            // Never carry the submitted enrollment password through the
+            // identity provider round trip: it would appear in the SSO state,
+            // IdP logs, browser history and access logs. The password can be
+            // entered again after sign-in.
             return {
               name: organization.name,
               branding,
               authenticated: false as const,
               accessRequired: requiredAccess,
-              signInUrl: `/login?returnTo=${encodeURIComponent(returnTo)}`,
+              accessDeniedReason: denial.reason,
+              signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${enrollment.id}`)}`,
             };
           }
         }
@@ -21039,23 +21100,28 @@ const createEnterpriseServiceImpl = ({
             directoryProviderConfigured,
           );
           const allowed =
-            identity !== null && (requiredAccess === "account" || identity.directory);
+            identity.kind === "authenticated" &&
+            (requiredAccess === "account" || identity.directory);
 
           if (!allowed) {
+            const denial = enrollmentDenial(identity, requiredAccess);
+
             yield* recordEnrollmentAttempt({
               organizationId: enrollment.organizationId,
               enrollmentId: enrollment.id,
               platform: "unknown",
-              outcome: "unauthorized",
-              detail: "Enrollment answers require a signed-in identity",
+              outcome: denial.outcome,
+              detail: `Enrollment answers: ${denial.detail}`,
             });
 
             return yield* Effect.fail(
               new EnterpriseForbidden({
                 message:
-                  requiredAccess === "directory"
-                    ? "Sign in with your organization directory account to continue."
-                    : "Sign in with a Mattrax account to continue.",
+                  denial.reason === "insufficient_assurance"
+                    ? "Sign in again so this session meets the organization's verification requirements."
+                    : requiredAccess === "directory"
+                      ? "Sign in with your organization directory account to continue."
+                      : "Sign in with a Mattrax account to continue.",
               }),
             );
           }

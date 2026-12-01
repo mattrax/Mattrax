@@ -2327,6 +2327,7 @@ export const enrollmentAttempt = mysqlTable(
       enum: [
         "ok",
         "unauthorized",
+        "reauth_required",
         "bad_code",
         "disabled",
         "limit",
