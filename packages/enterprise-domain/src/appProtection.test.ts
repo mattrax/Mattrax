@@ -90,9 +90,7 @@ describe("app protection policy", () => {
   });
 
   it("validates the configuration shape and scope", () => {
-    expect(
-      appProtectionConfigurationProblem({ blockCopyPaste: true }, "device"),
-    ).toBeUndefined();
+    expect(appProtectionConfigurationProblem({ blockCopyPaste: true }, "device")).toBeUndefined();
     expect(appProtectionConfigurationProblem(null)).toContain("must be an object");
     expect(appProtectionConfigurationProblem({ blockCopyPaste: "yes" })).toContain(
       "must be a boolean",
