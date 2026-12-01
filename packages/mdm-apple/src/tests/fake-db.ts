@@ -350,6 +350,20 @@ class SelectBuilder {
     return rows.map((row) =>
       Object.fromEntries(
         Object.entries(fields).map(([key, field]) => {
+          // A whole table selected as a named field (`{ delivery, endpoint }`)
+          // projects as a nested row, matching the production driver. A left
+          // join with no match contributes no columns, so it is undefined.
+          const nested = tableName(field);
+
+          if (nested) {
+            const prefix = `${nested}.`;
+            const entries = Object.entries(row)
+              .filter(([name]) => name.startsWith(prefix))
+              .map(([name, value]) => [name.slice(prefix.length), value]);
+
+            return [key, entries.length === 0 ? undefined : Object.fromEntries(entries)];
+          }
+
           const table = field?.table ? tableName(field.table) : undefined;
           const column = field?.name ?? key;
           const candidates = [
