@@ -10,12 +10,14 @@ import {
   GraphAutopilotProfileResponse,
   GraphAutopilotProfilesResponse,
   GraphDomainsResponse,
+  GraphEntraDevicesResponse,
   GraphGroupDeltaResponse,
   GraphOAuth2PermissionGrantsResponse,
   GraphServicePrincipalsResponse,
   GraphUserDeltaResponse,
   graphAutopilotDeviceFromWire,
   graphAutopilotProfileFromWire,
+  graphEntraDeviceFromWire,
   graphGroupFromWire,
   graphUserFromWire,
   importedAutopilotDevices,
@@ -27,6 +29,7 @@ import type {
   GraphAutopilotProfile,
   GraphDeltaPage,
   GraphDomain,
+  GraphEntraDevice,
   GraphGroup,
   GraphPage,
   GraphUser,
@@ -272,6 +275,25 @@ export type AzureGraphService = {
     tenantId: string,
     id: string,
     groupId: string,
+  ) => Effect.Effect<void, AzureGraphError>;
+  /**
+   * Find the Entra directory device object whose `deviceId` (the Azure AD
+   * device id) matches a value a Windows device reported as `AADDeviceID`.
+   * Returns null when no directory object matches.
+   */
+  readonly findEntraDeviceByAzureAdDeviceId: (
+    tenantId: string,
+    azureAdDeviceId: string,
+  ) => Effect.Effect<GraphEntraDevice | null, AzureGraphError>;
+  /**
+   * Set the compliance/management flags on an Entra directory device object.
+   * Microsoft permits this for Intune or an approved MDM app on Windows; other
+   * platforms require the Partner Compliance Management API instead.
+   */
+  readonly setEntraDeviceCompliance: (
+    tenantId: string,
+    objectId: string,
+    input: { readonly isCompliant: boolean; readonly isManaged: boolean },
   ) => Effect.Effect<void, AzureGraphError>;
 };
 
@@ -1326,6 +1348,41 @@ export const AzureGraphLive = (config: AzureGraphConfig, options: AzureGraphLive
           GraphBitlockerRecoveryKeySchema,
         );
 
+      const entraDeviceBase = `${graphBaseUrl}/devices`;
+
+      const findEntraDeviceByAzureAdDeviceId = (
+        tenantId: string,
+        azureAdDeviceId: string,
+      ): Effect.Effect<GraphEntraDevice | null, AzureGraphError> =>
+        Effect.gen(function* () {
+          const filter = `deviceId eq '${azureAdDeviceId.replaceAll("'", "''")}'`;
+          const page = yield* get(
+            tenantId,
+            entraDeviceBase +
+              "?$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,isCompliant,isManaged,accountEnabled,trustType,registrationDateTime" +
+              "&$filter=" +
+              encodeURIComponent(filter),
+            GraphEntraDevicesResponse,
+          );
+
+          const match = page.value[0];
+
+          return match ? graphEntraDeviceFromWire(match) : null;
+        });
+
+      const setEntraDeviceCompliance = (
+        tenantId: string,
+        objectId: string,
+        input: { readonly isCompliant: boolean; readonly isManaged: boolean },
+      ): Effect.Effect<void, AzureGraphError> =>
+        request(
+          tenantId,
+          "PATCH",
+          `${entraDeviceBase}/${encodeURIComponent(objectId)}`,
+          null,
+          jsonObject({ isCompliant: input.isCompliant, isManaged: input.isManaged }),
+        );
+
       const assignAutopilotProfile = (
         tenantId: string,
         id: string,
@@ -1360,10 +1417,11 @@ export const AzureGraphLive = (config: AzureGraphConfig, options: AzureGraphLive
         createAutopilotProfile,
         updateAutopilotProfile,
         assignAutopilotProfile,
+        findEntraDeviceByAzureAdDeviceId,
+        setEntraDeviceCompliance,
         deviceLocalCredentials,
         listBitlockerRecoveryKeys,
         getBitlockerRecoveryKey,
       });
     }),
   );
-

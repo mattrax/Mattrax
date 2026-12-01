@@ -1849,6 +1849,104 @@ export const entraDirectorySync = mysqlTable("entra_directory_sync", {
 });
 
 /**
+ * Tenant configuration for reporting device compliance to Microsoft Entra ID.
+ *
+ * platforms and compliant_health_levels are JSON arrays of stable enum values.
+ * The row is optional: a tenant that has never configured reporting is
+ * unconfigured, and the adapter does nothing.
+ */
+export const entraComplianceConfig = mysqlTable("entra_compliance_config", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  /** Entra-facing platforms whose result may be reported. */
+  platforms: json("platforms").$type<string[]>(),
+  /** Device health levels the tenant treats as compliant. */
+  compliantHealthLevels: json("compliant_health_levels").$type<string[]>(),
+  includeOsPolicy: boolean("include_os_policy").notNull().default(true),
+  unknownIsNonCompliant: boolean("unknown_is_non_compliant").notNull().default(false),
+  /** Delay a downgrade for this many minutes; zero reports immediately. */
+  gracePeriodMinutes: int("grace_period_minutes").notNull().default(0),
+  /** Publish transitions to subscribed tenant webhooks for an operator bridge. */
+  reportWebhook: boolean("report_webhook").notNull().default(true),
+  /** Update Windows Entra device objects through Microsoft Graph. */
+  reportWindowsGraph: boolean("report_windows_graph").notNull().default(true),
+  /** Scheduled evaluation cadence in minutes. Zero disables scheduled runs. */
+  syncIntervalMinutes: int("sync_interval_minutes").notNull().default(60),
+  lastRunAt: timestamp("last_run_at"),
+  lastError: text("last_error"),
+  nextSyncAt: timestamp("next_sync_at"),
+  lastCounts: json("last_counts"),
+  createdAt: timestamp("created_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
+/**
+ * Per-device Entra compliance state. The row is the transition journal: a push
+ * only happens when the reported state differs from last_state, and a failed
+ * delivery keeps its attempt count/backoff so the next run can retry without
+ * treating the device as already reported.
+ */
+export const entraComplianceDevice = mysqlTable(
+  "entra_compliance_device",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    /** Azure AD device id, once a Windows device reports one. */
+    entraDeviceId: shortText("entra_device_id"),
+    mappingStatus: varchar("mapping_status", {
+      length: 16,
+      enum: ["matched", "candidate", "unmatched"],
+    })
+      .notNull()
+      .default("unmatched"),
+    mappingMethod: varchar("mapping_method", {
+      length: 32,
+      enum: ["entra-device-id", "serial", "none"],
+    })
+      .notNull()
+      .default("none"),
+    /** Last successfully reported state (after the tenant grace period). */
+    lastState: varchar("last_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    /** Last evaluated state before the grace period, for diagnostics. */
+    lastEvaluatedState: varchar("last_evaluated_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    lastReasons: json("last_reasons"),
+    /** First evaluation that found the device non-compliant. */
+    nonCompliantSince: timestamp("non_compliant_since"),
+    lastReportedAt: timestamp("last_reported_at"),
+    lastAttemptedAt: timestamp("last_attempted_at"),
+    lastError: text("last_error"),
+    /** Consecutive failed deliveries; reset to zero after a success. */
+    attempts: int("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.deviceId] }),
+    // Covers the foreign key to device; the primary key starts with the
+    // organisation, so it cannot serve this FK.
+    index("entra_compliance_device_device_idx").on(table.deviceId),
+    // Preview and counts read the tenant's rows in one scan.
+    index("entra_compliance_device_organization_state_idx").on(
+      table.organizationId,
+      table.lastState,
+    ),
+  ],
+);
+
+/**
  * Google Workspace directory sync state and tenant credentials.
  *
  * The service-account JSON is sealed with the deployment `AUTH_SECRET`; only
@@ -3304,7 +3402,9 @@ export const deviceApple = mysqlTable("device_apple", {
    * null means the record is unknown (never written, or a command was queued
    * and its outcome is not confirmed yet), so the next sync replays once.
    */
-  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
+  restrictedSoftwareProfiles: json(
+    "restricted_software_profiles",
+  ).$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */

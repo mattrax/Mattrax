@@ -141,8 +141,7 @@ export const GraphDeviceLocalCredentialInfoSchema = Schema.Struct({
   credentials: Schema.optional(Schema.Array(GraphDeviceLocalCredentialSchema)),
 });
 
-export type GraphDeviceLocalCredentialInfo =
-  typeof GraphDeviceLocalCredentialInfoSchema.Type;
+export type GraphDeviceLocalCredentialInfo = typeof GraphDeviceLocalCredentialInfoSchema.Type;
 
 /**
  * A BitLocker recovery key backed up to Microsoft Entra ID. The list endpoint
@@ -153,9 +152,7 @@ export const GraphBitlockerRecoveryKeySchema = Schema.Struct({
   id: Schema.String,
   deviceId: Schema.optional(Schema.NullOr(Schema.String)),
   createdDateTime: Schema.optional(Schema.NullOr(Schema.String)),
-  volumeType: Schema.optional(
-    Schema.NullOr(Schema.Union([Schema.String, Schema.Number])),
-  ),
+  volumeType: Schema.optional(Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
   key: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
@@ -448,3 +445,53 @@ export function importedAutopilotDevices(
 
   return [graphAutopilotDeviceFromWire(response)];
 }
+
+const GraphEntraDeviceWire = Schema.Struct({
+  id: Schema.String,
+  deviceId: optionalString,
+  displayName: optionalString,
+  operatingSystem: optionalString,
+  operatingSystemVersion: optionalString,
+  isCompliant: optionalBoolean,
+  isManaged: optionalBoolean,
+  accountEnabled: optionalBoolean,
+  trustType: optionalString,
+  registrationDateTime: optionalString,
+});
+
+/** An Entra ID device object (the directory object, not an Intune managedDevice). */
+export type GraphEntraDevice = {
+  readonly id: string;
+  /** Azure AD device id; device policy can match this to a Windows AADDeviceID. */
+  readonly deviceId?: string;
+  readonly displayName?: string;
+  readonly operatingSystem?: string;
+  readonly operatingSystemVersion?: string;
+  readonly isCompliant?: boolean;
+  readonly isManaged?: boolean;
+  readonly accountEnabled?: boolean;
+  readonly trustType?: string;
+  readonly registrationDateTime?: string;
+};
+
+export function graphEntraDeviceFromWire(
+  device: typeof GraphEntraDeviceWire.Type,
+): GraphEntraDevice {
+  return {
+    id: device.id,
+    deviceId: device.deviceId ?? undefined,
+    displayName: device.displayName ?? undefined,
+    operatingSystem: device.operatingSystem ?? undefined,
+    operatingSystemVersion: device.operatingSystemVersion ?? undefined,
+    isCompliant: device.isCompliant ?? undefined,
+    isManaged: device.isManaged ?? undefined,
+    accountEnabled: device.accountEnabled ?? undefined,
+    trustType: device.trustType ?? undefined,
+    registrationDateTime: device.registrationDateTime ?? undefined,
+  };
+}
+
+export const GraphEntraDevicesResponse = Schema.Struct({
+  value: Schema.Array(GraphEntraDeviceWire),
+  "@odata.nextLink": Schema.optional(Schema.NullOr(Schema.String)),
+});
