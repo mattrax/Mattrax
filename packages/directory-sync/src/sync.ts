@@ -51,6 +51,95 @@ const now = () => new Date();
 
 const normalisedEmail = (email: string) => email.trim().toLowerCase();
 
+/**
+ * Collapse duplicate people within one provider page.
+ *
+ * A provider may repeat an object inside a batch (or across a page boundary
+ * that the caller joined). The page is diffed and written as one set, so a
+ * duplicate has to merge here: two inserts for one provider id would fail the
+ * unique key. The later record wins for the fields it supplies; a record whose
+ * address another record on the page already claimed is dropped, because the
+ * first identity for an address owns the row in the tenant.
+ */
+const dedupeUserPage = (
+  page: ReadonlyArray<DirectoryUserRecord>,
+): ReadonlyArray<DirectoryUserRecord> => {
+  const merged: DirectoryUserRecord[] = [];
+  const indexByExternalId = new Map<string, number>();
+  const claimedEmails = new Set<string>();
+
+  for (const record of page) {
+    // Without a provider object id the person cannot be upserted; keep the
+    // record so the rest of the page logic decides (it skips them).
+    if (!record.externalId) {
+      merged.push(record);
+      continue;
+    }
+
+    const existingIndex = indexByExternalId.get(record.externalId);
+
+    if (existingIndex !== undefined) {
+      // Merge field by field so an absent field on the later record keeps the
+      // value the earlier one supplied.
+      const previous = merged[existingIndex]!;
+      const disabled = record.disabled ?? previous.disabled;
+      const removed = record.removed ?? previous.removed;
+      const orgUnit = record.orgUnit ?? previous.orgUnit;
+
+      merged[existingIndex] = {
+        externalId: record.externalId,
+        email: record.email || previous.email,
+        name: record.name || previous.name,
+        ...(disabled === undefined ? {} : { disabled }),
+        ...(removed === undefined ? {} : { removed }),
+        ...(orgUnit === undefined ? {} : { orgUnit }),
+      };
+      continue;
+    }
+
+    const email = record.email ? normalisedEmail(record.email) : "";
+
+    if (email && claimedEmails.has(email)) continue;
+
+    indexByExternalId.set(record.externalId, merged.length);
+
+    if (email) claimedEmails.add(email);
+
+    merged.push(record);
+  }
+
+  return merged;
+};
+
+/**
+ * Collapse duplicate groups within one provider page, unioning their member
+ * lists. A later record overrides the group's display fields and its removal
+ * flag, matching the last-write-wins order the rest of the pipeline uses.
+ */
+const dedupeGroupPage = (
+  page: ReadonlyArray<DirectoryGroupRecord>,
+): ReadonlyArray<DirectoryGroupRecord> => {
+  type MutableGroup = { -readonly [Key in keyof DirectoryGroupRecord]: DirectoryGroupRecord[Key] };
+
+  const merged = new Map<string, MutableGroup>();
+
+  for (const record of page) {
+    const existing = merged.get(record.externalId);
+
+    if (!existing) {
+      merged.set(record.externalId, { ...record, members: [...record.members] });
+      continue;
+    }
+
+    existing.name = record.name || existing.name;
+    existing.description = record.description ?? existing.description;
+    existing.removed = record.removed ?? existing.removed;
+    existing.members = [...existing.members, ...record.members];
+  }
+
+  return [...merged.values()];
+};
+
 export type DirectoryUserPageContext = {
   readonly organizationId: string;
   readonly source: DirectoryProviderUserSource;
@@ -78,17 +167,18 @@ export const applyUserPage = (
   Effect.gen(function* () {
     const { organizationId, source, seenExternalIds } = context;
     const timestamp = context.at ?? now();
+    const records = dedupeUserPage(page);
 
     // Load everything this page may touch once, then diff in memory. A page of
     // a thousand people is three reads and a handful of chunked writes instead
     // of one or two queries per row.
     const externalIds = [
-      ...new Set(page.flatMap((user) => (user.externalId ? [user.externalId] : []))),
+      ...new Set(records.flatMap((user) => (user.externalId ? [user.externalId] : []))),
     ];
 
     const emails = [
       ...new Set(
-        page.flatMap((user) => {
+        records.flatMap((user) => {
           const email = user.email ? normalisedEmail(user.email) : "";
 
           return email ? [email] : [];
@@ -120,16 +210,17 @@ export const applyUserPage = (
     /**
      * Rows whose provider object id or address changed.
      *
-     * Those columns are unique per tenant, so they cannot ride the bulk upsert:
-     * MySQL checks every unique key on an upsert and may update a different
-     * person's row when two people swap addresses. Identity changes are rare,
-     * so they are applied one at a time after the bulk write.
+     * Those columns are unique per tenant and cannot ride the bulk upsert:
+     * MySQL checks every unique key on an upsert, so two people exchanging
+     * addresses could make it update each other's row. Applying them by id
+     * keeps an ordinary address change exact; a true swap still fails loudly
+     * on the unique key instead of silently corrupting a person.
      */
     const identityUpdates: UserInsert[] = [];
     const disabledIds: string[] = [];
     const disabledExistingIds: string[] = [];
 
-    for (const user of page) {
+    for (const user of records) {
       const email = user.email ? normalisedEmail(user.email) : "";
 
       // Match the provider object first, then the tenant-local address. Both
@@ -251,8 +342,9 @@ export const applyUserPage = (
 
     // A changed address or provider id cannot ride the upsert: MySQL checks
     // every unique key on the incoming row, and two people swapping addresses
-    // would otherwise update each other's row. These are rare enough to apply
-    // one at a time, still inside the page transaction.
+    // could otherwise update each other's row. These are rare enough to apply
+    // one at a time, still inside the page transaction; an actual swap fails
+    // on the unique key rather than corrupting either person.
     for (const identity of identityUpdates)
       yield* database
         .update(schema.user)
@@ -275,52 +367,26 @@ export const applyUserPage = (
     // The person's directory grants go with them. Accounts, memberships and
     // SSO identity links are not directory state and are untouched, but every
     // disabled person on the page shares one membership read and one delete
-    // per chunk of people.
-    if (disabledExistingIds.length > 0) {
-      const orgGroups = yield* database
-        .select({ id: schema.userGroup.id })
-        .from(schema.userGroup)
-        .where(eq(schema.userGroup.organizationId, organizationId));
+    // per chunk of people. A directory person belongs to one tenant and
+    // membership rows key on their id, so no tenant-wide group list is needed
+    // to scope the delete.
+    for (const batch of chunk(disabledExistingIds, DIRECTORY_SYNC_CHUNK_SIZE)) {
+      const memberships = yield* database
+        .select({ userId: schema.userGroupMember.userId })
+        .from(schema.userGroupMember)
+        .where(inArray(schema.userGroupMember.userId, batch));
 
-      const groupIds = orgGroups.map((group: { id: string }) => group.id);
+      const members = new Set(memberships.map((membership) => membership.userId));
 
-      if (groupIds.length > 0) {
-        const memberships = yield* database
-          .select({
-            userId: schema.userGroupMember.userId,
-            groupId: schema.userGroupMember.groupId,
-          })
-          .from(schema.userGroupMember)
-          .where(
-            and(
-              inArray(schema.userGroupMember.userId, disabledExistingIds),
-              inArray(schema.userGroupMember.groupId, groupIds),
-            ),
-          );
+      if (members.size === 0) continue;
 
-        const membersByUser = new Map<string, string[]>();
+      yield* database
+        .delete(schema.userGroupMember)
+        .where(inArray(schema.userGroupMember.userId, batch));
 
-        for (const membership of memberships) {
-          const existingMembership = membersByUser.get(membership.userId);
-
-          if (existingMembership) existingMembership.push(membership.groupId);
-          else membersByUser.set(membership.userId, [membership.groupId]);
-        }
-
-        for (const batch of chunk([...membersByUser.keys()], DIRECTORY_SYNC_CHUNK_SIZE))
-          yield* database
-            .delete(schema.userGroupMember)
-            .where(
-              and(
-                inArray(schema.userGroupMember.userId, batch),
-                inArray(schema.userGroupMember.groupId, groupIds),
-              ),
-            );
-
-        // Wake devices only for an actual enabled-state or membership
-        // transition, not because the same disabled record appeared again.
-        for (const userId of membersByUser.keys()) context.changedUserIds.add(userId);
-      }
+      // Wake devices only for an actual enabled-state or membership
+      // transition, not because the same disabled record appeared again.
+      for (const userId of members) context.changedUserIds.add(userId);
     }
 
     for (const userId of disabledIds) context.changedUserIds.add(userId);
@@ -352,8 +418,9 @@ export const applyGroupPage = (
   Effect.gen(function* () {
     const { organizationId, source, seenExternalIds } = context;
     const timestamp = context.at ?? now();
+    const records = dedupeGroupPage(page);
 
-    const externalIds = [...new Set(page.map((group) => group.externalId))];
+    const externalIds = [...new Set(records.map((group) => group.externalId))];
 
     const existingGroups = externalIds.length
       ? yield* database
@@ -377,7 +444,7 @@ export const applyGroupPage = (
     // directory. One read covers every member of every group on the page.
     const memberExternalIds = [
       ...new Set(
-        page.flatMap((group) =>
+        records.flatMap((group) =>
           group.members.flatMap((member) => (member.externalId ? [member.externalId] : [])),
         ),
       ),
@@ -403,7 +470,7 @@ export const applyGroupPage = (
       memberUsers.flatMap((user) => (user.externalId ? ([[user.externalId, user]] as const) : [])),
     );
 
-    const knownGroupIds = page.flatMap((group) => {
+    const knownGroupIds = records.flatMap((group) => {
       const existing = groupsByExternalId.get(group.externalId);
 
       return existing ? [existing.id] : [];
@@ -448,7 +515,7 @@ export const applyGroupPage = (
       changedMembers.add(userId);
     };
 
-    for (const group of page) {
+    for (const group of records) {
       const existing = groupsByExternalId.get(group.externalId);
 
       if (group.removed) {
@@ -498,7 +565,12 @@ export const applyGroupPage = (
 
       const existingMembers = membershipsByGroup.get(groupId) ?? new Set<string>();
       const desiredUserIds = new Set<string>();
+      const explicitRemovals = new Set<string>();
 
+      // Desired membership is computed before any removal is applied, so the
+      // order of a person's entries on the page cannot change the result: an
+      // add wins over a removal for the same person, which is what "the
+      // provider's listing is the union of its entries" means here.
       for (const member of group.members) {
         const directoryUser = usersByExternalId.get(member.externalId);
 
@@ -509,20 +581,20 @@ export const applyGroupPage = (
         // disabled them.
         if (directoryUser.disabled) continue;
 
-        // A removal is only meaningful for a person the group currently has;
-        // a later add for the same person on this page wins, because the
-        // provider's authoritative membership is the union of its entries.
         if (member.removed) {
-          if (existingMembers.has(directoryUser.id)) removeMember(groupId, directoryUser.id);
-
+          explicitRemovals.add(directoryUser.id);
           continue;
         }
 
         desiredUserIds.add(directoryUser.id);
-
-        if (!existingMembers.has(directoryUser.id))
-          memberInserts.push({ groupId, userId: directoryUser.id });
       }
+
+      for (const userId of desiredUserIds)
+        if (!existingMembers.has(userId)) memberInserts.push({ groupId, userId });
+
+      for (const userId of explicitRemovals)
+        if (!desiredUserIds.has(userId) && existingMembers.has(userId))
+          removeMember(groupId, userId);
 
       if (context.authoritative)
         for (const userId of existingMembers)
@@ -625,7 +697,6 @@ export type DirectorySyncResult = {
  */
 const dropMembershipsForUsers = (
   database: DirectorySyncDatabase,
-  organizationId: string,
   userIds: ReadonlyArray<string>,
 ): Effect.Effect<ReadonlySet<string>, unknown> =>
   Effect.gen(function* () {
@@ -633,25 +704,14 @@ const dropMembershipsForUsers = (
 
     if (userIds.length === 0) return affected;
 
-    const orgGroups = yield* database
-      .select({ id: schema.userGroup.id })
-      .from(schema.userGroup)
-      .where(eq(schema.userGroup.organizationId, organizationId));
-
-    if (!orgGroups.length) return affected;
-
-    const groupIds = orgGroups.map((group: { id: string }) => group.id);
-
+    // A person and every group they can belong to share one tenant, and
+    // membership rows key on the person, so the read and delete need no
+    // tenant-wide group list (which would be unbounded on a large directory).
     for (const batch of chunk(userIds, DIRECTORY_SYNC_CHUNK_SIZE)) {
       const memberships = yield* database
         .select({ userId: schema.userGroupMember.userId })
         .from(schema.userGroupMember)
-        .where(
-          and(
-            inArray(schema.userGroupMember.userId, batch),
-            inArray(schema.userGroupMember.groupId, groupIds),
-          ),
-        );
+        .where(inArray(schema.userGroupMember.userId, batch));
 
       if (memberships.length === 0) continue;
 
@@ -659,12 +719,7 @@ const dropMembershipsForUsers = (
 
       yield* database
         .delete(schema.userGroupMember)
-        .where(
-          and(
-            inArray(schema.userGroupMember.userId, batch),
-            inArray(schema.userGroupMember.groupId, groupIds),
-          ),
-        );
+        .where(inArray(schema.userGroupMember.userId, batch));
     }
 
     return affected;
@@ -782,7 +837,6 @@ export const syncDirectory = <E = unknown>(
 
                 const membershipsRemoved = yield* dropMembershipsForUsers(
                   tx,
-                  organizationId,
                   stale.map((user) => user.id),
                 );
 

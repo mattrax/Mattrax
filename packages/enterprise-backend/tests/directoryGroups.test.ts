@@ -365,4 +365,38 @@ describe("directory-linked device groups", () => {
     expect(results.map((result) => result.groupId)).toEqual(["group-1"]);
     expect(memberships(db)).toEqual([]);
   });
+
+  it("uses devices captured before a delete when the cascade removed their links", async () => {
+    const db = makeDb();
+
+    seedDirectoryGroup(db, {
+      userIds: ["user-1"],
+      deviceIds: ["device-1"],
+      links: [{ userId: "user-1", deviceId: "device-1" }],
+    });
+
+    await runEffect(syncDirectoryGroup(db, organizationId, "group-1", { now }));
+    expect(memberships(db)).toEqual(["group-1:device-1:directory"]);
+
+    // A SCIM user delete removes the user row, so both `user_group_member`
+    // and `device_user` cascade away. The derived device row survives until
+    // the group is recomputed, and nothing in the remaining state names the
+    // group: only the device ids captured before the delete do.
+    db.store.user = db.store.user.filter((row) => row.id !== "user-1");
+    db.store.user_group_member = db.store.user_group_member.filter(
+      (row) => row.userId !== "user-1",
+    );
+    db.store.device_user = db.store.device_user.filter((row) => row.userId !== "user-1");
+
+    const later = new Date("2026-11-19T12:00:00.000Z");
+    const results = await runEffect(
+      syncDirectoryGroupsForUsers(db, organizationId, ["user-1"], {
+        now: later,
+        deviceIds: ["device-1"],
+      }),
+    );
+
+    expect(results.map((result) => result.groupId)).toEqual(["group-1"]);
+    expect(memberships(db)).toEqual([]);
+  });
 });

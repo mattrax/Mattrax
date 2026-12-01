@@ -29034,19 +29034,18 @@ const createEnterpriseServiceImpl = ({
 
         const countsByGroup = new Map(counts.map((row) => [row.groupId, Number(row.value)]));
 
+        // SQL already ordered both lists by name and id; re-sorting the page
+        // with JavaScript's collation would order the pages inconsistently
+        // with the database's collation.
         return {
-          users: userRows
-            .map((user) => ({
-              ...user,
-              linked: user.externalId != null && linkedObjectIds.has(user.externalId),
-            }))
-            .sort((left, right) => left.name.localeCompare(right.name)),
-          groups: groups
-            .map((group) => ({
-              ...group,
-              memberCount: countsByGroup.get(group.id) ?? 0,
-            }))
-            .sort((left, right) => left.name.localeCompare(right.name)),
+          users: userRows.map((user) => ({
+            ...user,
+            linked: user.externalId != null && linkedObjectIds.has(user.externalId),
+          })),
+          groups: groups.map((group) => ({
+            ...group,
+            memberCount: countsByGroup.get(group.id) ?? 0,
+          })),
           totalUsers: Number(totalUsers?.value ?? 0),
           totalGroups: Number(totalGroups?.value ?? 0),
         };
@@ -29174,46 +29173,37 @@ const createEnterpriseServiceImpl = ({
         const userIds = users.map((user) => user.id);
         const externalIds = users.flatMap((user) => (user.externalId ? [user.externalId] : []));
 
-        const [groups, identities] = yield* Effect.all(
-          [
-            queryEffect(
-              db
-                .select({ id: schema.userGroup.id })
-                .from(schema.userGroup)
-                .where(eq(schema.userGroup.organizationId, ctx.organization.id)),
-            ),
-            // Linking is keyed by the Entra object id the directory person was
-            // imported with, so only this page's identities are read.
-            externalIds.length
-              ? queryEffect(
-                  db
-                    .select({ objectId: schema.ssoIdentity.objectId })
-                    .from(schema.ssoIdentity)
-                    .where(
-                      and(
-                        eq(schema.ssoIdentity.organizationId, ctx.organization.id),
-                        inArray(schema.ssoIdentity.objectId, externalIds),
-                      ),
-                    ),
-                )
-              : emptyRows<{ objectId: string }>(),
-          ],
-          { concurrency: "unbounded" },
-        );
-
-        const groupIds = groups.map((group) => group.id);
+        // Linking is keyed by the Entra object id the directory person was
+        // imported with, so only this page's identities are read.
+        const identities = externalIds.length
+          ? yield* db
+              .select({ objectId: schema.ssoIdentity.objectId })
+              .from(schema.ssoIdentity)
+              .where(
+                and(
+                  eq(schema.ssoIdentity.organizationId, ctx.organization.id),
+                  inArray(schema.ssoIdentity.objectId, externalIds),
+                ),
+              )
+          : [];
 
         // One grouped read per count (never one per user), bounded by the page.
+        // The join scopes membership to this tenant without reading the
+        // tenant's whole group list first.
         const [groupCounts, deviceCounts] = yield* Effect.all(
           [
-            userIds.length && groupIds.length
+            userIds.length
               ? queryEffect(
                   db
                     .select({ userId: schema.userGroupMember.userId, value: count() })
                     .from(schema.userGroupMember)
+                    .innerJoin(
+                      schema.userGroup,
+                      eq(schema.userGroup.id, schema.userGroupMember.groupId),
+                    )
                     .where(
                       and(
-                        inArray(schema.userGroupMember.groupId, groupIds),
+                        eq(schema.userGroup.organizationId, ctx.organization.id),
                         inArray(schema.userGroupMember.userId, userIds),
                       ),
                     )
@@ -29242,15 +29232,15 @@ const createEnterpriseServiceImpl = ({
         const groupCount = new Map(groupCounts.map((row) => [row.userId, Number(row.value)]));
         const deviceCount = new Map(deviceCounts.map((row) => [row.userId, Number(row.value)]));
 
+        // SQL ordered the page by name and id; see listDirectory for why the
+        // page is not re-sorted in JavaScript.
         return {
-          rows: users
-            .map((user) => ({
-              ...user,
-              linked: user.externalId != null && linkedObjectIds.has(user.externalId),
-              groupCount: groupCount.get(user.id) ?? 0,
-              ...(canReadDevices ? { deviceCount: deviceCount.get(user.id) ?? 0 } : {}),
-            }))
-            .sort((left, right) => left.name.localeCompare(right.name)),
+          rows: users.map((user) => ({
+            ...user,
+            linked: user.externalId != null && linkedObjectIds.has(user.externalId),
+            groupCount: groupCount.get(user.id) ?? 0,
+            ...(canReadDevices ? { deviceCount: deviceCount.get(user.id) ?? 0 } : {}),
+          })),
           total: Number(total?.value ?? 0),
         };
       }),

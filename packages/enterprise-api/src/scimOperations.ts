@@ -838,7 +838,12 @@ const reconcileMembership = (
   Effect.gen(function* () {
     if (changedUserIds.size === 0) return;
 
-    yield* syncDirectoryGroupsForUsers(db, organizationId, [...changedUserIds]).pipe(
+    yield* syncDirectoryGroupsForUsers(db, organizationId, [...changedUserIds], {
+      // A deleted person's device links cascade away with the user, so the
+      // recompute cannot find their groups from the remaining state. The
+      // devices captured before the delete name them instead.
+      deviceIds: [...changedDeviceIds],
+    }).pipe(
       Effect.catch((error) => Effect.logWarning("SCIM directory group refresh failed", error)),
     );
 

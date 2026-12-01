@@ -139,6 +139,43 @@ describe("directory page batching", () => {
     });
   });
 
+  it("merges duplicate people on a page instead of failing the unique key", async () => {
+    const { db } = countingDb();
+
+    await applyUsers(db, [
+      { externalId: "idp-1", email: "dup@example.com", name: "First" },
+      { externalId: "idp-1", email: "dup@example.com", name: "Second" },
+      // A second identity claiming the same address cannot own the row; the
+      // first identity wins instead of inserting a duplicate.
+      { externalId: "idp-2", email: "DUP@example.com", name: "Conflicting" },
+    ]);
+
+    expect(db.store.user).toHaveLength(1);
+    expect(db.store.user[0]).toMatchObject({ externalId: "idp-1", name: "Second" });
+  });
+
+  it("applies an add and a removal for the same person as membership either way round", async () => {
+    const db = makeDb();
+
+    await applyUsers(db, userRecords(1));
+
+    const add = { externalId: "idp-0" };
+    const remove = { externalId: "idp-0", removed: true };
+
+    await applyGroups(
+      db,
+      [{ externalId: "group-1", name: "Add then remove", members: [add, remove] }],
+      { authoritative: true },
+    );
+    await applyGroups(
+      db,
+      [{ externalId: "group-2", name: "Remove then add", members: [remove, add] }],
+      { authoritative: true },
+    );
+
+    expect(db.store.user_group_member).toHaveLength(2);
+  });
+
   it("drops a disabled person's memberships with one delete for the page", async () => {
     const db = makeDb({
       ["user_group"]: [
