@@ -66,17 +66,19 @@ const locationOf = (source: string, offset: number): string => {
   return `line ${line}, column ${column}`;
 };
 
+const parseMessage = (error: unknown): string =>
+  error instanceof Error
+    ? error.message.replace(/^SyntaxError:\s*/, "").replace(/\s*\(\d+:\d+\)$/, "")
+    : "the body could not be parsed";
+
 const parseError = (error: unknown): string => {
   if (!(error instanceof Error)) return "the body could not be parsed";
 
   const located = error as Error & { loc?: { line: number; column: number } };
-  const message = located.message
-    .replace(/^SyntaxError:\s*/, "")
-    .replace(/\s*\(\d+:\d+\)$/, "");
 
   return located.loc
-    ? `line ${located.loc.line}, column ${located.loc.column + 1}: ${message}`
-    : message;
+    ? `line ${located.loc.line}, column ${located.loc.column + 1}: ${parseMessage(error)}`
+    : parseMessage(error);
 };
 
 /**
@@ -353,8 +355,30 @@ const visit = (
   }
 };
 
+/** Maps an emitted-code range back to the source it was copied from. */
+type Segment = {
+  readonly outputStart: number;
+  readonly sourceStart: number;
+  readonly length: number;
+};
+
+const sourceOffset = (segments: ReadonlyArray<Segment>, offset: number): number => {
+  for (const segment of segments)
+    if (offset < segment.outputStart + segment.length)
+      return segment.sourceStart + (offset - segment.outputStart);
+
+  const last = segments.at(-1);
+
+  return last ? last.sourceStart + last.length : offset;
+};
+
+type CompiledEdits = {
+  readonly code: string;
+  readonly segments: ReadonlyArray<Segment>;
+};
+
 /** Apply edits in order, merging overlaps so a marker is removed once. */
-const applyEdits = (source: string, edits: ReadonlyArray<Edit>): string => {
+const applyEdits = (source: string, edits: ReadonlyArray<Edit>): CompiledEdits => {
   const sorted = [...edits].sort((left, right) => left.start - right.start || left.end - right.end);
   const merged: Edit[] = [];
 
@@ -365,15 +389,24 @@ const applyEdits = (source: string, edits: ReadonlyArray<Edit>): string => {
     else merged.push({ ...edit });
   }
 
-  let output = "";
+  let code = "";
   let position = 0;
+  const segments: Segment[] = [];
 
   for (const edit of merged) {
-    output += source.slice(position, edit.start);
+    const copied = source.slice(position, edit.start);
+
+    if (copied) segments.push({ outputStart: code.length, sourceStart: position, length: copied.length });
+
+    code += copied;
     position = Math.max(position, edit.end);
   }
 
-  return output + source.slice(position);
+  const tail = source.slice(position);
+
+  if (tail) segments.push({ outputStart: code.length, sourceStart: position, length: tail.length });
+
+  return { code: code + tail, segments };
 };
 
 /**
@@ -386,7 +419,10 @@ export const compileScriptBody = (source: string): ScriptCompileResult => {
   try {
     const parsed = parse(source, {
       sourceType: "module",
-      plugins: ["typescript", "decoratorAutoAccessors"],
+      plugins: ["typescript", "decorators-legacy", "decoratorAutoAccessors"],
+      // Keep parentheses on the AST so erasing `(x) as T` cannot drop the
+      // closing paren. Babel otherwise folds them into the inner expression.
+      createParenthesizedExpressions: true,
       allowAwaitOutsideFunction: false,
       allowReturnOutsideFunction: false,
       errorRecovery: false,
@@ -408,7 +444,7 @@ export const compileScriptBody = (source: string): ScriptCompileResult => {
 
   if (problems.length > 0) return { ok: false, problem: `TypeScript ${problems[0]}` };
 
-  const code = applyEdits(source, edits);
+  const { code, segments } = applyEdits(source, edits);
 
   // The device runtime evaluates a script, not a module. Parsing the result as
   // a script proves the emitted JavaScript is valid and also rejects top-level
@@ -416,14 +452,27 @@ export const compileScriptBody = (source: string): ScriptCompileResult => {
   try {
     parse(code, { sourceType: "script", allowAwaitOutsideFunction: false });
   } catch (error) {
+    const positioned = error as Error & { pos?: number };
+    const mapped =
+      typeof positioned.pos === "number" ? sourceOffset(segments, positioned.pos) : null;
+
     return {
       ok: false,
-      problem: `TypeScript ${parseError(error)} (the body uses syntax the script runtime cannot execute)`,
+      problem:
+        mapped === null
+          ? `TypeScript ${parseError(error)} (the body uses syntax the script runtime cannot execute)`
+          : `TypeScript ${locationOf(source, mapped)}: ${parseMessage(error)} (the body uses syntax the script runtime cannot execute)`,
     };
   }
 
   return { ok: true, code };
 };
+
+/**
+ * Bump when the emitted JavaScript or supported surface changes. TypeScript
+ * digests include it so a compiler fix re-delivers an install trigger.
+ */
+export const SCRIPT_COMPILER_VERSION = 1;
 
 /** Whether a script language is compiled before delivery. */
 export const SCRIPT_COMPILED_LANGUAGE = "typescript";

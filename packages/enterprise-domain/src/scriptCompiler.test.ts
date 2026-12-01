@@ -90,6 +90,15 @@ describe("TypeScript script compiler", () => {
     expect(code).toContain("mark()");
   });
 
+  it("keeps parentheses around an asserted expression", () => {
+    expect(compiled("const a = (x) as number;")).toContain("const a = (x);");
+    expect(compiled("const a = ((x)) as number;")).toContain("const a = ((x));");
+    expect(compiled("f((x) as number, y);")).toContain("f((x), y);");
+    expect(compiled("const a = (x /* note */) as number;")).toContain("(x /* note */);");
+    expect(compiled("const a = (x) as number + 1;")).toContain("(x) + 1;");
+    expect(compiled("const a = <number>(x);")).toContain("const a = (x);");
+  });
+
   it("keeps the separator after a static modifier", () => {
     const code = compiled("class C { static readonly x: number = 1; static y = 2; }");
 
