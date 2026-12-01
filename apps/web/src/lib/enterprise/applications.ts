@@ -44,6 +44,15 @@ const assignmentPayloads = (assignments: PatchApplicationAssignmentsRequest) => 
 });
 
 export const createApplicationsClient = () => ({
+  getApplicationCompliance: (tenantId: RouteParam, applicationId: string) =>
+    softwareComplianceEndpoint((api) =>
+      api.getApplicationCompliance({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          applicationId: required(applicationId, "applicationId"),
+        },
+      }),
+    ),
   getSoftwareCompliance: (tenantId: RouteParam) =>
     softwareComplianceEndpoint((api) =>
       api.getSoftwareCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),

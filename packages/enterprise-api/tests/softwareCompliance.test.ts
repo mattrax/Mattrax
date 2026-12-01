@@ -235,6 +235,44 @@ describe("software compliance API", () => {
     expect(db.store.application_usage_daily).toHaveLength(0);
   });
 
+  it("returns a single application's compliance without the tenant-wide report", async () => {
+    const { service, headers, db } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id);
+    installed(db, tenant.id, {
+      deviceId: "device-1",
+      bundleId: "com.example.app",
+      name: "Example App",
+    });
+    await runEffect(
+      service.createLicensedSoftware(request(headers), tenant.id, licencePayload()),
+    );
+
+    const token = await scriptAgentToken("device-1", authSecret);
+    await runEffect(
+      service.reportApplicationUsage(request({ authorization: `Bearer ${token}` }), {
+        day: "2026-12-01",
+        apps: [{ applicationId: "com.example.app", activeSeconds: 60 }],
+      }),
+    );
+
+    const result = await runEffect(
+      service.getApplicationCompliance(request(headers), tenant.id, "com.example.app"),
+    );
+
+    expect(result.application).toMatchObject({
+      applicationId: "com.example.app",
+      installedDevices: 1,
+      usedLast30Days: 1,
+      licence: { name: "Example App" },
+    });
+    expect(result.licence).toMatchObject({ name: "Example App", seatsOwned: 2 });
+  });
+
   it("honours the tenant usage opt-out without discarding the report request", async () => {
     const { service, headers, db } = await makeContext();
 
@@ -265,6 +303,8 @@ describe("software compliance API", () => {
     const report = await runEffect(service.getSoftwareCompliance(request(headers), tenant.id));
 
     expect(report.usage.enabled).toBe(false);
+    expect(report.licences.every((row) => row.usedLast30Days === 0 && row.usedLast90Days === 0))
+      .toBe(true);
   });
 
   it("keeps licence records tenant-scoped", async () => {

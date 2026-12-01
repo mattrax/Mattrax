@@ -129,12 +129,16 @@ Windows Update for Business CSP settings on the next SyncML check-in. They only
 apply while the Windows rule's enforcement is `enforce`; the minimum version in
 that rule remains a compliance signal.
 
+There is **one ring per tenant**. Mattrax has no Windows update-policy
+assignment model, so a group or device cannot receive a different ring or
+priority. Split tenants are the only way to run two Windows patch cadences today.
+
 | Control | What is delivered | Limit |
 | --- | --- | --- |
-| Quality ring | Deferral (0–30 days), deadline (0–30 days), grace period and an optional pause up to 35 days | Windows ignores the ring when updates are disabled by another policy |
-| Feature update target | `TargetReleaseVersion` + `ProductVersion`, deferral (0–365 days), deadline (0–30 days), a rollout hold and an optional pause up to 60 days | A target below the installed release does not downgrade a device; Windows then offers no feature updates until the target changes |
+| Quality ring | Deferral (0–30 days), deadline (0–30 days), restart grace (0–7) and an optional pause | Windows caps a pause at 35 days. While the configured pause date is in the future the node is re-armed on each check-in, so it behaves as a rolling hold rather than an exact calendar date. Windows ignores the ring when updates are disabled by another policy |
+| Feature update target | `TargetReleaseVersion` + `ProductVersion`, deferral (0–365 days), deadline (0–30 days), restart grace (0–7), a rollout hold and an optional pause | Only known release markers (21H2–25H2) are accepted; exact build numbers are rejected. A target below the installed release does not downgrade a device; Windows then offers no feature updates until the target changes. A pause is re-armed daily while its date is in the future, subject to Windows' 60-day cap |
 | Driver policy | Include drivers in quality updates, or exclude them (`ExcludeWUDriversInQualityUpdate`) | Per-driver approval and driver inventory come from the Graph deployment service, which Mattrax does not integrate |
-| Expedite | A KB id, start and end date, and a deadline. An active window clears the quality deferral, pause and grace period for every Windows device | There is no per-KB CSP. The KB is audit metadata; the whole quality ring is accelerated |
+| Expedite | A KB id, a future start and end date, and a deadline. An active window clears the quality deferral, pause and grace period for every Windows device | There is no per-KB CSP. The KB is audit metadata; the whole quality ring is accelerated. A window that has already ended, or a partial window, is rejected |
 
 The Windows update-ring card reports how many devices are at or above a feature
 target. Mattrax maps the common release markers (`21H2`–`25H2`) to their first

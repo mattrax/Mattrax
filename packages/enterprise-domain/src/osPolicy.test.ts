@@ -17,6 +17,7 @@ import {
   windowsFeatureTargetProgress,
   windowsOsUpdatePolicyNodes,
   windowsUpdatePolicyProblem,
+  windowsUpdateSettingsDefaultsForRule,
   DEFAULT_WINDOWS_UPDATE_SETTINGS,
 } from "./index.js";
 import type { MacOsUpdateCatalog, OsPolicyRule } from "./index.js";
@@ -445,6 +446,29 @@ describe("policy remediation payloads", () => {
     expect(nodes.some((node) => node.omaUri.includes("TargetReleaseVersion"))).toBe(false);
   });
 
+  it("seeds the Windows card from a legacy ring without changing delivery", () => {
+    const legacyRule = rule({
+      platform: "windows",
+      enforcement: "enforce",
+      deferralDays: 7,
+    });
+    const seeded = windowsUpdateSettingsDefaultsForRule(legacyRule);
+
+    expect(seeded).toMatchObject({
+      qualityDeferralDays: 7,
+      qualityDeadlineDays: 7,
+      featureDeferralDays: 7,
+      featureDeadlineDays: 0,
+    });
+    const legacyNodes = windowsOsUpdatePolicyNodes(legacyRule, null, now);
+    const seededNodes = windowsOsUpdatePolicyNodes(legacyRule, seeded, now);
+
+    // The seeded card may add the explicit driver node, but every deferral
+    // and deadline from the legacy ring must survive the first save.
+    for (const node of legacyNodes)
+      expect(seededNodes.find((entry) => entry.omaUri === node.omaUri)?.value).toBe(node.value);
+  });
+
   it("delivers a feature target, driver policy and deadlines when configured", () => {
     const settings = {
       ...DEFAULT_WINDOWS_UPDATE_SETTINGS,
@@ -575,8 +599,8 @@ describe("policy remediation payloads", () => {
 
     const progress = windowsFeatureTargetProgress(
       [
-        { osBuild: "10.0.26100", osVersion: "10.0.26100", count: 3 },
-        { osBuild: "10.0.22631", osVersion: "10.0.22631", count: 2 },
+        { osBuild: "26100.1742", osVersion: "10.0.26100", count: 3 },
+        { osBuild: "22631.4890", osVersion: "10.0.22631", count: 2 },
         { osBuild: null, osVersion: null, count: 1 },
       ],
       { featureTargetProduct: "Windows 11", featureTargetVersion: "24H2" },
@@ -592,7 +616,7 @@ describe("policy remediation payloads", () => {
     });
 
     expect(
-      windowsFeatureTargetProgress([{ osBuild: "10.0.22631", count: 4 }], {
+      windowsFeatureTargetProgress([{ osBuild: "22631.4890", osVersion: "10.0.22631", count: 4 }], {
         featureTargetProduct: "Windows 11",
         featureTargetVersion: "99H9",
       }),
@@ -604,6 +628,33 @@ describe("policy remediation payloads", () => {
       below: 0,
       unknown: 4,
     });
+  });
+
+  it("reads Windows inventory builds without treating the naked build as a version", () => {
+    const progress = windowsFeatureTargetProgress(
+      [
+        { osVersion: "10.0.22631", osBuild: "22631.4890", count: 5 },
+        { osVersion: "10.0.26100", osBuild: "26100.1742", count: 1 },
+      ],
+      { featureTargetProduct: "Windows 11", featureTargetVersion: "24H2" },
+    );
+
+    expect(progress).toEqual({
+      targetVersion: "24H2",
+      targetProduct: "Windows 11",
+      minimumBuild: "10.0.26100",
+      reached: 1,
+      below: 5,
+      unknown: 0,
+    });
+
+    // A naked build is not a product version; without osVersion it is unknown.
+    expect(
+      windowsFeatureTargetProgress([{ osBuild: "26100.1742", count: 2 }], {
+        featureTargetProduct: "Windows 11",
+        featureTargetVersion: "24H2",
+      }),
+    ).toMatchObject({ reached: 0, below: 0, unknown: 2 });
   });
 
   it("rejects target, pause and expedite combinations that cannot be delivered", () => {

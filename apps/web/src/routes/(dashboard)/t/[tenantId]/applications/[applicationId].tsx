@@ -196,7 +196,9 @@ export default function ApplicationDetailPage() {
   }));
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
-  const compliance = useQuery(() => enterpriseQueries.softwareCompliance(params.tenantId));
+  const compliance = useQuery(() =>
+    enterpriseQueries.applicationCompliance(params.tenantId, row()?.bundleId ?? ""),
+  );
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
 
   // The query's data proxy keeps its identity across responses, so decode by
@@ -679,16 +681,7 @@ export default function ApplicationDetailPage() {
     row()?.storefronts.find((storefront) => storefront.available && storefront.storeId)?.storeId ??
     "";
 
-  const licenceUsage = createMemo(() => {
-    const app = row();
-    const id = app?.bundleId?.trim().toLowerCase();
-
-    if (!id) return undefined;
-
-    return compliance.data?.applications.find(
-      (row) => row.applicationId.trim().toLowerCase() === id,
-    );
-  });
+  const licenceUsage = createMemo(() => compliance.data?.application ?? undefined);
 
   const vppAsset = createMemo(() =>
     (settledQueryData(vppAssets)?.assets ?? []).find((asset) => asset.adamId === storeId()),

@@ -105,6 +105,7 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 12,
           lastReportedAt: now,
         },
@@ -130,6 +131,7 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 3,
           lastReportedAt: now,
         },
@@ -145,6 +147,7 @@ describe("licence compliance", () => {
           applicationId: "{PRODUCT-CODE}",
           name: "Example App",
           platform: "win",
+          appleFamily: null,
           deviceCount: 3,
           lastReportedAt: now,
         },
@@ -168,6 +171,7 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 3,
           lastReportedAt: now,
         },
@@ -180,6 +184,30 @@ describe("licence compliance", () => {
     expect(noReportsYet.licences[0]?.status).toBe("unknown");
   });
 
+  it("does not call an iPad-only title unused because a Mac reports usage", () => {
+    const result = report({
+      devicesReportingUsage: 1,
+      installed: [
+        {
+          applicationId: "com.example.ipad",
+          name: "iPad App",
+          platform: "apple",
+          appleFamily: "ipados",
+          deviceCount: 4,
+          lastReportedAt: now,
+        },
+      ],
+      licences: [licence({ identifier: "com.example.ipad", seatsOwned: 10 })],
+    });
+
+    expect(result.licences[0]).toMatchObject({
+      installedDevices: 4,
+      status: "unknown",
+      usedLast90Days: 0,
+    });
+    expect(result.applications[0]).toMatchObject({ usageReported: false });
+  });
+
   it("compares usage windows and matches by name when no identifier is set", () => {
     const result = report({
       devicesReportingUsage: 1,
@@ -188,15 +216,16 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 4,
           lastReportedAt: now,
         },
       ],
       usage30: [
-        { applicationId: "com.example.app", name: "Example App", deviceCount: 2, lastDay: "2026-11-28" },
+        { applicationId: "com.example.app", name: "Example App", platform: "apple", deviceCount: 2, lastDay: "2026-11-28" },
       ],
       usage90: [
-        { applicationId: "com.example.app", name: "Example App", deviceCount: 3, lastDay: "2026-11-28" },
+        { applicationId: "com.example.app", name: "Example App", platform: "apple", deviceCount: 3, lastDay: "2026-11-28" },
       ],
       licences: [licence({ identifier: null, seatsOwned: 5 })],
     });
@@ -218,12 +247,13 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 1,
           lastReportedAt: now,
         },
       ],
       usage90: [
-        { applicationId: "com.example.app", name: "Example App", deviceCount: 1, lastDay: "2026-11-30" },
+        { applicationId: "com.example.app", name: "Example App", platform: "apple", deviceCount: 1, lastDay: "2026-11-30" },
       ],
       licences: [
         licence({
@@ -247,14 +277,14 @@ describe("licence compliance", () => {
   it("includes usage-only and unlicensed applications without inventing a platform", () => {
     const result = report({
       usage90: [
-        { applicationId: "com.example.used", name: "Used Only", deviceCount: 2, lastDay: "2026-11-30" },
+        { applicationId: "com.example.used", name: "Used Only", platform: "apple", deviceCount: 2, lastDay: "2026-11-30" },
       ],
     });
 
     expect(result.applications).toEqual([
       expect.objectContaining({
         applicationId: "com.example.used",
-        platform: null,
+        platform: "apple",
         installedDevices: 0,
         usedLast90Days: 2,
         licence: null,
@@ -290,6 +320,7 @@ describe("licence compliance", () => {
           applicationId: "com.example.app",
           name: "Example App",
           platform: "apple",
+          appleFamily: "macos",
           deviceCount: 1,
           lastReportedAt: now,
         },

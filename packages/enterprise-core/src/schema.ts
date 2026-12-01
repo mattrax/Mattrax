@@ -885,9 +885,9 @@ export const organization = mysqlTable(
      */
     applicationUsageEnabled: boolean("application_usage_enabled").notNull().default(true),
     /**
-     * Days per-application usage rows are kept. `0` keeps them indefinitely;
-     * values are clamped to 30–730 by the product. Retention is published on
-     * the licence report so an operator can answer a privacy question.
+     * Days per-application usage rows are kept, clamped to 30–730 by the API.
+     * Retention is published on the licence report so an operator can answer a
+     * privacy question.
      */
     applicationUsageRetentionDays: int("application_usage_retention_days")
       .notNull()
@@ -2520,6 +2520,8 @@ export const windowsUpdatePolicy = mysqlTable("windows_update_policy", {
   qualityDeferralDays: int("quality_deferral_days").notNull().default(0),
   /** Quality-update deadline in days, 0-30. Zero means install immediately. */
   qualityDeadlineDays: int("quality_deadline_days").notNull().default(0),
+  /** Quality-update restart grace in days, 0-7. */
+  qualityGraceDays: int("quality_grace_days").notNull().default(0),
   /** Pause quality updates until this instant (at most 35 days from now). */
   qualityPauseUntil: timestamp("quality_pause_until"),
   /** Feature-update target release marker, for example `24H2`. */
@@ -2530,6 +2532,8 @@ export const windowsUpdatePolicy = mysqlTable("windows_update_policy", {
   featureDeferralDays: int("feature_deferral_days").notNull().default(0),
   /** Feature-update deadline in days, 0-30. */
   featureDeadlineDays: int("feature_deadline_days").notNull().default(0),
+  /** Feature-update restart grace in days, 0-7. */
+  featureGraceDays: int("feature_grace_days").notNull().default(0),
   /** Hold feature updates until this instant, then let the target apply. */
   featureRolloutStartAt: timestamp("feature_rollout_start_at"),
   /** Pause feature updates until this instant (at most 60 days from now). */
@@ -3705,6 +3709,10 @@ export const applicationUsageDaily = mysqlTable(
     /** Apple bundle id, Windows ProductCode or Android package name. */
     bundleId: shortText("bundle_id").notNull(),
     name: shortText("name"),
+    /** Device platform, so an id aggregation cannot mix Apple and Windows. */
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] })
+      .notNull()
+      .default("apple"),
     /** UTC calendar day, `YYYY-MM-DD`. */
     day: varchar("day", { length: 10 }).notNull(),
     activeSeconds: int("active_seconds").notNull().default(0),
@@ -3717,6 +3725,12 @@ export const applicationUsageDaily = mysqlTable(
       table.organizationId,
       table.day,
       table.bundleId,
+    ),
+    // Per-device retry-replace and per-device compliance lookups.
+    index("application_usage_org_device_day_idx").on(
+      table.organizationId,
+      table.deviceId,
+      table.day,
     ),
     // Retention deletes by tenant and day; the first index already serves the
     // prefix, so no extra index is needed.

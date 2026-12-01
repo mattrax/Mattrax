@@ -28,6 +28,10 @@ export const APPLICATION_USAGE_DEFAULT_RETENTION_DAYS = 365;
 export const APPLICATION_USAGE_MIN_RETENTION_DAYS = 30;
 export const APPLICATION_USAGE_MAX_RETENTION_DAYS = 730;
 export const APPLICATION_USAGE_MAX_APPS_PER_REPORT = 500;
+/** Bound for a licence's annual cost, in minor units (100 million). */
+export const SOFTWARE_COMPLIANCE_MAX_ANNUAL_COST_CENTS = 10_000_000_000;
+/** Bound on the tenant-wide compliance report's application rows. */
+export const SOFTWARE_COMPLIANCE_MAX_APPLICATIONS = 2_000;
 export const APPLICATION_USAGE_MAX_SECONDS_PER_APP = 86_400;
 
 export const ApplicationUsagePlatform = Schema.Literals(["macos", "windows", "android"]);
@@ -50,7 +54,7 @@ export const APPLICATION_USAGE_CAPABILITIES: ReadonlyArray<ApplicationUsageCapab
     label: "macOS",
     reportsUsage: true,
     reason:
-      "macOS supports the usage contract: an endpoint agent samples the frontmost application and reports active seconds per bundle id per day. Window titles and document names are never collected. Usage stays unknown until this tenant has at least one device reporting.",
+      "The macOS usage ingestion contract is implemented, but no macOS sampler ships in this build. Reports contain only active seconds per bundle id per day, never window titles or document names. Usage stays unknown until a device actually reports.",
   },
   {
     platform: "windows",
@@ -67,6 +71,34 @@ export const APPLICATION_USAGE_CAPABILITIES: ReadonlyArray<ApplicationUsageCapab
       "The Android Management API reports install and state information, not foreground usage. Mattrax does not ask for Android usage access.",
   },
 ];
+
+/** Apple inventory reports an edition, not the platform; carry the family. */
+export type AppleApplicationFamily = "macos" | "ios" | "ipados" | "other";
+
+export const appleApplicationFamily = (
+  osEdition: string | null | undefined,
+): AppleApplicationFamily => {
+  const edition = osEdition?.trim().toLowerCase() ?? "";
+
+  if (/mac|os x/.test(edition)) return "macos";
+  if (/ipad/.test(edition)) return "ipados";
+  if (/ios|iphone|ipod/.test(edition)) return "ios";
+
+  return "other";
+};
+
+/** Usage support for one installed application, including its Apple family. */
+export const installedApplicationUsageCapability = (app: {
+  readonly platform: LicensedSoftwarePlatform | null;
+  readonly appleFamily: AppleApplicationFamily | null;
+}): ApplicationUsageCapability | null => {
+  if (!app.platform) return null;
+
+  if (app.platform === "apple")
+    return app.appleFamily === "macos" ? applicationUsageCapability("apple") : null;
+
+  return applicationUsageCapability(app.platform);
+};
 
 export const applicationUsageCapability = (
   platform: string | null | undefined,
@@ -300,6 +332,9 @@ export const licensedSoftwareProblem = (input: LicensedSoftwareInput): string | 
   if (input.annualCostCents !== undefined && input.annualCostCents !== null) {
     if (!Number.isFinite(input.annualCostCents) || input.annualCostCents < 0)
       return "Annual cost must be zero or more.";
+
+    if (input.annualCostCents > SOFTWARE_COMPLIANCE_MAX_ANNUAL_COST_CENTS)
+      return "Annual cost is above the supported maximum.";
   }
 
   const currency = input.currency?.trim() ?? "";
@@ -349,6 +384,8 @@ export type InstalledApplicationSummary = {
   readonly applicationId: string;
   readonly name: string | null;
   readonly platform: LicensedSoftwarePlatform;
+  /** Apple family when the platform is apple; null otherwise. */
+  readonly appleFamily: AppleApplicationFamily | null;
   readonly deviceCount: number;
   readonly lastReportedAt: Date | null;
 };
@@ -357,6 +394,7 @@ export type InstalledApplicationSummary = {
 export type ApplicationUsageSummary = {
   readonly applicationId: string;
   readonly name: string | null;
+  readonly platform: LicensedSoftwarePlatform | null;
   readonly deviceCount: number;
   readonly lastDay: string | null;
 };
@@ -415,6 +453,7 @@ export type LicenceComplianceRow = {
 };
 
 export type SoftwareComplianceReport = typeof SoftwareComplianceReportSchema.Type & {
+  readonly applicationsTruncated: boolean;
   readonly generatedAt: string;
   readonly usage: {
     readonly enabled: boolean;
@@ -509,7 +548,16 @@ export const SoftwareComplianceReportSchema = Schema.Struct({
   }),
   licences: Schema.Array(LicenceComplianceRowSchema),
   applications: Schema.Array(ApplicationComplianceRowSchema),
+  applicationsTruncated: Schema.Boolean,
 });
+
+/** One application's compliance row plus the licence that matches it. */
+export const ApplicationComplianceResponse = Schema.Struct({
+  application: Schema.NullOr(ApplicationComplianceRowSchema),
+  licence: Schema.NullOr(LicenceComplianceRowSchema),
+});
+
+export type ApplicationComplianceResponse = typeof ApplicationComplianceResponse.Type;
 
 const normaliseKey = (value: string | null | undefined) => value?.trim().toLowerCase() ?? "";
 
@@ -547,6 +595,8 @@ export type BuildSoftwareComplianceInput = {
   readonly usage30: ReadonlyArray<ApplicationUsageSummary>;
   readonly usage90: ReadonlyArray<ApplicationUsageSummary>;
   readonly licences: ReadonlyArray<LicensedSoftwareRecord>;
+  /** True when the installed aggregate was capped before the report ran. */
+  readonly installedTruncated?: boolean;
 };
 
 /**
@@ -558,11 +608,21 @@ export type BuildSoftwareComplianceInput = {
 export const buildSoftwareComplianceReport = (
   input: BuildSoftwareComplianceInput,
 ): SoftwareComplianceReport => {
+  const usageKey = (applicationId: string, platform: LicensedSoftwarePlatform | null) =>
+    `${platform ?? ""}:${applicationId.toLowerCase()}`;
+  // An opt-out hides usage figures, not just the capability notice. Installed
+  // inventory and licence over-allocation still work.
   const usage30 = new Map(
-    input.usage30.map((row) => [`${row.applicationId.toLowerCase()}`, row]),
+    (input.usageEnabled ? input.usage30 : []).map((row) => [
+      usageKey(row.applicationId, row.platform),
+      row,
+    ]),
   );
   const usage90 = new Map(
-    input.usage90.map((row) => [`${row.applicationId.toLowerCase()}`, row]),
+    (input.usageEnabled ? input.usage90 : []).map((row) => [
+      usageKey(row.applicationId, row.platform),
+      row,
+    ]),
   );
 
   const installedByKey = new Map<
@@ -571,13 +631,13 @@ export const buildSoftwareComplianceReport = (
   >();
 
   for (const app of input.installed) {
-    const key = `${app.platform}:${app.applicationId.toLowerCase()}`;
+    const key = `${app.platform}:${app.appleFamily ?? ""}:${app.applicationId.toLowerCase()}`;
     const existing = installedByKey.get(key);
 
     if (!existing) {
       installedByKey.set(key, {
         ...app,
-        lastDay: usage90.get(app.applicationId.toLowerCase())?.lastDay ?? null,
+        lastDay: usage90.get(usageKey(app.applicationId, app.platform))?.lastDay ?? null,
       });
       continue;
     }
@@ -597,10 +657,15 @@ export const buildSoftwareComplianceReport = (
   // inventory stopped listing it (for example a user-installed tool). They
   // cannot be matched to a licence because usage rows carry no platform.
   const installedIds = new Set(
-    [...installedByKey.values()].map((app) => app.applicationId.toLowerCase()),
+    [...installedByKey.values()].flatMap((app) => [
+      usageKey(app.applicationId, app.platform),
+      app.applicationId.toLowerCase(),
+    ]),
   );
-  const usageOnly = input.usage90.filter(
-    (row) => !installedIds.has(row.applicationId.toLowerCase()),
+  const usageOnly = (input.usageEnabled ? input.usage90 : []).filter(
+    (row) =>
+      !installedIds.has(usageKey(row.applicationId, row.platform)) &&
+      !installedIds.has(row.applicationId.toLowerCase()),
   );
 
   const applications: ApplicationComplianceRow[] = [];
@@ -618,11 +683,13 @@ export const buildSoftwareComplianceReport = (
 
     const installedDevices = matches.reduce((total, app) => total + app.deviceCount, 0);
     const used30 = matches.reduce(
-      (total, app) => total + (usage30.get(app.applicationId.toLowerCase())?.deviceCount ?? 0),
+      (total, app) =>
+        total + (usage30.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
       0,
     );
     const used90 = matches.reduce(
-      (total, app) => total + (usage90.get(app.applicationId.toLowerCase())?.deviceCount ?? 0),
+      (total, app) =>
+        total + (usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
       0,
     );
     const lastUsedAt = matches.reduce<string | null>(
@@ -631,13 +698,15 @@ export const buildSoftwareComplianceReport = (
       null,
     );
 
-    const platformCapability = applicationUsageCapability(licence.platform);
-    // A platform that supports usage is still unknown until this tenant has a
-    // report. "No rows" is only evidence of no use once telemetry is flowing.
+    // Every matched app must be on a family that reports usage. A Mac
+    // somewhere in the tenant must not make an iPad-only title look unused.
     const usageObserved =
       input.usageEnabled &&
-      Boolean(platformCapability?.reportsUsage) &&
-      input.devicesReportingUsage > 0;
+      input.devicesReportingUsage > 0 &&
+      matches.length > 0 &&
+      matches.every(
+        (app) => installedApplicationUsageCapability(app)?.reportsUsage === true,
+      );
     const status: LicenceComplianceStatus =
       licence.seatsOwned <= 0
         ? "unknown"
@@ -685,11 +754,13 @@ export const buildSoftwareComplianceReport = (
         name: app.name,
         platform: licence.platform,
         installedDevices: app.deviceCount,
-        usedLast30Days: usage30.get(app.applicationId.toLowerCase())?.deviceCount ?? 0,
-        usedLast90Days: usage90.get(app.applicationId.toLowerCase())?.deviceCount ?? 0,
+        usedLast30Days:
+          usage30.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
+        usedLast90Days:
+          usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0,
         lastUsedAt: app.lastDay,
         lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
-        usageReported: platformCapability?.reportsUsage ?? false,
+        usageReported: installedApplicationUsageCapability(app)?.reportsUsage ?? false,
         licence: {
           id: licence.id,
           name: licence.name,
@@ -708,7 +779,8 @@ export const buildSoftwareComplianceReport = (
     ...usageOnly.map((row) => ({
       applicationId: row.applicationId,
       name: row.name,
-      platform: null,
+      platform: row.platform,
+      appleFamily: null,
       deviceCount: 0,
       lastReportedAt: null,
       lastDay: row.lastDay,
@@ -716,15 +788,21 @@ export const buildSoftwareComplianceReport = (
   ]) {
     if (matchedLicenceIds.has(app.applicationId.toLowerCase())) continue;
 
-    const platformCapability = applicationUsageCapability(app.platform);
+    const platformCapability = installedApplicationUsageCapability(app);
 
     applications.push({
       applicationId: app.applicationId,
       name: app.name,
       platform: app.platform ?? null,
       installedDevices: app.deviceCount,
-      usedLast30Days: usage30.get(app.applicationId.toLowerCase())?.deviceCount ?? 0,
-      usedLast90Days: usage90.get(app.applicationId.toLowerCase())?.deviceCount ?? 0,
+      usedLast30Days:
+        app.platform === null
+          ? 0
+          : (usage30.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
+      usedLast90Days:
+        app.platform === null
+          ? 0
+          : (usage90.get(usageKey(app.applicationId, app.platform))?.deviceCount ?? 0),
       lastUsedAt: app.lastDay,
       lastReportedAt: app.lastReportedAt?.toISOString() ?? null,
       usageReported: platformCapability?.reportsUsage ?? false,
@@ -746,6 +824,7 @@ export const buildSoftwareComplianceReport = (
 
   return {
     generatedAt: input.now.toISOString(),
+    applicationsTruncated: input.installedTruncated === true,
     usage: {
       enabled: input.usageEnabled,
       retentionDays: input.retentionDays,

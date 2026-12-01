@@ -103,6 +103,7 @@ export const DISPATCH_DESCRIPTORS = {
   downloadApplicationInstaller: tenant("applications.read"),
   getApplication: tenant("applications.read"),
   getApplicationInventory: tenant("applications.read"),
+  getApplicationCompliance: tenant("applications.read"),
   getSoftwareCompliance: tenant("applications.read"),
   exportSoftwareCompliance: tenant("applications.read"),
   getSoftwareCatalogueTitle: tenant("applications.read"),

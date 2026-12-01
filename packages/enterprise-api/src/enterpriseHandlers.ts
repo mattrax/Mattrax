@@ -237,10 +237,11 @@ import {
   osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
   unsupportedAppleOsPolicyFamily,
-  DEFAULT_WINDOWS_UPDATE_SETTINGS,
   WINDOWS_UPDATE_CAPABILITY,
   windowsFeatureTargetProgress,
+  windowsUpdatePayloadProblem,
   windowsUpdatePolicyProblem,
+  windowsUpdateSettingsDefaultsForRule,
   windowsUpdateSettingsFromPayload,
   windowsUpdateSettingsFromRow,
   windowsUpdateSettingsPayload,
@@ -251,6 +252,8 @@ import {
   licensedSoftwareInput,
   licensedSoftwareNodeFromRow,
   licensedSoftwareProblem,
+  appleApplicationFamily,
+  SOFTWARE_COMPLIANCE_MAX_APPLICATIONS,
   normaliseApplicationUsageReport,
   softwareComplianceCsv,
   APP_STORE_REFRESH_MAX_REGIONS,
@@ -2303,6 +2306,16 @@ const cutoverFailure = (error: TenantCutoverError) => {
   if (error.reason === "internal") return new EnterpriseInternal({ message: error.message });
 
   return new EnterpriseBadRequest({ message: error.message });
+};
+
+/** MySQL unique conflict, normalised across driver error shapes. */
+const isDuplicateKeyError = (cause: unknown): boolean => {
+  const message =
+    cause && typeof cause === "object" && "message" in cause
+      ? String((cause as { message?: unknown }).message)
+      : String(cause);
+
+  return /duplicate entry|er_dup_entry|unique constraint/i.test(message);
 };
 
 const exportHeaders = (
@@ -7124,11 +7137,13 @@ const createEnterpriseServiceImpl = ({
           .select({
             qualityDeferralDays: schema.windowsUpdatePolicy.qualityDeferralDays,
             qualityDeadlineDays: schema.windowsUpdatePolicy.qualityDeadlineDays,
+            qualityGraceDays: schema.windowsUpdatePolicy.qualityGraceDays,
             qualityPauseUntil: schema.windowsUpdatePolicy.qualityPauseUntil,
             featureTargetVersion: schema.windowsUpdatePolicy.featureTargetVersion,
             featureTargetProduct: schema.windowsUpdatePolicy.featureTargetProduct,
             featureDeferralDays: schema.windowsUpdatePolicy.featureDeferralDays,
             featureDeadlineDays: schema.windowsUpdatePolicy.featureDeadlineDays,
+            featureGraceDays: schema.windowsUpdatePolicy.featureGraceDays,
             featureRolloutStartAt: schema.windowsUpdatePolicy.featureRolloutStartAt,
             featurePauseUntil: schema.windowsUpdatePolicy.featurePauseUntil,
             driverMode: schema.windowsUpdatePolicy.driverMode,
@@ -7152,8 +7167,10 @@ const createEnterpriseServiceImpl = ({
   ) =>
     Effect.gen(function* () {
       const row = yield* loadWindowsUpdatePolicyRow(organizationId);
-      const settings = row ? windowsUpdateSettingsFromRow(row) : DEFAULT_WINDOWS_UPDATE_SETTINGS;
       const rule = rules.find((entry) => entry.platform === "windows") ?? null;
+      const settings = row
+        ? windowsUpdateSettingsFromRow(row)
+        : windowsUpdateSettingsDefaultsForRule(rule);
 
       // Grouping by the reported build keeps this independent of fleet size.
       // A target that only names a release marker resolves to a build floor in
@@ -7171,6 +7188,7 @@ const createEnterpriseServiceImpl = ({
                 and(
                   eq(schema.device.organizationId, organizationId),
                   eq(schema.device.proto, "win"),
+                  eq(schema.device.status, "enrolled"),
                 ),
               )
               .groupBy(schema.device.osVersion, schema.device.osBuild),
@@ -7224,8 +7242,9 @@ const createEnterpriseServiceImpl = ({
       const day = (daysAgo: number) =>
         new Date(at.getTime() - daysAgo * 24 * 60 * 60 * 1_000).toISOString().slice(0, 10);
 
-      const cutoff30 = day(30);
-      const cutoff90 = day(90);
+      // "Last 30 days" includes today: now-29 through now.
+      const cutoff30 = day(29);
+      const cutoff90 = day(89);
 
       const [installed, usage30, usage90, usageTotals, licences] = yield* Effect.all(
         [
@@ -7235,6 +7254,7 @@ const createEnterpriseServiceImpl = ({
                 applicationId: schema.deviceApplication.bundleId,
                 name: max(schema.deviceApplication.name),
                 platform: schema.device.proto,
+                osEdition: schema.device.osEdition,
                 deviceCount: countDistinct(schema.deviceApplication.deviceId),
                 lastReportedAt: max(schema.deviceApplication.lastReportedAt),
               })
@@ -7243,42 +7263,70 @@ const createEnterpriseServiceImpl = ({
                 schema.device,
                 eq(schema.device.id, schema.deviceApplication.deviceId),
               )
-              .where(eq(schema.deviceApplication.organizationId, organization.id))
-              .groupBy(schema.deviceApplication.bundleId, schema.device.proto),
+              .where(
+                and(
+                  eq(schema.deviceApplication.organizationId, organization.id),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              )
+              .groupBy(
+                schema.deviceApplication.bundleId,
+                schema.device.proto,
+                schema.device.osEdition,
+              )
+              .limit(SOFTWARE_COMPLIANCE_MAX_APPLICATIONS + 1),
           ),
           queryEffect(
             db
               .select({
                 applicationId: schema.applicationUsageDaily.bundleId,
                 name: max(schema.applicationUsageDaily.name),
+                platform: schema.applicationUsageDaily.platform,
                 deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
                 lastDay: max(schema.applicationUsageDaily.day),
               })
               .from(schema.applicationUsageDaily)
+              .innerJoin(
+                schema.device,
+                eq(schema.device.id, schema.applicationUsageDaily.deviceId),
+              )
               .where(
                 and(
                   eq(schema.applicationUsageDaily.organizationId, organization.id),
+                  eq(schema.device.status, "enrolled"),
                   gte(schema.applicationUsageDaily.day, cutoff30),
                 ),
               )
-              .groupBy(schema.applicationUsageDaily.bundleId),
+              .groupBy(
+                schema.applicationUsageDaily.bundleId,
+                schema.applicationUsageDaily.platform,
+              ),
           ),
           queryEffect(
             db
               .select({
                 applicationId: schema.applicationUsageDaily.bundleId,
                 name: max(schema.applicationUsageDaily.name),
+                platform: schema.applicationUsageDaily.platform,
                 deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
                 lastDay: max(schema.applicationUsageDaily.day),
               })
               .from(schema.applicationUsageDaily)
+              .innerJoin(
+                schema.device,
+                eq(schema.device.id, schema.applicationUsageDaily.deviceId),
+              )
               .where(
                 and(
                   eq(schema.applicationUsageDaily.organizationId, organization.id),
+                  eq(schema.device.status, "enrolled"),
                   gte(schema.applicationUsageDaily.day, cutoff90),
                 ),
               )
-              .groupBy(schema.applicationUsageDaily.bundleId),
+              .groupBy(
+                schema.applicationUsageDaily.bundleId,
+                schema.applicationUsageDaily.platform,
+              ),
           ),
           Effect.all(
             [
@@ -7289,9 +7337,14 @@ const createEnterpriseServiceImpl = ({
                 db
                   .select({ deviceId: schema.applicationUsageDaily.deviceId })
                   .from(schema.applicationUsageDaily)
+                  .innerJoin(
+                    schema.device,
+                    eq(schema.device.id, schema.applicationUsageDaily.deviceId),
+                  )
                   .where(
                     and(
                       eq(schema.applicationUsageDaily.organizationId, organization.id),
+                      eq(schema.device.status, "enrolled"),
                       gte(schema.applicationUsageDaily.day, cutoff90),
                     ),
                   )
@@ -7327,23 +7380,30 @@ const createEnterpriseServiceImpl = ({
         retentionDays,
         devicesReportingUsage: usageTotals[0]?.length ?? 0,
         lastReportedDay: usageTotals[1]?.[0]?.lastDay ?? null,
-        installed: installed.map((row) => ({
+        installedTruncated: installed.length > SOFTWARE_COMPLIANCE_MAX_APPLICATIONS,
+        installed: installed.slice(0, SOFTWARE_COMPLIANCE_MAX_APPLICATIONS).map((row) => ({
           applicationId: row.applicationId,
           name: row.name,
           platform:
             row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
+          appleFamily:
+            row.platform === "apple" ? appleApplicationFamily(row.osEdition) : null,
           deviceCount: Number(row.deviceCount) || 0,
           lastReportedAt: row.lastReportedAt ?? null,
         })),
         usage30: usage30.map((row) => ({
           applicationId: row.applicationId,
           name: row.name,
+          platform:
+            row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
           deviceCount: Number(row.deviceCount) || 0,
           lastDay: row.lastDay,
         })),
         usage90: usage90.map((row) => ({
           applicationId: row.applicationId,
           name: row.name,
+          platform:
+            row.platform === "win" ? ("win" as const) : row.platform === "android" ? ("android" as const) : ("apple" as const),
           deviceCount: Number(row.deviceCount) || 0,
           lastDay: row.lastDay,
         })),
@@ -26255,6 +26315,13 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* requireStepUp(auth, request, origin, "device-command");
 
+        const payloadProblem = windowsUpdatePayloadProblem(
+          payload as UpdateWindowsUpdatePolicyRequest,
+        );
+
+        if (payloadProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: payloadProblem }));
+
         const settings = windowsUpdateSettingsFromPayload(
           payload as UpdateWindowsUpdatePolicyRequest,
         );
@@ -26276,11 +26343,13 @@ const createEnterpriseServiceImpl = ({
             organizationId: ctx.organization.id,
             qualityDeferralDays: settings.qualityDeferralDays,
             qualityDeadlineDays: settings.qualityDeadlineDays,
+            qualityGraceDays: settings.qualityGraceDays,
             qualityPauseUntil: settings.qualityPauseUntil,
             featureTargetVersion: settings.featureTargetVersion,
             featureTargetProduct: settings.featureTargetProduct,
             featureDeferralDays: settings.featureDeferralDays,
             featureDeadlineDays: settings.featureDeadlineDays,
+            featureGraceDays: settings.featureGraceDays,
             featureRolloutStartAt: settings.featureRolloutStartAt,
             featurePauseUntil: settings.featurePauseUntil,
             driverMode: settings.driverMode,
@@ -26295,11 +26364,13 @@ const createEnterpriseServiceImpl = ({
             set: {
               qualityDeferralDays: settings.qualityDeferralDays,
               qualityDeadlineDays: settings.qualityDeadlineDays,
+              qualityGraceDays: settings.qualityGraceDays,
               qualityPauseUntil: settings.qualityPauseUntil,
               featureTargetVersion: settings.featureTargetVersion,
               featureTargetProduct: settings.featureTargetProduct,
               featureDeferralDays: settings.featureDeferralDays,
               featureDeadlineDays: settings.featureDeadlineDays,
+              featureGraceDays: settings.featureGraceDays,
               featureRolloutStartAt: settings.featureRolloutStartAt,
               featurePauseUntil: settings.featurePauseUntil,
               driverMode: settings.driverMode,
@@ -26327,6 +26398,176 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
 
         return yield* softwareComplianceReportFor(ctx.organization, now());
+      }),
+    getApplicationCompliance: (request, tenantId, applicationId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const at = now();
+        const day = (daysAgo: number) =>
+          new Date(at.getTime() - daysAgo * 24 * 60 * 60 * 1_000)
+            .toISOString()
+            .slice(0, 10);
+        const cutoff30 = day(29);
+        const cutoff90 = day(89);
+
+        const [installed, usage30, usage90, licences] = yield* Effect.all(
+          [
+            queryEffect(
+              db
+                .select({
+                  applicationId: schema.deviceApplication.bundleId,
+                  name: max(schema.deviceApplication.name),
+                  platform: schema.device.proto,
+                  osEdition: schema.device.osEdition,
+                  deviceCount: countDistinct(schema.deviceApplication.deviceId),
+                  lastReportedAt: max(schema.deviceApplication.lastReportedAt),
+                })
+                .from(schema.deviceApplication)
+                .innerJoin(
+                  schema.device,
+                  eq(schema.device.id, schema.deviceApplication.deviceId),
+                )
+                .where(
+                  and(
+                    eq(schema.deviceApplication.organizationId, ctx.organization.id),
+                    eq(schema.deviceApplication.bundleId, applicationId),
+                    eq(schema.device.status, "enrolled"),
+                  ),
+                )
+                .groupBy(
+                  schema.deviceApplication.bundleId,
+                  schema.device.proto,
+                  schema.device.osEdition,
+                ),
+            ),
+            queryEffect(
+              db
+                .select({
+                  applicationId: schema.applicationUsageDaily.bundleId,
+                  name: max(schema.applicationUsageDaily.name),
+                  platform: schema.applicationUsageDaily.platform,
+                  deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
+                  lastDay: max(schema.applicationUsageDaily.day),
+                })
+                .from(schema.applicationUsageDaily)
+                .innerJoin(
+                  schema.device,
+                  eq(schema.device.id, schema.applicationUsageDaily.deviceId),
+                )
+                .where(
+                  and(
+                    eq(schema.applicationUsageDaily.organizationId, ctx.organization.id),
+                    eq(schema.applicationUsageDaily.bundleId, applicationId),
+                    eq(schema.device.status, "enrolled"),
+                    gte(schema.applicationUsageDaily.day, cutoff30),
+                  ),
+                )
+                .groupBy(
+                  schema.applicationUsageDaily.bundleId,
+                  schema.applicationUsageDaily.platform,
+                ),
+            ),
+            queryEffect(
+              db
+                .select({
+                  applicationId: schema.applicationUsageDaily.bundleId,
+                  name: max(schema.applicationUsageDaily.name),
+                  platform: schema.applicationUsageDaily.platform,
+                  deviceCount: countDistinct(schema.applicationUsageDaily.deviceId),
+                  lastDay: max(schema.applicationUsageDaily.day),
+                })
+                .from(schema.applicationUsageDaily)
+                .innerJoin(
+                  schema.device,
+                  eq(schema.device.id, schema.applicationUsageDaily.deviceId),
+                )
+                .where(
+                  and(
+                    eq(schema.applicationUsageDaily.organizationId, ctx.organization.id),
+                    eq(schema.applicationUsageDaily.bundleId, applicationId),
+                    eq(schema.device.status, "enrolled"),
+                    gte(schema.applicationUsageDaily.day, cutoff90),
+                  ),
+                )
+                .groupBy(
+                  schema.applicationUsageDaily.bundleId,
+                  schema.applicationUsageDaily.platform,
+                ),
+            ),
+            queryEffect(
+              db
+                .select()
+                .from(schema.licensedSoftware)
+                .where(eq(schema.licensedSoftware.organizationId, ctx.organization.id)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const report = buildSoftwareComplianceReport({
+          now: at,
+          usageEnabled: ctx.organization.applicationUsageEnabled !== false,
+          retentionDays: 365,
+          devicesReportingUsage: usage90.reduce(
+            (total, row) => total + (Number(row.deviceCount) || 0),
+            0,
+          ),
+          lastReportedDay: usage90[0]?.lastDay ?? null,
+          installedTruncated: false,
+          installed: installed.map((row) => ({
+            applicationId: row.applicationId,
+            name: row.name,
+            platform:
+              row.platform === "win"
+                ? ("win" as const)
+                : row.platform === "android"
+                  ? ("android" as const)
+                  : ("apple" as const),
+            appleFamily:
+              row.platform === "apple" ? appleApplicationFamily(row.osEdition) : null,
+            deviceCount: Number(row.deviceCount) || 0,
+            lastReportedAt: row.lastReportedAt ?? null,
+          })),
+          usage30: usage30.map((row) => ({
+            applicationId: row.applicationId,
+            name: row.name,
+            platform:
+              row.platform === "win"
+                ? ("win" as const)
+                : row.platform === "android"
+                  ? ("android" as const)
+                  : ("apple" as const),
+            deviceCount: Number(row.deviceCount) || 0,
+            lastDay: row.lastDay,
+          })),
+          usage90: usage90.map((row) => ({
+            applicationId: row.applicationId,
+            name: row.name,
+            platform:
+              row.platform === "win"
+                ? ("win" as const)
+                : row.platform === "android"
+                  ? ("android" as const)
+                  : ("apple" as const),
+            deviceCount: Number(row.deviceCount) || 0,
+            lastDay: row.lastDay,
+          })),
+          licences: licences.map((row) => ({
+            ...licensedSoftwareNodeFromRow(row),
+            createdAtDate: row.createdAt,
+            updatedAtDate: row.updatedAt,
+          })),
+        });
+
+        const application =
+          report.applications.find(
+            (row) => row.applicationId.toLowerCase() === applicationId.toLowerCase(),
+          ) ?? null;
+        const licence = application?.licence
+          ? (report.licences.find((row) => row.id === application.licence!.id) ?? null)
+          : null;
+
+        return { application, licence };
       }),
     exportSoftwareCompliance: (request, tenantId) =>
       Effect.gen(function* () {
@@ -26363,7 +26604,16 @@ const createEnterpriseServiceImpl = ({
         });
 
         return { id };
-      }),
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "A licence record already exists for this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
     patchLicensedSoftware: (request, tenantId, id, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -26410,7 +26660,16 @@ const createEnterpriseServiceImpl = ({
         });
 
         return { status: "ok" as const };
-      }),
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "Another licence record already uses this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
     deleteLicensedSoftware: (request, tenantId, id) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
@@ -26508,27 +26767,42 @@ const createEnterpriseServiceImpl = ({
           };
 
         const timestamp = now();
+        // Only the macOS branch above reaches here.
+        const platform = "apple" as const;
 
-        for (const row of normalised.report.rows) {
-          yield* db
-            .insert(schema.applicationUsageDaily)
-            .values({
+        // A report is the whole day for this device. Delete the day first so an
+        // app omitted from a retry cannot linger, then insert in bounded
+        // chunks. The transaction keeps a failed insert from leaving a partial
+        // day behind.
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx
+              .delete(schema.applicationUsageDaily)
+              .where(
+                and(
+                  eq(schema.applicationUsageDaily.organizationId, device.organizationId),
+                  eq(schema.applicationUsageDaily.deviceId, device.id),
+                  eq(schema.applicationUsageDaily.day, normalised.report.day),
+                ),
+              );
+
+            const rows = normalised.report.rows.map((row) => ({
               deviceId: device.id,
               organizationId: device.organizationId,
               bundleId: row.applicationId,
               name: row.name,
+              platform,
               day: normalised.report.day,
               activeSeconds: row.activeSeconds,
               lastReportedAt: timestamp,
-            })
-            .onDuplicateKeyUpdate({
-              set: {
-                name: row.name,
-                activeSeconds: row.activeSeconds,
-                lastReportedAt: timestamp,
-              },
-            });
-        }
+            }));
+
+            for (let index = 0; index < rows.length; index += 100)
+              yield* tx
+                .insert(schema.applicationUsageDaily)
+                .values(rows.slice(index, index + 100));
+          }),
+        );
 
         return {
           status: "ok" as const,
@@ -37377,6 +37651,15 @@ export const softwareComplianceHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof softwareComplianceApi>,
 ) =>
   handlers
+    .handle("getApplicationCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApplicationCompliance(
+          request,
+          params.tenantId,
+          params.applicationId,
+        ),
+      ),
+    )
     .handle("getSoftwareCompliance", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getSoftwareCompliance(request, params.tenantId),

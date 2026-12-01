@@ -177,6 +177,7 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   getScriptSettings: "scripts.read",
   getSession: null,
   getSoftwareCatalogueTitle: "applications.read",
+  getApplicationCompliance: "applications.read",
   getSoftwareCompliance: "applications.read",
   getSoftwareUpdateSummary: "devices.read",
   getSsoConfig: "identity.read",

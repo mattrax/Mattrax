@@ -163,6 +163,8 @@ export const enterpriseKeys = {
     ["enterprise", "software-catalogue", keyTenant(tenantId), "title", titleId ?? ""] as const,
   softwareCataloguePrefix: (tenantId: RouteParam) =>
     ["enterprise", "software-catalogue", keyTenant(tenantId)] as const,
+  applicationCompliance: (tenantId: RouteParam, applicationId: string) =>
+    ["enterprise", "application-compliance", keyTenant(tenantId), applicationId] as const,
   softwareCompliance: (tenantId: RouteParam) =>
     ["enterprise", "software-compliance", keyTenant(tenantId)] as const,
   applicationInventory: (tenantId: RouteParam, query: ApplicationInventoryQuery = {}) =>

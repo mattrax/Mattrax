@@ -39,15 +39,16 @@ Authorization: Bearer <device token>
 The bearer token is the signed agent token already used by the script channel,
 so a device can only report for itself.
 
-The endpoint accepts macOS devices only. A report from Windows, Android or
-iOS/iPadOS is rejected: those platforms have no sampler, and storing a report
-for them would turn "no telemetry" into a fabricated usage figure.
+The endpoint accepts authenticated macOS devices only. This build ships no
+sampler, so an operator must provide one before usage appears. A report from
+Windows, Android or iOS/iPadOS is rejected: storing one would turn "no
+telemetry" into a fabricated usage figure.
 
 ## What each platform reports
 
 | Platform | Usage | Why |
 | --- | --- | --- |
-| macOS | Yes, once an agent reports | The usage contract accepts a frontmost-application aggregate from `mattraxd`. A tenant with no reporting device sees usage as unknown, not zero. |
+| macOS | Ingestion ready; no sampler ships | The server contract accepts a frontmost-application aggregate, but this build does not include a macOS sampler. A tenant with no reporting device sees usage as unknown, not zero. |
 | Windows | No | Inventory reports installed applications, not foreground time, and no Windows usage sampler ships yet. The report shows usage as unavailable, not zero. |
 | Android | No | The Android Management API reports install and state information, not foreground usage. Mattrax does not request usage access. |
 | iOS/iPadOS | No | No endpoint agent runs on those platforms. |
@@ -82,7 +83,10 @@ Mattrax has no entitled-user link. The page and the CSV label the count basis as
 `device` rather than implying a named-user count.
 
 Renewals are flagged when the renewal date is within 30 days (or already past).
-The CSV export contains the licence rows and the same derived columns.
+The CSV export contains the licence rows and the same derived columns. The
+dashboard generates it from the report in the browser; `GET
+/api/v1/tenants/:tenantId/software-compliance/export` exposes the same CSV for API
+clients only.
 
 ## Permissions and retention
 

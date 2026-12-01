@@ -42,11 +42,13 @@ type Draft = {
 type WindowsDraft = {
   qualityDeferralDays: string;
   qualityDeadlineDays: string;
+  qualityGraceDays: string;
   qualityPauseUntil: string;
   featureTargetVersion: string;
   featureTargetProduct: string;
   featureDeferralDays: string;
   featureDeadlineDays: string;
+  featureGraceDays: string;
   featureRolloutStartAt: string;
   featurePauseUntil: string;
   driverMode: "automatic" | "defer";
@@ -82,11 +84,13 @@ const isoDateTime = (value: string) => {
 const windowsDraftFrom = (settings: WindowsUpdateSettingsPayload): WindowsDraft => ({
   qualityDeferralDays: String(settings.qualityDeferralDays),
   qualityDeadlineDays: String(settings.qualityDeadlineDays),
+  qualityGraceDays: String(settings.qualityGraceDays),
   qualityPauseUntil: localDateTime(settings.qualityPauseUntil),
   featureTargetVersion: settings.featureTargetVersion ?? "",
   featureTargetProduct: settings.featureTargetProduct ?? "",
   featureDeferralDays: String(settings.featureDeferralDays),
   featureDeadlineDays: String(settings.featureDeadlineDays),
+  featureGraceDays: String(settings.featureGraceDays),
   featureRolloutStartAt: localDateTime(settings.featureRolloutStartAt),
   featurePauseUntil: localDateTime(settings.featurePauseUntil),
   driverMode: settings.driverMode,
@@ -195,11 +199,13 @@ export default function OsUpdateSettingsPage() {
     windowsDraftFrom({
       qualityDeferralDays: 0,
       qualityDeadlineDays: 0,
+      qualityGraceDays: 0,
       qualityPauseUntil: null,
       featureTargetVersion: null,
       featureTargetProduct: null,
       featureDeferralDays: 0,
       featureDeadlineDays: 0,
+      featureGraceDays: 0,
       featureRolloutStartAt: null,
       featurePauseUntil: null,
       driverMode: "automatic",
@@ -219,11 +225,13 @@ export default function OsUpdateSettingsPage() {
       return enterprise.patchWindowsUpdatePolicy(params.tenantId, {
         qualityDeferralDays: numberOrZero(draft.qualityDeferralDays),
         qualityDeadlineDays: numberOrZero(draft.qualityDeadlineDays),
+        qualityGraceDays: numberOrZero(draft.qualityGraceDays),
         qualityPauseUntil: isoDateTime(draft.qualityPauseUntil),
         featureTargetVersion: draft.featureTargetVersion.trim() || null,
         featureTargetProduct: draft.featureTargetProduct.trim() || null,
         featureDeferralDays: numberOrZero(draft.featureDeferralDays),
         featureDeadlineDays: numberOrZero(draft.featureDeadlineDays),
+        featureGraceDays: numberOrZero(draft.featureGraceDays),
         featureRolloutStartAt: isoDateTime(draft.featureRolloutStartAt),
         featurePauseUntil: isoDateTime(draft.featurePauseUntil),
         driverMode: draft.driverMode,
@@ -437,7 +445,7 @@ export default function OsUpdateSettingsPage() {
           return (
             <Panel
               title="Windows update rings"
-              description="Feature updates, drivers and an expedited quality window. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
+              description="One tenant-wide ring with no group or device priority: feature updates, drivers and an expedited quality window. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
               actions={
                 <Badge variant={windows().applies ? "info" : "outline"}>
                   {windows().applies ? "Applied" : "Not applied — enforce Windows above"}
@@ -472,7 +480,22 @@ export default function OsUpdateSettingsPage() {
                     }
                   />
                 </Field>
-                <Field label="Pause quality updates until" hint="At most 35 days from now. Leave blank to unpause.">
+                <Field
+                  label="Quality restart grace (days)"
+                  hint="0–7 days after the deadline before Windows forces a restart."
+                >
+                  <Input
+                    type="number"
+                    min="0"
+                    max="7"
+                    value={draft().qualityGraceDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ qualityGraceDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field label="Pause quality updates until" hint="At most 35 days from now. Windows caps a pause at 35 days, so an active window is re-armed while it remains in the future.">
                   <Input
                     type="datetime-local"
                     value={draft().qualityPauseUntil}
@@ -546,6 +569,21 @@ export default function OsUpdateSettingsPage() {
                     disabled={!writable()}
                     onInput={(event) =>
                       updateWindowsDraft({ featureDeadlineDays: event.currentTarget.value })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Feature restart grace (days)"
+                  hint="0–7 days after the feature deadline before Windows forces a restart."
+                >
+                  <Input
+                    type="number"
+                    min="0"
+                    max="7"
+                    value={draft().featureGraceDays}
+                    disabled={!writable()}
+                    onInput={(event) =>
+                      updateWindowsDraft({ featureGraceDays: event.currentTarget.value })
                     }
                   />
                 </Field>

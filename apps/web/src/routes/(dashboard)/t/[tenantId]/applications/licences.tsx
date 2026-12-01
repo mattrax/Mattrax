@@ -427,8 +427,10 @@ export default function SoftwareLicencesPage() {
                         <th class="px-3 py-2 font-medium">Platform</th>
                         <th class="px-3 py-2 text-right font-medium">Seats</th>
                         <th class="px-3 py-2 text-right font-medium">Installed</th>
-                        <th class="px-3 py-2 text-right font-medium">Used 30d</th>
-                        <th class="px-3 py-2 text-right font-medium">Used 90d</th>
+                        <Show when={data().usage.enabled}>
+                          <th class="px-3 py-2 text-right font-medium">Used 30d</th>
+                          <th class="px-3 py-2 text-right font-medium">Used 90d</th>
+                        </Show>
                         <th class="px-3 py-2 font-medium">Status</th>
                         <th class="px-3 py-2 font-medium">Renewal</th>
                         <th class="px-3 py-2 font-medium">Cost</th>
@@ -457,8 +459,10 @@ export default function SoftwareLicencesPage() {
                                 <span class="ml-1 text-warning-foreground">+{row.overBy}</span>
                               </Show>
                             </td>
-                            <td class="px-3 py-2 text-right tabular-nums">{row.usedLast30Days}</td>
-                            <td class="px-3 py-2 text-right tabular-nums">{row.usedLast90Days}</td>
+                            <Show when={data().usage.enabled}>
+                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast30Days}</td>
+                              <td class="px-3 py-2 text-right tabular-nums">{row.usedLast90Days}</td>
+                            </Show>
                             <td class="px-3 py-2">
                               <Badge variant={statusVariant(row.status)}>{statusLabel(row.status)}</Badge>
                             </td>
@@ -527,8 +531,10 @@ export default function SoftwareLicencesPage() {
                         <th class="px-3 py-2 font-medium">Application</th>
                         <th class="px-3 py-2 font-medium">Platform</th>
                         <th class="px-3 py-2 text-right font-medium">Installed</th>
-                        <th class="px-3 py-2 text-right font-medium">Used 30d</th>
-                        <th class="px-3 py-2 text-right font-medium">Used 90d</th>
+                        <Show when={data().usage.enabled}>
+                          <th class="px-3 py-2 text-right font-medium">Used 30d</th>
+                          <th class="px-3 py-2 text-right font-medium">Used 90d</th>
+                        </Show>
                         <th class="px-3 py-2 font-medium">Last used</th>
                         <th class="px-3 py-2 font-medium">Licence</th>
                       </tr>
@@ -551,16 +557,18 @@ export default function SoftwareLicencesPage() {
                               </Show>
                             </td>
                             <td class="px-3 py-2 text-right tabular-nums">{row.installedDevices}</td>
-                            <td class="px-3 py-2 text-right tabular-nums">
-                              <Show when={row.usageReported} fallback={"—"}>
-                                {row.usedLast30Days}
-                              </Show>
-                            </td>
-                            <td class="px-3 py-2 text-right tabular-nums">
-                              <Show when={row.usageReported} fallback={"—"}>
-                                {row.usedLast90Days}
-                              </Show>
-                            </td>
+                            <Show when={data().usage.enabled}>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback={"—"}>
+                                  {row.usedLast30Days}
+                                </Show>
+                              </td>
+                              <td class="px-3 py-2 text-right tabular-nums">
+                                <Show when={row.usageReported} fallback={"—"}>
+                                  {row.usedLast90Days}
+                                </Show>
+                              </td>
+                            </Show>
                             <td class="px-3 py-2">{row.lastUsedAt ?? "—"}</td>
                             <td class="px-3 py-2">
                               <Show when={row.licence} fallback={<Badge variant="outline">Unlicensed</Badge>}>

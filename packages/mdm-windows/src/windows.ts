@@ -2713,11 +2713,13 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             .select({
               qualityDeferralDays: s.windowsUpdatePolicy.qualityDeferralDays,
               qualityDeadlineDays: s.windowsUpdatePolicy.qualityDeadlineDays,
+              qualityGraceDays: s.windowsUpdatePolicy.qualityGraceDays,
               qualityPauseUntil: s.windowsUpdatePolicy.qualityPauseUntil,
               featureTargetVersion: s.windowsUpdatePolicy.featureTargetVersion,
               featureTargetProduct: s.windowsUpdatePolicy.featureTargetProduct,
               featureDeferralDays: s.windowsUpdatePolicy.featureDeferralDays,
               featureDeadlineDays: s.windowsUpdatePolicy.featureDeadlineDays,
+              featureGraceDays: s.windowsUpdatePolicy.featureGraceDays,
               featureRolloutStartAt: s.windowsUpdatePolicy.featureRolloutStartAt,
               featurePauseUntil: s.windowsUpdatePolicy.featurePauseUntil,
               driverMode: s.windowsUpdatePolicy.driverMode,

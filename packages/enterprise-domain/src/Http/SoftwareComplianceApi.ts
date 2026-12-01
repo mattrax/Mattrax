@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import {
+  ApplicationComplianceResponse,
   ApplicationUsageReportRequest,
   ApplicationUsageReportResponse,
   LicensedSoftwareInput,
@@ -31,6 +32,17 @@ export const softwareComplianceApi = HttpApiGroup.make("SoftwareComplianceApi")
       params: TenantParam,
       success: SoftwareComplianceReportSchema,
     }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getApplicationCompliance",
+      "/v1/tenants/:tenantId/applications/:applicationId/compliance",
+      {
+        error: EnterpriseTenantReadErrors,
+        params: Schema.Struct({ tenantId: Schema.String, applicationId: Schema.String }),
+        success: ApplicationComplianceResponse,
+      },
+    ),
   )
   .add(
     HttpApiEndpoint.get(

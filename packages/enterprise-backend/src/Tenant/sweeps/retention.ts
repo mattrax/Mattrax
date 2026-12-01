@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Db, pruneWindowsFailures, schema as s } from "@mattrax/enterprise-core";
 import { pruneLoginAttempts } from "../../Account/loginAttempts.ts";
@@ -168,27 +168,39 @@ export const runRetentionSweep = (
     // Application usage has a per-tenant window because it is endpoint
     // telemetry, not deployment audit history. A tenant that disabled the
     // feature keeps only rows from before that choice until they expire.
-    const usageTenants = yield* db
-      .select({
-        id: s.organization.id,
-        retentionDays: s.organization.applicationUsageRetentionDays,
-      })
-      .from(s.organization)
-      .limit(5_000);
+    // Page by organization id. An unordered LIMIT 5000 would silently stop
+    // enforcing retention for every tenant after the first page.
+    let cursor: string | undefined;
 
-    for (const tenant of usageTenants) {
-      const cutoff = applicationUsageRetentionCutoff(now, tenant.retentionDays);
+    while (true) {
+      const page = yield* db
+        .select({
+          id: s.organization.id,
+          retentionDays: s.organization.applicationUsageRetentionDays,
+        })
+        .from(s.organization)
+        .where(cursor ? gt(s.organization.id, cursor) : undefined)
+        .orderBy(asc(s.organization.id))
+        .limit(1_000);
 
-      if (!cutoff) continue;
+      if (page.length === 0) break;
 
-      result.purgedApplicationUsageRows += yield* deleteExpiredInBatches(
-        db,
-        s.applicationUsageDaily,
-        and(
-          eq(s.applicationUsageDaily.organizationId, tenant.id),
-          lt(s.applicationUsageDaily.day, cutoff),
-        )!,
-      );
+      for (const tenant of page) {
+        const cutoff = applicationUsageRetentionCutoff(now, tenant.retentionDays);
+
+        if (!cutoff) continue;
+
+        result.purgedApplicationUsageRows += yield* deleteExpiredInBatches(
+          db,
+          s.applicationUsageDaily,
+          and(
+            eq(s.applicationUsageDaily.organizationId, tenant.id),
+            lt(s.applicationUsageDaily.day, cutoff),
+          )!,
+        );
+      }
+
+      cursor = page.at(-1)!.id;
     }
 
     return result;

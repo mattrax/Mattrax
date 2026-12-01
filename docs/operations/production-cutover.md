@@ -16,7 +16,7 @@ For the host move itself see [Railway hosting](/operations/railway) and
   secret exist in `apps/docker` and `docs/operations/railway.md`.
 - CloudFront viewer mTLS, forwarded headers and trust-store guidance exist in
   `docs/operations/cloudfront.md`.
-- Services D1 schema, migrations, legacy import and `POST /health/db` exist in
+- Services D1 schema, migrations, legacy import and `GET /health/db` exist in
   `apps/services`.
 - Vendor-signed APNs identities now validate every Apple WWDR intermediate
   (G2–G6), not only G3, and the returned plist carries the matching chain.
@@ -38,7 +38,11 @@ For the host move itself see [Railway hosting](/operations/railway) and
   `CLOUD_APPLE_VENDOR_CERT`, `CLOUD_APPLE_VENDOR_KEY`.
 - Confirm the real Apple vendor certificate validates. The services Worker
   reports the vendor identity as `error` when it does not; the validator now
-  tries G2–G6.
+  tries G2–G6. If Apple issues the certificate under a new intermediate, add its
+  PEM to `packages/apns/src/appleCerts.ts` (and its root), extend the
+  `APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES` list, redeploy the services
+  Worker, and verify the identity reports `approved` before enabling vendor
+  signing. Do not disable validation.
 
 ## Services Worker and D1
 
@@ -47,7 +51,8 @@ For the host move itself see [Railway hosting](/operations/railway) and
 2. Apply migrations:
 
    ```bash
-   pnpm --filter @mattrax/services db:migrate
+   CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… \
+   MATTRAX_SERVICES_D1_ID=… pnpm --filter @mattrax/services db:migrate
    ```
 
 3. Import legacy MySQL billing rows:
@@ -61,8 +66,8 @@ For the host move itself see [Railway hosting](/operations/railway) and
 4. Deploy the Worker and verify `GET /health`, `GET /health/db`, and one
    Stripe test-mode webhook (200, entitlement push, duplicate 200).
 5. Point `MATTRAX_SERVICES_URL` and the Stripe webhook endpoint at the Worker.
-6. Keep the legacy MySQL licence table and Railway relay until step 5 of the
-   host move is complete.
+6. Keep the legacy MySQL licence table and Railway relay until the host move is
+   complete.
 
 ## APNs identity approvals
 

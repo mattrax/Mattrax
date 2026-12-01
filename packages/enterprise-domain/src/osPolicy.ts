@@ -980,11 +980,13 @@ export type WindowsDriverPolicy = (typeof WINDOWS_DRIVER_POLICIES)[number];
 export type WindowsUpdateSettings = {
   readonly qualityDeferralDays: number;
   readonly qualityDeadlineDays: number;
+  readonly qualityGraceDays: number;
   readonly qualityPauseUntil: Date | null;
   readonly featureTargetVersion: string | null;
   readonly featureTargetProduct: string | null;
   readonly featureDeferralDays: number;
   readonly featureDeadlineDays: number;
+  readonly featureGraceDays: number;
   readonly featureRolloutStartAt: Date | null;
   readonly featurePauseUntil: Date | null;
   readonly driverMode: WindowsDriverPolicy;
@@ -1000,11 +1002,13 @@ export type WindowsUpdateSettings = {
 export type WindowsUpdatePolicyRow = {
   readonly qualityDeferralDays: number;
   readonly qualityDeadlineDays: number;
+  readonly qualityGraceDays: number;
   readonly qualityPauseUntil: Date | null;
   readonly featureTargetVersion: string | null;
   readonly featureTargetProduct: string | null;
   readonly featureDeferralDays: number;
   readonly featureDeadlineDays: number;
+  readonly featureGraceDays: number;
   readonly featureRolloutStartAt: Date | null;
   readonly featurePauseUntil: Date | null;
   readonly driverMode: string;
@@ -1017,11 +1021,13 @@ export type WindowsUpdatePolicyRow = {
 export const DEFAULT_WINDOWS_UPDATE_SETTINGS: WindowsUpdateSettings = {
   qualityDeferralDays: 0,
   qualityDeadlineDays: 0,
+  qualityGraceDays: 0,
   qualityPauseUntil: null,
   featureTargetVersion: null,
   featureTargetProduct: null,
   featureDeferralDays: 0,
   featureDeadlineDays: 0,
+  featureGraceDays: 0,
   featureRolloutStartAt: null,
   featurePauseUntil: null,
   driverMode: "automatic",
@@ -1035,6 +1041,28 @@ const clampInt = (value: number, min: number, max: number): number => {
 };
 
 /**
+ * Settings shown before the tenant has saved the Windows-specific row.
+ *
+ * The legacy OS rule still delivers an update ring; opening the card and
+ * saving it without edits must not replace that ring with zero deferrals. These
+ * defaults mirror the legacy node generation so the first save is a no-op.
+ */
+export const windowsUpdateSettingsDefaultsForRule = (
+  rule: OsPolicyRule | null | undefined,
+): WindowsUpdateSettings => {
+  const days = rule ? clampInt(rule.deferralDays, 0, 365) : 0;
+
+  return {
+    ...DEFAULT_WINDOWS_UPDATE_SETTINGS,
+    qualityDeferralDays: Math.min(days, 30),
+    qualityDeadlineDays: Math.min(days, 30),
+    qualityGraceDays: Math.min(days, 7),
+    featureGraceDays: Math.min(days, 7),
+    featureDeferralDays: days,
+  };
+};
+
+/**
  * Fold a persisted row into the domain shape. A partial expedite row is
  * dropped rather than half-applied: a KB id without a window cannot deliver
  * anything, and guessing dates would silently change every device's ring.
@@ -1044,11 +1072,13 @@ export const windowsUpdateSettingsFromRow = (
 ): WindowsUpdateSettings => ({
   qualityDeferralDays: clampInt(row.qualityDeferralDays, 0, 30),
   qualityDeadlineDays: clampInt(row.qualityDeadlineDays, 0, 30),
+  qualityGraceDays: clampInt(row.qualityGraceDays, 0, 7),
   qualityPauseUntil: row.qualityPauseUntil,
   featureTargetVersion: row.featureTargetVersion?.trim() || null,
   featureTargetProduct: row.featureTargetProduct?.trim() || null,
   featureDeferralDays: clampInt(row.featureDeferralDays, 0, 365),
   featureDeadlineDays: clampInt(row.featureDeadlineDays, 0, 30),
+  featureGraceDays: clampInt(row.featureGraceDays, 0, 7),
   featureRolloutStartAt: row.featureRolloutStartAt,
   featurePauseUntil: row.featurePauseUntil,
   driverMode: row.driverMode === "defer" ? "defer" : "automatic",
@@ -1176,7 +1206,15 @@ export const windowsFeatureTargetProgress = (
 
   for (const device of devices) {
     const value = device.count ?? 1;
-    const reported = device.osBuild?.trim() || device.osVersion?.trim() || "";
+    const version = device.osVersion?.trim() || "";
+    const build = device.osBuild?.trim() || "";
+    // Windows inventory stores osVersion as the product version
+    // (`10.0.22631`) and osBuild without the product prefix
+    // (`22631.4890`). Comparing that build to a target build compares 22631
+    // with 10 and calls every device reached. Prefer the product version and
+    // only accept a build as a fallback when it is a full dotted version.
+    const reported =
+      version || (build.split(".").filter(Boolean).length >= 3 ? build : "");
     const order = reported ? compareVersionStrings(reported, minimumBuild) : null;
 
     if (order === null) unknown += value;
@@ -1215,12 +1253,8 @@ export const windowsUpdatePolicyProblem = (
   if (targetVersion && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(targetVersion))
     return "The feature-update target is not a Windows release marker (for example 24H2).";
 
-  if (
-    targetVersion &&
-    !windowsFeatureTargetBuild(targetProduct, targetVersion) &&
-    !/^\d+(?:\.\d+)+$/.test(targetVersion)
-  )
-    return "The feature-update target is not a known Windows release. Use a marker such as 24H2 or an exact build.";
+  if (targetVersion && !windowsFeatureTargetBuild(targetProduct, targetVersion))
+    return "The feature-update target is not a known Windows release marker (for example 24H2). Exact build numbers are not accepted.";
 
   const qualityPause = settings.qualityPauseUntil;
   if (qualityPause && qualityPause > new Date(now.getTime() + 35 * DAY_MS))
@@ -1242,9 +1276,39 @@ export const windowsUpdatePolicyProblem = (
     if (expedite.endsAt <= expedite.startsAt)
       return "The expedited window must end after it starts.";
 
+    if (expedite.endsAt <= now)
+      return "The expedited window is already over. Choose a future end date.";
+
     if (expedite.endsAt.getTime() - expedite.startsAt.getTime() > 35 * DAY_MS)
       return "The expedited window can run for at most 35 days.";
   }
+
+  return undefined;
+};
+
+/**
+ * Validate the expedite fields before they are folded into one object.
+ *
+ * `windowsUpdateSettingsFromPayload` silently drops a partial expedite window;
+ * the API must reject it instead of saving a KB id that does nothing.
+ */
+export const windowsUpdatePayloadProblem = (
+  payload: WindowsUpdateSettingsPayload,
+): string | undefined => {
+  const hasAny =
+    Boolean(payload.expediteKbId?.trim()) ||
+    Boolean(payload.expediteStartsAt) ||
+    Boolean(payload.expediteEndsAt) ||
+    payload.expediteDeadlineDays !== null;
+
+  if (!hasAny) return undefined;
+
+  if (
+    !payload.expediteKbId?.trim() ||
+    !payload.expediteStartsAt ||
+    !payload.expediteEndsAt
+  )
+    return "Set the KB number, start and end of an expedited window, or clear all four fields.";
 
   return undefined;
 };
@@ -1330,7 +1394,11 @@ export const windowsOsUpdatePolicyNodes = (
     );
     set(
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriodForFeatureUpdates",
-      String(clampInt(rule.deferralDays, 0, 7)),
+      String(
+        active
+          ? clampInt(active.featureGraceDays, 0, 7)
+          : clampInt(rule.deferralDays, 0, 7),
+      ),
       "int",
     );
   }
@@ -1338,7 +1406,11 @@ export const windowsOsUpdatePolicyNodes = (
   if (qualityDeferralDays > 0 || (active && active.qualityDeadlineDays > 0)) {
     set(
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod",
-      String(clampInt(rule.deferralDays, 0, 7)),
+      String(
+        active
+          ? clampInt(active.qualityGraceDays, 0, 7)
+          : clampInt(rule.deferralDays, 0, 7),
+      ),
       "int",
     );
   }
@@ -1641,11 +1713,13 @@ export const WINDOWS_UPDATE_CAPABILITY: WindowsUpdateCapability = {
 export const WindowsUpdateSettingsSchema = Schema.Struct({
   qualityDeferralDays: Schema.Finite,
   qualityDeadlineDays: Schema.Finite,
+  qualityGraceDays: Schema.Finite,
   qualityPauseUntil: Schema.NullOr(Schema.String),
   featureTargetVersion: Schema.NullOr(Schema.String),
   featureTargetProduct: Schema.NullOr(Schema.String),
   featureDeferralDays: Schema.Finite,
   featureDeadlineDays: Schema.Finite,
+  featureGraceDays: Schema.Finite,
   featureRolloutStartAt: Schema.NullOr(Schema.String),
   featurePauseUntil: Schema.NullOr(Schema.String),
   driverMode: Schema.Literals(WINDOWS_DRIVER_POLICIES),
@@ -1710,11 +1784,13 @@ export const windowsUpdateSettingsFromPayload = (
   return {
     qualityDeferralDays: clampInt(payload.qualityDeferralDays, 0, 30),
     qualityDeadlineDays: clampInt(payload.qualityDeadlineDays, 0, 30),
+    qualityGraceDays: clampInt(payload.qualityGraceDays, 0, 7),
     qualityPauseUntil,
     featureTargetVersion: payload.featureTargetVersion?.trim() || null,
     featureTargetProduct: payload.featureTargetProduct?.trim() || null,
     featureDeferralDays: clampInt(payload.featureDeferralDays, 0, 365),
     featureDeadlineDays: clampInt(payload.featureDeadlineDays, 0, 30),
+    featureGraceDays: clampInt(payload.featureGraceDays, 0, 7),
     featureRolloutStartAt,
     featurePauseUntil,
     driverMode: payload.driverMode,
@@ -1736,11 +1812,13 @@ export const windowsUpdateSettingsPayload = (
 ): WindowsUpdateSettingsPayload => ({
   qualityDeferralDays: settings.qualityDeferralDays,
   qualityDeadlineDays: settings.qualityDeadlineDays,
+  qualityGraceDays: settings.qualityGraceDays,
   qualityPauseUntil: settings.qualityPauseUntil?.toISOString() ?? null,
   featureTargetVersion: settings.featureTargetVersion,
   featureTargetProduct: settings.featureTargetProduct,
   featureDeferralDays: settings.featureDeferralDays,
   featureDeadlineDays: settings.featureDeadlineDays,
+  featureGraceDays: settings.featureGraceDays,
   featureRolloutStartAt: settings.featureRolloutStartAt?.toISOString() ?? null,
   featurePauseUntil: settings.featurePauseUntil?.toISOString() ?? null,
   driverMode: settings.driverMode,

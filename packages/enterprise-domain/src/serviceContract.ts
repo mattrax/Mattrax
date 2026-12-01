@@ -951,6 +951,11 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getTenantOnboarding", "tenantId">,
   ) => ServiceEffect<"getTenantOnboarding", R>;
+  getApplicationCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getApplicationCompliance", "tenantId">,
+    applicationId: ParamOf<"getApplicationCompliance", "applicationId">,
+  ) => ServiceEffect<"getApplicationCompliance", R>;
   getSoftwareCompliance: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getSoftwareCompliance", "tenantId">,

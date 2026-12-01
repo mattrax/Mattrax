@@ -35,7 +35,7 @@ const decodePlist = async (base64: string) => {
 };
 
 describe("Apple vendor authorities", () => {
-  it("ships every WWDR intermediate a vendor certificate can chain to", () => {
+  it("ships every WWDR intermediate a vendor certificate can chain to", async () => {
     const names = APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES.map(
       (authority) => authority.name,
     );
@@ -54,6 +54,8 @@ describe("Apple vendor authorities", () => {
       // certificate look self-signed and disable vendor signing.
       expect(intermediate.notAfter.value.getTime()).toBeGreaterThan(Date.now());
       expect(root.notAfter.value.getTime()).toBeGreaterThan(Date.now());
+      // A mispaired root must fail here, not in production.
+      expect(await intermediate.verify(root)).toBe(true);
     }
   });
 });
