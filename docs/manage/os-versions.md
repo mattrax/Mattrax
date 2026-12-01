@@ -129,9 +129,12 @@ Windows Update for Business CSP settings on the next SyncML check-in. They only
 apply while the Windows rule's enforcement is `enforce`; the minimum version in
 that rule remains a compliance signal.
 
-There is **one ring per tenant**. Mattrax has no Windows update-policy
-assignment model, so a group or device cannot receive a different ring or
-priority. Split tenants are the only way to run two Windows patch cadences today.
+The settings card is the **tenant default ring**. A policy can override it with a
+`mttx.windows.update` configuration carrying the same settings JSON; the
+existing policy assignment and priority resolution decides which scoped ring a
+device receives. The most specific resolved configuration wins, and a device
+with no scoped ring keeps the default. The policy editor's advanced JSON view is
+the current authoring path for scoped rings.
 
 | Control | What is delivered | Limit |
 | --- | --- | --- |

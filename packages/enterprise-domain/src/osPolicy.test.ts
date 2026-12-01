@@ -18,6 +18,9 @@ import {
   windowsOsUpdatePolicyNodes,
   windowsUpdatePolicyProblem,
   windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsPayload,
+  resolveWindowsUpdateSettings,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   DEFAULT_WINDOWS_UPDATE_SETTINGS,
 } from "./index.js";
 import type { MacOsUpdateCatalog, OsPolicyRule } from "./index.js";
@@ -444,6 +447,36 @@ describe("policy remediation payloads", () => {
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod",
     ]);
     expect(nodes.some((node) => node.omaUri.includes("TargetReleaseVersion"))).toBe(false);
+  });
+
+  it("resolves a scoped Windows ring from policy configurations", () => {
+    const defaults = windowsUpdateSettingsDefaultsForRule(
+      rule({ platform: "windows", enforcement: "enforce", deferralDays: 7 }),
+    );
+    const payload = {
+      ...windowsUpdateSettingsPayload(defaults),
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+      featureDeferralDays: 3,
+      qualityDeferralDays: 1,
+    };
+
+    const resolved = resolveWindowsUpdateSettings(defaults, [
+      { kind: "mttx.windows.laps", data: {} },
+      { kind: WINDOWS_UPDATE_CONFIGURATION_KIND, data: payload },
+    ]);
+
+    expect(resolved).toMatchObject({
+      qualityDeferralDays: 1,
+      featureDeferralDays: 3,
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+    });
+
+    const fallback = resolveWindowsUpdateSettings(defaults, [
+      { kind: WINDOWS_UPDATE_CONFIGURATION_KIND, data: { qualityDeferralDays: "bad" } },
+    ]);
+    expect(fallback).toEqual(defaults);
   });
 
   it("seeds the Windows card from a legacy ring without changing delivery", () => {

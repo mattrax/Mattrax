@@ -254,6 +254,15 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
       platforms: ["apple"],
     };
 
+  if (kind === "mttx.windows.update")
+    return {
+      title: "Windows update ring",
+      subtitle: isString(record.featureTargetVersion)
+        ? `Feature target ${record.featureTargetVersion}`
+        : "Scoped quality/feature ring",
+      collections: [],
+      platforms: ["win"],
+    };
   if (kind === "mttx.windows.laps")
     return {
       title: "Windows LAPS",

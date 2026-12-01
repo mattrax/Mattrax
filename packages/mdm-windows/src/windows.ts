@@ -6,8 +6,11 @@ import { DN } from "./ldapjs-dn.js";
 import {
   osPolicyRuleFromRow,
   parseCertificateConfigurationKind,
+  resolveWindowsUpdateSettings,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   windowsOsUpdatePolicyNodes,
   windowsRotationTerminalOutcome,
+  windowsUpdateSettingsDefaultsForRule,
   windowsUpdateSettingsFromRow,
 } from "@mattrax/enterprise-domain";
 import {
@@ -2736,7 +2739,20 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             ? windowsUpdateSettingsFromRow(windowsSettingsRows[0])
             : null;
 
-          for (const node of windowsOsUpdatePolicyNodes(osPolicyRule, windowsSettings, timestamp)) {
+          const scopedWindowsUpdate = sorted.some(
+            (configuration) => configuration.kind === WINDOWS_UPDATE_CONFIGURATION_KIND,
+          )
+            ? resolveWindowsUpdateSettings(
+                windowsSettings ?? windowsUpdateSettingsDefaultsForRule(osPolicyRule),
+                sorted,
+              )
+            : windowsSettings;
+
+          for (const node of windowsOsUpdatePolicyNodes(
+            osPolicyRule,
+            scopedWindowsUpdate,
+            timestamp,
+          )) {
             const hash = yield* Effect.promise(() =>
               windowsPolicyNodeHash(node.value, node.format),
             );

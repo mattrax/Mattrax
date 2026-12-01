@@ -33,7 +33,7 @@
  * capability table and the UI.
  */
 
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { isMacOsDevice } from "./deviceHealth.js";
 import { compareVersionStrings } from "./deviceQuery.js";
 import { deriveSoftwareUpdate, SoftwareUpdateFeedInfo } from "./softwareUpdates.js";
@@ -1753,6 +1753,49 @@ export type WindowsUpdatePolicyResponse = typeof WindowsUpdatePolicyResponse.Typ
 export const UpdateWindowsUpdatePolicyRequest = WindowsUpdateSettingsSchema;
 
 export type UpdateWindowsUpdatePolicyRequest = typeof UpdateWindowsUpdatePolicyRequest.Type;
+
+/** Policy configuration kind for a scoped Windows update ring. */
+export const WINDOWS_UPDATE_CONFIGURATION_KIND = "mttx.windows.update";
+
+/**
+ * Parse a scoped Windows update ring stored as a policy configuration.
+ *
+ * The policy engine has already applied group/device assignment and priority;
+ * this helper only turns the winning configuration's JSON into the same
+ * settings shape the tenant default uses. Invalid data is ignored so a
+ * malformed policy cannot delete the default ring.
+ */
+export const windowsUpdateSettingsFromConfiguration = (
+  data: unknown,
+): WindowsUpdateSettings | null => {
+  const payload = Option.getOrUndefined(
+    Schema.decodeUnknownOption(WindowsUpdateSettingsSchema)(data),
+  );
+
+  if (!payload) return null;
+
+  const settings = windowsUpdateSettingsFromPayload(payload);
+
+  if (!settings) return null;
+
+  return windowsUpdatePolicyProblem(settings) ? null : settings;
+};
+
+/** Pick the first resolved scoped ring, or fall back to the tenant default. */
+export const resolveWindowsUpdateSettings = (
+  defaults: WindowsUpdateSettings,
+  configurations: ReadonlyArray<{ readonly kind: string; readonly data?: unknown }>,
+): WindowsUpdateSettings => {
+  for (const configuration of configurations) {
+    if (configuration.kind !== WINDOWS_UPDATE_CONFIGURATION_KIND) continue;
+
+    const settings = windowsUpdateSettingsFromConfiguration(configuration.data);
+
+    if (settings) return settings;
+  }
+
+  return defaults;
+};
 
 /** Turn an API payload into the domain shape, rejecting unparseable dates. */
 export const windowsUpdateSettingsFromPayload = (
