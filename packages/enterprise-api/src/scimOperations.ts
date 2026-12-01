@@ -450,6 +450,28 @@ const deleteUser = (db: EnterpriseDb, organizationId: string, userId: string) =>
 
         if (!current) return yield* Effect.fail(failure(404, "User not found"));
 
+        // A user VPP seat is held by the Apple Account, not the directory row.
+        // Deleting the person would cascade the only local record of it.
+        const [activeLicence] = yield* tx
+          .select({ userId: schema.userVppAssignment.userId })
+          .from(schema.userVppAssignment)
+          .where(
+            and(
+              eq(schema.userVppAssignment.organizationId, organizationId),
+              eq(schema.userVppAssignment.userId, userId),
+              eq(schema.userVppAssignment.state, "assigned"),
+            ),
+          )
+          .limit(1);
+
+        if (activeLicence)
+          return yield* Effect.fail(
+            failure(
+              409,
+              "Release the Apps & Books user licence before deleting this directory person.",
+            ),
+          );
+
         // Capture linked devices before the cascade removes device_user.
         const linkedDevices = yield* tx
           .select({ deviceId: schema.deviceUser.deviceId })

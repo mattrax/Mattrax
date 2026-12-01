@@ -62,6 +62,8 @@ import {
   buildRemoveApplicationPayload,
   isAppleIpaUpload,
   verifyAppleAssetTokenEffect,
+  signAppleWatchPairingTokenEffect,
+  appleWatchPairingTokenExpiresAt,
 } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
@@ -5259,6 +5261,63 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         provideDb(
           Effect.gen(function* () {
             return yield* Effect.gen(function* () {
+              if (Predicate.isTagged("WatchPairing")(event)) {
+                // Bind the request to the certificate that is actually on the
+                // connection. The plist's PhoneUDID is caller-controlled, so a
+                // plain lookup by that UDID would let any enrolled device ask
+                // for another phone's watch pairing token.
+                const phone = yield* findDeviceByScope(scope, true);
+
+                if (
+                  !phone ||
+                  phone.status !== "enrolled" ||
+                  phone.dmIdentifier !== event.phoneUdid
+                )
+                  return yield* Effect.fail(new UnknownDevice());
+
+                // A User Enrollment (BYOD) phone is not supervised, so Apple's
+                // watch pairing prerequisites cannot be met.
+                const [phoneApple] = yield* db
+                  .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+                  .from(s.deviceApple)
+                  .where(eq(s.deviceApple.deviceId, phone.id))
+                  .limit(1);
+
+                if (phoneApple?.enrollmentMode === "user")
+                  return yield* Effect.fail(new UnknownDevice());
+
+                // The profile capability is only advertised when the tenant
+                // opted in and ABM is connected. Enforce the same gate at
+                // runtime: disabling the flag or disconnecting ABM must stop
+                // an already-provisioned profile from minting tokens.
+                const [organization] = yield* db
+                  .select({
+                    watchEnabled: s.organization.appleWatchEnrollmentEnabled,
+                    abmConfigured: s.appleBusinessManager.organizationId,
+                  })
+                  .from(s.organization)
+                  .leftJoin(
+                    s.appleBusinessManager,
+                    eq(s.appleBusinessManager.organizationId, s.organization.id),
+                  )
+                  .where(eq(s.organization.id, phone.organizationId))
+                  .limit(1);
+
+                if (!organization?.watchEnabled || !organization.abmConfigured)
+                  return yield* Effect.fail(new UnknownDevice());
+
+                if (!authSecret) return yield* Effect.fail(new InternalServerError());
+
+                const pairingToken = yield* signAppleWatchPairingTokenEffect(authSecret, {
+                  phoneUdid: event.phoneUdid,
+                  watchUdid: event.watchUdid,
+                  securityToken: event.securityToken,
+                  expiresAt: appleWatchPairingTokenExpiresAt(),
+                }).pipe(Effect.mapError(() => new InternalServerError()));
+
+                return { pairingToken };
+              }
+
               if (Predicate.isTagged("Authenticate")(event)) {
                 const organizationId = certificateOu(scope.identityCertificate);
 
@@ -5527,6 +5586,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     );
                 }
 
+                const watchPairingFields = event.watchPairing
+                  ? {
+                      pairedPhoneUdid: event.watchPairing.phoneUdid,
+                      pairedAt: now(),
+                    }
+                  : {};
+
                 yield* db
                   .insert(s.deviceApple)
                   .values({
@@ -5539,6 +5605,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     unlockToken: null,
                     deviceToken: TokenId.make() + TokenId.make(),
                     tokenUpdatedAt: null,
+                    ...watchPairingFields,
                   })
                   .onDuplicateKeyUpdate({
                     set: {
@@ -5550,6 +5617,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                       unlockToken: null,
                       deviceToken: TokenId.make() + TokenId.make(),
                       tokenUpdatedAt: null,
+                      ...watchPairingFields,
                     },
                   });
                 yield* bindAppleIdentityCertificate(

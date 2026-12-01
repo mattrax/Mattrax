@@ -1,6 +1,6 @@
 import type { RouteParam, EndpointPromise } from "./transport";
 import { required, endpoint } from "./transport";
-import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
+import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppAssignUsersResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppReleaseUsersResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
 
 /** MDM enrollment, APNs, ABM, VPP, Android Enterprise and SCEP. */
 export const createEnrollmentClient = () => ({
@@ -113,6 +113,28 @@ export const createEnrollmentClient = () => ({
   ): EndpointPromise<VppReleaseResponse, unknown> =>
     endpoint((api) =>
       api.releaseVppAsset({
+        params: { tenantId: required(tenantId, "tenantId"), adamId },
+        payload,
+      }),
+    ),
+  assignVppUsers: (
+    tenantId: RouteParam,
+    adamId: string,
+    payload: { users?: string[]; userGroups?: string[] },
+  ): EndpointPromise<VppAssignUsersResponse, unknown> =>
+    endpoint((api) =>
+      api.assignVppUsers({
+        params: { tenantId: required(tenantId, "tenantId"), adamId },
+        payload,
+      }),
+    ),
+  releaseVppUsers: (
+    tenantId: RouteParam,
+    adamId: string,
+    payload: { users: string[] },
+  ): EndpointPromise<VppReleaseUsersResponse, unknown> =>
+    endpoint((api) =>
+      api.releaseVppUsers({
         params: { tenantId: required(tenantId, "tenantId"), adamId },
         payload,
       }),

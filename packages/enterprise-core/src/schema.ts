@@ -863,6 +863,15 @@ export const organization = mysqlTable(
      */
     localAccountHealthEnabled: boolean("local_account_health_enabled").notNull().default(true),
     /**
+     * Advertise the Apple Watch pairing capability in enrollment profiles.
+     * Default off: the same `com.apple.mdm.token` capability also makes Managed
+     * Apple Account sign-in ask for a MAID token, and that flow has not been
+     * validated for every ABM tenant.
+     */
+    appleWatchEnrollmentEnabled: boolean("apple_watch_enrollment_enabled")
+      .notNull()
+      .default(false),
+    /**
      * Days between automatic rotations of the managed local administrator
      * password. Null disables the schedule; the manual action still works.
      */
@@ -3210,6 +3219,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * and the enrollment belongs to exactly one user.
    */
   enrollmentMode: varchar("enrollment_mode", { length: 16, enum: ["device", "user"] }),
+  /**
+   * For an Apple Watch, the UDID of the paired iPhone that requested its
+   * pairing token (`com.apple.watch.pairing`). Null for every other device and
+   * for a watch that has not completed the pairing flow.
+   */
+  pairedPhoneUdid: shortText("paired_phone_udid"),
+  /** When the pairing token was verified and the watch enrolled. */
+  pairedAt: timestamp("paired_at"),
   token: text("token"),
   pushMagic: shortText("push_magic"),
   topic: shortText("topic"),
@@ -3336,7 +3353,7 @@ export const deviceApple = mysqlTable("device_apple", {
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
   localAccountsRequestedAt: timestamp("local_accounts_requested_at"),
-});
+}, (table) => [index("device_apple_paired_phone_idx").on(table.pairedPhoneUdid)]);
 
 /**
  * One local account reported by macOS `UserList`.
@@ -4232,6 +4249,68 @@ export const deviceVppAssignment = mysqlTable(
     // organisation scope; no asset-leading index is needed because no query
     // filters by asset alone.
     primaryKey({ columns: [table.organizationId, table.deviceId, table.adamId] }),
+  ],
+);
+
+/**
+ * A VPP licence associated with a directory person's Apple Account.
+ *
+ * Apple identifies a user assignment by `clientUserId` (the Managed Apple
+ * Account, or the personal Apple Account registered for volume purchasing).
+ * `clientUserId` is stored with the assignment so a later directory rename
+ * cannot orphan the seat, and a unique index keeps two directory people from
+ * claiming the same Apple Account for one asset.
+ */
+export const userVppAssignment = mysqlTable(
+  "user_vpp_assignment",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: id("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    /**
+     * Apple Account the licence is associated with (normally the user email).
+     * Null on a failed attempt with no email; only an active row contributes
+     * to the account uniqueness check.
+     */
+    clientUserId: varchar("client_user_id", { length: 320 }),
+    /**
+     * Active rows only. MySQL has no partial unique index, so a generated
+     * column lets a revoked or failed row keep its history without blocking a
+     * later assignment of the same Apple Account.
+     */
+    activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
+      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      { mode: "stored" },
+    ),
+    pricingParam: shortText("pricing_param"),
+    state: varchar("state", {
+      length: 16,
+      enum: ["assigned", "pending", "revoked", "failed"],
+    })
+      .notNull()
+      .default("assigned"),
+    eventId: shortText("event_id"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
+    // One Apple Account can only receive one seat of an asset. Two directory
+    // rows with the same email (for example after a provider recreated the
+    // person) must not each consume a licence. Pending rows reserve the
+    // account too, so a retry cannot start a second association.
+    uniqueIndex("user_vpp_assignment_apple_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.activeClientUserId,
+    ),
+    // MySQL needs a leading index for the user foreign key.
+    index("user_vpp_assignment_user_idx").on(table.userId),
   ],
 );
 
@@ -5811,6 +5890,7 @@ export const relations = defineRelations(
     vppToken,
     vppAsset,
     deviceVppAssignment,
+    userVppAssignment,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -5855,6 +5935,10 @@ export const relations = defineRelations(
       }),
       devices: r.many.deviceUser({ from: r.user.id, to: r.deviceUser.userId }),
       policies: r.many.userPolicy({ from: r.user.id, to: r.userPolicy.userId }),
+      vppAssignments: r.many.userVppAssignment({
+        from: r.user.id,
+        to: r.userVppAssignment.userId,
+      }),
     },
     organization: {
       members: r.many.member({ from: r.organization.id, to: r.member.organizationId }),

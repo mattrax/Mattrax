@@ -1,13 +1,16 @@
 # Apps & Books (VPP)
 
 Apple Business Manager Apps & Books provides volume licences for apps and books. Mattrax
-uses a location token to sync the licence pool and assign device-based licences.
+uses a location token to sync the licence pool and assign a licence either to a device
+serial or to a directory person's Apple Account.
 
 ## What you need
 
 - An Apps & Books location token (`.vpptoken`) from Apple Business Manager.
-- Devices enrolled in Mattrax with a serial number. Assignments are per device, not per
-  Apple ID.
+- For device licences, devices enrolled in Mattrax with a serial number.
+- For user licences, directory people whose **email is their Managed Apple Account** (or
+  the personal Apple Account registered for volume purchasing). User Enrollment (BYOD)
+  devices do not report a serial, so a user licence is the only way to license them.
 - An APNs certificate, so installed apps can be pushed to devices.
 
 ## Upload the token
@@ -75,6 +78,39 @@ For each eligible Apple device, Mattrax:
 
 The install is not marked successful until the device reports the app in its inventory.
 
+### Assign to directory people
+
+User-assigned managed distribution associates the seat with an Apple Account instead of a
+serial. This is the supported path for personally owned devices enrolled with User
+Enrollment, which do not report a serial, and it is the only way Apple allows books to be
+distributed. Link the person to their device in Mattrax if you also want Mattrax to queue
+the app install; otherwise Apple still makes the licensed item available to that Apple
+Account.
+
+```bash
+curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/assign-users" \
+  -H "Authorization: Bearer $MATTRAX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "users": ["user_id"], "userGroups": ["directory_group_id"] }'
+```
+
+The directory person's email is sent to Apple as `clientUserId` and stored with the
+assignment, so a later directory rename cannot orphan the seat. Mattrax:
+
+1. Refuses a disabled person, a person with no email, or an Apple Account that already
+   holds a seat of the same asset.
+2. Reserves one available licence per person and associates it with `clientUserIds`.
+3. Records `user_vpp_assignment` with state `assigned` once Apple reports `COMPLETE`,
+   or `pending` while its event is still processing.
+4. Queues `InstallApplication` on the enrolled Apple devices linked to those people and
+   pushes them.
+
+The response reports `assigned`, `pending`, `queued`, `skipped` and `failed`. A group
+expands to its active members; duplicates and disabled people are not charged a seat.
+Apple's documented event statuses are `PENDING`, `COMPLETE` and `FAILED`. A `PENDING`
+seat keeps its reservation and is settled by the scheduled Apps & Books sync; only a
+terminal `FAILED` event returns it to the pool.
+
 ## Release a licence
 
 ```bash
@@ -92,6 +128,23 @@ An uninstall requested from the application catalogue does the reverse: the seat
 returned automatically once the device reports an application inventory that no longer
 contains the app. A licence is never released on the strength of the command alone.
 
+Release a user licence with:
+
+```bash
+curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/release-users" \
+  -H "Authorization: Bearer $MATTRAX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "users": ["user_id"] }'
+```
+
+This disassociates the Apple Account with `clientUserIds: [...]`, marks the local row
+`revoked` and returns the seat to the pool. It does not uninstall the app from devices.
+The scheduled Apps & Books sync also releases seats held by a disabled directory person, so
+a leaver disabled by directory sync does not keep a seat. Merging or deleting a directory
+person who still holds an active user licence is refused: the seat belongs to the Apple
+Account, not the directory row, and the local row is the only record of it. Release the
+licence first, then merge or delete the person.
+
 ## Where VPP fits with the app catalogue
 
 - **VPP** — licensed App Store apps, assigned by device serial, installed from the licence
@@ -106,7 +159,12 @@ falling back to a user-account App Store install.
 
 ## Limitations
 
-- Only **device-based** licensing is implemented. User-based VPP (`clientUserId`) is not.
+- User assignment uses the directory email as `clientUserId`. A tenant whose directory
+  does not carry the Managed Apple Account address must fix the directory record before
+  assigning a user licence.
+- Books are modelled as VPP assets. A user assignment makes the title available in the
+  person's Books account, but Mattrax does not queue an MDM install for a book and there
+  is no book reader integration.
 - Microsoft/Intune purchased apps are not synced; see above.
 - Release does not uninstall the app. Use Uninstall from the application catalogue and the
   licence is returned after inventory confirms the removal.
@@ -125,6 +183,8 @@ falling back to a user-account App Store install.
 | `GET`    | `/api/v1/tenants/:tenantId/vpp/assignments`            | Device assignments      |
 | `POST`   | `/api/v1/tenants/:tenantId/vpp/assets/:adamId/install` | Assign and install      |
 | `POST`   | `/api/v1/tenants/:tenantId/vpp/assets/:adamId/release` | Release a licence       |
+| `POST`   | `/api/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users` | Assign user licences |
+| `POST`   | `/api/v1/tenants/:tenantId/vpp/assets/:adamId/release-users` | Release user licences |
 
 ## Troubleshooting
 

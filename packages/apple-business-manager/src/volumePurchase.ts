@@ -278,12 +278,18 @@ export type VppAssignment = {
 export type VppClient = {
   readonly listAssets: (contentToken: string) => Effect.Effect<VppAsset[], VppError>;
   readonly listAssignments: (contentToken: string) => Effect.Effect<VppAssignment[], VppError>;
+  /**
+   * Associate a licence with device serials or user Apple Accounts. Apple
+   * accepts exactly one of `serialNumbers` and `clientUserIds` in a request;
+   * the service always passes one non-empty list.
+   */
   readonly associateAssets: (
     contentToken: string,
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly disassociateAssets: (
@@ -291,7 +297,8 @@ export type VppClient = {
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly revokeAssets: (
@@ -301,7 +308,20 @@ export type VppClient = {
   readonly getEventStatus: (
     contentToken: string,
     eventId: string,
-  ) => Effect.Effect<{ readonly eventStatus?: string; readonly eventType?: string }, VppError>;
+  ) => Effect.Effect<
+    {
+      readonly eventStatus?: string;
+      readonly eventType?: string;
+      readonly numCompleted?: number;
+      readonly failures?: ReadonlyArray<{
+        readonly clientUserId?: string;
+        readonly serialNumber?: string;
+        readonly errorMessage?: string;
+        readonly errorNumber?: number;
+      }>;
+    },
+    VppError
+  >;
 };
 
 export type VppApiConfig = {
@@ -350,9 +370,18 @@ const VppEventResponseSchema = Schema.Struct({
   eventId: Schema.optional(Schema.NonEmptyString),
 });
 
+const VppEventFailureSchema = Schema.Struct({
+  clientUserId: Schema.optional(Schema.String),
+  serialNumber: Schema.optional(Schema.String),
+  errorMessage: Schema.optional(Schema.String),
+  errorNumber: Schema.optional(Schema.Number),
+});
+
 const VppEventStatusSchema = Schema.Struct({
   eventStatus: Schema.optional(Schema.String),
   eventType: Schema.optional(Schema.String),
+  numCompleted: Schema.optional(Schema.Number),
+  failures: Schema.optional(Schema.Array(VppEventFailureSchema)),
 });
 
 const VppErrorResponseSchema = Schema.Struct({
@@ -572,12 +601,26 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
       });
     }).pipe(Effect.provide(clientLayer));
 
+  /**
+   * Apple's associate/disassociate body names the target list explicitly.
+   * Sending both lists is rejected by Apple, so only the populated one is
+   * included; the service validates that one exists before calling.
+   */
+  const licenceTarget = (input: {
+    readonly serialNumbers?: ReadonlyArray<string>;
+    readonly clientUserIds?: ReadonlyArray<string>;
+  }) =>
+    input.clientUserIds?.length
+      ? { clientUserIds: [...input.clientUserIds] }
+      : { serialNumbers: [...(input.serialNumbers ?? [])] };
+
   const associateAssets = (
     contentToken: string,
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
@@ -589,7 +632,7 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
           method: "POST",
           body: JSON.stringify({
             assets: [{ adamId: input.adamId, pricingParam: input.pricingParam }],
-            serialNumbers: [...input.serialNumbers],
+            ...licenceTarget(input),
           }),
         },
       );
@@ -602,7 +645,8 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
     input: {
       readonly adamId: string;
       readonly pricingParam?: string;
-      readonly serialNumbers: ReadonlyArray<string>;
+      readonly serialNumbers?: ReadonlyArray<string>;
+      readonly clientUserIds?: ReadonlyArray<string>;
     },
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
@@ -614,7 +658,7 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
           method: "POST",
           body: JSON.stringify({
             assets: [{ adamId: input.adamId, pricingParam: input.pricingParam }],
-            serialNumbers: [...input.serialNumbers],
+            ...licenceTarget(input),
           }),
         },
       );
@@ -638,7 +682,20 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
   const getEventStatus = (
     contentToken: string,
     eventId: string,
-  ): Effect.Effect<{ readonly eventStatus?: string; readonly eventType?: string }, VppError> =>
+  ): Effect.Effect<
+    {
+      readonly eventStatus?: string;
+      readonly eventType?: string;
+      readonly numCompleted?: number;
+      readonly failures?: ReadonlyArray<{
+        readonly clientUserId?: string;
+        readonly serialNumber?: string;
+        readonly errorMessage?: string;
+        readonly errorNumber?: number;
+      }>;
+    },
+    VppError
+  > =>
     Effect.gen(function* () {
       const response = yield* request(
         VppEventStatusSchema,
@@ -649,6 +706,8 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
       return {
         eventStatus: response?.eventStatus,
         eventType: response?.eventType,
+        numCompleted: response?.numCompleted,
+        failures: response?.failures,
       };
     }).pipe(Effect.provide(clientLayer));
 

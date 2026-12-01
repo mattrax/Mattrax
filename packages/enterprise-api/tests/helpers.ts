@@ -396,11 +396,41 @@ const caseAssignment = (
   return { found: true, value: rowValue(row, shape[4]!, shape[5]!) };
 };
 
+/** Resolve a simple arithmetic assignment (`"table"."column" - $1`). */
+const arithmeticAssignment = (
+  assignment: any,
+  row: Row,
+): { readonly found: false } | { readonly found: true; readonly value: number } => {
+  const query = queryFor(assignment);
+
+  if (!query) return { found: false };
+
+  const match = query.sql
+    .trim()
+    .match(/^"([^"]+)"\."([^"]+)"\s*([+-])\s*\$(\d+)$/);
+
+  if (!match) return { found: false };
+
+  const current = Number(rowValue(row, match[1], match[2]));
+  const operand = Number(query.params[Number(match[4]) - 1]);
+
+  if (!Number.isFinite(current) || !Number.isFinite(operand)) return { found: false };
+
+  return {
+    found: true,
+    value: match[3] === "-" ? current - operand : current + operand,
+  };
+};
+
 /** Resolve one SET assignment for a row, interpreting the supported bulk CASE. */
 const resolveAssignment = (assignment: any, row: Row): RowValue => {
   const conditional = caseAssignment(assignment, row);
 
-  return conditional.found ? (conditional.value ?? null) : assignment;
+  if (conditional.found) return conditional.value ?? null;
+
+  const arithmetic = arithmeticAssignment(assignment, row);
+
+  return arithmetic.found ? arithmetic.value : assignment;
 };
 
 /** Values the fake orders and compares: everything normalises to one of these. */

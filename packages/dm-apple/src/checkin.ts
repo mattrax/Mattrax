@@ -21,6 +21,7 @@ import type {
   CheckOutPlist,
   CommandResultPlist,
   DDMStatusReport,
+  GetTokenPlist,
   TokenUpdatePlist,
   UserAuthenticatePlist,
 } from "./schema.js";
@@ -66,6 +67,7 @@ const [
   BootstrapTokenEvent,
   CommandResultEvent,
   DeclarationStatusEvent,
+  WatchPairingEvent,
 ] = AppleDeviceEvent.members;
 
 /** Request identity is resolved at the HTTP boundary, not threaded per call. */
@@ -88,6 +90,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     const handleAuthenticate = (
       auth: AuthenticatePlist,
+      watchPairing?: { readonly phoneUdid: string; readonly watchUdid: string },
     ): Effect.Effect<AppleDeviceEventResult | void, MdmError, RequestScope | HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const scope = yield* channelScope(resolveCheckinChannel(auth));
@@ -109,6 +112,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
               // the per-enrollment identifier instead. The distinction decides
               // how the device and its (mandatory) user are displayed and managed.
               enrollmentMode: auth.UDID ? "device" : "user",
+              watchPairing,
             }),
           )
           .pipe(
@@ -118,6 +122,63 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
             Effect.catchTag("ManagementNotSupported", () => Effect.void),
             Effect.mapError(toMdmError("Failed to send Authenticate event")),
           );
+      });
+
+    /**
+     * Apple Watch pairing token request. The token is minted by the
+     * management backend after it confirms the requesting phone is an enrolled
+     * Apple device; this layer only validates the wire request.
+     */
+    const handleGetToken = (
+      token: GetTokenPlist,
+    ): Effect.Effect<
+      { readonly tokenData: string } | null,
+      MdmError,
+      RequestScope | HttpClient.HttpClient
+    > =>
+      Effect.gen(function* () {
+        if (token.TokenServiceType !== "com.apple.watch.pairing") return null;
+
+        const parameters = token.TokenParameters;
+        const securityToken = parameters?.SecurityToken?.trim();
+        const phoneUdid = parameters?.PhoneUDID?.trim();
+        const watchUdid = parameters?.WatchUDID?.trim();
+
+        if (!securityToken || !phoneUdid || !watchUdid)
+          return yield* Effect.fail(
+            new MdmError({
+              message:
+                "Apple Watch pairing requires SecurityToken, PhoneUDID and WatchUDID on the iPhone.",
+            }),
+          );
+
+        const scope = yield* channelScope(resolveCheckinChannel(token));
+
+        if (!Predicate.isTagged(scope, "device"))
+          return yield* Effect.fail(
+            new MdmError({ message: "Apple Watch pairing requires the iPhone device channel." }),
+          );
+
+        const result = yield* backend
+          .appleDeviceEvent(
+            scope,
+            WatchPairingEvent.make({
+              phoneUdid,
+              watchUdid,
+              securityToken,
+            }),
+          )
+          .pipe(Effect.mapError(toMdmError("Failed to issue an Apple Watch pairing token")));
+
+        if (!result?.pairingToken)
+          return yield* Effect.fail(
+            new MdmError({
+              message:
+                "The iPhone is not eligible for Apple Watch pairing. Enrol and supervise the iPhone first.",
+            }),
+          );
+
+        return { tokenData: result.pairingToken };
       });
 
     const handleUserAuthenticate = (
@@ -494,6 +555,7 @@ export class AppleCheckin extends Context.Service<AppleCheckin, AppleCheckin.Ser
 
     return AppleCheckin.of({
       handleAuthenticate,
+      handleGetToken,
       handleUserAuthenticate,
       handleTokenUpdate,
       handleCheckOut,
@@ -520,8 +582,17 @@ export declare namespace AppleCheckin {
   export type Service = {
     readonly handleAuthenticate: (
       auth: AuthenticatePlist,
+      watchPairing?: { readonly phoneUdid: string; readonly watchUdid: string },
     ) => Effect.Effect<
       AppleDeviceEventResult | void,
+      MdmError,
+      AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient
+    >;
+    /** Exchange an Apple Watch pairing request for the phone-bound token. */
+    readonly handleGetToken: (
+      token: GetTokenPlist,
+    ) => Effect.Effect<
+      { readonly tokenData: string } | null,
       MdmError,
       AppleRequestIdentity | AppleMdmOrigin | HttpClient.HttpClient
     >;

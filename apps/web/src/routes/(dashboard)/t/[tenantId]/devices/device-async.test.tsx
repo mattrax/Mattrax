@@ -296,6 +296,21 @@ const makeDeps = (): DevicePageDeps =>
         settled(enterpriseKeys.deviceUsers(tenantId, deviceId), { users: [] }),
       directory: (tenantId: string | undefined) =>
         settled(enterpriseKeys.directory(tenantId), { users: [], groups: [] }),
+      vppAssignments: (tenantId: string | undefined) =>
+        settled(enterpriseKeys.vppAssignments(tenantId), {
+          assignments: [
+            {
+              deviceId: "dv_device-apple",
+              serial: "SERIAL-apple",
+              adamId: "361309726",
+              state: "assigned",
+              eventId: null,
+              lastError: null,
+              updatedAt: at,
+            },
+          ],
+          userAssignments: [],
+        }),
       searchUsers: (
         tenantId: string | undefined,
         query: Parameters<typeof realEnterpriseQueries.searchUsers>[1] = {},
@@ -871,6 +886,8 @@ describe("device detail async boundary", () => {
         expect(host.querySelector('[aria-label="Sync device now"]')).not.toBeNull();
       });
       expect(host.textContent).toContain("Device inventory");
+      if (platform.proto === "apple")
+        expect(host.textContent).toContain("Apps & Books licences");
       expect(host.textContent).toContain("Health");
       expect(host.textContent).toContain("Healthy");
       expect(host.textContent).toContain("Remote actions");

@@ -32,6 +32,7 @@ import {
   enterpriseAdeHandlers,
   enterpriseAttributeHandlers,
   enterpriseDashboardHandlers,
+  enterpriseVppUserHandlers,
   enterpriseDeviceViewHandlers,
   enterpriseDeviceHandoverHandlers,
   enterpriseGroupHandlers,
@@ -441,6 +442,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAde", enterpriseAdeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseAttribute", enterpriseAttributeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDashboard", enterpriseDashboardHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseVppUser", enterpriseVppUserHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceView", enterpriseDeviceViewHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceHandover", enterpriseDeviceHandoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseIdentity", enterpriseIdentityHandlers),
@@ -1341,6 +1343,9 @@ const makeAppLayer = (
   const servicesLayer = Layer.mergeAll(
     OnboardingEmailWarnings.layer,
     enterpriseServiceLayer,
+    // The check-in route verifies Apple Watch pairing tokens itself, so the
+    // request context needs the same config the MDM service layer consumes.
+    appleMdmConfigLayer,
     appleMdmServicesLayer,
     windowsMdmServicesLayer,
     ScepService,
