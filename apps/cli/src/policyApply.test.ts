@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { PolicyRow } from "@mattrax/enterprise-domain/client";
 import { applyPolicyDocuments, parsePolicyDocument } from "./policyDocument.ts";
 import type { PolicyApplyTarget, PolicyDocumentSource, PortablePolicy } from "./policyDocument.ts";
-import { CliFailure } from "./settings.ts";
+import { CliFailure } from "./failure.ts";
 
 const row = (overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {}): PolicyRow => {
   const { id = "p1", ...rest } = overrides;

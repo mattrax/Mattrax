@@ -12,7 +12,7 @@ import {
   validatePolicyDocuments,
 } from "../policyDocument.ts";
 import type { PolicyApplyTarget } from "../policyDocument.ts";
-import { CliFailure } from "../settings.ts";
+import { CliFailure } from "../failure.ts";
 import { CliSecureFileStore } from "../secureFileStore.ts";
 import { rootCommand } from "../global.ts";
 import { commandContext, resolveTenantId } from "./shared.ts";
