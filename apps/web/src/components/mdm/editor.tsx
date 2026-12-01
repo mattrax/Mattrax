@@ -15,6 +15,7 @@ import {
   onSettled,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { ErrorText, Page, PageHeader, Panel, QueryError } from "~/components/mdm/common";
 import DocumentationLink from "~/components/mdm/documentation-link";
@@ -713,6 +714,26 @@ function WindowsUpdateRingSection(props: {
 
   const [draft, setDraft] = createSignal<WindowsUpdateRingDraft | null>(
     stored() ? windowsUpdateRingDraftFrom(stored()!) : null,
+  );
+
+  // A top-level discard or reload replaces the stored payload. Reseed the form
+  // then, but leave a draft that already matches it (including our own valid
+  // edits) alone so typing is never overwritten.
+  createEffect(
+    () => props.config[WINDOWS_UPDATE_CONFIGURATION_KIND],
+    () => {
+      const value = stored();
+      const current = untrack(draft);
+      const currentPayload = current ? windowsUpdateRingPayloadFromDraft(current) : null;
+
+      if (!value) {
+        if (!configured() && current !== null) setDraft(null);
+        return;
+      }
+
+      if (JSON.stringify(value) !== JSON.stringify(currentPayload))
+        setDraft(windowsUpdateRingDraftFrom(value));
+    },
   );
 
   const problem = () => {

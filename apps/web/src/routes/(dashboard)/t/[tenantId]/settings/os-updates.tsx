@@ -345,7 +345,7 @@ export default function OsUpdateSettingsPage() {
           return (
             <Panel
               title="Windows default update ring"
-              description="The tenant default ring: feature updates, drivers and an expedited quality window for every Windows device that no policy overrides. A policy can carry a scoped mttx.windows.update ring; the most specific assigned policy wins. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
+              description="The tenant default ring: feature updates, drivers and an expedited quality window for every Windows device that no policy overrides. A policy can carry a scoped mttx.windows.update ring; the normal assignment, exclusion and priority rules decide which ring wins. These are delivered as Windows Update for Business CSP settings on the next check-in; the minimum version above remains a compliance check."
               actions={
                 <Badge variant={windows().applies ? "info" : "outline"}>
                   {windows().applies ? "Applied" : "Not applied — enforce Windows above"}
