@@ -1,5 +1,5 @@
 import { DeviceId, GroupId, RestrictedSoftwareId, ViolationId } from "@mattrax/crypto";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   RESTRICTED_SOFTWARE_LIMITS,
@@ -37,6 +37,9 @@ type RuleRow = typeof s.restrictedSoftware.$inferSelect;
 type ViolationRow = typeof s.restrictedSoftwareViolation.$inferSelect;
 
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : null);
+
+/** Shared empty set so a rule with no group targets allocates nothing. */
+const EMPTY_GROUP_IDS: ReadonlySet<string> = new Set();
 
 const emails = (value: RuleRow["notificationEmails"]): string[] =>
   Array.isArray(value) ? value.filter((email) => typeof email === "string") : [];
@@ -86,12 +89,24 @@ const summaries = (
         ),
       );
 
-    const devices = yield* db
-      .select({ id: s.device.id })
-      .from(s.device)
-      .where(eq(s.device.organizationId, organizationId));
-    const tenantDeviceIds = devices.map((row) => row.id);
+    const openViolations = yield* db
+      .select({
+        ruleId: s.restrictedSoftwareViolation.restrictedSoftwareId,
+        value: count(),
+      })
+      .from(s.restrictedSoftwareViolation)
+      .where(
+        and(
+          eq(s.restrictedSoftwareViolation.organizationId, organizationId),
+          inArray(s.restrictedSoftwareViolation.restrictedSoftwareId, ids),
+          eq(s.restrictedSoftwareViolation.status, "open"),
+        ),
+      )
+      .groupBy(s.restrictedSoftwareViolation.restrictedSoftwareId);
+    const openByRule = new Map(openViolations.map((row) => [row.ruleId, row.value]));
 
+    // Only the groups these rules name are read, and only devices those rules
+    // can reach are loaded. The tenant's whole fleet is never materialised.
     const groupIds = [
       ...new Set(
         assignments
@@ -99,7 +114,6 @@ const summaries = (
           .map((assignment) => assignment.targetId),
       ),
     ];
-
     const members =
       groupIds.length === 0
         ? []
@@ -107,45 +121,86 @@ const summaries = (
             .select({ groupId: s.groupDevice.groupId, deviceId: s.groupDevice.deviceId })
             .from(s.groupDevice)
             .where(inArray(s.groupDevice.groupId, groupIds));
+
+    const membersByGroup = new Map<string, string[]>();
     const groupsByDevice = new Map<string, Set<string>>();
 
     for (const member of members) {
-      const set = groupsByDevice.get(member.deviceId) ?? new Set<string>();
+      const membersOfGroup = membersByGroup.get(member.groupId) ?? [];
 
-      set.add(member.groupId);
-      groupsByDevice.set(member.deviceId, set);
+      membersOfGroup.push(member.deviceId);
+      membersByGroup.set(member.groupId, membersOfGroup);
+
+      const groupsOfDevice = groupsByDevice.get(member.deviceId) ?? new Set<string>();
+
+      groupsOfDevice.add(member.groupId);
+      groupsByDevice.set(member.deviceId, groupsOfDevice);
     }
 
-    const violations = yield* db
-      .select({
-        ruleId: s.restrictedSoftwareViolation.restrictedSoftwareId,
-        status: s.restrictedSoftwareViolation.status,
-      })
-      .from(s.restrictedSoftwareViolation)
-      .where(
-        and(
-          eq(s.restrictedSoftwareViolation.organizationId, organizationId),
-          inArray(s.restrictedSoftwareViolation.restrictedSoftwareId, ids),
-        ),
-      );
+    const directDeviceIds = [
+      ...new Set(
+        assignments
+          .filter((assignment) => assignment.targetType === "device")
+          .map((assignment) => assignment.targetId),
+      ),
+    ];
+    const candidateDeviceIds = [...new Set([...directDeviceIds, ...members.map((row) => row.deviceId)])];
+    const devices =
+      candidateDeviceIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.device.id })
+            .from(s.device)
+            .where(
+              and(
+                eq(s.device.organizationId, organizationId),
+                inArray(s.device.id, candidateDeviceIds),
+              ),
+            );
+    const tenantDeviceIds = new Set(devices.map((row) => row.id));
 
-    const openByRule = new Map<string, number>();
+    const byRule = new Map<string, Array<(typeof assignments)[number]>>();
 
-    for (const violation of violations)
-      if (violation.status === "open")
-        openByRule.set(violation.ruleId, (openByRule.get(violation.ruleId) ?? 0) + 1);
+    for (const assignment of assignments) {
+      const own = byRule.get(assignment.restrictedSoftwareId) ?? [];
+
+      own.push(assignment);
+      byRule.set(assignment.restrictedSoftwareId, own);
+    }
 
     return rows.map((row) => {
-      const own = assignments.filter((assignment) => assignment.restrictedSoftwareId === row.id);
+      const own = byRule.get(row.id) ?? [];
+      const ownGroupIds = new Set(
+        own
+          .filter((assignment) => assignment.targetType === "group")
+          .map((assignment) => assignment.targetId),
+      );
+      const candidates = new Set(
+        own
+          .filter((assignment) => assignment.targetType === "device")
+          .map((assignment) => assignment.targetId),
+      );
+
+      for (const groupId of ownGroupIds)
+        for (const deviceId of membersByGroup.get(groupId) ?? []) candidates.add(deviceId);
 
       // Include/exclude semantics, not a raw union: an exclude-only rule has
       // zero devices, and an include plus exclude must subtract the exclusion.
-      const assignedDeviceCount = tenantDeviceIds.filter((deviceId) =>
-        restrictedSoftwareScopeApplies(own, {
-          deviceId,
-          groupIds: groupsByDevice.get(deviceId) ?? new Set(),
-        }),
-      ).length;
+      // Only this rule's candidates are considered, so the work scales with
+      // the rule's own scope rather than with the tenant's device count.
+      let assignedDeviceCount = 0;
+
+      for (const deviceId of candidates) {
+        if (!tenantDeviceIds.has(deviceId)) continue;
+
+        if (
+          restrictedSoftwareScopeApplies(own, {
+            deviceId,
+            groupIds: groupsByDevice.get(deviceId) ?? EMPTY_GROUP_IDS,
+          })
+        )
+          assignedDeviceCount += 1;
+      }
 
       return toInfo(row, {
         deviceCount: own.filter(
@@ -183,8 +238,8 @@ const loadRule = (
   organizationId: string,
   ruleId: string,
 ): Effect.Effect<RuleRow | undefined, unknown> =>
-  Effect.map(
-    db
+  Effect.gen(function* () {
+    const rows = yield* db
       .select()
       .from(s.restrictedSoftware)
       .where(
@@ -193,9 +248,10 @@ const loadRule = (
           eq(s.restrictedSoftware.organizationId, organizationId),
         ),
       )
-      .limit(1),
-    (rows) => rows[0],
-  );
+      .limit(1);
+
+    return rows[0];
+  });
 
 export const getRestrictedSoftwareDetail = (
   db: EnterpriseDb,
