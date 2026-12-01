@@ -23,12 +23,15 @@ const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
 export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
   const { can } = useCan();
 
+  // The health summary returns the software rollup from the same fleet
+  // snapshot, so the overview pays for one fleet read across its banners.
   const summary = useQuery(() => ({
-    ...enterpriseQueries.softwareUpdates(props.tenantId),
+    ...enterpriseQueries.deviceHealthSummary(props.tenantId),
     enabled: can("devices.read"),
   }));
 
-  const counts = () => settledQueryData(summary)?.counts;
+  const software = () => settledQueryData(summary)?.software;
+  const counts = () => software()?.counts;
   const behind = () => counts()?.behind ?? 0;
 
   const breakdown = () => {
@@ -63,7 +66,7 @@ export default function SoftwareUpdatesBanner(props: { tenantId: string }) {
           <Show when={breakdown()}>
             <p class="mt-0.5 text-muted-foreground">{breakdown()}</p>
           </Show>
-          <Show when={settledQueryData(summary)?.feed.stale}>
+          <Show when={software()?.feed.stale}>
             <p class="mt-0.5 text-xs text-muted-foreground">
               The update feed is stale; these statuses may be out of date.
             </p>

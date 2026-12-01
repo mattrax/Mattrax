@@ -416,10 +416,6 @@ export const route = {
       },
       {
         permission: "devices.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.softwareUpdates(tenantId)),
-      },
-      {
-        permission: "devices.read",
         load: () => queryClient.ensureQueryData(enterpriseQueries.osFleet(tenantId)),
       },
       {

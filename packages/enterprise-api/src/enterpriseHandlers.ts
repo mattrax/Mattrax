@@ -6070,6 +6070,76 @@ const createEnterpriseServiceImpl = ({
       { supportedMajorCount: softwareUpdateSupportedMajorCount },
     );
 
+  type SoftwareUpdateFleetRow = Pick<
+    EnterpriseDevice,
+    "id" | "name" | "proto" | "osVersion" | "osEdition" | "model"
+  >;
+
+  /**
+   * Software-update rollup over an already-loaded fleet.
+   *
+   * The overview health summary returns this from the same device snapshot it
+   * derives health from, so the update banner never scans the fleet a second
+   * time. The standalone endpoint uses the same projection and therefore
+   * reports identical counts.
+   */
+  const softwareUpdateSummaryFor = (
+    devices: ReadonlyArray<SoftwareUpdateFleetRow>,
+    softwareUpdates: Effect.Success<ReturnType<typeof loadSoftwareUpdates>>,
+  ) => {
+    const evaluated = devices.map((device) => ({
+      device,
+      info: softwareUpdateFor(device, softwareUpdates.catalog),
+    }));
+
+    const counts = countSoftwareUpdates(evaluated.map((row) => row.info));
+
+    // The dashboard only needs a short, worst-first list. The full list is
+    // already carried on each device row and the device search response.
+    const attention = evaluated
+      .filter(
+        (row) =>
+          row.info.status === "security_update_required" ||
+          row.info.status === "update_available",
+      )
+      .sort(
+        (left, right) =>
+          softwareUpdateRank(left.info.status) - softwareUpdateRank(right.info.status) ||
+          left.device.name.localeCompare(right.device.name),
+      )
+      .slice(0, 6)
+      .map(({ device, info }) => ({
+        id: device.id,
+        name: device.name,
+        status: info.status,
+        code: info.code,
+        currentVersion: info.currentVersion,
+        latestVersion: info.latestVersion,
+        releaseDate: info.releaseDate,
+        securityInfoUrl: info.securityInfoUrl,
+      }));
+
+    const baseline = macOsUpdateBaseline(
+      softwareUpdates.catalog,
+      softwareUpdateSupportedMajorCount,
+    );
+
+    return {
+      feed: {
+        source: "sofa" as const,
+        url: softwareUpdates.sourceUrl,
+        available: softwareUpdates.available,
+        stale: softwareUpdates.stale,
+        fetchedAt: softwareUpdates.fetchedAt,
+        error: softwareUpdates.error,
+        latestVersion: baseline.latestVersion,
+        minimumSupportedVersion: baseline.minimumSupportedVersion,
+      },
+      counts,
+      devices: attention,
+    };
+  };
+
   /**
    * Every persisted platform rule for one tenant. A missing platform is simply
    * absent from the result; callers use `completeOsPolicy` to add defaults.
@@ -24241,65 +24311,20 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        const devices = yield* db
-          .select()
-          .from(schema.device)
-          .where(eq(schema.device.organizationId, ctx.organization.id));
-
-        const deviceIds = devices.map((device: EnterpriseDevice) => device.id);
-
-        const [declarations, setupRows, localAccounts] = yield* Effect.all(
+        // One fleet snapshot feeds both the health and software-update
+        // rollups. The overview banners therefore read the fleet once, and the
+        // software banner no longer issues a second whole-fleet request.
+        const [snapshots, softwareUpdates] = yield* Effect.all(
           [
-            queryEffect(
-              deviceIds.length
-                ? db
-                    .select()
-                    .from(schema.deviceDeclaration)
-                    .where(inArray(schema.deviceDeclaration.deviceId, deviceIds))
-                : emptyRows<typeof schema.deviceDeclaration.$inferSelect>(),
-            ),
-            queryEffect(
-              deviceIds.length
-                ? db
-                    .select({
-                      deviceId: schema.deviceApple.deviceId,
-                      awaitingConfiguration: schema.deviceApple.awaitingConfiguration,
-                      lostModeEnabled: schema.deviceApple.lostModeEnabled,
-                    })
-                    .from(schema.deviceApple)
-                    .where(inArray(schema.deviceApple.deviceId, deviceIds))
-                : emptyRows<{
-                    deviceId: string;
-                    awaitingConfiguration: boolean;
-                    lostModeEnabled: boolean;
-                  }>(),
-            ),
-            queryEffect(deviceLocalAccountsFor(deviceIds)),
+            loadDeviceSnapshots(db, ctx.organization.id, undefined, {
+              includeApplications: false,
+            }),
+            loadSoftwareUpdates(),
           ],
           { concurrency: "unbounded" },
         );
 
-        const byDevice = new Map<string, Array<(typeof declarations)[number]>>();
-
-        for (const declaration of declarations) {
-          const list = byDevice.get(declaration.deviceId) ?? [];
-          list.push(declaration);
-          byDevice.set(declaration.deviceId, list);
-        }
-
-        const setup = new Map(setupRows.map((row) => [row.deviceId, row.awaitingConfiguration]));
-
-        const lostModeByDevice = new Map(
-          setupRows.map((row) => [row.deviceId, row.lostModeEnabled]),
-        );
-
-        const summaries = devices.map((device: EnterpriseDevice) =>
-          rowDeviceHealth(device, byDevice.get(device.id) ?? [], setup.get(device.id) ?? null, {
-            lostModeEnabled: lostModeByDevice.get(device.id) ?? null,
-            localAccounts: localAccounts.get(device.id) ?? null,
-            localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
-          }),
-        );
+        const summaries = snapshots.map((snapshot) => snapshot.health);
 
         const levelRank = {
           critical: 0,
@@ -24309,11 +24334,8 @@ const createEnterpriseServiceImpl = ({
           healthy: 4,
         } as const;
 
-        const attention = devices
-          .map((device: EnterpriseDevice, index: number) => ({
-            device,
-            summary: summaries[index],
-          }))
+        const attention = snapshots
+          .map((snapshot) => ({ device: snapshot.row, summary: snapshot.health }))
           .filter((row) => row.summary.level !== "healthy")
           .sort(
             (left, right) =>
@@ -24333,6 +24355,10 @@ const createEnterpriseServiceImpl = ({
           counts: countDeviceHealth(summaries),
           reasons: groupDeviceHealthReasons(summaries),
           devices: attention,
+          software: softwareUpdateSummaryFor(
+            snapshots.map((snapshot) => snapshot.row),
+            softwareUpdates,
+          ),
         };
       }),
     getSoftwareUpdateSummary: (request, tenantId) =>
@@ -24359,57 +24385,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const evaluated = devices.map((device) => ({
-          device,
-          info: softwareUpdateFor(device, softwareUpdates.catalog),
-        }));
-
-        const counts = countSoftwareUpdates(evaluated.map((row) => row.info));
-
-        // The dashboard only needs a short, worst-first list. The full list is
-        // already carried on each device row and the device search response.
-        const attention = evaluated
-          .filter(
-            (row) =>
-              row.info.status === "security_update_required" ||
-              row.info.status === "update_available",
-          )
-          .sort(
-            (left, right) =>
-              softwareUpdateRank(left.info.status) - softwareUpdateRank(right.info.status) ||
-              left.device.name.localeCompare(right.device.name),
-          )
-          .slice(0, 6)
-          .map(({ device, info }) => ({
-            id: device.id,
-            name: device.name,
-            status: info.status,
-            code: info.code,
-            currentVersion: info.currentVersion,
-            latestVersion: info.latestVersion,
-            releaseDate: info.releaseDate,
-            securityInfoUrl: info.securityInfoUrl,
-          }));
-
-        const baseline = macOsUpdateBaseline(
-          softwareUpdates.catalog,
-          softwareUpdateSupportedMajorCount,
-        );
-
-        return {
-          feed: {
-            source: "sofa" as const,
-            url: softwareUpdates.sourceUrl,
-            available: softwareUpdates.available,
-            stale: softwareUpdates.stale,
-            fetchedAt: softwareUpdates.fetchedAt,
-            error: softwareUpdates.error,
-            latestVersion: baseline.latestVersion,
-            minimumSupportedVersion: baseline.minimumSupportedVersion,
-          },
-          counts,
-          devices: attention,
-        };
+        return softwareUpdateSummaryFor(devices, softwareUpdates);
       }),
     getTenantOsPolicy: (request, tenantId) =>
       Effect.gen(function* () {

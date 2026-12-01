@@ -5012,6 +5012,45 @@ describe("enterprise service APNs", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
+  it("returns health and software summaries from one fleet read", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedDevice(db, tenant.id, "device-1");
+    await seedDevice(db, tenant.id, "device-2", { proto: "win" });
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 8 * 24 * 60 * 60 * 1000);
+
+    let deviceReads = 0;
+    const select = db.select.bind(db);
+
+    db.select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const summary = await runEffect(service.getDeviceHealthSummary(request(headers), tenant.id));
+
+    // One shared snapshot feeds both rollups for the overview.
+    expect(deviceReads).toBe(1);
+
+    const software = await runEffect(
+      service.getSoftwareUpdateSummary(request(headers), tenant.id),
+    );
+
+    expect(summary.software).toEqual(software);
+    expect(summary.software.counts.total).toBe(summary.counts.total);
+  });
+
   it("evaluates one bounded candidate read for health filter and sort", async () => {
     const { db, service, headers } = await makeContext();
 
