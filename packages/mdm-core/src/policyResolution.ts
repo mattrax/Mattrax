@@ -301,6 +301,8 @@ type InternalCandidate = {
   readonly groups: ReadonlyArray<PolicyResolutionGroup>;
   readonly users: ReadonlyArray<PolicyResolutionUser>;
   readonly userGroups: ReadonlyArray<PolicyResolutionUserGroup>;
+  /** Product-owned fallback policy; always loses to an explicit assignment. */
+  readonly implicit?: boolean;
 };
 
 const compareText = (left: string, right: string) => left.localeCompare(right);
@@ -320,6 +322,10 @@ const timestamp = (value: Date | string): number => {
  * ties (for example duplicated policies created in the same millisecond).
  */
 const compareCandidates = (left: InternalCandidate, right: InternalCandidate): number => {
+  // A product-owned fallback is a tier below every explicit assignment, even
+  // if an operator gives an explicit policy a very low priority.
+  if (Boolean(left.implicit) !== Boolean(right.implicit)) return left.implicit ? 1 : -1;
+
   const priority = (right.policy.priority ?? 0) - (left.policy.priority ?? 0);
 
   if (priority !== 0) return priority;
@@ -508,6 +514,7 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
         groups: [],
         users: [],
         userGroups: [],
+        implicit: true,
       });
     }
 

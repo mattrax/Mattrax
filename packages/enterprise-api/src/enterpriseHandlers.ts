@@ -236,7 +236,6 @@ import {
   isOsUpdateConfigurationKind,
   osPolicyRuleFromConfiguration,
   osPolicyRuleFromRow,
-  parseOsUpdateConfiguration,
   osUpdateConfigurationFromRule,
   osUpdateConfigurationKind,
   parseScriptConfigurationKind,
@@ -596,6 +595,7 @@ import {
   runScript,
   scriptAgentSync,
   scriptAssignedDeviceIds,
+  scriptDeliveryDeviceIdsForTenant,
   updateScript,
 } from "@mattrax/enterprise-backend";
 import { invitationEmail } from "@mattrax/enterprise-backend";
@@ -3567,11 +3567,34 @@ const createEnterpriseServiceImpl = ({
     readonly materialSha256: string;
   };
 
+  /**
+   * Replace the server-owned OS deferral anchor. Client input, duplicated
+   * policies and rolled-back snapshots all pass through here so a stale or
+   * hostile timestamp cannot survive a write.
+   */
+  const stampOsUpdateAnchor = (
+    kind: string,
+    data: Schema.Json,
+    timestamp: Date,
+  ): Schema.Json => {
+    if (!isOsUpdateConfigurationKind(kind)) return data;
+
+    const record = Schema.is(Schema.JsonObject)(data) ? data : null;
+
+    if (!record) return data;
+
+    const { savedAtMs: _ignored, ...rest } = record;
+
+    return { ...rest, savedAtMs: timestamp.getTime() };
+  };
+
   const preparePolicyConfigurations = (input: {
     readonly policyId: string;
     readonly entries: ReadonlyArray<readonly [string, Schema.Json]>;
     readonly scopeFor: (kind: string) => "device" | "user";
     readonly authSecret: string;
+    /** Server clock used to stamp OS-update anchors. */
+    readonly now: Date;
   }) =>
     Effect.gen(function* () {
       const prepared: Array<{
@@ -3589,13 +3612,10 @@ const createEnterpriseServiceImpl = ({
         // Each platform's OS-update rule carries its own save time so saving
         // iOS cannot restart macOS's deferral window. Supplied once on write,
         // then part of the content hash that declaration reports compare to.
-        if (isOsUpdateConfigurationKind(kind)) {
-          const configuration = parseOsUpdateConfiguration(data);
-          const record = Schema.is(Schema.JsonObject)(data) ? data : null;
-
-          if (configuration.ok && record)
-            data = { ...record, savedAtMs: configuration.value.savedAtMs ?? Date.now() };
-        }
+        // The anchor is server-owned. A policy writer must not be able to push
+        // it into the future (defeating the max deferral) or keep an old value
+        // while an edit otherwise restarts the window.
+        data = stampOsUpdateAnchor(kind, data, input.now);
 
         if (!parsed || parsed.type === "trusted-root") {
           prepared.push({ kind, data, scope, material: null });
@@ -11079,7 +11099,7 @@ const createEnterpriseServiceImpl = ({
 
       const configurationsByPolicy = new Map<
         string,
-        Array<{ kind: string; hash: string; hasVariables: boolean }>
+        Array<{ kind: string; hash: string; hasVariables: boolean; data?: unknown }>
       >();
 
       for (const configuration of configurations) {
@@ -11096,6 +11116,7 @@ const createEnterpriseServiceImpl = ({
             kind: configuration.kind,
             hash: configuration.hash,
             hasVariables: data !== undefined && containsPolicyVariables(data),
+            ...(data !== undefined ? { data } : {}),
           });
         configurationsByPolicy.set(configuration.policyId, list);
       }
@@ -11177,6 +11198,7 @@ const createEnterpriseServiceImpl = ({
                 kind: schema.configuration.kind,
                 scope: schema.configuration.scope,
                 hash: schema.configuration.hash,
+                data: schema.configuration.data,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -11203,7 +11225,7 @@ const createEnterpriseServiceImpl = ({
       for (const configuration of configurationRows) {
         if (configuration.scope === "user") continue;
 
-        if (!isDeclarableAppleKind(configuration.kind)) continue;
+        if (!isDeclarableAppleKind(configuration.kind, configuration.data)) continue;
 
         const list = configurationsByPolicy.get(configuration.policyId) ?? [];
 
@@ -11211,6 +11233,7 @@ const createEnterpriseServiceImpl = ({
           policyId: configuration.policyId,
           kind: configuration.kind,
           hash: configuration.hash,
+          ...(configuration.data !== undefined ? { data: configuration.data } : {}),
           hasVariables: Number(configuration.hasVariables) === 1,
           legacy: isLegacyKind(configuration.kind),
         });
@@ -23032,23 +23055,16 @@ const createEnterpriseServiceImpl = ({
 
         // Apple devices lose their assigned script profiles on the next
         // check-in; push now so disabling takes effect without a manual sync.
+        // Policy-delivered scripts have no shim row, so resolve both sources.
         if (!payload.enabled) {
-          const rows = yield* db
-            .select({ deviceId: schema.scriptAssignment.targetId })
-            .from(schema.scriptAssignment)
-            .where(
-              and(
-                eq(schema.scriptAssignment.organizationId, ctx.organization.id),
-                eq(schema.scriptAssignment.targetType, "device"),
-              ),
-            );
-
-          yield* applePush.pushAppleDevices(
-            rows.map((row) => row.deviceId),
-            {
-              organizationId: ctx.organization.id,
-            },
+          const deviceIds = yield* scriptDeliveryDeviceIdsForTenant(
+            db,
+            ctx.organization.id,
           );
+
+          yield* applePush.pushAppleDevices(deviceIds, {
+            organizationId: ctx.organization.id,
+          });
         }
 
         return { enabled: payload.enabled };
@@ -23222,10 +23238,19 @@ const createEnterpriseServiceImpl = ({
           summary: { operation: "delete", scriptId },
         });
 
+        const affectedDevices = yield* scriptAssignedDeviceIds(db, ctx.organization.id, scriptId);
         const result = yield* deleteScript(db, ctx.organization.id, scriptId);
 
         if (!result.deleted)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
+
+        // The script deletion also removes its delivery kind and policy; wake
+        // the devices that held the profile so it is withdrawn promptly.
+        if (affectedDevices.length > 0)
+          yield* applePush.pushAppleDevices(
+            affectedDevices.map((device) => device.id),
+            { organizationId: ctx.organization.id },
+          );
 
         if (boundAttributes.length > 0) {
           const attributeIds = boundAttributes.map((attribute) => attribute.id);
@@ -27635,6 +27660,7 @@ const createEnterpriseServiceImpl = ({
           entries: configurations,
           scopeFor,
           authSecret: authSecret ?? "",
+          now: now(),
         });
 
         if (prepared.some((entry) => entry.material))
@@ -27867,6 +27893,7 @@ const createEnterpriseServiceImpl = ({
           ),
           scopeFor,
           authSecret: authSecret ?? "",
+          now: now(),
         });
 
         if (prepared.some((entry) => entry.material))
@@ -28204,6 +28231,7 @@ const createEnterpriseServiceImpl = ({
           kind: string;
           hash: string;
           hasVariables: boolean;
+          data: Schema.Json;
         }> = [];
 
         let hasUserScopedConfigurations = false;
@@ -28218,6 +28246,7 @@ const createEnterpriseServiceImpl = ({
             kind,
             hash: yield* hashJson(data),
             hasVariables: containsPolicyVariables(data),
+            data,
           });
         }
 
@@ -28232,7 +28261,7 @@ const createEnterpriseServiceImpl = ({
           // query: the application only transfers the requested rows, not the
           // reachable fleet, declarations and command history.
           const declarable = configurations.filter((row) =>
-            isDeclarableAppleKind(row.kind),
+            isDeclarableAppleKind(row.kind, row.data),
           );
           const input = {
             organizationId: ctx.organization.id,
@@ -28685,20 +28714,25 @@ const createEnterpriseServiceImpl = ({
           }
         }
 
-        if (entries.length > 0)
+        if (entries.length > 0) {
+          const timestamp = now();
+
           yield* db.insert(schema.configuration).values(
             yield* Effect.all(
-              entries.map(([kind, data]) =>
-                Effect.map(hashJson(data), (hash) => ({
+              entries.map(([kind, data]) => {
+                const restored = stampOsUpdateAnchor(kind, data, timestamp);
+
+                return Effect.map(hashJson(restored), (hash) => ({
                   policyId,
                   kind,
                   scope: snapshotScopes[kind] ?? "device",
-                  data,
+                  data: restored,
                   hash,
-                })),
-              ),
+                }));
+              }),
             ),
           );
+        }
 
         // Older snapshots have no state key and are therefore enabled.
         const restoredEnabled = snapshot[POLICY_SNAPSHOT_ENABLED_KEY] !== false;
@@ -28967,6 +29001,23 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         yield* assertTenantPolicies(ctx.organization.id, [policyId]);
 
+        const targetPolicy = yield* db.query.policy.findFirst({
+          where: { id: policyId, organizationId: ctx.organization.id },
+        });
+
+        if (!targetPolicy)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Policy not found" }));
+
+        // System policies are owned by their feature. A script policy is
+        // assigned through the script endpoint, which also enforces
+        // scripts.write; the generic policy editor must not become a bypass.
+        if (targetPolicy.systemKey)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A system policy cannot be assigned from the policy editor.",
+            }),
+          );
+
         const body = payload;
 
         const assign = assignmentRefs(body.assign);
@@ -28990,6 +29041,28 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           assignUserGroups.map((assignment) => assignment.id),
         );
+
+        if (assign.length > 0 || assignUsers.length > 0 || assignUserGroups.length > 0) {
+          const configurations = yield* db
+            .select({ kind: schema.configuration.kind })
+            .from(schema.configuration)
+            .where(eq(schema.configuration.policyId, policyId));
+
+          if (
+            configurations.some((configuration) =>
+              parseScriptConfigurationKind(configuration.kind),
+            ) &&
+            !hasPermission(ctx.permissions, "scripts.write")
+          )
+            return yield* Effect.fail(
+              new EnterprisePermissionDenied({
+                message: `Your role (${ctx.role.roleName}) does not include the scripts.write permission required to assign a script policy.`,
+                permission: "scripts.write",
+                roleName: ctx.role.roleName,
+                roleKind: ctx.role.roleKind,
+              }),
+            );
+        }
 
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
@@ -29781,9 +29854,16 @@ const createEnterpriseServiceImpl = ({
 
         // A disabled directory person is a leaver: the resolver refuses to
         // deliver their user policy, so a link would be silent and invisible.
-        // Prune those ids instead of failing the whole request; the picker
-        // already hides disabled people.
+        // Prune those ids from a mixed request; a request that names only
+        // disabled people is rejected instead of clearing every existing link.
         const userIds = requested.filter((userId) => !disabled.has(userId));
+
+        if (requested.length > 0 && userIds.length === 0)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A disabled directory user cannot be linked to a device.",
+            }),
+          );
 
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
@@ -32152,16 +32232,29 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        if (configurations.length)
-          yield* db.insert(schema.configuration).values(
-            configurations.map((c: EnterpriseConfiguration) => ({
-              kind: c.kind,
-              policyId: newId,
-              scope: c.scope,
-              data: c.data,
-              hash: c.hash,
-            })),
+        if (configurations.length) {
+          const timestamp = now();
+          const copies = yield* Effect.forEach(
+            configurations,
+            (c: EnterpriseConfiguration) =>
+              Effect.gen(function* () {
+                // SAFETY: configuration.data is JSON by contract; the selected
+                // row type widens it to unknown.
+                const data = stampOsUpdateAnchor(c.kind, c.data as Schema.Json, timestamp);
+
+                return {
+                  kind: c.kind,
+                  policyId: newId,
+                  scope: c.scope,
+                  data,
+                  hash: yield* hashJson(data),
+                };
+              }),
+            { concurrency: 1 },
           );
+
+          yield* db.insert(schema.configuration).values(copies);
+        }
 
         // Certificate material stays sealed under the same deployment secret,
         // so a duplicate copies the ciphertext instead of asking for the PFX

@@ -1102,3 +1102,36 @@ describe("per-platform deferral anchors", () => {
     expect(macos.behind[0]).toMatchObject({ id: "mac-deferred", reason: "deferral_active" });
   });
 });
+
+describe("OS policy anchors are server-owned", () => {
+  it("replaces a client-supplied savedAtMs instead of trusting it", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const before = Date.now();
+    const created = await runEffect(
+      service.createPolicy(request(headers), tenant.id, {
+        name: "Pinned OS rule",
+        configurations: {
+          "mttx.apple.osUpdate.macos": {
+            minimumVersion: "15.0",
+            enforcement: "warn",
+            deferralDays: 0,
+            savedAtMs: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
+          },
+        },
+      }),
+    );
+    const after = Date.now();
+
+    const configuration = db.store.configuration.find(
+      (row: any) => row.policyId === created.id && row.kind === "mttx.apple.osUpdate.macos",
+    );
+
+    expect(configuration?.data.savedAtMs).toBeGreaterThanOrEqual(before);
+    expect(configuration?.data.savedAtMs).toBeLessThanOrEqual(after);
+  });
+});

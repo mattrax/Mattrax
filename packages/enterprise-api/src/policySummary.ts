@@ -23,6 +23,8 @@ export type PolicySummaryConfiguration = {
   readonly policyId: string;
   readonly kind: string;
   readonly hash: string;
+  /** Payload, used to classify OS warn/off rules. */
+  readonly data?: unknown;
   /** True when the payload contains policy variables (resolved-token rule). */
   readonly hasVariables: boolean;
   /** Legacy device/custom profiles compare by status, not by token. */
@@ -464,6 +466,7 @@ export type PolicyPageConfigurationRow = {
   readonly kind: string;
   readonly scope: "device" | "user";
   readonly hash: string;
+  readonly data?: unknown;
   /** MySQL returns the JSON_SEARCH predicate as 1/0. */
   readonly hasVariables: number | boolean;
 };
@@ -508,7 +511,7 @@ export const policySummariesFromAggregate = (input: {
       continue;
     }
 
-    if (!isDeclarableAppleKind(configuration.kind)) continue;
+    if (!isDeclarableAppleKind(configuration.kind, configuration.data)) continue;
 
     declarableCounts.set(
       configuration.policyId,

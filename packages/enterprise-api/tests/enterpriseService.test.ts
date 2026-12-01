@@ -3152,6 +3152,24 @@ describe("enterprise service policy flow", () => {
     );
     await expect(rollback).rejects.toBeInstanceOf(EnterprisePermissionDenied);
     await expect(rollback).rejects.toMatchObject({ permission: "scripts.write" });
+
+    db.store.device.push({
+      id: "device-assign",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Assign target",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    const assignment = runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, policy.id, {
+        assign: [{ id: "device-assign", mode: "include" }],
+      }),
+    );
+    await expect(assignment).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(assignment).rejects.toMatchObject({ permission: "scripts.write" });
   });
 });
 
@@ -9656,29 +9674,58 @@ describe("tenant ownership error mapping", () => {
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
   });
 
-  it("prunes a disabled directory user from a device link", async () => {
+  it("rejects a link write that names only a disabled directory user", async () => {
     const { db, service, headers, first } = await setup();
     const now = new Date();
 
-    db.store.user.push({
-      id: "user-disabled",
-      organizationId: first.id,
-      name: "Former Person",
-      email: "former@example.com",
-      externalId: null,
-      source: "manual",
-      disabled: true,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    await runEffect(
-      service.setDeviceUsers(request(headers), first.id, "own-device", {
-        userIds: ["user-disabled"],
-      }),
+    db.store.user.push(
+      {
+        id: "user-enabled",
+        organizationId: first.id,
+        name: "Current Person",
+        email: "current@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "user-disabled",
+        organizationId: first.id,
+        name: "Former Person",
+        email: "former@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
     );
 
-    expect(db.store.device_user ?? []).toEqual([]);
+    db.store.device_user.push({
+      organizationId: first.id,
+      deviceId: "own-device",
+      userId: "user-enabled",
+      source: "manual",
+      createdAt: now,
+    });
+
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["user-disabled"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A disabled directory user cannot be linked to a device.",
+    });
+    expect(db.store.device_user).toEqual([
+      expect.objectContaining({ userId: "user-enabled" }),
+    ]);
   });
 
   it("answers a foreign directory group id with 400 BadRequest", async () => {

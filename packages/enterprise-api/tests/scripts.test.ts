@@ -986,6 +986,34 @@ describe("policy-delivered scripts", () => {
     expect(db.store.script_execution).toHaveLength(1);
   });
 
+  it("creates a policy edge on the first assignment of a new script", async () => {
+    const db = await seed();
+    const { id } = await create(db);
+
+    const result = await runEffect(
+      patchScriptAssignments(
+        db,
+        orgId,
+        id,
+        { assign: { devices: [DeviceId.fromParam("dv_device-1")] } },
+        now,
+      ),
+    );
+
+    expect(result).toEqual({ status: "ok" });
+    expect(
+      db.store.policy.find((row: any) => row.systemKey === scriptPolicySystemKey(id)),
+    ).toBeTruthy();
+    expect(
+      db.store.configuration.find(
+        (row: any) => row.kind === scriptConfigurationKind(id),
+      ),
+    ).toBeTruthy();
+    expect(db.store.device_policy).toContainEqual(
+      expect.objectContaining({ deviceId: "dv_device-1" }),
+    );
+  });
+
   it("removes the migrated policy edge on unassign", async () => {
     const db = await seed();
     const { id } = await create(db);

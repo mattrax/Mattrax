@@ -226,8 +226,12 @@ export const SCRIPT_CONFIGURATION_KIND_PREFIX = "mttx.apple.script.";
 export const scriptConfigurationKind = (scriptId: string): string =>
   `${SCRIPT_CONFIGURATION_KIND_PREFIX}${scriptId}`;
 
-/** Longest script id accepted from a configuration kind. */
-export const SCRIPT_CONFIGURATION_ID_MAX_LENGTH = 128;
+/**
+ * Longest script id accepted from a configuration kind. The migrated
+ * `script:<id>` system key must fit `policy.system_key varchar(64)`, so the
+ * id cannot exceed the key minus the `script:` prefix.
+ */
+export const SCRIPT_CONFIGURATION_ID_MAX_LENGTH = 56;
 
 /** The script id a configuration kind delivers, or null for another kind. */
 export const parseScriptConfigurationKind = (kind: string): string | null => {

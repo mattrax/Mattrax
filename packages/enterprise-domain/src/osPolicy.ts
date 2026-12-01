@@ -1082,10 +1082,10 @@ export const osUpdateConfigurationFromRule = (
 /**
  * Build the rule a policy configuration represents.
  *
- * The configuration row has no timestamp of its own, so the policy's
- * `updatedAt` anchors the deferral window. Saving the policy restarts it; an
- * unrelated edit to the same policy also restarts it, which is intentionally
- * the same rule the settings page documented before policies owned the rule.
+ * A rule written by the current code carries its own `savedAtMs` anchor, so
+ * saving one platform does not restart another's deferral window. Older
+ * payloads omit it; those fall back to `updatedAt`, the policy save time that
+ * originally anchored the whole policy.
  */
 export const osPolicyRuleFromConfiguration = (input: {
   readonly kind: string;

@@ -756,11 +756,12 @@ export const resolveEffectivePolicyForUser = (
                 ),
               )
           : [];
-        const extraConfigurationRows = extraPolicyIds.length
+        const tenantExtraPolicyIds = extraPolicies.map((policy) => policy.id);
+        const extraConfigurationRows = tenantExtraPolicyIds.length
           ? yield* db
               .select()
               .from(s.configuration)
-              .where(inArray(s.configuration.policyId, extraPolicyIds))
+              .where(inArray(s.configuration.policyId, tenantExtraPolicyIds))
           : [];
         const extraUpdatedAt = new Map(extraPolicies.map((policy) => [policy.id, policy.updatedAt]));
         const extraConfigurations = extraConfigurationRows.flatMap((row) => {
