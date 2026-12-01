@@ -289,6 +289,7 @@ import type {
   EnterpriseAuthUser,
   MeResponse,
   TenantInfo,
+  SsoConsentRevocation,
 } from "@mattrax/enterprise-domain";
 import { restrictedSoftwareAgentResultRejection } from "@mattrax/enterprise-domain";
 import {
@@ -13205,18 +13206,21 @@ const createEnterpriseServiceImpl = ({
           })
           .where(eq(schema.organization.id, tenantId));
 
-        // Keep the billing customer label in step with the tenant. Billing is
-        // never allowed to fail a rename; the nightly sweep retries.
+        // Keep the billing customer label in step with the tenant. The local
+        // profile update is already committed, so the remote rename is queued:
+        // its 15-second deadline must not make a saved settings form look stuck.
         if (name)
-          yield* billing
-            .renameTenant({ tenantId, name })
-            .pipe(
+          yield* runInBackground(
+            "billing.tenant-rename",
+            tenantId,
+            billing.renameTenant({ tenantId, name }).pipe(
               catchCausePreservingInterrupts((cause) =>
                 Effect.logWarning(
                   `Billing customer rename failed for ${tenantId}: ${String(cause)}`,
                 ),
               ),
-            );
+            ),
+          );
 
         yield* audit(ctx, "tenant.updated", "tenant", tenantId, { fields: Object.keys(body) });
 
@@ -14373,10 +14377,49 @@ const createEnterpriseServiceImpl = ({
 
         // The local unlink is already committed. Anything below is best-effort
         // so a Graph outage cannot trap the tenant in a link it wants removed.
-        const consentRevocation =
-          previousAzureTenantId && tenantChanged
-            ? yield* revokeEntraConsent(ctx, previousAzureTenantId, previousLinkVerified)
-            : undefined;
+        //
+        // Local preconditions are decided inline (they cost no network call),
+        // but the Graph revocation itself is handed to the background queue so
+        // its 20-second deadline cannot hold the settings response open. The
+        // queued audit entry is the observable state until the worker records
+        // the terminal outcome.
+        let consentRevocation: SsoConsentRevocation | undefined;
+
+        if (previousAzureTenantId && tenantChanged) {
+          const providedGraph = Option.getOrUndefined(yield* Effect.serviceOption(AzureGraph));
+          const graphConfigured = providedGraph !== undefined || azureGraph !== undefined;
+
+          if (!graphConfigured || !previousLinkVerified) {
+            consentRevocation = yield* revokeEntraConsent(
+              ctx,
+              previousAzureTenantId,
+              previousLinkVerified,
+            );
+          } else {
+            yield* audit(ctx, "sso.consent_revocation_queued", "sso", ctx.organization.id, {
+              azureTenantId: previousAzureTenantId,
+              result: "pending",
+            }).pipe(
+              catchCausePreservingInterrupts((cause) =>
+                Effect.logWarning(`Entra consent queue audit write failed: ${String(cause)}`),
+              ),
+            );
+
+            yield* runInBackground(
+              "sso.consent-revocation",
+              ctx.organization.id,
+              revokeEntraConsent(ctx, previousAzureTenantId, previousLinkVerified).pipe(
+                Effect.asVoid,
+              ),
+            );
+
+            consentRevocation = {
+              status: "pending",
+              reason:
+                "Microsoft Entra is being unlinked. Consent revocation runs in the background; check the audit log for the result.",
+            };
+          }
+        }
 
         const config = yield* db.query.ssoConfig.findFirst({
           where: { organizationId: ctx.organization.id },
