@@ -10,6 +10,20 @@ import type { DeviceSearchParams } from "~/lib/routes";
 /** The device table's default page size, shared with its preload key. */
 export const DEVICE_LIST_DEFAULT_PAGE_SIZE = 50;
 
+/**
+ * The fleet table searches by prefix by default.
+ *
+ * Prefix mode is the only free-text mode that can use the tenant-leading
+ * B-tree indexes (name, serial, dmIdentifier and status). The table's
+ * "Contains" control switches to the wider, unindexed substring fallback for
+ * model/notes/group/attribute lookups; the API default stays substring so
+ * other clients keep their existing coverage.
+ */
+export const DEVICE_SEARCH_DEFAULT_MATCH = "prefix" as const;
+
+/** Free-text match modes the fleet table can request. */
+export type DeviceSearchMatch = "substring" | "prefix";
+
 export const DEVICE_LIST_MAX_PAGE_SIZE = 200;
 
 export type DeviceFilterState = {
@@ -103,6 +117,7 @@ export const deviceSearchQueryFromParams = (
 
   return {
     q: params.q || undefined,
+    match: params.match ?? DEVICE_SEARCH_DEFAULT_MATCH,
     query: formatDeviceQueryText(parseDeviceQueryText(params.query)) || undefined,
     status: params.status,
     proto: params.proto,

@@ -88,6 +88,8 @@ export const DeviceSearchParams = Schema.Struct({
   sort: Schema.optional(Schema.Literals(DEVICE_SORT_FIELDS)),
   direction: Schema.optional(Schema.Literals(SORT_DIRECTIONS)),
   q: Schema.optional(Schema.String),
+  /** Free-text match mode; the table defaults to prefix when absent. */
+  match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   groupId: Schema.optional(Schema.String),
   attributeKey: Schema.optional(Schema.String),
   attributeValue: Schema.optional(Schema.String),
@@ -177,6 +179,7 @@ export const decodeDeviceSearchParams = (search: RouteSearch): DeviceSearchParam
   const activation = literalValue(DEVICE_ACTIVATION_FILTERS, values.activation);
   const sort = literalValue(DEVICE_SORT_FIELDS, values.sort);
   const direction = literalValue(SORT_DIRECTIONS, values.direction);
+  const match = literalValue(["substring", "prefix"], values.match);
   const page = pageIndexValue(values.page);
   const pageSizeValue = values.pageSize === undefined ? undefined : Number(values.pageSize);
   const pageSize =
@@ -219,6 +222,8 @@ export const decodeDeviceSearchParams = (search: RouteSearch): DeviceSearchParam
 
   if (values.q !== undefined) params.q = values.q;
 
+  if (match !== undefined) params.match = match;
+
   if (values.groupId !== undefined) params.groupId = values.groupId;
 
   if (values.attributeKey !== undefined) params.attributeKey = values.attributeKey;
@@ -259,6 +264,7 @@ export const readDeviceSearchParams = (search: RouteSearch): DeviceSearchParams 
     sort: search.sort,
     direction: search.direction,
     q: search.q,
+    match: search.match,
     groupId: search.groupId,
     attributeKey: search.attributeKey,
     attributeValue: search.attributeValue,

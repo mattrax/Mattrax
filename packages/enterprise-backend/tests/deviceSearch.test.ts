@@ -6,7 +6,9 @@ import {
   DEVICE_SEARCH_DEFAULT_LIMIT,
   DEVICE_SEARCH_MAX_LIMIT,
   csvEscape,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
+  deviceSearchPrefixStatuses,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
   isDeviceTimestampSearch,
@@ -151,6 +153,17 @@ describe("csv", () => {
     expect(csvEscape('=HYPERLINK("x")')).toBe('"\'=HYPERLINK(""x"")"');
   });
 
+  it("defaults to substring matching and passes an explicit mode through", () => {
+    const now = new Date("2026-11-10T12:00:00.000Z");
+
+    expect(normalizeDeviceSearchQuery({ q: "mac" }, now).match).toBeUndefined();
+    expect(deviceSearchMatchMode(normalizeDeviceSearchQuery({ q: "mac" }, now))).toBe("substring");
+    expect(
+      deviceSearchMatchMode(normalizeDeviceSearchQuery({ q: "mac", match: "prefix" }, now)),
+    ).toBe("prefix");
+    expect(normalizeDeviceSearchQuery({ q: "mac", match: "prefix" }, now).match).toBe("prefix");
+  });
+
   it("passes the health filters through", () => {
     const now = new Date("2026-11-10T12:00:00.000Z");
 
@@ -200,6 +213,14 @@ describe("device searchable columns", () => {
     // The table shows the raw status, so a substring behaves like the client.
     expect(deviceSearchStatuses("enrolled")).toEqual(["enrolled", "unenrolled"]);
     expect(deviceSearchStatuses("retired")).toEqual([]);
+  });
+
+  it("keeps prefix status matching anchored to the start", () => {
+    expect(deviceSearchPrefixStatuses("un")).toEqual(["unenrolling", "unenrolled"]);
+    expect(deviceSearchPrefixStatuses("enroll")).toEqual(["enrolling", "enrolled"]);
+    // Substring mode finds "roll" inside "enrolled"; prefix mode must not.
+    expect(deviceSearchPrefixStatuses("roll")).toEqual([]);
+    expect(deviceSearchPrefixStatuses("")).toEqual([]);
   });
 
   it("recognises timestamp-shaped queries", () => {

@@ -2535,6 +2535,63 @@ const securityInfoIsStale = (updatedAt: Date | null, at: Date): boolean =>
   updatedAt === null ||
   at.getTime() - updatedAt.getTime() > DEVICE_SECURITY_INFO_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000;
 
+/**
+ * Prefix search hits for the fleet table, as one materialised id set.
+ *
+ * Each indexed column is its own range query, combined with UNION so MySQL
+ * materialises the (usually small) match set before joining back to `device`
+ * by primary key. Expressed as one OR over `LIKE 'x%'`, the same columns make
+ * MySQL pick a single tenant-leading index and re-check every row in the
+ * tenant; the UNION keeps every branch on its own index.
+ *
+ * The platform label, groups, attributes, local accounts and formatted
+ * timestamps are deliberately absent: none has a tenant-leading prefix index,
+ * so including them would put the whole tenant back on the scan path. Status
+ * values are stored verbatim and are covered by
+ * `device_organization_status_idx`, so they join the same union.
+ */
+export const devicePrefixSearchCondition = (
+  schema: EnterpriseSchema,
+  db: Pick<EnterpriseDb, "select">,
+  organizationId: string,
+  pattern: string,
+  statuses: ReadonlyArray<(typeof schema.device.status.enumValues)[number]>,
+): SQL => {
+  const branch = (condition: SQL) =>
+    db
+      .select({ id: schema.device.id })
+      .from(schema.device)
+      .where(and(eq(schema.device.organizationId, organizationId), condition));
+
+  let hits = branch(like(schema.device.name, pattern))
+    .union(branch(like(schema.device.serial, pattern)))
+    .union(branch(like(schema.device.dmIdentifier, pattern)));
+
+  if (statuses.length > 0)
+    hits = hits.union(branch(inArray(schema.device.status, [...statuses])));
+
+  const matched = hits.as("device_prefix_hits");
+
+  return inArray(
+    schema.device.id,
+    db.select({ id: matched.id }).from(matched),
+  );
+};
+
+/**
+ * The indexed membership lookup used by invites.
+ *
+ * `account_email_unique` resolves the normalised address and the member unique
+ * index resolves the tenant pair. The comparison is case-insensitive because
+ * both columns use the deployment's `utf8mb4_unicode_ci` / `0900_ai_ci`
+ * collation, which also covers rows written before addresses were normalised.
+ */
+export const invitationMemberExistsWhere = (
+  schema: EnterpriseSchema,
+  tenantId: string,
+  email: string,
+): SQL => and(eq(schema.member.organizationId, tenantId), eq(schema.account.email, email))!;
+
 const createEnterpriseServiceImpl = ({
   database: { db, schema, supportsSetBasedPolicySummary = false },
   deployment: { mode, origin },
@@ -9064,42 +9121,38 @@ const createEnterpriseServiceImpl = ({
       if (filters.q) {
         const query = filters.q;
         const match = deviceSearchMatchMode(filters);
-        // A prefix pattern has no leading wildcard, so MySQL can turn it into a
-        // range on the tenant-leading B-tree indexes. The substring pattern
-        // keeps the historical coverage but can only scan the tenant's rows.
+        // A prefix pattern has no leading wildcard, so each per-column branch
+        // can be a range on its own tenant-leading B-tree index. The substring
+        // pattern keeps the historical coverage but can only scan the tenant's
+        // rows.
         const pattern = match === "prefix" ? `${escapeLike(query)}%` : `%${escapeLike(query)}%`;
 
-        // Every branch is a plain predicate or a set-based subquery, so the
-        // caller keeps one `WHERE` (search and CSV export share it).
-        const indexedColumns = [
-          like(schema.device.name, pattern),
-          like(schema.device.serial, pattern),
-          like(schema.device.dmIdentifier, pattern),
-        ];
-        const unindexedColumns = [
-          like(schema.device.physicalName, pattern),
-          like(schema.device.model, pattern),
-          like(schema.device.modelIdentifier, pattern),
-          like(schema.device.assetTag, pattern),
-          like(schema.device.notes, pattern),
-          like(schema.device.osVersion, pattern),
-          like(schema.device.osEdition, pattern),
-          like(schema.device.osBuild, pattern),
-        ];
-
-        const search: SQL[] =
-          match === "prefix" ? [...indexedColumns] : [...indexedColumns, ...unindexedColumns];
-
         if (match === "prefix") {
-          // Prefix mode deliberately stays inside the indexed columns: the
-          // platform label, groups, attributes, local accounts and formatted
-          // timestamps have no tenant-leading prefix index and would turn the
-          // OR into the same scan as substring mode. Status values are stored
-          // verbatim and are covered by `device_organization_status_idx`.
-          const statuses = deviceSearchPrefixStatuses(query);
-
-          if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
+          conditions.push(
+            devicePrefixSearchCondition(
+              schema,
+              db,
+              organizationId,
+              pattern,
+              deviceSearchPrefixStatuses(query),
+            ),
+          );
         } else {
+          // Every branch is a plain predicate or a set-based subquery, so the
+          // caller keeps one `WHERE` (search and CSV export share it).
+          const search: SQL[] = [
+            like(schema.device.name, pattern),
+            like(schema.device.serial, pattern),
+            like(schema.device.dmIdentifier, pattern),
+            like(schema.device.physicalName, pattern),
+            like(schema.device.model, pattern),
+            like(schema.device.modelIdentifier, pattern),
+            like(schema.device.assetTag, pattern),
+            like(schema.device.notes, pattern),
+            like(schema.device.osVersion, pattern),
+            like(schema.device.osEdition, pattern),
+            like(schema.device.osBuild, pattern),
+          ];
           // The platform column stores `apple`/`win`/`android` while the table
           // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
           // label. Status values are stored verbatim, where the table shows them.
@@ -9179,11 +9232,11 @@ const createEnterpriseServiceImpl = ({
 
             if (timestamps) search.push(timestamps);
           }
+
+          const condition = or(...search);
+
+          if (condition) conditions.push(condition);
         }
-
-        const condition = or(...search);
-
-        if (condition) conditions.push(condition);
       }
 
       for (const [key, value] of Object.entries(filters.attributes ?? {}))

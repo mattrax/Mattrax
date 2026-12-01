@@ -175,19 +175,22 @@ describe("device free-text search modes", () => {
 
     await search(context, { q: "APPLE", match: "prefix" });
 
-    const read = context.db.reads.find(
-      (candidate) => candidate.table === "device" && /"name" like/.test(candidate.sql),
-    );
+    const deviceReads = context.db.reads.filter((candidate) => candidate.table === "device");
+    const sql = deviceReads.map((candidate) => candidate.sql).join("\n");
 
-    expect(read?.sql).toContain('"serial" like');
-    expect(read?.sql).toContain('"dm_identifier" like');
-    // The unindexed columns are not ORed in: any of them would force the same
-    // tenant scan substring mode performs.
-    expect(read?.sql).not.toContain('"model" like');
-    expect(read?.sql).not.toContain('"notes" like');
-    expect(read?.sql).not.toContain("date_format");
-    expect(read?.sql).not.toContain('"device_attribute"');
-    expect(read?.sql).not.toContain('"device_local_account"');
+    // Each prefix column is its own indexed range, combined with UNION so the
+    // outer query only joins the matched ids back by primary key.
+    expect(sql).toContain('"name" like');
+    expect(sql).toContain('"serial" like');
+    expect(sql).toContain('"dm_identifier" like');
+
+    // The unindexed columns are not part of any branch: any of them would put
+    // the tenant scan substring mode performs back on the plan.
+    expect(sql).not.toContain('"model" like');
+    expect(sql).not.toContain('"notes" like');
+    expect(sql).not.toContain("date_format");
+    expect(sql).not.toContain('"device_attribute"');
+    expect(sql).not.toContain('"device_local_account"');
   });
 
   it("matches status labels by prefix instead of substring", async () => {

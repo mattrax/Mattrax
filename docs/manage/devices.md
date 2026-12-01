@@ -13,15 +13,19 @@ filters, sorting, pagination, CSV export and bulk delete.
 - Sort by name, health, last seen, enrollment date or status.
 - API pagination up to 200 rows per page; the dashboard shows 50.
 
-The table itself is windowed: above 60 rows (and always for the paged fleet
-table) only the rows in and around the viewport are mounted, and above 12 columns
-only the visible columns are mounted. Scrolling, keyboard navigation, selection
-and the row-move animation all operate on the full row set, not just the mounted
-window. Dashboard table widgets use the same windowing inside their card.
+The table itself is windowed. The paged fleet table always mounts only the rows
+in and around the viewport (at most 40), and a client table starts windowing above
+60 rows. More than 12 visible columns are windowed to at most 12 mounted columns.
+Dashboard table widgets window above 20 rows and mount at most 24, measuring the
+card and each row so wrapped cells stay aligned. Scrolling, keyboard navigation,
+selection and the row-move animation all operate on the full row set, not just the
+mounted window.
 
 ### What search matches
 
-Search is case-insensitive and substring-based (`LIKE '%text%'`), across:
+Search is case-insensitive. The fleet table searches by **prefix** by default; the
+**Starts with / Contains** control beside the search box switches to the substring
+mode listed below.
 
 | Column            | Examples                                     |
 | ----------------- | -------------------------------------------- |
@@ -37,15 +41,17 @@ Search is case-insensitive and substring-based (`LIKE '%text%'`), across:
 | Timestamps        | enrollment and last seen (UTC)               |
 
 The API exposes two matching modes for `q` through the `match` parameter. The
-dashboard sends `substring` (the default) so typing part of a model, note or attribute
-value still finds the device. `prefix` is the index-backed mode: it matches
-`LIKE 'text%'` against the tenant-leading indexes on name, serial and `dmIdentifier`,
-plus the status label, and is the right choice for as-you-type lookups on very large
+dashboard sends `prefix` by default; API clients that omit `match` keep the
+historical `substring` coverage. `prefix` is the index-backed mode: the
+management name (not the device-reported name), serial (not asset tag),
+`dmIdentifier` and the status label are separate `LIKE 'text%'` ranges on their own
+tenant-leading B-tree index, combined with `UNION` so the outer query only reads
+the matched ids. It is the right choice for as-you-type lookups on very large
 fleets. Prefix mode deliberately does not search model, notes, OS, groups, attributes,
 local accounts, timestamps or the platform label, because none of those has a
-tenant-leading prefix index and OR-ing them in would turn the request back into a
-tenant scan. A prefix query returns no rows for text that only appears in those
-columns; use `substring` for that.
+tenant-leading prefix index; adding them to a single `OR` makes MySQL pick one
+tenant index and re-check every row in the tenant. A prefix query returns no rows for
+text that only appears in those columns; use **Contains** (`substring`) for that.
 
 Substring mode is the unindexed fallback. It is bounded by the page size
 (`limit`, at most 200) and the `offset` ceiling, but the database still evaluates
@@ -100,7 +106,7 @@ Query parameters:
 | Parameter            | Values                                                                  |
 | -------------------- | ----------------------------------------------------------------------- |
 | `q`                  | Free text (see [What search matches](#what-search-matches))             |
-| `match`              | `substring` (default), `prefix` (index-backed, narrower coverage)      |
+| `match`              | `substring` (API default), `prefix` (index-backed; the table's default) |
 | `status`             | `enrolling`, `enrolled`, `unenrolling`, `unenrolled`                    |
 | `proto`              | `apple`, `win`, `android`                                               |
 | `groupId`            | Group id                                                                |

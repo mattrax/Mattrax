@@ -46,6 +46,7 @@ describe("device search preload key", () => {
   it("matches the default device table request", () => {
     expect(deviceSearchQueryFromParams({})).toEqual({
       q: undefined,
+      match: "prefix",
       query: undefined,
       status: undefined,
       proto: undefined,
@@ -64,6 +65,12 @@ describe("device search preload key", () => {
       limit: DEVICE_LIST_DEFAULT_PAGE_SIZE,
       offset: 0,
     });
+  });
+
+  it("defaults to prefix matching and honours an explicit contains link", () => {
+    expect(deviceSearchQueryFromParams({ q: "mac" }).match).toBe("prefix");
+    expect(deviceSearchQueryFromParams({ q: "mac", match: "substring" }).match).toBe("substring");
+    expect(deviceSearchQueryFromParams({ q: "mac", match: "prefix" }).match).toBe("prefix");
   });
 
   it("keeps the filters and paging a deep link carries", () => {
