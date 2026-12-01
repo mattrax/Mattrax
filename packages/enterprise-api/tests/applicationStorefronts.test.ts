@@ -188,7 +188,9 @@ const makeContext = async (overrides: { lookup?: LookupHandler; autoUnlink?: boo
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
-  const { fetchImpl } = lookupFetch(overrides.lookup ?? ((region) => jsonResponse(found(region))));
+  const { fetchImpl, calls } = lookupFetch(
+    overrides.lookup ?? ((region) => jsonResponse(found(region))),
+  );
 
   const service = createEnterpriseService(
     makeTestEnterpriseConfig({
@@ -206,7 +208,7 @@ const makeContext = async (overrides: { lookup?: LookupHandler; autoUnlink?: boo
     }),
   );
 
-  return { db, service, headers: { cookie: "mattrax_session=test" } };
+  return { db, service, headers: { cookie: "mattrax_session=test" }, calls };
 };
 
 describe("application storefronts", () => {
@@ -395,6 +397,60 @@ describe("application storefronts", () => {
     expect(result.availability).toBe("available");
     expect(result.errors).toHaveLength(1);
     expect(result.storefronts[0]).toMatchObject({ region: "US", available: true });
+  });
+
+it("caps a refresh at a bounded number of regions", async () => {
+    const { db, service, headers, calls } = await makeContext();
+    const regions = ["US", "GB", "CA", "AU", "DE", "FR", "JP", "IT", "ES", "NL", "SE"];
+
+    await expect(
+      runEffect(
+        service.refreshApplicationStorefronts(
+          request(headers),
+          organizationId,
+          ApplicationId.fromParam("ap_app-1"),
+          { regions },
+        ),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    expect(calls).toEqual([]);
+    expect(db.store.application_storefront).toEqual([]);
+  });
+
+  it("looks up many regions with bounded concurrency", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const regions = ["US", "GB", "CA", "AU", "DE", "FR", "JP", "IT"];
+
+    const { db, service, headers } = await makeContext({
+      lookup: (region) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            inFlight--;
+            resolve(jsonResponse(found(region, `1${regions.indexOf(region)}`)));
+          }, 5);
+        });
+      },
+    });
+
+    const result = await runEffect(
+      service.refreshApplicationStorefronts(
+        request(headers),
+        organizationId,
+        ApplicationId.fromParam("ap_app-1"),
+        { regions },
+      ),
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.storefronts).toHaveLength(regions.length);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(db.store.application_storefront).toHaveLength(regions.length);
   });
 
   it("unlinks every assignment but keeps the application and install history", async () => {

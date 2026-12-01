@@ -233,6 +233,7 @@ import {
   osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
   unsupportedAppleOsPolicyFamily,
+  APP_STORE_REFRESH_MAX_REGIONS,
   DEFAULT_STOREFRONT_REGION,
   normaliseStorefrontRegion,
   resolveApplicationStoreId,
@@ -301,7 +302,7 @@ import {
   registrationAudience,
   registrationTokenAttempted,
 } from "./registrationVerification.js";
-import { makeApplicationStoreService } from "./appStore.js";
+import { APP_STORE_LOOKUP_CONCURRENCY, makeApplicationStoreService } from "./appStore.js";
 import {
   CATALOGUE_VERIFIED_AT,
   catalogueTitleById,
@@ -2549,6 +2550,16 @@ const createEnterpriseServiceImpl = ({
     Effect.gen(function* () {
       return yield* builder;
     });
+
+  /** Split values into fixed-size chunks for bounded multi-row statements. */
+  const chunkValues = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+    const chunks: T[][] = [];
+
+    for (let index = 0; index < values.length; index += size)
+      chunks.push(values.slice(index, index + size));
+
+    return chunks;
+  };
 
   /** An empty result with an explicit row type, without a type assertion. */
   const emptyRows = <A>(): Effect.Effect<Array<A>> => Effect.succeed([]);
@@ -7131,6 +7142,74 @@ const createEnterpriseServiceImpl = ({
       });
     });
 
+  type ApplicationStorefrontWrite = {
+    region: string;
+    storeId: string | null;
+    available: boolean;
+    name: string | null;
+    bundleId: string | null;
+    version: string | null;
+    source: "lookup" | "manual";
+    lastSeenAt: Date | null;
+    reason: string | null;
+    checkedAt: Date;
+  };
+
+  /**
+   * Write several storefront rows for one application. The caller has already
+   * loaded the existing rows, so new regions share one multi-row insert instead
+   * of a select and insert each, while existing regions update in place.
+   */
+  const writeApplicationStorefronts = (input: {
+    organizationId: string;
+    applicationId: string;
+    existing: ReadonlyArray<{ region: string }>;
+    rows: ReadonlyArray<ApplicationStorefrontWrite>;
+  }) =>
+    Effect.gen(function* () {
+      const existingRegions = new Set(input.existing.map((row) => row.region));
+      const timestamp = now();
+
+      for (const row of input.rows) {
+        if (!existingRegions.has(row.region)) continue;
+
+        yield* db
+          .update(schema.applicationStorefront)
+          .set({
+            storeId: row.storeId,
+            available: row.available,
+            name: row.name,
+            bundleId: row.bundleId,
+            version: row.version,
+            source: row.source,
+            lastSeenAt: row.lastSeenAt,
+            reason: row.reason,
+            checkedAt: row.checkedAt,
+            updatedAt: timestamp,
+          })
+          .where(
+            and(
+              eq(schema.applicationStorefront.organizationId, input.organizationId),
+              eq(schema.applicationStorefront.applicationId, input.applicationId),
+              eq(schema.applicationStorefront.region, row.region),
+            ),
+          );
+      }
+
+      const inserts = input.rows.filter((row) => !existingRegions.has(row.region));
+
+      for (const batch of chunkValues(inserts, 100))
+        yield* db.insert(schema.applicationStorefront).values(
+          batch.map((row) => ({
+            organizationId: input.organizationId,
+            applicationId: input.applicationId,
+            ...row,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })),
+        );
+    });
+
   /**
    * Re-derive the application-wide availability badge from its storefront
    * rows. Keeps the last successful sighting when every storefront is missing
@@ -11084,6 +11163,13 @@ const createEnterpriseServiceImpl = ({
                   DEFAULT_STOREFRONT_REGION,
               ];
 
+      if (targets.length > APP_STORE_REFRESH_MAX_REGIONS)
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: `Refresh at most ${APP_STORE_REFRESH_MAX_REGIONS} App Store regions at a time.`,
+          }),
+        );
+
       const bundleId = app.bundleId?.trim() || null;
       const legacyStoreId = app.storeId?.trim() || null;
 
@@ -11095,28 +11181,38 @@ const createEnterpriseServiceImpl = ({
         );
 
       const errors: Array<{ region: string; message: string }> = [];
+      const writes: Array<ApplicationStorefrontWrite> = [];
+      const at = now();
 
-      for (const region of targets) {
-        const current = existing.find((row) => row.region === region);
+      // Each lookup has its own deadline, so a bounded fan-out keeps a full
+      // refresh to a few timeout windows instead of multiplying them by the
+      // region count. Results stay in target order for stable error output.
+      const lookups = yield* Effect.forEach(
+        targets,
+        (region) =>
+          Effect.gen(function* () {
+            const current = existing.find((row) => row.region === region);
+            const outcome = yield* appStore.lookup({
+              region,
+              storeId: current?.storeId ?? legacyStoreId,
+              bundleId,
+            });
 
-        const outcome = yield* appStore.lookup({
-          region,
-          storeId: current?.storeId ?? legacyStoreId,
-          bundleId,
-        });
+            return { region, current, outcome };
+          }),
+        { concurrency: APP_STORE_LOOKUP_CONCURRENCY },
+      );
 
+      for (const { region, current, outcome } of lookups) {
         if (!outcome.ok) {
           errors.push({ region, message: outcome.error });
           continue;
         }
 
         const lookup = outcome.lookup;
-        const at = now();
 
         if (lookup.found && lookup.storeId) {
-          yield* upsertApplicationStorefront({
-            organizationId: ctx.organization.id,
-            applicationId,
+          writes.push({
             region,
             storeId: lookup.storeId,
             available: true,
@@ -11135,9 +11231,7 @@ const createEnterpriseServiceImpl = ({
         // Not found is a definitive answer from Apple, so the row is marked
         // unavailable. A network/HTTP failure returned above leaves the row
         // untouched rather than falsely reporting the app as pulled.
-        yield* upsertApplicationStorefront({
-          organizationId: ctx.organization.id,
-          applicationId,
+        writes.push({
           region,
           storeId: current?.storeId ?? legacyStoreId,
           available: false,
@@ -11150,6 +11244,13 @@ const createEnterpriseServiceImpl = ({
           checkedAt: at,
         });
       }
+
+      yield* writeApplicationStorefronts({
+        organizationId: ctx.organization.id,
+        applicationId,
+        existing,
+        rows: writes,
+      });
 
       const summary = yield* recomputeApplicationAvailability(ctx.organization.id, applicationId);
 
