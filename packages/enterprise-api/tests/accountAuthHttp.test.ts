@@ -73,7 +73,7 @@ const apiTokenRow = async (raw: string) => ({
   updatedAt: new Date(),
 });
 
-const oauthRows = async (raw: string) => {
+const oauthRows = async (raw: string, scopes: ReadonlyArray<string> = ["mcp"]) => {
   const now = new Date();
 
   return {
@@ -91,7 +91,7 @@ const oauthRows = async (raw: string) => {
         id: "connection-1",
         accountId: "user-1",
         clientId: "client-1",
-        scopes: ["mcp"],
+        scopes: [...scopes],
         lastUsedAt: null,
         lastAction: null,
         requestCount: 0,
@@ -124,6 +124,7 @@ const makeAuthHandler = async (
   options: {
     readonly credential?: "session" | "read-token" | "oauth";
     readonly tenant?: boolean;
+    readonly oauthScopes?: ReadonlyArray<string>;
   } = {},
 ) => {
   const now = new Date();
@@ -132,11 +133,20 @@ const makeAuthHandler = async (
   const db = makeDb({
     account: [accountRow()],
     account_api_token: options.credential === "read-token" ? [await apiTokenRow(rawToken)] : [],
-    ...(options.credential === "oauth" ? await oauthRows(rawOAuthToken) : {}),
+    ...(options.credential === "oauth"
+      ? await oauthRows(rawOAuthToken, options.oauthScopes)
+      : {}),
     ...(options.tenant
       ? {
           organization: [
-            { id: "tenant-1", name: "Acme", slug: "acme", createdAt: now, updatedAt: now },
+            {
+              id: "tenant-1",
+              name: "Acme",
+              slug: "acme",
+              requireMfa: false,
+              createdAt: now,
+              updatedAt: now,
+            },
           ],
           member: [
             {
@@ -573,4 +583,40 @@ describe("native-router account authentication", () => {
     expect(request.method).toBe("POST");
     expect(new URL(request.url).pathname).toBe("/api/v1/%61ccount/api-tokens");
   });
+
+  it("denies an MCP OAuth credential the webhook route its tools never expose", async () => {
+    const { handler, db, rawOAuthToken } = await makeAuthHandler({
+      credential: "oauth",
+      tenant: true,
+      // The credential itself is allowed to manage webhooks; only the route
+      // policy stops the delegated client from reaching the endpoint.
+      oauthScopes: ["webhooks.write", "tenant.read"],
+    });
+
+    const response = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/webhooks", {
+        method: "POST",
+        headers: jsonHeaders(bearerHeaders(rawOAuthToken)),
+        body: JSON.stringify({
+          url: "https://hooks.example.com/mattrax",
+          events: ["device.enrolled"],
+          enabled: true,
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ _tag: "EnterpriseForbidden" });
+    expect(db.store.webhook_endpoint).toHaveLength(0);
+
+    // The same credential still reaches routes inside the MCP policy.
+    const allowed = await handler(
+      new Request("http://localhost/api/v1/tenants/tenant-1/security", {
+        headers: bearerHeaders(rawOAuthToken),
+      }),
+    );
+
+    expect(allowed.status).toBe(200);
+  });
+
 });

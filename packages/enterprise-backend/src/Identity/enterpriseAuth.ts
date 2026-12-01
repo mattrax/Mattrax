@@ -20,6 +20,7 @@ import {
   credentialPermissions,
   hasAnyWritePermission,
   hasUnrestrictedCredential,
+  isMcpCredentialRouteAllowed,
   normalisePath,
   normalizeCredentialPermissions,
   permissionLabel,
@@ -662,6 +663,20 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                   message: "MCP tokens cannot manage account settings.",
                 }),
                 { code: "mcp_account_scope" },
+              ),
+            );
+
+          // The MCP gateway hides administrator routes from its tool catalogue,
+          // but the same bearer is accepted by the REST API. Enforce that policy
+          // here so a delegated client cannot create a webhook (or reach any
+          // other hidden surface) by calling REST directly.
+          if (oauth && !isMcpCredentialRouteAllowed(path))
+            return yield* Effect.fail(
+              diagnoseError(
+                new EnterpriseForbidden({
+                  message: "MCP tokens cannot call this endpoint.",
+                }),
+                { code: "mcp_route_scope" },
               ),
             );
 

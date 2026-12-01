@@ -2,6 +2,7 @@ import { Effect, Logger } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { ApiClient } from "./api-client";
+import { isMcpCredentialRouteAllowed } from "@mattrax/enterprise-domain";
 import { fetchMcpApi, handleMcpRequestEffect, shouldExposeMcpPath } from "./mcp.ts";
 
 describe("MCP path exposure", () => {
@@ -38,6 +39,17 @@ describe("MCP path exposure", () => {
   it("never exposes account-recovery approval", () => {
     expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/recovery/approve")).toBe(false);
     expect(shouldExposeMcpPath("/api/v1/tenants/:tenantId/recovery/approve/")).toBe(false);
+  });
+
+  it("allows the gateway's own bootstrap but not the hidden routes", () => {
+    // The gateway calls this with the delegated bearer before it builds tools.
+    expect(isMcpCredentialRouteAllowed("/api/v1/mcp/context")).toBe(true);
+    expect(isMcpCredentialRouteAllowed("/API/V1/MCP/CONTEXT/")).toBe(true);
+
+    // The REST API enforces the same list the tool catalogue hides.
+    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/webhooks")).toBe(false);
+    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/backups")).toBe(false);
+    expect(isMcpCredentialRouteAllowed("/api/v1/tenants/:tenantId/devices")).toBe(true);
   });
 
   it("still exposes ordinary device reads and commands", () => {
