@@ -122,7 +122,7 @@ const decodeActionNames = memoizeByReference((value: unknown) =>
 const decodeOsUpdate = memoizeByReference((value: Schema.Json | undefined) =>
   decodeSoftwareUpdate(value),
 );
-const decodeOsCompliance = memoizeByReference((value: Schema.Json | undefined) =>
+const decodeCompliance = memoizeByReference((value: Schema.Json | undefined) =>
   decodeOsCompliance(value),
 );
 
@@ -1187,7 +1187,7 @@ function DeviceDetailContent() {
   /** macOS update status carried on the device row; `undefined` on other platforms. */
   const osUpdate = () => decodeOsUpdate(row()?.osUpdate);
 
-  const osCompliance = () => decodeOsCompliance(row()?.osCompliance);
+  const osCompliance = () => decodeCompliance(row()?.osCompliance);
 
   /**
    * DDM software-update state for iOS/iPadOS.

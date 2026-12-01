@@ -19,12 +19,16 @@ import { syncDirectoryGroupsForTenant, syncGroupInheritance } from "@mattrax/mdm
 import { validateConfiguration } from "@mattrax/mdm-apple";
 import { R2, schema } from "@mattrax/enterprise-core";
 import { loadTenantEscrowKey } from "../Device/fdeEscrow.ts";
+import { chunk } from "../bounded.ts";
 import { readTenantBackup, runTenantBackup } from "./backup.ts";
 import type { BackupActionError, BackupActor } from "./backup.ts";
 import type { EnterpriseDb, EnterpriseOrganization } from "../schema.ts";
 
 /** Restore obeys the same bundle size limit as a fresh import. */
 export const TENANT_RESTORE_MAX_BYTES = TENANT_IMPORT_MAX_BYTES;
+
+/** Rows per INSERT so a large tenant does not exceed the placeholder limit. */
+const RESTORE_INSERT_CHUNK_SIZE = 200;
 
 // The guard lives in the domain package so the delivery sinks (including
 // mdm-apple) can apply it without depending on this module.
@@ -873,10 +877,16 @@ export const applyTenantBundle = (
 
       const policyIdByKey = new Map<string, string>();
 
+      for (const policy of bundle.policies) policyIdByKey.set(policy.key, PolicyId.make());
+
+      const policyValues: Array<typeof schema.policy.$inferInsert> = [];
+      const configurationValues: Array<typeof schema.configuration.$inferInsert> = [];
+      const deploymentValues: Array<typeof schema.policyDeployment.$inferInsert> = [];
+
       for (const policy of bundle.policies) {
-        const policyId = PolicyId.make();
-        policyIdByKey.set(policy.key, policyId);
-        yield* tx.insert(schema.policy).values({
+        const policyId = policyIdByKey.get(policy.key)!;
+
+        policyValues.push({
           id: policyId,
           organizationId: organization.id,
           name: policy.name,
@@ -886,23 +896,16 @@ export const applyTenantBundle = (
           updatedAt: timestamp,
         });
 
-        if (policy.configurations.length > 0) {
-          const values = yield* Effect.all(
-            policy.configurations.map(([kind, data]) =>
-              Effect.map(hashJson(data), (hash) => ({
-                policyId,
-                kind,
-                scope: policy.configurationScopes[kind] ?? "device",
-                data,
-                hash,
-              })),
-            ),
-          );
+        for (const [kind, data] of policy.configurations)
+          configurationValues.push({
+            policyId,
+            kind,
+            scope: policy.configurationScopes[kind] ?? "device",
+            data,
+            hash: yield* hashJson(data),
+          });
 
-          yield* tx.insert(schema.configuration).values(values);
-        }
-
-        yield* tx.insert(schema.policyDeployment).values({
+        deploymentValues.push({
           id: DeploymentId.make(),
           organizationId: organization.id,
           policyId,
@@ -919,12 +922,25 @@ export const applyTenantBundle = (
         });
       }
 
+      // Chunked bulk writes: a large restore no longer pays one statement per
+      // row, while each statement stays under the placeholder limit.
+      for (const batch of chunk(policyValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.policy).values(batch);
+
+      for (const batch of chunk(configurationValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.configuration).values(batch);
+
+      for (const batch of chunk(deploymentValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.policyDeployment).values(batch);
+
       const groupIdByKey = new Map<string, string>();
       let skippedDirectoryLinks = 0;
 
       // Ids are generated up front so a rule can reference a group that is
       // inserted later in the same backup.
       for (const group of bundle.groups) groupIdByKey.set(group.key, GroupId.make());
+
+      const groupValues: Array<typeof schema.enterpriseGroup.$inferInsert> = [];
 
       for (const group of bundle.groups) {
         const groupId = groupIdByKey.get(group.key)!;
@@ -955,7 +971,7 @@ export const applyTenantBundle = (
 
         if (group.directoryGroupId && !directoryGroupId) skippedDirectoryLinks++;
 
-        yield* tx.insert(schema.enterpriseGroup).values({
+        groupValues.push({
           id: groupId,
           organizationId: organization.id,
           name: text(group.name, 255)!,
@@ -971,6 +987,9 @@ export const applyTenantBundle = (
           updatedAt: timestamp,
         });
       }
+
+      for (const batch of chunk(groupValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.enterpriseGroup).values(batch);
 
       const groupPolicyValues: Array<{ groupId: string; policyId: string }> = [];
 
@@ -1018,9 +1037,11 @@ export const applyTenantBundle = (
           });
       }
 
+      const userValues: Array<typeof schema.user.$inferInsert> = [];
+
       for (const user of directoryUsersToCreate.values()) {
         const id = UserId.make();
-        yield* tx.insert(schema.user).values({
+        userValues.push({
           id,
           organizationId: organization.id,
           name: user.name,
@@ -1033,6 +1054,9 @@ export const applyTenantBundle = (
         });
         userIdByEmail.set(user.email, id);
       }
+
+      for (const batch of chunk(userValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.user).values(batch);
 
       const userPolicyValues: Array<{
         organizationId: string;
@@ -1243,6 +1267,9 @@ export const applyTenantBundle = (
       const applicationIdByKey = new Map<string, string>();
       let applicationsWithoutFiles = 0;
 
+      const applicationValues: Array<typeof schema.application.$inferInsert> = [];
+      const installerValues: Array<typeof schema.applicationInstaller.$inferInsert> = [];
+
       for (const application of bundle.applications) {
         const applicationId = ApplicationId.make();
         applicationIdByKey.set(application.key, applicationId);
@@ -1255,7 +1282,7 @@ export const applyTenantBundle = (
           ? application.r2Key
           : null;
 
-        yield* tx.insert(schema.application).values({
+        applicationValues.push({
           id: applicationId,
           organizationId: organization.id,
           name: application.name,
@@ -1314,7 +1341,7 @@ export const applyTenantBundle = (
 
           if (installer.source === "upload" && installerR2Key === null) missingObject = true;
 
-          yield* tx.insert(schema.applicationInstaller).values({
+          installerValues.push({
             id: InstallerId.make(),
             organizationId: organization.id,
             applicationId,
@@ -1342,6 +1369,12 @@ export const applyTenantBundle = (
 
         if (missingObject) applicationsWithoutFiles++;
       }
+
+      for (const batch of chunk(applicationValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.application).values(batch);
+
+      for (const batch of chunk(installerValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.applicationInstaller).values(batch);
 
       const applicationGroupValues: Array<{ groupId: string; applicationId: string }> = [];
 
@@ -1438,6 +1471,8 @@ export const applyTenantBundle = (
       if (applicationDeviceValues.length > 0)
         yield* tx.insert(schema.applicationDevice).ignore().values(applicationDeviceValues);
 
+      const preRegistrationValues: Array<typeof schema.devicePreRegistration.$inferInsert> = [];
+
       for (const row of bundle.preRegistrations) {
         // A consumed serial must stay consumed. If its device is gone, drop
         // the row rather than reopening an enrollment that already happened.
@@ -1447,7 +1482,7 @@ export const applyTenantBundle = (
 
         if (row.consumedDeviceKey && !consumedDeviceId) continue;
 
-        yield* tx.insert(schema.devicePreRegistration).values({
+        preRegistrationValues.push({
           id: PreRegistrationId.make(),
           organizationId: organization.id,
           serial: row.serial,
@@ -1460,6 +1495,9 @@ export const applyTenantBundle = (
           updatedAt: timestamp,
         });
       }
+
+      for (const batch of chunk(preRegistrationValues, RESTORE_INSERT_CHUNK_SIZE))
+        yield* tx.insert(schema.devicePreRegistration).values(batch);
 
       if (bundle.enrollment) {
         const value = {

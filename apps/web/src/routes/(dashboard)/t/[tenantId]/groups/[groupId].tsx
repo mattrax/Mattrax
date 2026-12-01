@@ -52,6 +52,15 @@ const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 
 const decodeAssignmentMode = Schema.decodeUnknownOption(Schema.Literals(["include", "exclude"]));
 
+/** Header fields a save sends, limited to the ones that actually changed. */
+type GroupHeaderPatch = Partial<{
+  name: string;
+  notes: string | null;
+  kind: DynamicGroupKind;
+  rules: DynamicGroupRules | null;
+  directoryGroupId: string | null;
+}>;
+
 const GROUP_DEVICE_PAGE_SIZE = 50;
 
 export const route = {
@@ -376,13 +385,7 @@ export default function GroupDetailPage() {
       // Send only the header fields that changed. A notes-only save is
       // metadata, so it must not carry kind/rules/directory and make the
       // server re-derive this group's membership.
-      const header: {
-        name?: string;
-        notes?: string | null;
-        kind?: DynamicGroupKind;
-        rules?: DynamicGroupRules | null;
-        directoryGroupId?: string | null;
-      } = {};
+      const header: GroupHeaderPatch = {};
 
       if (name() !== row()?.name) header.name = name();
       if (notes() !== (row()?.notes ?? "")) header.notes = notes() || null;
