@@ -692,24 +692,141 @@ describe("tenant invitations", () => {
     expect(owner.db.store.email_outbox).toHaveLength(1);
   });
 
-  it("keeps the invitation flow when the outbox write fails", async () => {
+  it("commits the invitation and its queue entry together", async () => {
     const owner = makeContext();
     const tenant = await createTenant(owner, "acme");
 
-    // The fake store exposes the same row array the insert builder pushes to.
-    owner.db.store.email_outbox.push = () => {
-      throw new Error("database is down");
-    };
+    owner.db.failNextWrite("insert", "email_outbox");
+
+    await expect(
+      invite(owner, tenant.id, { email: "atomic@example.com", role: "member" }),
+    ).rejects.toThrow();
+
+    // The invitation is not left behind without the message that announces it.
+    expect(owner.db.store.invitation).toEqual([]);
+    expect(owner.db.store.email_outbox).toEqual([]);
+  });
+
+  it("queues the outbox row inside the invitation transaction", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner, "acme");
 
     const created = await invite(owner, tenant.id, {
-      email: "queued@example.com",
+      email: "transactional@example.com",
       role: "member",
     });
 
-    // The administrator still gets a working one-time link.
-    expect(created.emailSent).toBe(false);
-    expect(tokenFrom(created.inviteUrl)).toBeTruthy();
-    expect(owner.db.store.invitation[0]).toMatchObject({ status: "pending" });
+    expect(owner.db.store.email_outbox).toHaveLength(1);
+    expect(owner.db.store.email_outbox[0]).toMatchObject({
+      dedupeKey: `invitation:${created.id}:1`,
+      status: "pending",
+    });
+    // A pool write while the transaction was open would be a partial commit in
+    // production; the fake records it so the suite can prove the queue write
+    // went through the transaction handle.
+    expect(owner.db.transactionViolations).toEqual([]);
+  });
+
+  it("replaces every duplicate invitation with one update and ignores the member set", async () => {
+    const owner = makeContext();
+    const tenant = await createTenant(owner, "acme");
+
+    // A large membership and a large unrelated pending queue must not change
+    // the invite's reads or writes: the indexed email lookup answers both.
+    for (let index = 0; index < 200; index++) {
+      const account = addUser(owner.db, {
+        id: `bulk-member-${index}`,
+        name: `Member ${index}`,
+        email: `bulk-member-${index}@example.com`,
+      });
+
+      addMember(owner.db, tenant.id, account, "member");
+    }
+
+    for (let index = 0; index < 40; index++)
+      owner.db.store.invitation.push({
+        id: `other-invitation-${index}`,
+        organizationId: tenant.id,
+        inviterId: owner.user.id,
+        email: `other-${index}@example.com`,
+        role: "member",
+        customRoleId: null,
+        status: "pending",
+        tokenHash: `other-token-${index}`,
+        expiresAt: new Date(Date.now() + 60_000),
+        lastSentAt: null,
+        sendCount: 1,
+        acceptedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+    // Rows written by the invite path are normalised; the *deployment's*
+    // case-insensitive collation is what also matches older mixed-case rows.
+    for (const suffix of ["a", "b", "c"]) {
+      owner.db.store.invitation.push({
+        id: `dup-${suffix}`,
+        organizationId: tenant.id,
+        inviterId: owner.user.id,
+        email: "dup@example.com",
+        role: "member",
+        customRoleId: null,
+        status: "pending",
+        tokenHash: `dup-token-${suffix}`,
+        expiresAt: new Date(Date.now() + 60_000),
+        lastSentAt: null,
+        sendCount: 1,
+        acceptedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+
+    owner.db.reads.length = 0;
+    owner.db.writes.length = 0;
+
+    await invite(owner, tenant.id, { email: "dup@example.com", role: "admin" });
+
+    // Membership is resolved by the indexed account email plus the tenant
+    // pair, not by loading the tenant's members.
+    const emailMemberReads = owner.db.reads.filter(
+      (read: { sql: string }) =>
+        /"account"\."email"\s*=/.test(read.sql) && /"organization_id"\s*=/.test(read.sql),
+    );
+
+    expect(emailMemberReads).toHaveLength(1);
+
+    // The pending queue is only aggregated; no read loads its rows.
+    expect(
+      owner.db.reads
+        .filter((read: { table: string }) => read.table === "invitation")
+        .every((read: { projection: string }) => /count\(\*\)/i.test(read.projection)),
+    ).toBe(true);
+
+    // One statement supersedes every live link for the address, whatever the
+    // number of duplicates or unrelated invitations.
+    const supersedeWrites = owner.db.writes.filter(
+      (write: { operation: string; table: string }) =>
+        write.operation === "update" && write.table === "invitation",
+    );
+
+    expect(supersedeWrites).toHaveLength(1);
+    expect(
+      owner.db.store.invitation.filter(
+        (row: any) => row.email === "dup@example.com" && row.status === "pending",
+      ),
+    ).toHaveLength(1);
+    expect(
+      owner.db.store.invitation.filter(
+        (row: any) => row.email === "dup@example.com" && row.status === "superseded",
+      ),
+    ).toHaveLength(3);
+    // Unrelated invitations were never touched.
+    expect(
+      owner.db.store.invitation.filter(
+        (row: any) => row.email.startsWith("other-") && row.status === "pending",
+      ),
+    ).toHaveLength(40);
   });
 
   it("lists invitations with status filtering, ordering, inviter and expiry", async () => {

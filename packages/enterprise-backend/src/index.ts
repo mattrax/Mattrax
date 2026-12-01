@@ -383,6 +383,7 @@ export {
   drainEmailOutbox,
   emailOutboxBackoffMs,
   enqueueEmail,
+  enqueueEmailAtomic,
   purgeEmailOutbox,
   sendTransactionalEmail,
 } from "./Mail/emailOutbox.ts";

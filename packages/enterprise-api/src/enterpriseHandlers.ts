@@ -598,8 +598,9 @@ import {
   resolveEmailBrand,
 } from "@mattrax/enterprise-backend";
 import { ownershipTransferEmail } from "@mattrax/enterprise-backend";
-import { sendTransactionalEmail } from "@mattrax/enterprise-backend";
+import { enqueueEmailAtomic, sendTransactionalEmail } from "@mattrax/enterprise-backend";
 import { DEFAULT_EMAIL_FROM } from "@mattrax/email";
+import type { OutboundEmailMessage } from "@mattrax/email";
 import { EMAIL_CODE_TTL_MS, emailCodeHash, generateEmailCode } from "@mattrax/enterprise-backend";
 import {
   dashboardReportInfo,
@@ -2570,6 +2571,12 @@ const createEnterpriseServiceImpl = ({
   const authSecret = authGroup.secret;
   const configuredHosted = mode === "hosted";
 
+  /**
+   * The local debug mailbox delivers inline and writes no outbox row. Captured
+   * here because invitation handlers shadow `email` with the invitee address.
+   */
+  const emailDeliversLocally = email?.local === true;
+
   const diagnostics = errorDiagnostics ?? makeEnterpriseErrorDiagnostics();
   const diagnoseError = diagnostics.diagnose;
 
@@ -4317,15 +4324,24 @@ const createEnterpriseServiceImpl = ({
       return { written, cleared, failed };
     });
 
+  /** A composed invitation message, ready for either queue write. */
+  type InvitationEmailRecord = {
+    readonly recipient: string;
+    readonly template: "invitation";
+    readonly organizationId: string;
+    readonly dedupeKey: string;
+    readonly message: OutboundEmailMessage;
+  };
+
   /**
-   * Compose and queue the branded invitation. Returns whether the message was
-   * accepted for delivery (queued in the outbox, or delivered to the local
-   * mailbox); failures never expose the token or full address.
+   * Render the branded invitation without writing anything. Returns `null`
+   * when the deployment has no email transport at all.
    *
-   * The delivery itself belongs to the cron drain. An invitation link the admin
-   * copies from the response is always valid even when every send fails.
+   * Composing is pure and idempotent, so the invite path can render the
+   * message once and queue it inside the same transaction that writes the
+   * invitation row. The one-time token never leaves the rendered body.
    */
-  const sendInvitationEmail = (
+  const composeInvitationEmail = (
     organization: {
       readonly id: string;
       readonly name: string;
@@ -4347,54 +4363,87 @@ const createEnterpriseServiceImpl = ({
        */
       readonly idempotencyKey: string;
     },
+  ): InvitationEmailRecord | null => {
+    if (!email) return null;
+
+    const branding = resolveTenantBranding(organization);
+
+    const message = invitationEmail({
+      tenantName: branding.displayName,
+      logoUrl: branding.logo,
+      brandColor: branding.brandColor,
+      roleLabel: input.roleName,
+      inviterName,
+      invitedEmail: input.email,
+      inviteUrl: input.inviteUrl,
+      expiresAt: input.expiresAt,
+      supportEmail: branding.supportEmail,
+    });
+
+    const configuredSupport = organization.supportEmail?.trim();
+
+    const replyTo =
+      configuredSupport && INVITATION_EMAIL_PATTERN.test(configuredSupport)
+        ? { name: branding.displayName, email: configuredSupport }
+        : undefined;
+
+    return {
+      recipient: input.email,
+      template: "invitation",
+      organizationId: organization.id,
+      dedupeKey: `invitation:${input.idempotencyKey}`,
+      message: {
+        to: input.email,
+        from: {
+          name: branding.displayName,
+          email: invitationFromEmail ?? DEFAULT_INVITATION_FROM,
+        },
+        replyTo,
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+      },
+    };
+  };
+
+  /**
+   * Compose and queue the branded invitation outside a caller's transaction.
+   * Returns whether the message was accepted for delivery (queued in the
+   * outbox, or delivered to the local mailbox); failures never expose the
+   * token or full address.
+   *
+   * Only resends use this best-effort path: their history row already exists
+   * and losing the queue entry must not undo the rotation. New invitations
+   * queue inside their transaction instead.
+   */
+  const sendInvitationEmail = (
+    organization: {
+      readonly id: string;
+      readonly name: string;
+      readonly displayName?: string | null;
+      readonly logo?: string | null;
+      readonly supportEmail?: string | null;
+      readonly brandColor?: string | null;
+    },
+    inviterName: string,
+    input: {
+      readonly email: string;
+      readonly roleName: string;
+      readonly inviteUrl: string;
+      readonly expiresAt: Date;
+      readonly idempotencyKey: string;
+    },
   ) =>
     Effect.gen(function* () {
-      if (!email) {
+      const composed = composeInvitationEmail(organization, inviterName, input);
+
+      if (!composed) {
         yield* Effect.logWarning("Invitation email skipped: the deployment has no email binding");
 
         return false;
       }
 
-      const branding = resolveTenantBranding(organization);
-
-      const message = invitationEmail({
-        tenantName: branding.displayName,
-        logoUrl: branding.logo,
-        brandColor: branding.brandColor,
-        roleLabel: input.roleName,
-        inviterName,
-        invitedEmail: input.email,
-        inviteUrl: input.inviteUrl,
-        expiresAt: input.expiresAt,
-        supportEmail: branding.supportEmail,
-      });
-
-      const configuredSupport = organization.supportEmail?.trim();
-
-      const replyTo =
-        configuredSupport && INVITATION_EMAIL_PATTERN.test(configuredSupport)
-          ? { name: branding.displayName, email: configuredSupport }
-          : undefined;
-
-      const outcome = yield* sendTransactionalEmail({
-        db,
-        email,
-        template: "invitation",
-        recipient: input.email,
-        organizationId: organization.id,
-        dedupeKey: `invitation:${input.idempotencyKey}`,
-        message: {
-          to: input.email,
-          from: {
-            name: branding.displayName,
-            email: invitationFromEmail ?? DEFAULT_INVITATION_FROM,
-          },
-          replyTo,
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        },
-      });
+      const outcome = yield* sendTransactionalEmail({ db, email, ...composed });
 
       // `queued`, `duplicate` and the local mailbox all mean the admin can
       // stop worrying: the message exists. `failed`/`skipped` keep the
@@ -17059,42 +17108,22 @@ const createEnterpriseServiceImpl = ({
           );
         else yield* assertBuiltInRoleAssignable(ctx, role);
 
-        // A tenant email address can only have one membership. Compare
-        // case-insensitively because older rows were not normalised at write.
-        const tenantMembers = yield* db
-          .select({ email: schema.account.email })
-          .from(schema.member)
-          .innerJoin(schema.account, eq(schema.account.id, schema.member.accountId))
-          .where(eq(schema.member.organizationId, tenantId));
+        // Membership is keyed by the account email, so one indexed lookup
+        // answers "is this address already a member?" without reading the
+        // tenant's membership. `account_email_unique` resolves the address and
+        // the member unique index resolves the tenant pair. The email was
+        // normalised above; the deployment's case-insensitive utf8mb4
+        // collation also matches rows written before normalisation.
+        const [existingMember] = yield* db
+          .select({ id: schema.member.id })
+          .from(schema.account)
+          .innerJoin(schema.member, eq(schema.member.accountId, schema.account.id))
+          .where(and(eq(schema.member.organizationId, tenantId), eq(schema.account.email, email)))
+          .limit(1);
 
-        if (
-          tenantMembers.some(
-            (member: { email: string }) => member.email.trim().toLowerCase() === email,
-          )
-        )
+        if (existingMember)
           return yield* Effect.fail(
             new EnterpriseConflict({ message: "That person is already a member of this tenant" }),
-          );
-
-        const pending = yield* db
-          .select({ id: schema.invitation.id, email: schema.invitation.email })
-          .from(schema.invitation)
-          .where(
-            and(
-              eq(schema.invitation.organizationId, tenantId),
-              eq(schema.invitation.status, "pending"),
-            ),
-          );
-
-        const sameEmailPending = pending.filter(
-          (item: { email: string }) => item.email.trim().toLowerCase() === email,
-        );
-
-        if (pending.length >= MAX_PENDING_INVITATIONS_PER_TENANT && sameEmailPending.length === 0)
-          return yield* Effect.fail(
-            new EnterpriseConflict({
-              message: `This tenant already has ${MAX_PENDING_INVITATIONS_PER_TENANT} pending invitations. Cancel one before sending another.`,
-            }),
           );
 
         const invitationId = InvitationId.make();
@@ -17104,15 +17133,58 @@ const createEnterpriseServiceImpl = ({
         const tokenHash = yield* oneTimeTokenHash(rawToken);
         const inviteUrl = invitationUrl(origin, rawToken);
         const roleLabel = customRole?.name ?? BUILT_IN_ROLE_LABEL_BY_ROLE.get(role) ?? role;
+        const composedEmail = composeInvitationEmail(ctx.organization, user.name, {
+          email,
+          roleName: roleLabel,
+          inviteUrl,
+          expiresAt,
+          idempotencyKey: `${invitationId}:1`,
+        });
+        // The local debug mailbox delivers inline, so it has nothing to queue
+        // and stays on the best-effort path after the transaction. A real
+        // transport queues inside it: an invitation row must never commit
+        // without the message that tells the person it exists.
+        // The invite handler already names its argument `email`, so the
+        // transport's mode is captured once at the service boundary.
+        const queueInTransaction = composedEmail !== null && !emailDeliversLocally;
 
-        yield* db.transaction((tx) =>
+        const emailQueued = yield* db.transaction((tx) =>
           Effect.gen(function* () {
-            // Re-inviting the same address invalidates every live link for it.
-            for (const previous of sameEmailPending)
-              yield* tx
-                .update(schema.invitation)
-                .set({ status: "superseded", tokenHash: null, updatedAt: timestamp })
-                .where(eq(schema.invitation.id, previous.id));
+            // One statement supersedes every live link for this address in the
+            // tenant. The predicate is re-evaluated by the write, so a row
+            // inserted since the lookup cannot survive alongside the new one.
+            const superseded = yield* tx
+              .update(schema.invitation)
+              .set({ status: "superseded", tokenHash: null, updatedAt: timestamp })
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.email, email),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            // The cap bounds the number of live links a tenant can hold. The
+            // rows just superseded no longer count, so re-inviting an address
+            // is always possible while a fresh address can be refused.
+            const [pending] = yield* tx
+              .select({ value: count() })
+              .from(schema.invitation)
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            const remaining = Number(pending?.value ?? 0) - superseded.affectedRows;
+
+            if (remaining >= MAX_PENDING_INVITATIONS_PER_TENANT)
+              return yield* Effect.fail(
+                new EnterpriseConflict({
+                  message: `This tenant already has ${MAX_PENDING_INVITATIONS_PER_TENANT} pending invitations. Cancel one before sending another.`,
+                }),
+              );
 
             yield* tx.insert(schema.invitation).values({
               id: invitationId,
@@ -17130,16 +17202,26 @@ const createEnterpriseServiceImpl = ({
               createdAt: timestamp,
               updatedAt: timestamp,
             });
+
+            if (!queueInTransaction || !composedEmail) return false;
+
+            const outcome = yield* enqueueEmailAtomic(tx, composedEmail);
+
+            return outcome === "queued" || outcome === "duplicate";
           }),
         );
 
-        const emailSent = yield* sendInvitationEmail(ctx.organization, user.name, {
-          email,
-          roleName: roleLabel,
-          inviteUrl,
-          expiresAt,
-          idempotencyKey: `${invitationId}:1`,
-        });
+        // The local mailbox and the no-email deployment stay best effort: the
+        // admin still receives a usable link either way.
+        const emailSent = emailQueued
+          ? true
+          : yield* sendInvitationEmail(ctx.organization, user.name, {
+              email,
+              roleName: roleLabel,
+              inviteUrl,
+              expiresAt,
+              idempotencyKey: `${invitationId}:1`,
+            });
 
         const invitationAudit: InvitationAuditMetadata = {
           email,
