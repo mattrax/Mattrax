@@ -861,6 +861,15 @@ export const organization = mysqlTable(
      */
     localAccountHealthEnabled: boolean("local_account_health_enabled").notNull().default(true),
     /**
+     * Advertise the Apple Watch pairing capability in enrollment profiles.
+     * Default off: the same `com.apple.mdm.token` capability also makes Managed
+     * Apple Account sign-in ask for a MAID token, and that flow has not been
+     * validated for every ABM tenant.
+     */
+    appleWatchEnrollmentEnabled: boolean("apple_watch_enrollment_enabled")
+      .notNull()
+      .default(false),
+    /**
      * Days between automatic rotations of the managed local administrator
      * password. Null disables the schedule; the manual action still works.
      */
@@ -3251,7 +3260,7 @@ export const deviceApple = mysqlTable("device_apple", {
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
   localAccountsRequestedAt: timestamp("local_accounts_requested_at"),
-});
+}, (table) => [index("device_apple_paired_phone_idx").on(table.pairedPhoneUdid)]);
 
 /**
  * One local account reported by macOS `UserList`.
@@ -4128,8 +4137,21 @@ export const userVppAssignment = mysqlTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     adamId: varchar("adam_id", { length: 32 }).notNull(),
-    /** Apple Account the licence is associated with (normally the user email). */
-    clientUserId: varchar("client_user_id", { length: 320 }).notNull(),
+    /**
+     * Apple Account the licence is associated with (normally the user email).
+     * Null on a failed attempt with no email; only an active row contributes
+     * to the account uniqueness check.
+     */
+    clientUserId: varchar("client_user_id", { length: 320 }),
+    /**
+     * Active rows only. MySQL has no partial unique index, so a generated
+     * column lets a revoked or failed row keep its history without blocking a
+     * later assignment of the same Apple Account.
+     */
+    activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
+      sql`case when \`state\` = 'assigned' then \`client_user_id\` else null end`,
+      { mode: "stored" },
+    ),
     pricingParam: shortText("pricing_param"),
     state: varchar("state", {
       length: 16,
@@ -4150,9 +4172,10 @@ export const userVppAssignment = mysqlTable(
     uniqueIndex("user_vpp_assignment_apple_account_unique").on(
       table.organizationId,
       table.adamId,
-      table.clientUserId,
+      table.activeClientUserId,
     ),
-    index("user_vpp_assignment_asset_idx").on(table.organizationId, table.adamId),
+    // MySQL needs a leading index for the user foreign key.
+    index("user_vpp_assignment_user_idx").on(table.userId),
   ],
 );
 

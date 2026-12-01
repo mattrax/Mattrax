@@ -163,7 +163,7 @@ export type VppUserAssignmentRecord = {
   readonly organizationId: string;
   readonly userId: string;
   readonly adamId: string;
-  readonly clientUserId: string;
+  readonly clientUserId: string | null;
   readonly pricingParam: string | null;
   readonly state: VppAssignmentState;
   readonly eventId: string | null;
@@ -173,7 +173,7 @@ export type VppUserAssignmentRecord = {
 };
 
 export type VppUserAssignmentPatch = Partial<{
-  clientUserId: string;
+  clientUserId: string | null;
   pricingParam: string | null;
   state: VppAssignmentState;
   eventId: string | null;
@@ -184,7 +184,8 @@ export type VppUserAssignmentPatch = Partial<{
 export type VppUserAssignmentInsert = VppUserAssignmentPatch & {
   readonly userId: string;
   readonly adamId: string;
-  readonly clientUserId: string;
+  /** Null records a failure with no Apple Account; active rows must set it. */
+  readonly clientUserId: string | null;
   readonly createdAt: Date;
 };
 

@@ -1,4 +1,4 @@
-import { Effect, Predicate } from "effect";
+import { Effect, Option, Predicate } from "effect";
 import { describeAppleError } from "./appleBusinessManager.js";
 import {
   makeVppClient,
@@ -910,7 +910,12 @@ export const assignVppUserLicences = (input: {
     const assignments = yield* input.store.listUserAssignments(input.organizationId, assetId);
     const assignmentByUser = new Map(assignments.map((assignment) => [assignment.userId, assignment]));
     const assignmentByAccount = new Map(
-      assignments.map((assignment) => [assignment.clientUserId, assignment]),
+      assignments
+        .filter(
+          (assignment) =>
+            assignment.state === "assigned" && assignment.clientUserId !== null,
+        )
+        .map((assignment) => [assignment.clientUserId, assignment]),
     );
 
     const timestamp = now();
@@ -957,10 +962,19 @@ export const assignVppUserLicences = (input: {
       const existing = assignmentByUser.get(user.id);
 
       if (existing?.state === "assigned") {
-        assignedUsers.push({ user, clientUserId, eventId: existing.eventId ?? undefined });
+        // Idempotent retry: report the Apple Account that is actually stored.
+        // Rewriting it to the current directory email without contacting Apple
+        // would make the local row and Apple disagree.
+        const storedClientUserId = existing.clientUserId ?? clientUserId;
+
+        assignedUsers.push({
+          user,
+          clientUserId: storedClientUserId,
+          eventId: existing.eventId ?? undefined,
+        });
         result.assigned.push({
           userId: user.id,
-          clientUserId,
+          clientUserId: storedClientUserId,
           adamId: assetId,
           eventId: existing.eventId ?? undefined,
         });
@@ -1035,6 +1049,35 @@ export const assignVppUserLicences = (input: {
           continue;
         }
 
+        // Apple processes associations asynchronously. An explicit failure
+        // event must not be recorded as an assigned seat: the local pool would
+        // show the licence consumed while the account never received it.
+        let eventFailure: string | null = null;
+
+        if (associated.success.eventId) {
+          const status = yield* client
+            .getEventStatus(token.contentToken, associated.success.eventId)
+            .pipe(Effect.option);
+          const eventStatus = Option.getOrUndefined(status)?.eventStatus;
+          const normalised = eventStatus?.trim().toLowerCase() ?? "";
+
+          if (normalised && /fail|error|invalid|cancel|reject/.test(normalised))
+            eventFailure = `Apple rejected the user association (${eventStatus}).`;
+        }
+
+        if (eventFailure) {
+          for (const entry of batch) {
+            failedMessages.set(entry.user.id, eventFailure);
+            result.failed.push({
+              userId: entry.user.id,
+              clientUserId: entry.clientUserId,
+              message: eventFailure,
+            });
+          }
+
+          continue;
+        }
+
         for (const entry of batch) {
           assignedUsers.push({
             user: entry.user,
@@ -1083,7 +1126,10 @@ export const assignVppUserLicences = (input: {
       if (!user) continue;
 
       const patch: VppUserAssignmentPatch = {
-        clientUserId: user.email.trim() || "",
+        // A failed row must not take an Apple Account value: two people with
+        // no email (or two failures for one email) would otherwise collide on
+        // the active-account unique index after Apple already consumed seats.
+        clientUserId: null,
         state: "failed",
         lastError: message,
         updatedAt: timestamp,
@@ -1095,7 +1141,7 @@ export const assignVppUserLicences = (input: {
           ...patch,
           userId,
           adamId: assetId,
-          clientUserId: user.email.trim() || "",
+          clientUserId: null,
           createdAt: timestamp,
         });
     }
@@ -1172,6 +1218,14 @@ export const releaseVppUserLicence = (input: {
     if (assignment?.state !== "assigned")
       return yield* Effect.fail(
         fail("conflict", "This directory person has no active VPP licence assignment for the app."),
+      );
+
+    if (!assignment.clientUserId)
+      return yield* Effect.fail(
+        fail(
+          "conflict",
+          "This assignment has no stored Apple Account and cannot be disassociated. Release it from Apple Business Manager.",
+        ),
       );
 
     const token = yield* openVppToken(input.authSecret, row.encryptedToken);

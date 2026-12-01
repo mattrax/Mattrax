@@ -25,6 +25,7 @@ export const makeOrganization = (
     requireMfa: false,
     scriptsEnabled: true,
     localAccountHealthEnabled: true,
+    appleWatchEnrollmentEnabled: false,
     localAdminRotationDays: null,
     appStoreRegion: null,
     autoUnlinkUnavailableApplications: false,

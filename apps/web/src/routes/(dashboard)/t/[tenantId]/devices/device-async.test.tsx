@@ -280,6 +280,11 @@ const makeDeps = (): DevicePageDeps =>
         settled(enterpriseKeys.deviceUsers(tenantId, deviceId), { users: [] }),
       directory: (tenantId: string | undefined) =>
         settled(enterpriseKeys.directory(tenantId), { users: [], groups: [] }),
+      vppAssignments: (tenantId: string | undefined) =>
+        settled(enterpriseKeys.vppAssignments(tenantId), {
+          assignments: [],
+          userAssignments: [],
+        }),
       deviceAppleUsers: (tenantId: string | undefined, deviceId: string | undefined) =>
         settled(enterpriseKeys.deviceAppleUsers(tenantId, deviceId), {
           users: [],

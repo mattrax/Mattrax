@@ -214,8 +214,8 @@ export const VppUserAssignmentInfo = Schema.Struct({
   userId: Schema.String,
   userName: Schema.optional(NullableString),
   userEmail: Schema.String,
-  /** The Apple Account sent to Apple for this seat. */
-  clientUserId: Schema.String,
+  /** The Apple Account sent to Apple for this seat; null on a failed attempt. */
+  clientUserId: Schema.NullOr(Schema.String),
   adamId: Schema.String,
   /** Catalogue name for the asset, when a catalogue entry matches the adamId. */
   applicationName: Schema.optional(NullableString),

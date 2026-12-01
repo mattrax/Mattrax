@@ -572,6 +572,46 @@ describe("Apple Business Manager API flow", () => {
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
   });
 
+  it("assigns a book licence without queueing an MDM install", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-directory-1",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "user-directory-1",
+      source: "manual",
+      createdAt: at,
+    });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+    db.store.vpp_asset[0]!.productType = "Book";
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ status: "ok", assigned: 1, queued: 0, failed: 0 });
+    expect(assigned.message).toMatch(/Books app/);
+    expect(db.store.device_command).toHaveLength(0);
+  });
+
   it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
     const { db, service, headers } = await makeContext();
     const at = new Date();

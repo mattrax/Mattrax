@@ -8667,10 +8667,24 @@ const createEnterpriseServiceImpl = ({
    * Account sign-in ask for a MAID token this deployment does not issue.
    */
   const appleWatchEnrollmentAvailable = (organizationId: string) =>
-    loadAppleBusinessManager(abmStore, organizationId).pipe(
-      Effect.map(Boolean),
-      Effect.catch(() => Effect.succeed(false)),
-    );
+    Effect.gen(function* () {
+      const [organization] = yield* db
+        .select({ enabled: schema.organization.appleWatchEnrollmentEnabled })
+        .from(schema.organization)
+        .where(eq(schema.organization.id, organizationId))
+        .limit(1);
+
+      // Default off: the capability also makes Managed Apple Account sign-in
+      // ask for a MAID token this deployment does not issue. An operator must
+      // opt the tenant in after validating the flow on real hardware.
+      if (organization?.enabled !== true) return false;
+
+      const abm = yield* loadAppleBusinessManager(abmStore, organizationId).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      );
+
+      return Boolean(abm);
+    });
 
   /**
    * Drop challenges that were minted but never redeemed. Changing the
@@ -14396,6 +14410,7 @@ const createEnterpriseServiceImpl = ({
             appStoreRegion,
             autoUnlinkUnavailableApplications: body.autoUnlinkUnavailableApplications,
             localAccountHealthEnabled: body.localAccountHealthEnabled,
+            appleWatchEnrollmentEnabled: body.appleWatchEnrollmentEnabled,
             localAdminRotationDays: body.localAdminRotationDays,
             updatedAt: now(),
           })
@@ -21293,7 +21308,7 @@ const createEnterpriseServiceImpl = ({
           userAssignments: userRows.map((assignment) => ({
             userId: assignment.userId,
             userName: assignment.userName,
-            userEmail: assignment.userEmail ?? assignment.clientUserId,
+            userEmail: assignment.userEmail ?? assignment.clientUserId ?? "",
             clientUserId: assignment.clientUserId,
             adamId: assignment.adamId,
             applicationName: assignment.applicationName,
@@ -21590,7 +21605,14 @@ const createEnterpriseServiceImpl = ({
               )
           : [];
 
-        if (devices.length > 0) {
+        const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
+        // Books are not installable over MDM. Assigning the licence is still
+        // useful: the title appears in the person's Books account. Queueing an
+        // InstallApplication would fail or install the wrong product.
+        const isBook = asset?.productType?.toLowerCase().includes("book") === true;
+        let queued = 0;
+
+        if (devices.length > 0 && !isBook) {
           const at = now();
 
           const [vppApplication] = yield* db
@@ -21603,8 +21625,6 @@ const createEnterpriseServiceImpl = ({
               ),
             )
             .limit(1);
-
-          const asset = yield* findVppAsset(vppStore, ctx.organization.id, adamId);
 
           yield* queueDeviceCommands(
             devices.map((device) => ({
@@ -21636,11 +21656,13 @@ const createEnterpriseServiceImpl = ({
             devices.map((device) => device.id),
             { organizationId: ctx.organization.id },
           );
+
+          queued = devices.length;
         }
 
         yield* audit(ctx, "vpp.user_licences_assigned", "vpp_asset", adamId, {
           assigned: assignedUserIds.length,
-          queued: devices.length,
+          queued,
           skipped,
           failed,
           ...(failureReason ? { failureReason } : {}),
@@ -21649,14 +21671,16 @@ const createEnterpriseServiceImpl = ({
         return {
           status: "ok" as const,
           assigned: assignedUserIds.length,
-          queued: devices.length,
+          queued,
           skipped,
           failed,
           message: failureReason
             ? `No user VPP licence could be assigned: ${failureReason}`
             : failed > 0
               ? `${failed} directory person(s) could not be assigned a user VPP licence.`
-              : undefined,
+              : isBook
+                ? "Book licences were assigned. Books are available in the Books app and are not installed by MDM."
+                : undefined,
         };
       }),
     releaseVppUsers: (request, tenantId, adamId, payload) =>

@@ -46,12 +46,15 @@ const jsonResponse = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-const makeFetch = (options: { assets?: Array<Schema.JsonObject> } = {}) => {
+const makeFetch = (options: { assets?: Array<Schema.JsonObject>; eventStatus?: string } = {}) => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
 
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, init });
+
+    if (url.includes("/v2/status"))
+      return jsonResponse({ eventStatus: options.eventStatus ?? "COMPLETED" });
 
     if (url.includes("/v2/assets/associate")) return jsonResponse({ eventId: "associate-1" });
 
@@ -486,6 +489,232 @@ describe("Apps and Books service with a fake store", () => {
       assets: [{ adamId: "361309726", pricingParam: "STDQ" }],
       clientUserIds: ["alice@example.com"],
     });
+  });
+
+  it("does not rewrite a stored Apple Account when the directory email changes", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl, calls } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 2,
+          availableCount: 2,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+    });
+
+    state.users.push({ id: "user-1", email: "alice@example.com", name: "Alice", disabled: false });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.users[0] = { ...state.users[0]!, email: "alice.renamed@example.com" };
+
+    const before = calls.filter((call) => call.url.includes("/associate")).length;
+    const again = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(again.assigned[0]?.clientUserId).toBe("alice@example.com");
+    expect(state.userAssignments[0]).toMatchObject({ clientUserId: "alice@example.com" });
+    expect(calls.filter((call) => call.url.includes("/associate")).length).toBe(before);
+  });
+
+  it("allows a revoked Apple Account to be assigned again", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+    });
+
+    state.users.push({ id: "user-1", email: "alice@example.com", name: "Alice", disabled: false });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(
+      releaseVppUserLicence({
+        store,
+        organizationId,
+        userId: "user-1",
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    const again = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(again.assigned).toHaveLength(1);
+    expect(state.userAssignments[0]).toMatchObject({
+      state: "assigned",
+      clientUserId: "alice@example.com",
+    });
+  });
+
+  it("records two no-email failures without an Apple Account or a collision", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 1,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push(
+      { id: "user-1", email: " ", name: "No Email 1", disabled: false },
+      { id: "user-2", email: "", name: "No Email 2", disabled: false },
+    );
+
+    const result = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1", "user-2"],
+        adamId: "42",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.failed).toHaveLength(2);
+    expect(state.userAssignments).toHaveLength(2);
+    expect(state.userAssignments.every((row) => row.clientUserId === null)).toBe(true);
+  });
+
+  it("does not record an assignment when Apple's event status reports failure", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({
+      assets: [
+        {
+          adamId: "361309726",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          retiredCount: 0,
+          revocable: true,
+          deviceAssignable: true,
+        },
+      ],
+      eventStatus: "FAILED",
+    });
+
+    state.users.push({ id: "user-1", email: "alice@example.com", name: "Alice", disabled: false });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+
+    const result = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "361309726",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.assigned).toHaveLength(0);
+    expect(result.failed[0]).toMatchObject({ message: expect.stringMatching(/rejected/) });
+    expect(state.userAssignments[0]).toMatchObject({ state: "failed" });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
   });
 
   it("refuses a user licence when the pool is empty", async () => {

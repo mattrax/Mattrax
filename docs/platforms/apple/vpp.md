@@ -133,9 +133,10 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/release
 This disassociates the Apple Account with `clientUserIds: [...]`, marks the local row
 `revoked` and returns the seat to the pool. It does not uninstall the app from devices.
 The scheduled Apps & Books sync also releases seats held by a disabled directory person, so
-a leaver disabled by directory sync does not keep a seat. Deleting a directory person
-removes the local row, so release the seat first if the licence must return to Apple's
-pool.
+a leaver disabled by directory sync does not keep a seat. Merging or deleting a directory
+person who still holds an active user licence is refused: the seat belongs to the Apple
+Account, not the directory row, and the local row is the only record of it. Release the
+licence first, then merge or delete the person.
 
 ## Where VPP fits with the app catalogue
 
@@ -154,7 +155,8 @@ falling back to a user-account App Store install.
 - User assignment uses the directory email as `clientUserId`. A tenant whose directory
   does not carry the Managed Apple Account address must fix the directory record before
   assigning a user licence.
-- Books are modelled as VPP assets and follow the same device/user assignment rules. There
+- Books are modelled as VPP assets. A user assignment makes the title available in the
+  person's Books account, but Mattrax does not queue an MDM install for a book and there
   is no book reader integration.
 - Microsoft/Intune purchased apps are not synced; see above.
 - Release does not uninstall the app. Use Uninstall from the application catalogue and the
