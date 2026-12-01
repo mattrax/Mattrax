@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
   CreatePatchPolicyRequest,
   DevicePatchStatusResponse,
@@ -86,3 +86,5 @@ export const patchPolicyApi = HttpApiGroup.make("PatchPolicyApi")
     ),
   )
   .prefix("/api");
+
+export const patchPolicyHttpApi = HttpApi.make("MattraxPatchPolicy").add(patchPolicyApi);
