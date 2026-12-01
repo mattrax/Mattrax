@@ -52,6 +52,16 @@ body {
   min-height: 100svh;
 }
 
+/* Installed on iOS with a translucent status bar, the shell must stay clear of
+   the notch, home indicator and rounded corners. Browser tabs report zero
+   insets, so the padding is inert outside standalone mode. */
+[data-slot="app-frame"] {
+  padding-top: env(safe-area-inset-top);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+}
+
 /* ---------------------------------------------------------------------------
  * Public enrollment
  *
