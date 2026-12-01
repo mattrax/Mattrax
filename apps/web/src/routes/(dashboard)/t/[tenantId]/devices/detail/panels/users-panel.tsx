@@ -66,7 +66,26 @@ export default function UsersPanel(props: {
   const deps = useDevicePageDeps();
   const { ErrorText, QueryError, SkeletonRows } = deps.common;
   const ReadOnlyNotice = deps.permissions.ReadOnlyNotice;
-  const activeDirectoryUsers = () => props.directoryUsers;
+  // A channel bound to a person outside the loaded page still needs its own
+  // option, otherwise the select renders blank for the current binding.
+  const identityChoices = () => {
+    const choices = new Map<string, PickerOption>(
+      props.directoryUsers.map((option) => [option.id, option]),
+    );
+
+    for (const channel of props.appleUsers) {
+      const identity = channel.identity;
+
+      if (identity)
+        choices.set(identity.userId, {
+          id: identity.userId,
+          name: identity.name,
+          detail: identity.email,
+        });
+    }
+
+    return [...choices.values()];
+  };
 
   return (
     <DetailCard
@@ -235,7 +254,7 @@ export default function UsersPanel(props: {
                             }}
                           >
                             <option value="">No directory identity</option>
-                            <For each={activeDirectoryUsers()}>
+                            <For each={identityChoices()}>
                               {(person) => (
                                 <option value={person.id}>
                                   {person.name} — {person.detail}

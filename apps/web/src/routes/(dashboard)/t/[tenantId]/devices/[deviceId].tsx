@@ -1091,6 +1091,7 @@ function DeviceDetailContent() {
     groupMemberships,
     membershipState,
     groupDirectory,
+    groupDirectoryTotal,
     membershipRows,
     joinableGroups,
     selectedGroupId,
@@ -2842,6 +2843,7 @@ function DeviceDetailContent() {
                   membershipBusy={membershipBusy()}
                   onRemove={startRemoveFromGroup}
                   directoryLoaded={settledQueryData(groupDirectory) !== undefined}
+                  groupsTotal={groupDirectoryTotal()}
                   joinableGroups={joinableGroups()}
                   selectedGroupId={selectedGroupId()}
                   onSelectGroupId={setSelectedGroupId}

@@ -1,7 +1,20 @@
 import type { RouteParam } from "./transport";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import { resolveTenantId } from "~/lib/tenant";
-import type { ApplicationInventoryQuery, ApplicationSearchQuery, CatalogueSearchQuery, AuditSearchQuery, DeviceSearchQuery, DashboardQueryRequest, DirectoryGroupSearchQuery, Entity, GroupSearchQuery, PolicySearchQuery, ApprovalRequestQuery, UserSearchQuery } from "@mattrax/enterprise-domain/client";
+import type {
+  ApplicationInventoryQuery,
+  ApplicationSearchQuery,
+  CatalogueSearchQuery,
+  AuditSearchQuery,
+  DeviceSearchQuery,
+  DashboardQueryRequest,
+  DirectoryGroupSearchQuery,
+  Entity,
+  GroupSearchQuery,
+  PolicySearchQuery,
+  ApprovalRequestQuery,
+  UserSearchQuery,
+} from "@mattrax/enterprise-domain/client";
 
 export const keyTenant = (tenantId: RouteParam) =>
   tenantId ? (resolveTenantId(tenantId) ?? tenantId) : "";
@@ -36,6 +49,9 @@ export const enterpriseKeys = {
     ["enterprise", "device-search", keyTenant(tenantId)] as const,
   deviceSearch: (tenantId: RouteParam, query: DeviceSearchQuery = {}) =>
     ["enterprise", "device-search", keyTenant(tenantId), query] as const,
+  /** One bounded group page for the device Scope panel; not the infinite table key. */
+  deviceGroupScopeDirectory: (tenantId: RouteParam) =>
+    ["enterprise", "device-group-scope-directory", keyTenant(tenantId)] as const,
   userSearchPrefix: (tenantId: RouteParam) =>
     ["enterprise", "user-search", keyTenant(tenantId)] as const,
   userSearch: (tenantId: RouteParam, query: UserSearchQuery = {}) =>

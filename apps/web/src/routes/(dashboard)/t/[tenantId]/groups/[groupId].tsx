@@ -62,6 +62,13 @@ export const groupMembershipMode = (directoryMode: boolean, kind: DynamicGroupKi
  * The header field that links this group to a directory group, or an empty
  * patch when the link did not change. A null value clears the link.
  */
+/** Prefer the operator's choice, then the saved link, then the first page. */
+export const preferredDirectoryGroupId = (
+  current: string | null,
+  saved: string | null | undefined,
+  first: string | undefined,
+) => current ?? saved ?? first ?? null;
+
 export const directoryLinkPatch = (
   currentId: string | null | undefined,
   directoryMode: boolean,
@@ -352,7 +359,9 @@ export default function GroupDetailPage() {
     ({ auto, group }) => {
       if (!auto || !group) return;
 
-      setDirectoryGroupId((current) => current ?? group.id);
+      setDirectoryGroupId((current) =>
+        preferredDirectoryGroupId(current ?? null, row()?.directoryGroupId, group.id),
+      );
       setDirectoryAutoSelect(false);
     },
   );

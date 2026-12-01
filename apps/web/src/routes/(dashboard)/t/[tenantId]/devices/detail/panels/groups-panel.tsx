@@ -27,6 +27,7 @@ export default function GroupsPanel(props: {
   membershipBusy: boolean;
   onRemove: (groupId: string) => void;
   directoryLoaded: boolean;
+  groupsTotal: number;
   joinableGroups: ReadonlyArray<{ id: string; name: string }>;
   selectedGroupId: string;
   onSelectGroupId: (id: string) => void;
@@ -150,6 +151,11 @@ export default function GroupsPanel(props: {
                     {(group) => <option value={group.id}>{group.name}</option>}
                   </For>
                 </NativeSelect>
+                <Show when={props.groupsTotal > 200}>
+                  <p class="w-full text-xs text-muted-foreground">
+                    The group picker offers the first 200 groups.
+                  </p>
+                </Show>
                 <Button
                   size="sm"
                   disabled={!props.selectedGroupId || props.membershipBusy}

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Badge, Button, Input } from "@mattrax/ui";
@@ -111,6 +111,37 @@ export const mergePickerOptions = (
   return [...selected, ...page];
 };
 
+/** Read-only rendering of the assigned/selected rows. */
+export function PickerSelectionSummary(props: {
+  readonly options: ReadonlyArray<PickerOption>;
+  readonly empty: string;
+}) {
+  return (
+    <Show
+      when={props.options.length > 0}
+      fallback={<p class="text-xs text-muted-foreground">{props.empty}</p>}
+    >
+      <ul class="divide-y divide-border/60 rounded-lg border border-border">
+        <For each={props.options}>
+          {(option) => (
+            <li class="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+              <span class="min-w-0 flex-1 truncate">{option.name}</span>
+              <Show when={option.detail}>
+                <span class="shrink-0 text-xs text-muted-foreground">{option.detail}</span>
+              </Show>
+              <Show when={option.badge}>
+                <Badge variant="outline" class="shrink-0">
+                  {option.badge}
+                </Badge>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
 /**
  * A bounded, searchable selection list.
  *
@@ -155,8 +186,13 @@ export default function PagedPicker(props: {
   });
   const shown = createMemo(() => options().length);
   const total = createMemo(() => props.total ?? 0);
-  const pinned = createMemo(() => options().filter((option) => option.pinned).length);
   const filtered = createMemo(() => props.search.trim().length > 0);
+  const togglePinned = (event: MouseEvent | KeyboardEvent) => {
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    const row = (event.currentTarget as HTMLElement).closest("[data-selection-index]");
+    row?.querySelector<HTMLInputElement>('input[type="checkbox"], input[type="radio"]')?.click();
+  };
 
   return (
     <div class="space-y-2">
@@ -205,7 +241,14 @@ export default function PagedPicker(props: {
                 <div class="flex w-full items-center gap-2">
                   <div class="min-w-0 flex-1">{props.children(option)}</div>
                   <Show when={option.pinned}>
-                    <Badge variant="outline" class="mr-2 shrink-0 text-xs">
+                    <Badge
+                      variant="outline"
+                      role="button"
+                      tabindex="0"
+                      class="mr-2 shrink-0 cursor-pointer text-xs"
+                      onClick={togglePinned}
+                      onKeyDown={togglePinned}
+                    >
                       Selected
                     </Badge>
                   </Show>
@@ -217,7 +260,6 @@ export default function PagedPicker(props: {
             <span aria-live="polite">
               {shown()} shown
               <Show when={total() > shown()}> of {total()}</Show>
-              <Show when={pinned() > 0}> · {pinned()} selected</Show>
               <Show when={props.fetching && !props.loadingMore}>
                 <span class="ml-1.5">Searching…</span>
               </Show>

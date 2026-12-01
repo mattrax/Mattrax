@@ -1160,7 +1160,7 @@ export function useDeviceScope(
 
   // One bounded, searchable page instead of the whole tenant group list.
   const groupDirectory = useQuery(() => ({
-    queryKey: enterpriseKeys.entitySearch(scope.tenantId, "group", { limit: 200 }),
+    queryKey: enterpriseKeys.deviceGroupScopeDirectory(scope.tenantId),
     queryFn: () => scope.enterprise.searchGroups(scope.tenantId, { limit: 200 }),
     enabled: options.directoryEnabled(),
   }));
@@ -1175,6 +1175,8 @@ export function useDeviceScope(
     }));
 
   const assignedGroupIds = () => new Set((membershipState()?.groups ?? []).map((g) => g.id));
+
+  const groupDirectoryTotal = () => settledQueryData(groupDirectory)?.total ?? 0;
 
   const joinableGroups = () =>
     (settledQueryData(groupDirectory)?.groups ?? []).filter(
@@ -1326,6 +1328,7 @@ export function useDeviceScope(
     groupMemberships,
     membershipState,
     groupDirectory,
+    groupDirectoryTotal,
     membershipRows,
     assignedGroupIds,
     joinableGroups,

@@ -68,6 +68,16 @@ export const route = {
   },
 };
 
+/**
+ * Re-seed on a script change even with unsaved edits; a background refetch of
+ * the same script must not discard them.
+ */
+export const shouldSeedScriptAssignments = (
+  seededScriptId: string | undefined,
+  scriptId: string | undefined,
+  dirty: boolean,
+) => seededScriptId !== scriptId || !dirty;
+
 const statusVariant = (status: string) => {
   switch (status) {
     case "succeeded":
@@ -200,13 +210,19 @@ export default function ScriptDetailPage() {
   const [message, setMessage] = createSignal<string | null>(null);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
 
+  let seededScriptId: string | undefined;
   createEffect(
-    () => assignments.data,
-    (data) => {
-      // A background refetch must not discard unsaved selection changes.
-      if (!data || assignmentsDirty()) return;
+    () => ({ scriptId: params.scriptId, data: assignments.data }),
+    ({ scriptId, data }) => {
+      if (!data) return;
+
+      // A background refetch must not discard unsaved selection changes, but a
+      // different script must reseed so script A's targets never leak to B.
+      if (!shouldSeedScriptAssignments(seededScriptId, scriptId, assignmentsDirty())) return;
+      seededScriptId = scriptId;
       setGroupIds(new Set(data.groups.map((group) => group.id)));
       setSelectedDeviceIds(new Set(data.devices.map((device) => device.id)));
+      setAssignmentsDirty(false);
     },
   );
 
