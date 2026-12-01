@@ -19,7 +19,7 @@ export type TenantOwnedTable = Table & {
  * and the tenant boundary are the same everywhere.
  */
 export const assertTenantOwnsIds = <E>(
-  db: EnterpriseDb,
+  db: Pick<EnterpriseDb, "select">,
   table: TenantOwnedTable,
   tenantId: string,
   ids: ReadonlyArray<string>,

@@ -659,6 +659,58 @@ describe("atomic composite saves", () => {
     expect(context.db.transactionViolations).toHaveLength(0);
   });
 
+  it("reports a missing group for an otherwise empty save", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+
+    const rejected = await failure(
+      context.service.saveGroup(request(headers), tenant.id, "group-missing", {}),
+    );
+
+    expect(rejected).toMatchObject({ _tag: "EnterpriseNotFound" });
+  });
+
+  it("keeps membership edits working when stale dynamic rules reference a deleted group", async () => {
+    const context = await makeContext();
+    const tenant = await makeTenant(context);
+    const policy = await runEffect(
+      context.service.createPolicy(request(headers), tenant.id, { name: "Baseline" }),
+    );
+
+    // Seed a group whose rules name a group that no longer exists, the kind of
+    // legacy row patchGroupMembers used to leave editable.
+    const now = new Date();
+    context.db.store.enterprise_group.push({
+      id: "group-stale",
+      organizationId: tenant.id,
+      name: "Legacy dynamic",
+      notes: null,
+      kind: "dynamic",
+      rules: {
+        version: 1,
+        all: [{ field: "group", op: "in", value: ["group-deleted"] }],
+      },
+      directoryGroupId: null,
+      lastEvaluatedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await runEffect(
+      context.service.saveGroup(request(headers), tenant.id, "group-stale", {
+        membership: { assign: { policies: [policy.id] } },
+      }),
+    );
+
+    const saved = await runEffect(
+      context.service.getGroup(request(headers), tenant.id, "group-stale"),
+    );
+
+    expect(saved.policies?.map((assignment) => assignment.id)).toEqual([policy.id]);
+    expect(saved.kind).toBe("dynamic");
+    expect(context.db.transactionViolations).toHaveLength(0);
+  });
+
   it("requires the same write permissions for the composite endpoints", () => {
     expect(permissionForMethod("saveApplication")).toBe("applications.write");
     expect(permissionForMethod("saveGroup")).toBe("groups.write");

@@ -1437,9 +1437,11 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
   };
 
   // The production transaction executor is a distinct connection handle. Pass
-  // a separate object here too, and record any write that uses the pool while
-  // a transaction is open: a helper bypassing the supplied `tx` would still
-  // roll back (the store is shared) but must not escape the suite unnoticed.
+  // a separate object here too, and record any read or write that uses the
+  // pool while a transaction is open: a helper bypassing the supplied `tx`
+  // would still roll back (the store is shared) but must not escape the suite
+  // unnoticed. Reads matter too: holding a transaction connection while a
+  // pooled read waits is how a bulk fan-out deadlocks a small pool.
   const violations: Array<Error> = [];
   let transactionDepth = 0;
 
@@ -1477,14 +1479,33 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
     transaction: runTransaction,
   };
 
-  const poolWrite = (operation: string) => {
+  const flagPoolUse = (operation: string) => {
     if (transactionDepth > 0)
       violations.push(new Error(`Pool ${operation} used while a transaction is open`));
   };
 
+  const poolWrite = (operation: string) => flagPoolUse(operation);
+  const poolRead = (operation: string) => flagPoolUse(operation);
+
+  const poolQuery = Object.fromEntries(
+    Object.entries(query).map(([key, value]) => [
+      key,
+      {
+        findFirst: (...args: any[]) => {
+          poolRead("query.findFirst");
+          return (value as any).findFirst(...args);
+        },
+        findMany: (...args: any[]) => {
+          poolRead("query.findMany");
+          return (value as any).findMany(...args);
+        },
+      },
+    ]),
+  );
+
   const db: any = {
     store,
-    query,
+    query: poolQuery,
     writes,
     transactionViolations: violations,
     insert: (table: any) => {
@@ -1513,7 +1534,10 @@ export const makeDb = (initial: Partial<Store> = {}): TestDb => {
 
       return db;
     },
-    select: (fields?: any) => new SelectBuilder(store, fields),
+    select: (fields?: any) => {
+      poolRead("select");
+      return new SelectBuilder(store, fields);
+    },
     // The fake cannot execute arbitrary SQL. A caller that wants the set-based
     // policy aggregate must opt in explicitly; otherwise it uses the resolver.
     execute: () => {

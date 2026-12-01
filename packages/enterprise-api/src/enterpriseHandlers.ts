@@ -4893,27 +4893,39 @@ const createEnterpriseServiceImpl = ({
    */
   type DbExecutor = Pick<EnterpriseDb, "select" | "insert" | "update" | "delete" | "query">;
 
-  const assertTenantDevices = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantDevices = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.device,
       tenantId,
       ids,
       () => new EnterpriseNotFound({ message: "Device not found" }),
     );
 
-  const assertTenantPolicies = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantPolicies = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.policy,
       tenantId,
       ids,
       () => new EnterpriseNotFound({ message: "Policy not found" }),
     );
 
-  const assertTenantUsers = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantUsers = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.user,
       tenantId,
       ids,
@@ -4923,9 +4935,13 @@ const createEnterpriseServiceImpl = ({
         }),
     );
 
-  const assertTenantUserGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantUserGroups = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.userGroup,
       tenantId,
       ids,
@@ -4935,9 +4951,13 @@ const createEnterpriseServiceImpl = ({
         }),
     );
 
-  const assertTenantApplications = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantApplications = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.application,
       tenantId,
       ids,
@@ -5934,9 +5954,13 @@ const createEnterpriseServiceImpl = ({
       return group;
     });
 
-  const assertTenantGroups = (tenantId: string, ids: ReadonlyArray<string>) =>
+  const assertTenantGroups = (
+    tenantId: string,
+    ids: ReadonlyArray<string>,
+    exec: Pick<EnterpriseDb, "select"> = db,
+  ) =>
     assertTenantOwnsIds(
-      db,
+      exec,
       schema.enterpriseGroup,
       tenantId,
       ids,
@@ -5956,15 +5980,16 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     parentId: string,
     childIds: ReadonlyArray<string>,
+    exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
       const uniqueChildIds = [...new Set(childIds)];
 
       if (uniqueChildIds.length === 0) return;
 
-      yield* assertTenantGroups(tenantId, uniqueChildIds);
+      yield* assertTenantGroups(tenantId, uniqueChildIds, exec);
 
-      const existing = yield* loadGroupHierarchyEdges(db, tenantId);
+      const existing = yield* loadGroupHierarchyEdges(exec, tenantId);
       const edges = [...existing];
 
       for (const childId of uniqueChildIds) {
@@ -5989,13 +6014,14 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     groupId: string | null,
     rules: DynamicGroupRules | null | undefined,
+    exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
       const referenced = dynamicGroupRuleGroupIds(rules);
 
       if (referenced.length === 0) return;
 
-      const groups = yield* db
+      const groups = yield* exec
         .select({
           id: schema.enterpriseGroup.id,
           kind: schema.enterpriseGroup.kind,
@@ -6014,7 +6040,7 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-      const edges = yield* loadGroupHierarchyEdges(db, tenantId);
+      const edges = yield* loadGroupHierarchyEdges(exec, tenantId);
 
       const problem = dynamicGroupReferenceProblem(
         groupId,
@@ -6034,8 +6060,11 @@ const createEnterpriseServiceImpl = ({
    * group itself and each group that contains it. Membership writes refresh all
    * of them, and pushes must wake their devices too.
    */
-  const affectedGroupIds = (tenantId: string, groupId: string) =>
-    groupIdsWithAncestors(db, tenantId, groupId);
+  const affectedGroupIds = (
+    tenantId: string,
+    groupId: string,
+    exec: Pick<EnterpriseDb, "select" | "insert" | "delete"> = db,
+  ) => groupIdsWithAncestors(exec, tenantId, groupId);
 
   /**
    * One directory group drives at most one device group. The database enforces
@@ -6046,9 +6075,10 @@ const createEnterpriseServiceImpl = ({
     tenantId: string,
     directoryGroupId: string,
     groupId?: string,
+    exec: Pick<EnterpriseDb, "query"> = db,
   ) =>
     Effect.gen(function* () {
-      const existing = yield* db.query.enterpriseGroup.findFirst({
+      const existing = yield* exec.query.enterpriseGroup.findFirst({
         where: { organizationId: tenantId, directoryGroupId },
       });
 
@@ -26687,8 +26717,18 @@ const createEnterpriseServiceImpl = ({
 
         // A save with no header fields and an empty membership patch is a
         // no-op. Settle it here so it cannot bump the row version or wake the
-        // propagation tail.
-        if (headerFields.length === 0 && !membershipTargetsChanged) return ok;
+        // propagation tail, but still report a missing group rather than
+        // pretending a write to it succeeded.
+        if (headerFields.length === 0 && !membershipTargetsChanged) {
+          const exists = yield* db.query.enterpriseGroup.findFirst({
+            where: { id: groupId, organizationId: ctx.organization.id },
+          });
+
+          if (!exists)
+            return yield* Effect.fail(new EnterpriseNotFound({ message: "Group not found" }));
+
+          return ok;
+        }
 
         const directDeviceIds = [
           ...(membership?.assign?.devices ?? []),
@@ -26707,6 +26747,24 @@ const createEnterpriseServiceImpl = ({
           unassignChildGroups.length > 0 ||
           excludeUsers.length > 0 ||
           unexcludeUsers.length > 0;
+
+        // The before/after device set is read outside the transaction: holding
+        // the transaction connection while a second pooled read waits is how a
+        // bulk scope action deadlocks the pool. It is only needed when a
+        // policy/child/user-exclusion delta or a header-derived membership edit
+        // can move the whole ancestor chain.
+        const headerAffectsMembership =
+          body.kind !== undefined ||
+          body.directoryGroupId !== undefined ||
+          body.rules !== undefined;
+        const mayRecomputeChain = inheritedDelivery || headerAffectsMembership;
+        const deliveryAffectedIds = mayRecomputeChain
+          ? yield* affectedGroupIds(ctx.organization.id, groupId)
+          : [];
+        const deliveryBeforeDevices =
+          mayRecomputeChain && deliveryAffectedIds.length > 0
+            ? yield* applePush.deviceIdsInGroups([...deliveryAffectedIds])
+            : [];
 
         const outcome = yield* db.transaction((tx) =>
           Effect.gen(function* () {
@@ -26741,13 +26799,20 @@ const createEnterpriseServiceImpl = ({
             const rules =
               kind === "dynamic" ? (body.rules !== undefined ? body.rules : currentRules) : null;
 
+            // Validate rules only when the request changes them. A membership
+            // edit on an older dynamic group whose rules reference a deleted
+            // group must keep working, as patchGroupMembers did.
+            const rulesSupplied = body.kind !== undefined || body.rules !== undefined;
+
             if (kind === "dynamic") {
-              const problem = dynamicGroupRulesProblem(rules);
+              if (rulesSupplied) {
+                const problem = dynamicGroupRulesProblem(rules);
 
-              if (problem)
-                return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+                if (problem)
+                  return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
 
-              yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules);
+                yield* assertDynamicGroupReferences(ctx.organization.id, groupId, rules, tx);
+              }
             } else if (body.rules != null) {
               return yield* Effect.fail(
                 new EnterpriseBadRequest({
@@ -26771,8 +26836,13 @@ const createEnterpriseServiceImpl = ({
                   }),
                 );
 
-              yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId]);
-              yield* assertDirectoryLinkAvailable(ctx.organization.id, directoryGroupId, groupId);
+              yield* assertTenantUserGroups(ctx.organization.id, [directoryGroupId], tx);
+              yield* assertDirectoryLinkAvailable(
+                ctx.organization.id,
+                directoryGroupId,
+                groupId,
+                tx,
+              );
             }
 
             // Switching a linked group to dynamic rules must unlink it first; a
@@ -26795,19 +26865,31 @@ const createEnterpriseServiceImpl = ({
                   }),
                 );
 
-              yield* assertTenantDevices(ctx.organization.id, [
-                ...(membership?.assign?.devices ?? []),
-                ...(membership?.unassign?.devices ?? []),
-                ...excludeDevices,
-                ...unexcludeDevices,
-              ]);
-              yield* assertTenantPolicies(ctx.organization.id, [
-                ...assignPolicies.map((assignment) => assignment.id),
-                ...unassignPolicies.map((assignment) => assignment.id),
-              ]);
-              yield* assertTenantUsers(ctx.organization.id, [...excludeUsers, ...unexcludeUsers]);
-              yield* assertTenantGroups(ctx.organization.id, unassignChildGroups);
-              yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups);
+              yield* assertTenantDevices(
+                ctx.organization.id,
+                [
+                  ...(membership?.assign?.devices ?? []),
+                  ...(membership?.unassign?.devices ?? []),
+                  ...excludeDevices,
+                  ...unexcludeDevices,
+                ],
+                tx,
+              );
+              yield* assertTenantPolicies(
+                ctx.organization.id,
+                [
+                  ...assignPolicies.map((assignment) => assignment.id),
+                  ...unassignPolicies.map((assignment) => assignment.id),
+                ],
+                tx,
+              );
+              yield* assertTenantUsers(
+                ctx.organization.id,
+                [...excludeUsers, ...unexcludeUsers],
+                tx,
+              );
+              yield* assertTenantGroups(ctx.organization.id, unassignChildGroups, tx);
+              yield* assertNestableGroups(ctx.organization.id, groupId, assignChildGroups, tx);
             }
 
             // An excluded device cannot be re-added by a stale checkbox: the
@@ -26854,23 +26936,10 @@ const createEnterpriseServiceImpl = ({
 
             const recompute = membershipChanged || membershipTargetsChanged;
 
-            // Enclosing groups inherit this group's devices, so a mode change can
-            // move a parent's membership without touching the parent itself.
-            const affectedIds = recompute
-              ? yield* affectedGroupIds(ctx.organization.id, groupId)
-              : [];
-
             // A header-derived membership change moves the whole chain; a
             // policy/child/user-exclusion delta does too. A device-only delta
             // only wakes the named devices.
             const needsInheritedSet = inheritedDelivery || membershipChanged;
-
-            // Capture the old membership before any write so devices that lose
-            // the group are woken too.
-            const beforeDevices =
-              needsInheritedSet && affectedIds.length > 0
-                ? yield* applePush.deviceIdsInGroups([...affectedIds])
-                : [];
 
             // A membership-only save must not bump the row version: an open
             // editor in another tab would otherwise see a manufactured 412.
@@ -27098,8 +27167,8 @@ const createEnterpriseServiceImpl = ({
               ok: true as const,
               recomputed: recompute,
               inheritedDelivery: needsInheritedSet,
-              affectedIds,
-              beforeDevices,
+              affectedIds: deliveryAffectedIds,
+              beforeDevices: deliveryBeforeDevices,
             };
           }),
         );
