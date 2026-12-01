@@ -153,8 +153,12 @@ export default function DashboardsPage() {
       setCreateOpen(false);
       setName("");
       setError(null);
-      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }));
-      void invalidate();
+      // The destination page refreshes the dashboard list once it has landed:
+      // invalidating from this action holds the router's transition open, so the
+      // destination renders once and then never updates.
+      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }), {
+        state: { refreshDashboardCaches: true },
+      });
     },
     onError: (cause) => setError(errorMessage(cause, "Could not create the dashboard. Try again.")),
   }));
