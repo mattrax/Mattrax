@@ -11,6 +11,7 @@ import { enterpriseAccountApi } from "./AccountApi.js";
 import { enterpriseAdeApi } from "./AdeApi.js";
 import { enterpriseAttributeApi } from "./AttributeApi.js";
 import { enterpriseApi } from "./EnterpriseApi.js";
+import { enterpriseSchoolApi } from "./SchoolApi.js";
 
 import { enterpriseApplicationApi } from "./ApplicationApi.js";
 import { enterpriseCutoverApi } from "./CutoverApi.js";
@@ -62,6 +63,8 @@ export * from "./SoftwareUpdateApi.js";
 
 export * from "./OsPolicyApi.js";
 
+export * from "./SchoolApi.js";
+
 export * from "./ListApi.js";
 
 export * from "./SoftwareCatalogueApi.js";
@@ -102,6 +105,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseWindowsApi
   | typeof enterpriseApprovalApi
   | typeof enterpriseJobApi
+  | typeof enterpriseSchoolApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
   .add(enterpriseApi)
@@ -122,7 +126,8 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseSoftwareCatalogueApi)
   .add(enterpriseWindowsApi)
   .add(enterpriseApprovalApi)
-  .add(enterpriseJobApi);
+  .add(enterpriseJobApi)
+  .add(enterpriseSchoolApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
 
@@ -245,7 +250,8 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
   HttpApiClient.Client<typeof enterpriseApprovalApi> &
-  HttpApiClient.Client<typeof enterpriseJobApi>;
+  HttpApiClient.Client<typeof enterpriseJobApi> &
+  HttpApiClient.Client<typeof enterpriseSchoolApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

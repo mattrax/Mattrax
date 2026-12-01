@@ -29,6 +29,7 @@ import type {
   restrictedSoftwareApi,
   scriptAgentApi,
   scriptApi,
+  enterpriseSchoolApi,
 } from "./Http/index.js";
 import type { AUTH_API_METHODS } from "./Http/index.js";
 import type { EnterpriseApiMethod } from "./Http/index.js";
@@ -51,6 +52,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
+  | typeof enterpriseSchoolApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
@@ -225,6 +227,11 @@ export type EnterpriseServiceContract<R> = {
     approvalId: ParamOf<"approveApprovalRequest", "approvalId">,
     payload: PayloadOf<"approveApprovalRequest">,
   ) => ServiceEffect<"approveApprovalRequest", R>;
+  assignAsmDevice: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"assignAsmDevice", "tenantId">,
+    serial: ParamOf<"assignAsmDevice", "serial">,
+  ) => ServiceEffect<"assignAsmDevice", R>;
   assignAppleBusinessManagerDevice: (
     request: HttpServerRequest,
     tenantId: ParamOf<"assignAppleBusinessManagerDevice", "tenantId">,
@@ -404,6 +411,14 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"createWebhookEndpoint", "tenantId">,
     payload: PayloadOf<"createWebhookEndpoint">,
   ) => ServiceEffect<"createWebhookEndpoint", R>;
+  deleteAsmApiCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteAsmApiCredential", "tenantId">,
+  ) => ServiceEffect<"deleteAsmApiCredential", R>;
+  deleteAsmRosterCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteAsmRosterCredential", "tenantId">,
+  ) => ServiceEffect<"deleteAsmRosterCredential", R>;
   deleteAppleBusinessManagerToken: (
     request: HttpServerRequest,
     tenantId: ParamOf<"deleteAppleBusinessManagerToken", "tenantId">,
@@ -689,6 +704,20 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getApnsIdentity", "tenantId">,
   ) => ServiceEffect<"getApnsIdentity", R>;
+  getAppleSchoolManager: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAppleSchoolManager", "tenantId">,
+  ) => ServiceEffect<"getAppleSchoolManager", R>;
+  getAsmDevice: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAsmDevice", "tenantId">,
+    serial: ParamOf<"getAsmDevice", "serial">,
+  ) => ServiceEffect<"getAsmDevice", R>;
+  getAsmDeviceProfileUrl: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAsmDeviceProfileUrl", "tenantId">,
+    serial: ParamOf<"getAsmDeviceProfileUrl", "serial">,
+  ) => ServiceEffect<"getAsmDeviceProfileUrl", R>;
   getAppleBusinessManager: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getAppleBusinessManager", "tenantId">,
@@ -1031,6 +1060,10 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"linkDirectoryUserSso", "tenantId">,
     id: ParamOf<"linkDirectoryUserSso", "id">,
   ) => ServiceEffect<"linkDirectoryUserSso", R>;
+  listAsmDevices: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listAsmDevices", "tenantId">,
+  ) => ServiceEffect<"listAsmDevices", R>;
   listAbmDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listAbmDevices", "tenantId">,
@@ -1721,6 +1754,14 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"submitEnrollmentAnswers", "id">,
     payload: PayloadOf<"submitEnrollmentAnswers">,
   ) => ServiceEffect<"submitEnrollmentAnswers", R>;
+  syncAsmDevices: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncAsmDevices", "tenantId">,
+  ) => ServiceEffect<"syncAsmDevices", R>;
+  syncAsmRoster: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncAsmRoster", "tenantId">,
+  ) => ServiceEffect<"syncAsmRoster", R>;
   syncAppleBusinessManager: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncAppleBusinessManager", "tenantId">,
@@ -1803,6 +1844,21 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"uploadApns", "tenantId">,
     payload: PayloadOf<"uploadApns">,
   ) => ServiceEffect<"uploadApns", R>;
+  updateAsmEducationSettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"updateAsmEducationSettings", "tenantId">,
+    payload: PayloadOf<"updateAsmEducationSettings">,
+  ) => ServiceEffect<"updateAsmEducationSettings", R>;
+  uploadAsmApiCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"uploadAsmApiCredential", "tenantId">,
+    payload: PayloadOf<"uploadAsmApiCredential">,
+  ) => ServiceEffect<"uploadAsmApiCredential", R>;
+  uploadAsmRosterCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"uploadAsmRosterCredential", "tenantId">,
+    payload: PayloadOf<"uploadAsmRosterCredential">,
+  ) => ServiceEffect<"uploadAsmRosterCredential", R>;
   uploadAppleBusinessManagerToken: (
     request: HttpServerRequest,
     tenantId: ParamOf<"uploadAppleBusinessManagerToken", "tenantId">,

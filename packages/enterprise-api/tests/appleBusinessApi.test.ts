@@ -78,6 +78,39 @@ const makeFetch = () => {
     const url = String(input);
     calls.push(url);
 
+    if (url.includes("appleid.apple.com"))
+      return jsonResponse({ access_token: "roster-access-token", expires_in: 3600 });
+
+    if (url.includes("/rosterapi/v1/organization"))
+      return jsonResponse({ id: "asm-org-1", name: "Acme School", type: "School" });
+
+    if (url.includes("/rosterapi/v1/users"))
+      return jsonResponse({
+        users: [
+          {
+            id: "asm-user-1",
+            givenName: "Ada",
+            familyName: "Lovelace",
+            email: "ada@acme.test",
+            roles: ["Student"],
+          },
+        ],
+        moreToFollow: false,
+      });
+
+    if (url.includes("/rosterapi/v1/classes"))
+      return jsonResponse({
+        classes: [
+          {
+            id: "asm-class-1",
+            displayName: "Maths",
+            studentIds: ["asm-user-1"],
+            instructorIds: [],
+          },
+        ],
+        moreToFollow: false,
+      });
+
     if (url.includes("/auth/oauth2/token"))
       return jsonResponse({
         access_token: "apple-access-token",
@@ -1018,6 +1051,144 @@ describe("Apple Business Manager API flow", () => {
     });
     await expect(
       runEffect(service.installApplication(request(headers), organizationId, "app-1")),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+});
+
+describe("Apple School Manager API flow", () => {
+  const rosterCredential = JSON.stringify({
+    clientId: "roster-client",
+    clientSecret: "roster-secret",
+    refreshToken: "roster-refresh",
+    orgId: "asm-org-1",
+    orgName: "Acme School",
+  });
+
+  it("separates the API and Roster credentials, syncs devices and maps the roster", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const api = await runEffect(
+      service.uploadAsmApiCredential(request(headers), organizationId, {
+        content: JSON.stringify({
+          ...(await credentialJson()),
+          orgId: "asm-org-1",
+          orgName: "Acme School",
+        }),
+      }),
+    );
+
+    expect(api).toMatchObject({
+      configured: true,
+      apiConfigured: true,
+      rosterConfigured: false,
+      status: "active",
+      rosterStatus: "unconfigured",
+      appleOrgId: "asm-org-1",
+    });
+
+    const devices = await runEffect(service.syncAsmDevices(request(headers), organizationId));
+    expect(devices).toMatchObject({ devices: 1, assigned: 1, unassigned: 0 });
+    expect(db.store.asm_device[0]).toMatchObject({
+      organizationId,
+      serial: "SERIAL-1",
+      deviceId: "device-1",
+    });
+    // The ABM inventory is untouched by an ASM sync.
+    expect(db.store.abm_device).toHaveLength(0);
+
+    const assigned = await runEffect(
+      service.assignAsmDevice(request(headers), organizationId, "SERIAL-1"),
+    );
+    expect(assigned).toMatchObject({ status: "ok", mdmServerId: "mdm-server-1" });
+
+    const link = await runEffect(
+      service.getAsmDeviceProfileUrl(request(headers), organizationId, "SERIAL-1"),
+    );
+    expect(link.url).toContain("/api/v1/abm/ade/");
+
+    const roster = await runEffect(
+      service.uploadAsmRosterCredential(request(headers), organizationId, {
+        content: rosterCredential,
+      }),
+    );
+    expect(roster).toMatchObject({
+      rosterConfigured: true,
+      rosterStatus: "active",
+      rosterOrgId: "asm-org-1",
+    });
+
+    const synced = await runEffect(service.syncAsmRoster(request(headers), organizationId));
+    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 1 });
+
+    expect(db.store.user.find((user: any) => user.email === "ada@acme.test")).toMatchObject({
+      source: "asm",
+      externalId: "asm-user-1",
+    });
+    expect(
+      db.store.user_group.find((group: any) => group.externalId === "asm-class-1"),
+    ).toMatchObject({ source: "asm", name: "Maths" });
+
+    const info = await runEffect(service.getAppleSchoolManager(request(headers), organizationId));
+    expect(info).toMatchObject({
+      deviceCount: 1,
+      assignedCount: 1,
+      rosterCounts: { users: 1, classes: 1 },
+    });
+
+    const education = await runEffect(
+      service.updateAsmEducationSettings(request(headers), organizationId, {
+        enabled: true,
+        sharedIpad: {
+          maximumUsers: 20,
+          temporarySessionOnly: true,
+          temporarySessionTimeoutSeconds: 3600,
+          guestSessionAllowed: false,
+          allowIcloud: false,
+        },
+      }),
+    );
+    expect(education).toMatchObject({
+      educationEnabled: true,
+      sharedIpadSettings: { maximumUsers: 20, temporarySessionOnly: true },
+    });
+
+    const actions = db.store.audit_log.map((entry: any) => entry.action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        "asm.api_credential_uploaded",
+        "asm.devices_synced",
+        "asm.device_assigned",
+        "asm.profile_url_created",
+        "asm.roster_credential_uploaded",
+        "asm.roster_synced",
+        "asm.education_settings_updated",
+      ]),
+    );
+  });
+
+  it("scopes ASM reads and writes to the tenant and validates Shared iPad limits", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(service.getAsmDevice(request(headers), otherOrganizationId, "SERIAL-1")),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+    await expect(
+      runEffect(service.syncAsmDevices(request(headers), otherOrganizationId)),
+    ).rejects.toBeInstanceOf(EnterpriseNotConfigured);
+
+    await runEffect(
+      service.uploadAsmApiCredential(request(headers), organizationId, {
+        content: JSON.stringify(await credentialJson()),
+      }),
+    );
+
+    await expect(
+      runEffect(
+        service.updateAsmEducationSettings(request(headers), organizationId, {
+          enabled: true,
+          sharedIpad: { maximumUsers: 0 },
+        }),
+      ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 });

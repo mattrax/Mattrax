@@ -15,12 +15,12 @@ import { NullableString } from "./Errors.js";
  */
 
 /** Directory user sources, matching the `user.source` column. */
-export const UserSource = Schema.Literals(["entra", "google", "scim", "manual"]);
+export const UserSource = Schema.Literals(["entra", "google", "asm", "scim", "manual"]);
 
 export type UserSource = typeof UserSource.Type;
 
 /** Membership source of a directory group, matching `user_group.source`. */
-export const UserGroupSource = Schema.Literals(["scim", "graph", "google", "manual"]);
+export const UserGroupSource = Schema.Literals(["scim", "graph", "google", "asm", "manual"]);
 
 export type UserGroupSource = typeof UserGroupSource.Type;
 

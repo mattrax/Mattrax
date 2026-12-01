@@ -57,6 +57,7 @@ import type {
   enterpriseDeviceViewApi,
   enterpriseIdentityApi,
   enterpriseOnboardingApi,
+  enterpriseSchoolApi,
   enterpriseUserApi,
   enterpriseListApi,
   enterpriseSoftwareCatalogueApi,
@@ -767,7 +768,7 @@ import {
   loadCredentialHealth,
 } from "@mattrax/enterprise-backend";
 import { loadScepCaState } from "@mattrax/enterprise-backend";
-import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
+import { makeAbmStore, makeAsmStore, makeVppStore, applyAsmRoster } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   backupRunFromRow,
@@ -872,6 +873,16 @@ const {
   createAdeProfileToken,
   readAdeProfileToken,
   openAbmCredential,
+  loadAppleSchoolManager,
+  appleSchoolManagerInfo,
+  saveAsmApiCredential,
+  saveAsmRosterCredential,
+  clearAsmApiCredential,
+  clearAsmRosterCredential,
+  updateAsmEducationSettings,
+  syncAsmDevices,
+  assignAsmDevice,
+  syncAsmRoster,
   vppInfo,
   saveVppToken,
   clearVppToken,
@@ -2710,6 +2721,7 @@ const createEnterpriseServiceImpl = ({
   // ABM/VPP persistence is supplied by the host. The vendor client and its
   // service only see these narrow ports, never the Drizzle handle or schema.
   const abmStore = makeAbmStore(db);
+  const asmStore = makeAsmStore(db);
   const vppStore = makeVppStore(db);
 
   // Webhook delivery resolves the shared HttpClient from the Effect context;
@@ -19902,31 +19914,44 @@ const createEnterpriseServiceImpl = ({
                 }),
         });
 
-        const device = yield* db.query.abmDevice.findFirst({
+        // ASM devices use the same ADE endpoint. Look in the ASM inventory
+        // only when ABM has no row for the serial, so a tenant can connect
+        // both organizations without either one shadowing the other.
+        const abmDevice = yield* db.query.abmDevice.findFirst({
           where: { serial: machine.serial },
         });
+        const asmDevice = abmDevice
+          ? undefined
+          : yield* db.query.asmDevice.findFirst({ where: { serial: machine.serial } });
+
+        const device = abmDevice ?? asmDevice;
+        const source = abmDevice ? "Apple Business Manager" : "Apple School Manager";
 
         if (!device || device.enrollmentState === "REMOVED" || device.profileStatus === "removed")
           return yield* Effect.fail(
             new EnterpriseNotFound({
-              message: "This serial is not an assigned device in Apple Business Manager.",
+              message: `This serial is not an assigned device in ${source}.`,
             }),
           );
 
         if (device.enrollmentState !== "ASSIGNED")
           return yield* Effect.fail(
             new EnterpriseForbidden({
-              message:
-                "Assign this device to the Mattrax device management service in Apple Business Manager before it can enrol.",
+              message: `Assign this device to the Mattrax device management service in ${source} before it can enrol.`,
             }),
           );
 
-        const abm = yield* loadAppleBusinessManager(abmStore, device.organizationId);
+        const abm = abmDevice
+          ? yield* loadAppleBusinessManager(abmStore, device.organizationId)
+          : undefined;
+        const asm = abmDevice
+          ? undefined
+          : yield* loadAppleSchoolManager(asmStore, device.organizationId);
 
-        if (!abm)
+        if (!abm && !asm)
           return yield* Effect.fail(
             new EnterpriseNotConfigured({
-              message: "Apple Business Manager is not configured for this tenant.",
+              message: `${source} is not configured for this tenant.`,
             }),
           );
 
@@ -19937,12 +19962,12 @@ const createEnterpriseServiceImpl = ({
         if (!organization)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found." }));
         const branding = resolveTenantBranding(organization);
-        const profileUuid = device.assignedProfileUuid ?? abm.profileUuid;
+        const profileUuid = device.assignedProfileUuid ?? abm?.profileUuid ?? asm?.profileUuid;
 
         if (!profileUuid)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
-              message: "No ADE profile UUID is recorded for this tenant. Re-sync ABM.",
+              message: `No ADE profile UUID is recorded for this tenant. Re-sync ${source}.`,
             }),
           );
 
@@ -19965,30 +19990,40 @@ const createEnterpriseServiceImpl = ({
           );
         const signed = yield* mapAppleFailure(readAdeProfileToken({ authSecret, token }));
         const abm = yield* loadAppleBusinessManager(abmStore, signed.organizationId);
+        const asm = abm
+          ? undefined
+          : yield* loadAppleSchoolManager(asmStore, signed.organizationId);
 
-        if (!abm)
+        if (!abm && !asm)
           return yield* Effect.fail(
             new EnterpriseNotConfigured({
-              message: "Apple Business Manager is not configured for this tenant.",
+              message: "Apple device management is not configured for this tenant.",
             }),
           );
 
-        const device = yield* db.query.abmDevice.findFirst({
+        const abmDevice = yield* db.query.abmDevice.findFirst({
           where: { organizationId: signed.organizationId, serial: signed.serial },
         });
+        const asmDevice = abmDevice
+          ? undefined
+          : yield* db.query.asmDevice.findFirst({
+              where: { organizationId: signed.organizationId, serial: signed.serial },
+            });
+
+        const device = abmDevice ?? asmDevice;
+        const source = abmDevice ? "Apple Business Manager" : "Apple School Manager";
 
         if (!device || device.enrollmentState === "REMOVED" || device.profileStatus === "removed")
           return yield* Effect.fail(
             new EnterpriseNotFound({
-              message: "This ABM device is no longer in the organization.",
+              message: `This device is no longer in ${source}.`,
             }),
           );
 
         if (device.enrollmentState !== "ASSIGNED")
           return yield* Effect.fail(
             new EnterpriseForbidden({
-              message:
-                "Assign this device to Mattrax in Apple Business Manager before downloading its ADE profile.",
+              message: `Assign this device to Mattrax in ${source} before downloading its ADE profile.`,
             }),
           );
 
@@ -21593,6 +21628,318 @@ const createEnterpriseServiceImpl = ({
           url: `${origin.replace(/\/+$/, "")}/api/v1/abm/ade/${encodeURIComponent(signed.token)}`,
           expiresAt: signed.expiresAt.toISOString(),
         };
+      }),
+    getAppleSchoolManager: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* mapAppleFailure(
+          appleSchoolManagerInfo(asmStore, ctx.organization.id, origin),
+        );
+      }),
+    uploadAsmApiCredential: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const info = yield* mapAppleFailure(
+          saveAsmApiCredential({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            upload: payload,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.api_credential_uploaded", "apple_school_manager", ctx.organization.id, {
+          fileName: payload.fileName ?? null,
+        });
+
+        return info;
+      }),
+    deleteAsmApiCredential: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        yield* mapAppleFailure(
+          clearAsmApiCredential({ store: asmStore, organizationId: ctx.organization.id }),
+        );
+        yield* db
+          .delete(schema.asmDevice)
+          .where(eq(schema.asmDevice.organizationId, ctx.organization.id));
+        yield* audit(ctx, "asm.api_credential_deleted", "apple_school_manager", ctx.organization.id);
+
+        return ok;
+      }),
+    uploadAsmRosterCredential: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const info = yield* mapAppleFailure(
+          saveAsmRosterCredential({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            upload: payload,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.roster_credential_uploaded",
+          "apple_school_manager",
+          ctx.organization.id,
+          { fileName: payload.fileName ?? null },
+        );
+
+        return info;
+      }),
+    deleteAsmRosterCredential: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        yield* mapAppleFailure(
+          clearAsmRosterCredential({ store: asmStore, organizationId: ctx.organization.id }),
+        );
+
+        // With the grant gone nothing can maintain these rows. Run the shared
+        // directory pipeline with an empty authoritative listing so ASM people
+        // are disabled and ASM classes removed without touching device links.
+        yield* applyAsmRoster(db, ctx.organization.id, { users: [], classes: [], skipped: 0, duplicates: 0 }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Could not retire ASM directory rows: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          ),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.roster_credential_deleted",
+          "apple_school_manager",
+          ctx.organization.id,
+        );
+
+        return ok;
+      }),
+    syncAsmDevices: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const result = yield* mapAppleFailure(
+          syncAsmDevices({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.devices_synced", "apple_school_manager", ctx.organization.id, result);
+
+        return result;
+      }),
+    syncAsmRoster: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const result = yield* mapAppleFailure(
+          syncAsmRoster({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+            apply: (organizationId, mapping) => applyAsmRoster(db, organizationId, mapping),
+          }),
+        );
+
+        yield* audit(ctx, "asm.roster_synced", "apple_school_manager", ctx.organization.id, {
+          users: result.users,
+          classes: result.classes,
+          changedUsers: result.changedUsers ?? 0,
+          boundChannels: result.boundChannels ?? 0,
+          duplicates: result.duplicates,
+          skipped: result.skipped,
+        });
+
+        return result;
+      }),
+    listAsmDevices: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const rows = yield* db
+          .select()
+          .from(schema.asmDevice)
+          .where(eq(schema.asmDevice.organizationId, ctx.organization.id));
+
+        return {
+          devices: rows.map((device: typeof schema.asmDevice.$inferSelect) => ({
+            serial: device.serial,
+            model: device.model,
+            deviceFamily: device.deviceFamily,
+            os: device.os,
+            profileStatus: device.profileStatus,
+            assignedProfileUuid: device.assignedProfileUuid,
+            enrollmentState: device.enrollmentState,
+            assignedServerId: device.assignedServerId,
+            lastSeenAt: iso(device.lastSeenAt),
+            updatedAt: iso(device.updatedAt),
+          })),
+        };
+      }),
+    getAsmDevice: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const device = yield* db.query.asmDevice.findFirst({
+          where: { organizationId: ctx.organization.id, serial },
+        });
+
+        if (!device)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This serial is not in the ASM inventory" }),
+          );
+
+        return {
+          serial: device.serial,
+          model: device.model,
+          deviceFamily: device.deviceFamily,
+          os: device.os,
+          profileStatus: device.profileStatus,
+          assignedProfileUuid: device.assignedProfileUuid,
+          enrollmentState: device.enrollmentState,
+          assignedServerId: device.assignedServerId,
+          lastSeenAt: iso(device.lastSeenAt),
+          updatedAt: iso(device.updatedAt),
+        };
+      }),
+    assignAsmDevice: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const apnsRow = yield* db.query.applePushCertificate.findFirst({
+          where: { organizationId: ctx.organization.id },
+        });
+
+        const result = yield* mapAppleFailure(
+          assignAsmDevice({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            serial,
+            authSecret,
+            serverName: appleServerName(ctx.organization),
+            certificatePem: apnsRow?.certPem ? apnsRow.certPem : undefined,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.device_assigned", "asm_device", serial, {
+          mdmServerId: result.mdmServerId,
+          activityId: result.activityId ?? null,
+        });
+
+        return { status: "ok" as const, ...result };
+      }),
+    getAsmDeviceProfileUrl: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "AUTH_SECRET is required to sign ADE profile links.",
+            }),
+          );
+
+        const asm = yield* loadAppleSchoolManager(asmStore, ctx.organization.id);
+
+        if (!asm)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "Apple School Manager is not configured for this tenant.",
+            }),
+          );
+
+        const device = yield* db.query.asmDevice.findFirst({
+          where: { organizationId: ctx.organization.id, serial },
+        });
+
+        if (!device)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This serial is not in the ASM inventory" }),
+          );
+
+        if (device.enrollmentState !== "ASSIGNED" || device.profileStatus === "removed")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Assign this device to Mattrax in Apple School Manager before generating an ADE profile link.",
+            }),
+          );
+
+        const profileUuid = device.assignedProfileUuid ?? asm.profileUuid;
+
+        if (!profileUuid)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "No ADE profile UUID is recorded for this tenant. Re-sync ASM.",
+            }),
+          );
+
+        const signed = yield* mapAppleFailure(
+          createAdeProfileToken({
+            authSecret,
+            organizationId: ctx.organization.id,
+            serial,
+            profileUuid,
+            ttlSeconds: 60 * 60,
+          }),
+        );
+
+        yield* audit(ctx, "asm.profile_url_created", "asm_device", serial, { profileUuid });
+
+        return {
+          serial,
+          profileUuid,
+          url: `${origin.replace(/\/+$/, "")}/api/v1/abm/ade/${encodeURIComponent(signed.token)}`,
+          expiresAt: signed.expiresAt.toISOString(),
+        };
+      }),
+    updateAsmEducationSettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const body: {
+          enabled: boolean;
+          sharedIpad?: {
+            maximumUsers?: number | null;
+            temporarySessionOnly?: boolean;
+            temporarySessionTimeoutSeconds?: number | null;
+            guestSessionAllowed?: boolean;
+            allowIcloud?: boolean;
+          };
+        } = payload;
+
+        const info = yield* mapAppleFailure(
+          updateAsmEducationSettings({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            enabled: body.enabled,
+            ...(body.sharedIpad ? { sharedIpad: body.sharedIpad } : {}),
+          }),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.education_settings_updated",
+          "apple_school_manager",
+          ctx.organization.id,
+          { enabled: body.enabled },
+        );
+
+        return info;
       }),
     getVpp: (request, tenantId) =>
       Effect.gen(function* () {
@@ -39397,5 +39744,77 @@ export const enterpriseJobHandlers = (
               },
             }),
         ),
+      ),
+    );
+
+/**
+ * Apple School Manager routes.
+ *
+ * The group is separate from the main Enterprise group (declaration size), so
+ * it needs its own thin handler mapping. Every method delegates to the same
+ * service object, keeping permission, audit and tenant scoping identical.
+ */
+export const enterpriseSchoolHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSchoolApi>,
+) =>
+  handlers
+    .handle("getAppleSchoolManager", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAppleSchoolManager(request, params.tenantId),
+      ),
+    )
+    .handle("uploadAsmApiCredential", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.uploadAsmApiCredential(request, params.tenantId, payload),
+      ),
+    )
+    .handle("deleteAsmApiCredential", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteAsmApiCredential(request, params.tenantId),
+      ),
+    )
+    .handle("uploadAsmRosterCredential", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.uploadAsmRosterCredential(request, params.tenantId, payload),
+      ),
+    )
+    .handle("deleteAsmRosterCredential", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteAsmRosterCredential(request, params.tenantId),
+      ),
+    )
+    .handle("syncAsmDevices", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncAsmDevices(request, params.tenantId),
+      ),
+    )
+    .handle("syncAsmRoster", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncAsmRoster(request, params.tenantId),
+      ),
+    )
+    .handle("listAsmDevices", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listAsmDevices(request, params.tenantId),
+      ),
+    )
+    .handle("getAsmDevice", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAsmDevice(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("assignAsmDevice", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.assignAsmDevice(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("getAsmDeviceProfileUrl", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAsmDeviceProfileUrl(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("updateAsmEducationSettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.updateAsmEducationSettings(request, params.tenantId, payload),
       ),
     );

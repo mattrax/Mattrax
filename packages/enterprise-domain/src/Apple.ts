@@ -100,6 +100,168 @@ export const AbmProfileUrlResponse = Schema.Struct({
 
 export type AbmProfileUrlResponse = typeof AbmProfileUrlResponse.Type;
 
+// ─── Apple School Manager ────────────────────────────────────────
+
+/** Shared iPad settings stored on the ASM configuration. */
+export const AsmSharedIpadSettings = Schema.Struct({
+  /** Expected resident users; `null` keeps Apple's default (10). */
+  maximumUsers: Schema.NullOr(Schema.Number),
+  temporarySessionOnly: Schema.Boolean,
+  /** Inactivity timeout in seconds; `null` uses Apple's default. */
+  temporarySessionTimeoutSeconds: Schema.NullOr(Schema.Number),
+  guestSessionAllowed: Schema.Boolean,
+  allowIcloud: Schema.Boolean,
+});
+
+export type AsmSharedIpadSettings = typeof AsmSharedIpadSettings.Type;
+
+export const AsmRosterCounts = Schema.Struct({
+  users: Schema.Number,
+  classes: Schema.Number,
+});
+
+export type AsmRosterCounts = typeof AsmRosterCounts.Type;
+
+/**
+ * Apple School Manager state.
+ *
+ * `status` is the device/API credential health; `rosterStatus` is the separate
+ * Roster API health. A tenant can connect devices without rosters (or the
+ * reverse), and the UI says which half is missing rather than showing a single
+ * misleading "configured" flag.
+ */
+export const AppleSchoolManagerInfo = Schema.Struct({
+  configured: Schema.Boolean,
+  status: AppleBusinessManagerStatus,
+  apiConfigured: Schema.Boolean,
+  apiCredentialExpiresAt: Schema.optional(NullableString),
+  appleOrgId: Schema.optional(NullableString),
+  appleOrgName: Schema.optional(NullableString),
+  mdmServerId: Schema.optional(NullableString),
+  profileUuid: Schema.optional(NullableString),
+  /** Shared ADE enrollment URL. ASM devices use the same endpoint as ABM. */
+  enrollmentUrl: Schema.optional(NullableString),
+  lastSyncedAt: Schema.optional(NullableString),
+  lastError: Schema.optional(NullableString),
+  deviceCount: Schema.Number,
+  assignedCount: Schema.Number,
+  rosterConfigured: Schema.Boolean,
+  rosterStatus: AppleBusinessManagerStatus,
+  rosterOrgId: Schema.optional(NullableString),
+  rosterOrgName: Schema.optional(NullableString),
+  rosterLastSyncedAt: Schema.optional(NullableString),
+  rosterLastAttemptedAt: Schema.optional(NullableString),
+  rosterLastError: Schema.optional(NullableString),
+  rosterCounts: Schema.optional(Schema.NullOr(AsmRosterCounts)),
+  educationEnabled: Schema.Boolean,
+  sharedIpadSettings: Schema.optional(Schema.NullOr(AsmSharedIpadSettings)),
+  createdAt: Schema.optional(NullableString),
+  updatedAt: Schema.optional(NullableString),
+});
+
+export type AppleSchoolManagerInfo = typeof AppleSchoolManagerInfo.Type;
+
+/** Upload an ASM API account (`school.api` scope) or Roster OAuth grant. */
+export const UploadAsmApiCredentialRequest = Schema.Struct({
+  content: Schema.String,
+  encoding: Schema.optional(Schema.Literals(["text", "base64"])),
+  fileName: Schema.optional(Schema.String),
+  clientId: Schema.optional(Schema.String),
+  keyId: Schema.optional(Schema.String),
+  teamId: Schema.optional(Schema.String),
+  orgId: Schema.optional(Schema.String),
+  orgName: Schema.optional(Schema.String),
+});
+
+export type UploadAsmApiCredentialRequest = typeof UploadAsmApiCredentialRequest.Type;
+
+export const UploadAsmRosterCredentialRequest = Schema.Struct({
+  content: Schema.String,
+  encoding: Schema.optional(Schema.Literals(["text", "base64"])),
+  fileName: Schema.optional(Schema.String),
+  clientId: Schema.optional(Schema.String),
+  clientSecret: Schema.optional(Schema.String),
+  refreshToken: Schema.optional(Schema.String),
+  orgId: Schema.optional(Schema.String),
+  orgName: Schema.optional(Schema.String),
+});
+
+export type UploadAsmRosterCredentialRequest = typeof UploadAsmRosterCredentialRequest.Type;
+
+export const AsmSyncResponse = Schema.Struct({
+  devices: Schema.Number,
+  assigned: Schema.Number,
+  unassigned: Schema.Number,
+  removed: Schema.Number,
+  lastSyncedAt: Schema.String,
+});
+
+export type AsmSyncResponse = typeof AsmSyncResponse.Type;
+
+export const AsmRosterSyncResponse = Schema.Struct({
+  users: Schema.Number,
+  classes: Schema.Number,
+  changedUsers: Schema.Number,
+  boundChannels: Schema.Number,
+  duplicates: Schema.Number,
+  skipped: Schema.Number,
+  lastSyncedAt: Schema.String,
+});
+
+export type AsmRosterSyncResponse = typeof AsmRosterSyncResponse.Type;
+
+export const AsmDeviceInfo = Schema.Struct({
+  serial: Schema.String,
+  model: Schema.optional(NullableString),
+  deviceFamily: Schema.optional(NullableString),
+  os: Schema.optional(NullableString),
+  profileStatus: Schema.String,
+  assignedProfileUuid: Schema.optional(NullableString),
+  enrollmentState: Schema.String,
+  assignedServerId: Schema.optional(NullableString),
+  lastSeenAt: Schema.optional(NullableString),
+  updatedAt: Schema.String,
+});
+
+export type AsmDeviceInfo = typeof AsmDeviceInfo.Type;
+
+export const AsmDevicesResponse = Schema.Struct({ devices: Schema.Array(AsmDeviceInfo) });
+
+export type AsmDevicesResponse = typeof AsmDevicesResponse.Type;
+
+export const AsmAssignDeviceResponse = Schema.Struct({
+  status: Schema.Literal("ok"),
+  serial: Schema.String,
+  mdmServerId: Schema.String,
+  activityId: Schema.optional(NullableString),
+});
+
+export type AsmAssignDeviceResponse = typeof AsmAssignDeviceResponse.Type;
+
+export const AsmProfileUrlResponse = Schema.Struct({
+  serial: Schema.String,
+  profileUuid: Schema.String,
+  url: Schema.String,
+  expiresAt: Schema.String,
+});
+
+export type AsmProfileUrlResponse = typeof AsmProfileUrlResponse.Type;
+
+export const AsmEducationSettingsRequest = Schema.Struct({
+  enabled: Schema.Boolean,
+  sharedIpad: Schema.optional(
+    Schema.Struct({
+      maximumUsers: Schema.optional(Schema.NullOr(Schema.Number)),
+      temporarySessionOnly: Schema.optional(Schema.Boolean),
+      temporarySessionTimeoutSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
+      guestSessionAllowed: Schema.optional(Schema.Boolean),
+      allowIcloud: Schema.optional(Schema.Boolean),
+    }),
+  ),
+});
+
+export type AsmEducationSettingsRequest = typeof AsmEducationSettingsRequest.Type;
+
 /** Apple Apps and Books (VPP) token/licence state for one tenant. */
 export const VppStatus = Schema.Literals(["unconfigured", "active", "error"]);
 

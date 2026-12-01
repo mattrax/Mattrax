@@ -55,6 +55,18 @@ export type AppleBusinessManagerAccess = Pick<
   | "createAdeProfileToken"
   | "readAdeProfileToken"
   | "openAbmCredential"
+  | "loadAppleSchoolManager"
+  | "appleSchoolManagerInfo"
+  | "saveAsmApiCredential"
+  | "saveAsmRosterCredential"
+  | "clearAsmApiCredential"
+  | "clearAsmRosterCredential"
+  | "updateAsmEducationSettings"
+  | "syncAsmDevices"
+  | "assignAsmDevice"
+  | "syncAsmRoster"
+  | "openAsmApiCredential"
+  | "openAsmRosterCredential"
   | "vppInfo"
   | "saveVppToken"
   | "clearVppToken"
@@ -116,6 +128,30 @@ export const makeAppleBusinessManagerAccess = (
       withAppleBusinessManager((module) => module.readAdeProfileToken(...args)),
     openAbmCredential: (...args) =>
       withAppleBusinessManager((module) => module.openAbmCredential(...args)),
+    loadAppleSchoolManager: (...args) =>
+      withAppleBusinessManager((module) => module.loadAppleSchoolManager(...args)),
+    appleSchoolManagerInfo: (...args) =>
+      withAppleBusinessManager((module) => module.appleSchoolManagerInfo(...args)),
+    saveAsmApiCredential: (...args) =>
+      withAppleBusinessManager((module) => module.saveAsmApiCredential(...args)),
+    saveAsmRosterCredential: (...args) =>
+      withAppleBusinessManager((module) => module.saveAsmRosterCredential(...args)),
+    clearAsmApiCredential: (...args) =>
+      withAppleBusinessManager((module) => module.clearAsmApiCredential(...args)),
+    clearAsmRosterCredential: (...args) =>
+      withAppleBusinessManager((module) => module.clearAsmRosterCredential(...args)),
+    updateAsmEducationSettings: (...args) =>
+      withAppleBusinessManager((module) => module.updateAsmEducationSettings(...args)),
+    syncAsmDevices: (...args) =>
+      withAppleBusinessManager((module) => module.syncAsmDevices(...args)),
+    assignAsmDevice: (...args) =>
+      withAppleBusinessManager((module) => module.assignAsmDevice(...args)),
+    syncAsmRoster: (...args) =>
+      withAppleBusinessManager((module) => module.syncAsmRoster(...args)),
+    openAsmApiCredential: (...args) =>
+      withAppleBusinessManager((module) => module.openAsmApiCredential(...args)),
+    openAsmRosterCredential: (...args) =>
+      withAppleBusinessManager((module) => module.openAsmRosterCredential(...args)),
     vppInfo: (...args) => withVpp((module) => module.vppInfo(...args)),
     saveVppToken: (...args) => withVpp((module) => module.saveVppToken(...args)),
     clearVppToken: (...args) => withVpp((module) => module.clearVppToken(...args)),

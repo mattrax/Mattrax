@@ -224,7 +224,7 @@ export const TenantExportDirectoryUser = Schema.Struct({
   email: Schema.String,
   name: Schema.String,
   externalId: Schema.optional(NullableString),
-  source: Schema.Literals(["manual", "entra", "google", "scim"]),
+  source: Schema.Literals(["manual", "entra", "google", "asm", "scim"]),
   disabled: Schema.Boolean,
 });
 

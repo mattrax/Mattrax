@@ -14,7 +14,7 @@ export const DirectoryUser = Schema.Struct({
   email: Schema.String,
   externalId: Schema.optional(NullableString),
   disabled: Schema.Boolean,
-  source: Schema.Literals(["entra", "google", "scim", "manual"]),
+  source: Schema.Literals(["entra", "google", "asm", "scim", "manual"]),
   /** True when this Entra identity is already linked to a Mattrax account. */
   linked: Schema.Boolean,
 });
@@ -24,7 +24,7 @@ export type DirectoryUser = typeof DirectoryUser.Type;
 export const DirectoryGroup = Schema.Struct({
   id: GroupId.schema,
   name: Schema.String,
-  source: Schema.Literals(["graph", "google", "scim", "manual"]),
+  source: Schema.Literals(["graph", "google", "asm", "scim", "manual"]),
   memberCount: Schema.Number,
 });
 
