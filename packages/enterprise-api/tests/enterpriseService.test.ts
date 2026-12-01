@@ -5012,6 +5012,48 @@ describe("enterprise service APNs", () => {
     ).rejects.toBeInstanceOf(EnterpriseNotFound);
   });
 
+  it("evaluates one bounded candidate read for health filter and sort", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await seedDevice(db, tenant.id, "device-1");
+    await seedDevice(db, tenant.id, "device-2");
+    await seedDevice(db, tenant.id, "device-3");
+    db.store.device[1].lastSeenAt = new Date(REFERENCE - 20 * 24 * 60 * 60 * 1000);
+
+    let deviceReads = 0;
+    const select = db.select.bind(db);
+
+    db.select = (fields?: any) => {
+      const builder = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.device) deviceReads++;
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    const page = await runEffect(
+      service.searchDevices(request(headers), tenant.id, {
+        health: "missing",
+        sort: "health",
+      }),
+    );
+
+    // One candidate read for the page. The filter no longer re-reads the fleet
+    // and does not inject the matching ids into a second device query.
+    expect(deviceReads).toBe(1);
+    expect(page.total).toBe(1);
+    expect(page.devices.map((row: any) => row.id)).toEqual(["device-2"]);
+    expect(page.devices[0].health.level).toBe("missing");
+  });
+
   it("pushes enrolled Apple devices when groups sync", async () => {
     const { apns, pushes } = makeFakeApns();
     const { db, service, headers } = await makeContext({ apns });
