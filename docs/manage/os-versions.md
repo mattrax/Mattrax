@@ -111,8 +111,46 @@ The UI repeats these limitations next to every rule. In particular:
   device's next check-in.
 - The Windows settings are an update ring and deadline, not "refuse to run below
   version X". The minimum remains a compliance check.
+- Windows drivers can be included or excluded from quality updates, but
+  per-driver approval is not an OMA-DM setting. Mattrax does not call the
+  Microsoft Graph Windows Update for Business deployment service.
+- An expedited Windows update accelerates the whole quality ring for its
+  window. Windows MDM cannot target a single KB; the KB number is stored for
+  the audit trail, and every Windows device in the tenant receives the
+  reduced deferral until the window ends.
 - Android's system update policy supports `AUTO`, `WINDOWED` and `POSTPONE`.
   Mattrax uses `AUTO` for enforcement; deferral is not expressible there.
+
+## Windows update rings
+
+Windows has four update controls beyond the minimum-version rule. They live in
+**Settings → OS updates** under **Windows update rings** and are delivered as
+Windows Update for Business CSP settings on the next SyncML check-in. They only
+apply while the Windows rule's enforcement is `enforce`; the minimum version in
+that rule remains a compliance signal.
+
+The settings card is the **tenant default ring**. A policy can override it with a
+`mttx.windows.update` configuration carrying the same settings JSON; the
+existing policy assignment and priority resolution decides which scoped ring a
+device receives. The most specific resolved configuration wins, and a device
+with no scoped ring keeps the default. The policy editor's advanced JSON view is
+the current authoring path for scoped rings.
+
+| Control | What is delivered | Limit |
+| --- | --- | --- |
+| Quality ring | Deferral (0–30 days), deadline (0–30 days), restart grace (0–7) and an optional pause | Windows caps a pause at 35 days. While the configured pause date is in the future the node is re-armed on each check-in, so it behaves as a rolling hold rather than an exact calendar date. Windows ignores the ring when updates are disabled by another policy |
+| Feature update target | `TargetReleaseVersion` + `ProductVersion`, deferral (0–365 days), deadline (0–30 days), restart grace (0–7), a rollout hold and an optional pause | Only known release markers (21H2–25H2) are accepted; exact build numbers are rejected. A target below the installed release does not downgrade a device; Windows then offers no feature updates until the target changes. A pause is re-armed daily while its date is in the future, subject to Windows' 60-day cap |
+| Driver policy | Include drivers in quality updates, or exclude them (`ExcludeWUDriversInQualityUpdate`) | Per-driver approval and driver inventory come from the Graph deployment service, which Mattrax does not integrate |
+| Expedite | A KB id, a future start and end date, and a deadline. An active window clears the quality deferral, pause and grace period for every Windows device | There is no per-KB CSP. The KB is audit metadata; the whole quality ring is accelerated. A window that has already ended, or a partial window, is rejected |
+
+The Windows update-ring card reports how many devices are at or above a feature
+target. Mattrax maps the common release markers (`21H2`–`25H2`) to their first
+build; a target it cannot map is reported as **unknown** for every device
+rather than assumed complete. A device with no reported build is also unknown.
+
+The page states the same limits. There is no way to express "install this
+exact KB" over OMA-DM: a zero-day response is "expedite the quality ring now,
+with a short deadline", and the audit entry names the KB the operator intended.
 
 ## Remediating devices
 

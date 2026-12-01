@@ -18,7 +18,15 @@ import {
   parseOsUpdateConfiguration,
   parseOsUpdateConfigurationKind,
   unsupportedAppleOsPolicyFamily,
+  windowsFeatureTargetBuild,
+  windowsFeatureTargetProgress,
   windowsOsUpdatePolicyNodes,
+  windowsUpdatePolicyProblem,
+  windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsPayload,
+  resolveWindowsUpdateSettings,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
+  DEFAULT_WINDOWS_UPDATE_SETTINGS,
 } from "./index.js";
 import type { MacOsUpdateCatalog, OsPolicyRule } from "./index.js";
 
@@ -444,6 +452,281 @@ describe("policy remediation payloads", () => {
       "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod",
     ]);
     expect(nodes.some((node) => node.omaUri.includes("TargetReleaseVersion"))).toBe(false);
+  });
+
+  it("resolves a scoped Windows ring from policy configurations", () => {
+    const defaults = windowsUpdateSettingsDefaultsForRule(
+      rule({ platform: "windows", enforcement: "enforce", deferralDays: 7 }),
+    );
+    const payload = {
+      ...windowsUpdateSettingsPayload(defaults),
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+      featureDeferralDays: 3,
+      qualityDeferralDays: 1,
+    };
+
+    const resolved = resolveWindowsUpdateSettings(defaults, [
+      { kind: "mttx.windows.laps", data: {} },
+      { kind: WINDOWS_UPDATE_CONFIGURATION_KIND, data: payload },
+    ]);
+
+    expect(resolved).toMatchObject({
+      qualityDeferralDays: 1,
+      featureDeferralDays: 3,
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+    });
+
+    const fallback = resolveWindowsUpdateSettings(defaults, [
+      { kind: WINDOWS_UPDATE_CONFIGURATION_KIND, data: { qualityDeferralDays: "bad" } },
+    ]);
+    expect(fallback).toEqual(defaults);
+  });
+
+  it("seeds the Windows card from a legacy ring without changing delivery", () => {
+    const legacyRule = rule({
+      platform: "windows",
+      enforcement: "enforce",
+      deferralDays: 7,
+    });
+    const seeded = windowsUpdateSettingsDefaultsForRule(legacyRule);
+
+    expect(seeded).toMatchObject({
+      qualityDeferralDays: 7,
+      qualityDeadlineDays: 7,
+      featureDeferralDays: 7,
+      featureDeadlineDays: 0,
+    });
+    const legacyNodes = windowsOsUpdatePolicyNodes(legacyRule, null, now);
+    const seededNodes = windowsOsUpdatePolicyNodes(legacyRule, seeded, now);
+
+    // The seeded card may add the explicit driver node, but every deferral
+    // and deadline from the legacy ring must survive the first save.
+    for (const node of legacyNodes)
+      expect(seededNodes.find((entry) => entry.omaUri === node.omaUri)?.value).toBe(node.value);
+  });
+
+  it("delivers a feature target, driver policy and deadlines when configured", () => {
+    const settings = {
+      ...DEFAULT_WINDOWS_UPDATE_SETTINGS,
+      qualityDeferralDays: 5,
+      qualityDeadlineDays: 3,
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+      featureDeferralDays: 10,
+      featureDeadlineDays: 7,
+      driverMode: "defer" as const,
+    };
+
+    const nodes = windowsOsUpdatePolicyNodes(
+      rule({ platform: "windows", enforcement: "enforce" }),
+      settings,
+      now,
+    );
+    const byUri = new Map(nodes.map((node) => [node.omaUri, node]));
+
+    expect(byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/TargetReleaseVersion")).toEqual({
+      omaUri: "./Device/Vendor/MSFT/Policy/Config/Update/TargetReleaseVersion",
+      value: "24H2",
+      format: "chr",
+    });
+    expect(byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/ProductVersion")?.value).toBe(
+      "Windows 11",
+    );
+    expect(
+      byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineForFeatureUpdates")
+        ?.value,
+    ).toBe("7");
+    expect(
+      byUri.get(
+        "./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriodForFeatureUpdates",
+      )?.value,
+    ).toBe("0");
+    expect(
+      byUri.get("./Device/Vendor/MSFT/Policy/Config/Update/ExcludeWUDriversInQualityUpdate")
+        ?.value,
+    ).toBe("1");
+    expect(nodes.filter((node) => node.omaUri.endsWith("AllowAutoUpdate"))).toHaveLength(1);
+  });
+
+  it("holds a feature rollout until its start date", () => {
+    const settings = {
+      ...DEFAULT_WINDOWS_UPDATE_SETTINGS,
+      featureRolloutStartAt: new Date("2026-12-01T00:00:00.000Z"),
+    };
+
+    const early = new Map(
+      windowsOsUpdatePolicyNodes(
+        rule({ platform: "windows", enforcement: "enforce" }),
+        settings,
+        now,
+      ).map((node) => [node.omaUri, node.value]),
+    );
+
+    expect(
+      early.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates"),
+    ).toBe("1");
+    expect(
+      early.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdatesStartTime"),
+    ).toBe("2026-11-20");
+
+    const after = new Map(
+      windowsOsUpdatePolicyNodes(
+        rule({ platform: "windows", enforcement: "enforce" }),
+        settings,
+        new Date("2026-12-02T00:00:00.000Z"),
+      ).map((node) => [node.omaUri, node.value]),
+    );
+
+    expect(
+      after.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseFeatureUpdates"),
+    ).toBe("0");
+  });
+
+  it("accelerates the quality ring only while an expedite window is active", () => {
+    const settings = {
+      ...DEFAULT_WINDOWS_UPDATE_SETTINGS,
+      qualityDeferralDays: 20,
+      qualityPauseUntil: new Date("2026-11-30T00:00:00.000Z"),
+      expedite: {
+        kbId: "KB5040442",
+        startsAt: new Date("2026-11-19T00:00:00.000Z"),
+        endsAt: new Date("2026-11-25T00:00:00.000Z"),
+        deadlineDays: 0,
+      },
+    };
+
+    const active = new Map(
+      windowsOsUpdatePolicyNodes(
+        rule({ platform: "windows", enforcement: "enforce", deferralDays: 5 }),
+        settings,
+        now,
+      ).map((node) => [node.omaUri, node.value]),
+    );
+
+    expect(
+      active.get("./Device/Vendor/MSFT/Policy/Config/Update/DeferQualityUpdatesPeriodInDays"),
+    ).toBe("0");
+    expect(
+      active.get("./Device/Vendor/MSFT/Policy/Config/Update/PauseQualityUpdates"),
+    ).toBe("0");
+    expect(
+      active.get("./Device/Vendor/MSFT/Policy/Config/Update/ConfigureDeadlineGracePeriod"),
+    ).toBe("0");
+
+    const expired = new Map(
+      windowsOsUpdatePolicyNodes(
+        rule({ platform: "windows", enforcement: "enforce", deferralDays: 5 }),
+        settings,
+        new Date("2026-12-01T00:00:00.000Z"),
+      ).map((node) => [node.omaUri, node.value]),
+    );
+
+    expect(
+      expired.get("./Device/Vendor/MSFT/Policy/Config/Update/DeferQualityUpdatesPeriodInDays"),
+    ).toBe("20");
+  });
+
+  it("maps feature release markers to a build and reports unknown honestly", () => {
+    expect(windowsFeatureTargetBuild("Windows 11", "24H2")).toBe("10.0.26100");
+    expect(windowsFeatureTargetBuild("11", "23H2")).toBe("10.0.22631");
+    expect(windowsFeatureTargetBuild("Windows 10", "22H2")).toBe("10.0.19045");
+    expect(windowsFeatureTargetBuild("Windows 11", "99H9")).toBeNull();
+    expect(windowsFeatureTargetBuild(null, "10.0.26100")).toBe("10.0.26100");
+
+    const progress = windowsFeatureTargetProgress(
+      [
+        { osBuild: "26100.1742", osVersion: "10.0.26100", count: 3 },
+        { osBuild: "22631.4890", osVersion: "10.0.22631", count: 2 },
+        { osBuild: null, osVersion: null, count: 1 },
+      ],
+      { featureTargetProduct: "Windows 11", featureTargetVersion: "24H2" },
+    );
+
+    expect(progress).toEqual({
+      targetVersion: "24H2",
+      targetProduct: "Windows 11",
+      minimumBuild: "10.0.26100",
+      reached: 3,
+      below: 2,
+      unknown: 1,
+    });
+
+    expect(
+      windowsFeatureTargetProgress([{ osBuild: "22631.4890", osVersion: "10.0.22631", count: 4 }], {
+        featureTargetProduct: "Windows 11",
+        featureTargetVersion: "99H9",
+      }),
+    ).toEqual({
+      targetVersion: "99H9",
+      targetProduct: "Windows 11",
+      minimumBuild: null,
+      reached: 0,
+      below: 0,
+      unknown: 4,
+    });
+  });
+
+  it("reads Windows inventory builds without treating the naked build as a version", () => {
+    const progress = windowsFeatureTargetProgress(
+      [
+        { osVersion: "10.0.22631", osBuild: "22631.4890", count: 5 },
+        { osVersion: "10.0.26100", osBuild: "26100.1742", count: 1 },
+      ],
+      { featureTargetProduct: "Windows 11", featureTargetVersion: "24H2" },
+    );
+
+    expect(progress).toEqual({
+      targetVersion: "24H2",
+      targetProduct: "Windows 11",
+      minimumBuild: "10.0.26100",
+      reached: 1,
+      below: 5,
+      unknown: 0,
+    });
+
+    // A naked build is not a product version; without osVersion it is unknown.
+    expect(
+      windowsFeatureTargetProgress([{ osBuild: "26100.1742", count: 2 }], {
+        featureTargetProduct: "Windows 11",
+        featureTargetVersion: "24H2",
+      }),
+    ).toMatchObject({ reached: 0, below: 0, unknown: 2 });
+  });
+
+  it("rejects target, pause and expedite combinations that cannot be delivered", () => {
+    const base = DEFAULT_WINDOWS_UPDATE_SETTINGS;
+
+    expect(windowsUpdatePolicyProblem(base, now)).toBeUndefined();
+    expect(
+      windowsUpdatePolicyProblem({ ...base, featureTargetVersion: "24H2" }, now),
+    ).toContain("version and product");
+    expect(
+      windowsUpdatePolicyProblem(
+        {
+          ...base,
+          featureTargetVersion: "24H2",
+          featureTargetProduct: "Windows 11",
+          qualityPauseUntil: new Date(now.getTime() + 36 * 24 * 60 * 60 * 1000),
+        },
+        now,
+      ),
+    ).toContain("35 days");
+    expect(
+      windowsUpdatePolicyProblem(
+        {
+          ...base,
+          expedite: {
+            kbId: "5040442",
+            startsAt: now,
+            endsAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+            deadlineDays: 1,
+          },
+        },
+        now,
+      ),
+    ).toContain("KB number");
   });
 
   it("only sets the Android system update policy when enforcing", () => {

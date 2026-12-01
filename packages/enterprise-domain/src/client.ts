@@ -64,6 +64,8 @@ export * from "./softwareUpdates.ts";
 
 export * from "./osPolicy.ts";
 
+export * from "./softwareCompliance.ts";
+
 export * from "./scripts.ts";
 
 export * from "./restrictedSoftware.ts";

@@ -20,6 +20,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "policy.deployment_failed",
   "enrollment.attempt_failed",
   "restricted_software.violation",
+  "software.licence_over_allocated",
+  "software.licence_unused",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -37,6 +39,8 @@ export const WEBHOOK_EVENT_LABELS: Record<WebhookEventType, string> = {
   "policy.deployment_failed": "Policy deployment failed",
   "enrollment.attempt_failed": "Enrollment attempt failed",
   "restricted_software.violation": "Restricted software violation",
+  "software.licence_over_allocated": "Software licence over-allocated",
+  "software.licence_unused": "Software licence unused",
 };
 
 /**

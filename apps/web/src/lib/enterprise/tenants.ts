@@ -188,6 +188,8 @@ export const createTenantsClient = () => ({
       metadata: Record<string, Schema.Json> | null;
       appStoreRegion: string | null;
       autoUnlinkUnavailableApplications: boolean;
+      applicationUsageEnabled: boolean;
+      applicationUsageRetentionDays: number;
       appleWatchEnrollmentEnabled: boolean;
     }>,
   ) =>

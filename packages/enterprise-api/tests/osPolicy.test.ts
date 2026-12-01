@@ -4,7 +4,9 @@ import {
   EnterpriseBadRequest,
   EnterprisePermissionDenied,
   EnterpriseUnauthorized,
+  StepUpRequired,
 } from "@mattrax/enterprise-domain";
+import type { UpdateWindowsUpdatePolicyRequest } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
 import { SOFA_MACOS_FEED_URL } from "@mattrax/enterprise-backend";
 import {
@@ -57,7 +59,7 @@ const seedCatalog = (db: ReturnType<typeof makeDb>) => {
   });
 };
 
-const makeContext = async () => {
+const makeContext = async (options: { requireStepUp?: boolean } = {}) => {
   const db = makeDb();
 
   db.store.account.push({
@@ -83,7 +85,16 @@ const makeContext = async () => {
     revokeApiToken: () => Effect.succeed({ status: "ok" }),
     requestEmailChange: () => Effect.succeed({ status: "ok" }),
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
-    requireStepUp: () => Effect.void,
+    requireStepUp: () =>
+      options.requireStepUp === false
+        ? Effect.fail(
+            new StepUpRequired({
+              message: "A fresh step-up is required.",
+              action: "device-command",
+              methods: ["passkey", "totp"],
+            }),
+          )
+        : Effect.void,
   };
 
   const service = createEnterpriseService(
@@ -1210,5 +1221,212 @@ describe("fleet header with mixed rules", () => {
       enforcement: "off",
       deferralEndsAt: null,
     });
+  });
+});
+
+describe("Windows update policy API", () => {
+  const payload = (overrides: Partial<UpdateWindowsUpdatePolicyRequest> = {}) => ({
+    qualityDeferralDays: 5,
+    qualityDeadlineDays: 3,
+    qualityGraceDays: 2,
+    qualityPauseUntil: null,
+    featureTargetVersion: "24H2",
+    featureTargetProduct: "Windows 11",
+    featureDeferralDays: 10,
+    featureDeadlineDays: 7,
+    featureGraceDays: 1,
+    featureRolloutStartAt: null,
+    featurePauseUntil: null,
+    driverMode: "defer" as const,
+    expediteKbId: null,
+    expediteStartsAt: null,
+    expediteEndsAt: null,
+    expediteDeadlineDays: null,
+    ...overrides,
+  });
+
+  it("returns inert defaults before anything is saved", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    const policy = await runEffect(
+      service.getWindowsUpdatePolicy(request(headers), tenant.id),
+    );
+
+    expect(policy.updatedAt).toBeNull();
+    expect(policy.applies).toBe(false);
+    expect(policy.settings).toMatchObject({
+      qualityDeferralDays: 0,
+      featureTargetVersion: null,
+      driverMode: "automatic",
+    });
+    expect(policy.capability.expedite).toBe("fleet-wide");
+    expect(policy.capability.driverApproval).toBe(false);
+  });
+
+  it("opens a legacy Windows ring with its deferral seeded", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await runEffect(
+      service.patchTenantOsPolicy(request(headers), tenant.id, {
+        platforms: [
+          {
+            platform: "windows",
+            minimumVersion: "10.0.22631",
+            enforcement: "enforce",
+            deferralDays: 7,
+          },
+        ],
+      }),
+    );
+
+    const policy = await runEffect(
+      service.getWindowsUpdatePolicy(request(headers), tenant.id),
+    );
+
+    expect(policy.updatedAt).toBeNull();
+    expect(policy.settings).toMatchObject({
+      qualityDeferralDays: 7,
+      qualityDeadlineDays: 7,
+      featureDeferralDays: 7,
+      featureDeadlineDays: 0,
+    });
+  });
+
+  it("persists the ring and reports feature-target progress", async () => {
+    const { service, headers, db } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await runEffect(
+      service.patchTenantOsPolicy(request(headers), tenant.id, {
+        platforms: [
+          {
+            platform: "windows",
+            minimumVersion: "10.0.22631",
+            enforcement: "enforce",
+            deferralDays: 5,
+          },
+        ],
+      }),
+    );
+
+    for (const [id, osVersion, osBuild] of [
+      ["win-1", "10.0.26100", "26100.1742"],
+      ["win-2", "10.0.22631", "22631.4890"],
+    ] as const)
+      db.store.device.push({
+        id,
+        organizationId: tenant.id,
+        proto: "win",
+        status: "enrolled",
+        name: id,
+        osVersion,
+        osBuild,
+        osEdition: "Windows 11",
+        enrolledAt: now,
+        lastSeenAt: now,
+      });
+
+    const saved = await runEffect(
+      service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload()),
+    );
+
+    expect(saved.applies).toBe(true);
+    expect(saved.updatedAt).toBeTruthy();
+    expect(saved.settings).toMatchObject({
+      qualityDeferralDays: 5,
+      featureTargetVersion: "24H2",
+      featureTargetProduct: "Windows 11",
+      driverMode: "defer",
+    });
+    expect(saved.featureTarget).toEqual({
+      targetVersion: "24H2",
+      targetProduct: "Windows 11",
+      minimumBuild: "10.0.26100",
+      reached: 1,
+      below: 1,
+      unknown: 0,
+    });
+
+    expect(db.store.audit_log).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          action: "tenant.windows_update_policy_updated",
+          targetId: tenant.id,
+        }),
+      ]),
+    );
+
+    const reread = await runEffect(
+      service.getWindowsUpdatePolicy(request(headers), tenant.id),
+    );
+
+    expect(reread.settings.driverMode).toBe("defer");
+  });
+
+  it("rejects an invalid target and an unparseable date", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(
+        service.patchWindowsUpdatePolicy(
+          request(headers),
+          tenant.id,
+          payload({ featureTargetProduct: null }),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    await expect(
+      runEffect(
+        service.patchWindowsUpdatePolicy(
+          request(headers),
+          tenant.id,
+          payload({ qualityPauseUntil: "not-a-date" }),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("requires a fresh step-up before changing the Windows ring", async () => {
+    const { service, headers } = await makeContext({ requireStepUp: false });
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(
+        service.patchWindowsUpdatePolicy(request(headers), tenant.id, payload()),
+      ),
+    ).rejects.toMatchObject({ _tag: "StepUpRequired" });
+  });
+
+  it("requires manage permission, not just read", async () => {
+    const { service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    // The creator is an owner. A read-only member is covered by the shared RBAC
+    // suite; this asserts the write path is not reachable with a missing session.
+    await expect(
+      runEffect(service.patchWindowsUpdatePolicy(request({}), tenant.id, payload())),
+    ).rejects.toBeInstanceOf(EnterpriseUnauthorized);
   });
 });

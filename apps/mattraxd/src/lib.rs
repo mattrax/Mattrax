@@ -17,6 +17,7 @@ pub mod result;
 pub mod state;
 pub mod trigger;
 pub mod update;
+pub mod usage;
 pub mod util;
 
 /// Package/build version embedded at compile time. `MATTRAXD_VERSION` lets a

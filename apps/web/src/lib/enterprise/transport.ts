@@ -149,6 +149,10 @@ type EnterpriseOsPolicyClient = Effect.Success<
 
 type EnterpriseCutoverClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseCutover"];
 
+type EnterpriseSoftwareComplianceClient = Effect.Success<
+  ReturnType<typeof clientEffect>
+>["SoftwareComplianceApi"];
+
 type ScriptApiClient = Effect.Success<ReturnType<typeof scriptClientEffect>>["ScriptApi"];
 
 /**
@@ -534,6 +538,15 @@ function osPolicyEndpoint<A, E>(
   );
 }
 
+function softwareComplianceEndpoint<A, E>(
+  call: (api: EnterpriseSoftwareComplianceClient) => Effect.Effect<A, E, never>,
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(clientEffect(context), (client) => client.SoftwareComplianceApi),
+    call,
+  );
+}
+
 function cutoverEndpoint<A, E>(
   call: (api: EnterpriseCutoverClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -618,6 +631,7 @@ export type {
   EnterpriseSoftwareUpdateClient,
   EnterpriseOsPolicyClient,
   EnterpriseCutoverClient,
+  EnterpriseSoftwareComplianceClient,
   FleetMigrationApiClient,
 };
 
@@ -632,6 +646,7 @@ export {
   identityEndpoint,
   softwareUpdateEndpoint,
   osPolicyEndpoint,
+  softwareComplianceEndpoint,
   cutoverEndpoint,
   listEndpoint,
   windowsEndpoint,

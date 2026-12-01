@@ -94,6 +94,10 @@ export const TenantDetail = Schema.Struct({
   autoUnlinkUnavailableApplications: Schema.optional(Schema.Boolean),
   /** Whether macOS local-account risk reasons make a device unhealthy. */
   localAccountHealthEnabled: Schema.optional(Schema.Boolean),
+  /** Whether endpoint usage telemetry is collected for this tenant. */
+  applicationUsageEnabled: Schema.optional(Schema.Boolean),
+  /** Days per-application usage is retained; 30–730. */
+  applicationUsageRetentionDays: Schema.optional(Schema.Finite),
   /** Whether enrollment profiles advertise Apple Watch pairing. Default off. */
   appleWatchEnrollmentEnabled: Schema.optional(Schema.Boolean),
   /** Managed local administrator rotation interval in days; null is off. */
@@ -219,6 +223,10 @@ export const PatchTenantRequest = Schema.Struct({
   appStoreRegion: Schema.optional(NullableString),
   autoUnlinkUnavailableApplications: Schema.optional(Schema.Boolean),
   localAccountHealthEnabled: Schema.optional(Schema.Boolean),
+  /** Turn per-application usage collection on or off. */
+  applicationUsageEnabled: Schema.optional(Schema.Boolean),
+  /** Days usage rows are kept; 30–730. */
+  applicationUsageRetentionDays: Schema.optional(Schema.Finite),
   /** Advertise Apple Watch pairing in enrollment profiles. Default off. */
   appleWatchEnrollmentEnabled: Schema.optional(Schema.Boolean),
   /** Rotate the managed local administrator every 30, 60 or 90 days; null off. */

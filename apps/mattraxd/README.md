@@ -16,6 +16,12 @@ The Swift implementation this replaces lived in `macos/Sources/main.swift` until
 1.0. The Rust crate is now the only implementation; `scripts/build-macos.sh`
 builds it and packages the same payload layout.
 
+On macOS the same daemon also samples application usage: it reads the frontmost
+application, accumulates active seconds per bundle id per UTC day and reports
+the completed day to `POST /api/v1/application-usage-agent/report`. That is the
+data behind the dashboard's usage and licence compliance report; it is not
+collected on any other platform.
+
 ## How delivery works
 
 1. An operator creates a script and assigns it to devices or groups.
@@ -326,6 +332,47 @@ The server re-applies the 64 KiB per-stream cap, redacts environment values
 marked secret, stores the result and writes one `script.run_completed` or
 `script.run_failed` entry to the device timeline.
 
+## Application usage
+
+Usage is aggregate foreground time, not application content:
+
+- every 15 seconds the daemon asks `NSWorkspace` for the frontmost
+  application's bundle id and display name;
+- active seconds accumulate per bundle id per UTC day in
+  `/var/lib/mattrax/usage-state.json` (atomic private write, bounded to 500
+  applications and seven pending days);
+- each completed day is posted to `POST
+  /api/v1/application-usage-agent/report` with the same signed device token as
+  the script channel, and retried with exponential backoff;
+- no window titles, document names, URLs or per-session samples are collected,
+  stored or sent.
+
+The sampler only reports bundle ids on its whitelist. When a
+`com.mattrax.application-usage` profile is installed it supplies the tenant's
+identifier list, the server URL, the device token and optional sampling
+intervals. Without that payload the daemon reuses the credentials of an
+installed `com.mattrax.script` or `com.mattrax.restricted-software` profile
+and derives the whitelist from the app bundles installed under the standard
+application roots.
+
+Sampling pauses while the screen is asleep or the session has been idle for five
+minutes. The tenant-level opt-out is enforced by the server: a disabled response
+discards any queued days and pauses sampling for 24 hours, then the device
+probes again so re-enabling collection needs no restart. The device also honours
+`Enabled=false` in the usage payload and `MATTRAX_APPLICATION_USAGE=off` for
+local testing.
+Elapsed time comes from a monotonic clock and is capped per sample, so a clock
+change or a suspended machine cannot fabricate usage. A backwards clock at
+midnight merges into the pending day instead of double-counting.
+
+The sampler is a small hand-written `NSWorkspace` binding (`objc_msgSend`
+plus CoreGraphics for screen-sleep and idle detection) so the daemon adds no
+new crate. A launchd system daemon does not share the logged-in user's
+WindowServer session, so when the daemon's own lookup returns nothing it asks a
+one-shot copy of itself for a sample through
+`launchctl asuser <console-uid> ... agent usage-sample`. That helper re-checks
+idle and screen state in the user's domain and prints one JSON object. Off
+macOS it reports nothing and the daemon still builds and runs.
 ## TypeScript scripts
 
 A `typescript` script is one file. The server parses it with the TypeScript
@@ -371,6 +418,9 @@ command; use a shell script for that.
   timestamps, the last boot time, console user and a network fingerprint. It
   never stores script bodies or output; both live in the installed profile and
   the server. The JSON shape is identical to the Swift agent's.
+- `/var/lib/mattrax/usage-state.json` holds per-bundle-id active seconds for the
+  current UTC day and a bounded queue of completed days awaiting delivery. It
+  never stores window titles, document names or per-session samples.
 - `/var/log/mattraxd.log` records trigger decisions and exit codes, not
   stdout/stderr.
 - A user-context script runs through `launchctl asuser <uid>` and is skipped when
