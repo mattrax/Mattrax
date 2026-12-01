@@ -31,6 +31,10 @@ const likePattern = (term: string) =>
 
 const TERMS = [
   "Design",
+  "design",
+  "DESIGN",
+  "Ser-1234",
+  "ser-1234",
   "49999",
   "14.4",
   "SER-1234",
@@ -80,7 +84,7 @@ describe.skipIf(!enabled)("device FULLTEXT substring parity", () => {
         )
       ) STORED,
       FULLTEXT KEY device_search_document_fulltext (search_org, search_document) WITH PARSER ngram
-    ) ENGINE=InnoDB`);
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`);
 
     await fixture.query(`INSERT INTO device (id, organization_id, name, physical_name, serial, model, model_identifier, dm_identifier, asset_tag, notes, os_version, os_edition, os_build, status, search_org) VALUES
       ('special-1','org-1','The Design Machine','physical 1','SER-1234','Jumbo Model','Model-ID-1','DM-1','ASSET-42','Loaner note for design team','14.4.1','Sonoma','23E42','enrolled','org1'),
@@ -102,6 +106,37 @@ describe.skipIf(!enabled)("device FULLTEXT substring parity", () => {
              IF(n % 9 = 0, 'unenrolling', 'enrolled'), 'org1'
       FROM seq`);
 
+    await fixture.query(
+      "CREATE TABLE enterprise_group (id varchar(255) PRIMARY KEY, organization_id varchar(255) NOT NULL, name varchar(255) NOT NULL) ENGINE=InnoDB",
+    );
+    await fixture.query(
+      "CREATE TABLE group_device (group_id varchar(255) NOT NULL, device_id varchar(255) NOT NULL, PRIMARY KEY (group_id, device_id)) ENGINE=InnoDB",
+    );
+    await fixture.query(
+      "CREATE TABLE device_attribute (organization_id varchar(255) NOT NULL, device_id varchar(255) NOT NULL, value text) ENGINE=InnoDB",
+    );
+    await fixture.query(
+      "CREATE TABLE device_local_account (organization_id varchar(255) NOT NULL, device_id varchar(255) NOT NULL, username varchar(255) NOT NULL) ENGINE=InnoDB",
+    );
+    await fixture.query(
+      "INSERT INTO enterprise_group (id, organization_id, name) VALUES ('group-design', 'org-1', 'Design Guild')",
+    );
+    await fixture.query(
+      "INSERT INTO group_device (group_id, device_id) VALUES ('group-design', 'special-1')",
+    );
+    await fixture.query(
+      "INSERT INTO device_attribute (organization_id, device_id, value) VALUES ('org-1', 'special-2', 'Platform Design')",
+    );
+    await fixture.query(
+      "INSERT INTO device_local_account (organization_id, device_id, username) VALUES ('org-1', 'dev-1', 'designer')",
+    );
+
+    const [tokenSize] = await fixture.query("SELECT @@ngram_token_size AS size");
+    expect(Number(tokenSize?.size)).toBe(2);
+
+    const [inserted] = await fixture.query("SELECT COUNT(*) AS count FROM device");
+    expect(Number(inserted?.count)).toBe(5003);
+
     await fixture.query("ANALYZE TABLE device");
   });
 
@@ -113,7 +148,7 @@ describe.skipIf(!enabled)("device FULLTEXT substring parity", () => {
     const like = likePattern(`%${term}%`);
     const normalized = normalizeDeviceSearchText(term);
     const fullText =
-      normalized.length >= 2
+      normalized.length >= 4
         ? `MATCH(search_org, search_document) AGAINST (${JSON.stringify(`+org1 +"${normalized}"`)} IN BOOLEAN MODE) AND (${like})`
         : `(${like})`;
 
@@ -133,6 +168,36 @@ describe.skipIf(!enabled)("device FULLTEXT substring parity", () => {
 
       expect(ids(matched), term).toEqual(ids(liked));
     }
+  });
+
+  it("matches the LIKE plan through the handler's selective union", async () => {
+    const term = "Design";
+    const normalized = normalizeDeviceSearchText(term);
+    const like = likePattern(`%${term}%`);
+    const fullText = `MATCH(search_org, search_document) AGAINST (${JSON.stringify(
+      `+org1 +"${normalized}"`,
+    )} IN BOOLEAN MODE) AND (${like})`;
+
+    const groupHits =
+      "id IN (SELECT gd.device_id FROM group_device gd JOIN enterprise_group g ON g.id = gd.group_id WHERE g.organization_id = 'org-1' AND g.name LIKE '%Design%')";
+    const attributeHits =
+      "id IN (SELECT da.device_id FROM device_attribute da WHERE da.organization_id = 'org-1' AND da.value LIKE '%Design%')";
+    const localHits =
+      "id IN (SELECT dla.device_id FROM device_local_account dla WHERE dla.organization_id = 'org-1' AND dla.username LIKE '%Design%')";
+
+    const union = `SELECT id FROM device WHERE organization_id = 'org-1' AND id IN (
+      SELECT id FROM (
+        SELECT id FROM device WHERE organization_id = 'org-1' AND ${fullText}
+        UNION ALL SELECT id FROM device WHERE organization_id = 'org-1' AND ${groupHits}
+        UNION ALL SELECT id FROM device WHERE organization_id = 'org-1' AND ${attributeHits}
+        UNION ALL SELECT id FROM device WHERE organization_id = 'org-1' AND ${localHits}
+      ) hits
+    ) ORDER BY id`;
+    const likePlan = `SELECT id FROM device WHERE organization_id = 'org-1' AND (${like} OR ${groupHits} OR ${attributeHits} OR ${localHits}) ORDER BY id`;
+    const ids = (rows: ReadonlyArray<unknown>) =>
+      rows.map((row) => String((row as { id?: unknown }).id));
+
+    expect(ids(await fixture.query(union))).toEqual(ids(await fixture.query(likePlan)));
   });
 
   it("scopes the FULLTEXT candidate set to the organisation token", async () => {
@@ -159,6 +224,6 @@ describe.skipIf(!enabled)("device FULLTEXT substring parity", () => {
     );
 
     expect(compiled.sql).toMatch(/match\(.*search_document.*\) against/i);
-    expect(compiled.params).toEqual(['+org1 +"ser1234"']);
+    expect(compiled.params).toEqual(['+org1 +"ser1234"', "ser1234"]);
   });
 });

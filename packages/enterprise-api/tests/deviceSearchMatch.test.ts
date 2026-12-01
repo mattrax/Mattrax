@@ -1,6 +1,10 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
+import {
+  FULLTEXT_PROBE_LIMIT,
+  isSelectiveFullTextMatchCount,
+} from "../src/deviceSearchSql.js";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 import {
   makeDb,
@@ -143,6 +147,14 @@ const likePatterns = (context: Context) => {
 };
 
 describe("device free-text search modes", () => {
+  it("uses the documented probe threshold", () => {
+    expect(isSelectiveFullTextMatchCount(0)).toBe(false);
+    expect(isSelectiveFullTextMatchCount(1)).toBe(true);
+    expect(isSelectiveFullTextMatchCount(FULLTEXT_PROBE_LIMIT - 1)).toBe(true);
+    expect(isSelectiveFullTextMatchCount(FULLTEXT_PROBE_LIMIT)).toBe(false);
+    expect(isSelectiveFullTextMatchCount(FULLTEXT_PROBE_LIMIT + 1)).toBe(false);
+  });
+
   it("keeps substring matching as the default", async () => {
     const context = makeContext();
 

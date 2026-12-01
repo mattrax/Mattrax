@@ -50,6 +50,17 @@ export const devicePrefixSearchCondition = (
 export const normalizeDeviceSearchText = (value: string) =>
   value.toLowerCase().replaceAll(/[^a-z0-9]+/g, "");
 
+/** Indexed-match probe budget; see {@link isSelectiveFullTextMatchCount}. */
+export const FULLTEXT_PROBE_LIMIT = 1_024;
+
+/**
+ * Whether a bounded FULLTEXT probe result should use the indexed union.
+ * Zero means no device-text benefit; the limit and above is a broad term where
+ * the ordered-name-index LIKE plan is faster.
+ */
+export const isSelectiveFullTextMatchCount = (count: number) =>
+  count > 0 && count < FULLTEXT_PROBE_LIMIT;
+
 /**
  * FULLTEXT predicate over the generated search document.
  *
@@ -70,7 +81,7 @@ export const deviceFullTextMatchCondition = (
   normalizedOrganizationId: string,
   normalized: string,
 ): SQL =>
-  sql`match(${sql.identifier("search_org")}, ${sql.identifier("search_document")}) against (${`+${normalizedOrganizationId} +"${normalized}"`} in boolean mode)`;
+  sql`(match(${sql.identifier("search_org")}, ${sql.identifier("search_document")}) against (${`+${normalizedOrganizationId} +"${normalized}"`} in boolean mode) and char_length(${normalized}) >= @@ngram_token_size)`;
 
 /**
  * The indexed membership lookup used by invites.

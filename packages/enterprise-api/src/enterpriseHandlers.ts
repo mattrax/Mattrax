@@ -848,9 +848,11 @@ import type {
 import type { EmailTransport } from "@mattrax/email";
 import { appleBusinessManager } from "./appleBusinessManager.ts";
 import {
+  FULLTEXT_PROBE_LIMIT,
   deviceFullTextMatchCondition,
   devicePrefixSearchCondition,
   invitationMemberExistsWhere,
+  isSelectiveFullTextMatchCount,
   normalizeDeviceSearchText,
 } from "./deviceSearchSql.js";
 
@@ -2399,18 +2401,13 @@ const MAX_PENDING_INVITATIONS_PER_TENANT = 50;
 const BULK_MEMBER_WRITE_CHUNK = Common.BULK_MEMBER_LIMIT;
 
 /**
- * Bounded FULLTEXT probe. When the index reports at least this many matches,
- * substring search keeps the LIKE plan: the ordered name index can stop once
- * it has a page, while FULLTEXT would materialise every match first. Selective
- * terms use the FULLTEXT index with LIKE verification.
+ * Terms shorter than this use LIKE. Three-character ngram phrases are not a
+ * reliable superset of LIKE (MySQL can miss a 3-char phrase even inside a
+ * longer token), so the indexed path starts at four characters. This also
+ * keeps token sizes up to 4 correct; the runtime guard additionally skips any
+ * term shorter than the configured `ngram_token_size`.
  */
-const FULLTEXT_PROBE_LIMIT = 1_024;
-
-/**
- * Terms shorter than this use LIKE. The migration asserts `ngram_token_size`
- * is the default 2, so every 2+ character term has at least one token.
- */
-const FULLTEXT_MIN_SEARCH_CHARS = 2;
+const FULLTEXT_MIN_SEARCH_CHARS = 4;
 
 const INVITATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -9095,11 +9092,9 @@ const createEnterpriseServiceImpl = ({
             .as("device_fulltext_probe"),
         );
 
-      const matches = Number(probe?.value ?? 0);
-
-      // No device-text match means no FULLTEXT benefit; keep LIKE so a group
-      // or attribute-only search does not materialise a large membership set.
-      return matches > 0 && matches < FULLTEXT_PROBE_LIMIT;
+      // Zero means no device-text benefit; keep LIKE so a group or
+      // attribute-only search does not materialise a large membership set.
+      return isSelectiveFullTextMatchCount(Number(probe?.value ?? 0));
     });
 
   /**

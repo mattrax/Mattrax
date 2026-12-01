@@ -54,6 +54,10 @@ local accounts, timestamps or the platform label. Those columns have no
 tenant-leading prefix index (or, for status, a broad prefix makes MySQL abandon
 the index), and adding any of them makes the optimizer scan the tenant. Use the
 **Status** filter for status, and **Contains** (`substring`) for the other columns.
+**Upgrade note:** **Starts with** searches only the management name, serial and
+`dmIdentifier`; the status label moved to the **Status** filter, and
+model/notes/OS/group/attribute/local-account text remains available through
+**Contains**.
 
 Substring mode (the default) is index-backed for selective terms. The device
 table keeps a generated, normalised `search_document` column (the eleven
@@ -69,21 +73,35 @@ probe decides the plan:
   result set.
 - 1,024 or more matches: the broad term keeps the ordered-name-index LIKE plan,
   which can stop once it has a page instead of materialising every match.
-- Terms shorter than 2 characters after normalisation, terms that normalise to
+- Terms shorter than 4 characters after normalisation, terms that normalise to
   nothing, and terms with no device-text FULLTEXT match (for example a group or
-  attribute-only hit) use LIKE directly.
+  attribute-only hit) use LIKE directly. Three-character ngram phrases are not a
+  reliable superset of LIKE.
 
 A trigger keeps a normalised organisation token in `search_org`; the ngram
 FULLTEXT index covers that column and the generated document, and the query
 requires the tenant token. A common word in another tenant therefore cannot
 inflate this tenant's FULLTEXT scan.
 
-Requirements: MySQL 8/26 with the built-in `ngram` parser active, and
-`ngram_token_size` at 2 (the server default; the self-host Compose file pins
-`--ngram-token-size=2`). The migration calls a temporary procedure that fails
-if the server's token size is not 2, so a misconfigured deployment cannot apply
-the schema silently. Keep the setting at 2; the 2-character search threshold
-and the parity tests assume it.
+Requirements: MySQL 8/26 with InnoDB FULLTEXT and the built-in `ngram`
+parser. PlanetScale/Vitess and other MySQL-compatible proxies without FULLTEXT
+or the ngram parser are not supported. `ngram_token_size` is startup-only: the
+self-host Compose file pins `--ngram-token-size=2`, and an existing container
+must be recreated to pick up a changed setting. The migration raises a warning
+(not an error) when the token size is not 2; the query also guards every term
+with `char_length(term) >= @@ngram_token_size`, so a different token size
+falls back to LIKE for shorter terms instead of silently losing rows. Keep the
+default 2 for the expected coverage; the 4-character threshold keeps token
+sizes up to 4 correct.
+
+Upgrade note: this migration adds a stored generated column, backfills
+`search_org` and builds a FULLTEXT index. MySQL uses a COPY/rebuild for this
+DDL, so a large fleet needs a maintenance window for the table rebuild and FTS
+build. Every step is guarded in `information_schema` and the triggers are
+installed before the backfill: if a step fails (for example disk space), fix the
+cause and re-run the same migration. The `search_org`, `search_document`,
+FULLTEXT index and triggers are intentionally outside the drizzle snapshot;
+`db:generate` does not manage them.
 
 Enrollment and last-seen timestamps are stored, searched and shown in **UTC**. A query is
 treated as a timestamp only when it is a real four-digit year (`2026`), an ISO-like date
