@@ -11,7 +11,7 @@ import { Button } from "@mattrax/ui";
 import { Checkbox, Switch } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ChevronDown, Info } from "~/components/ui/app-icons";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { PasswordInput } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import type { TenantEnrollmentInfo } from "~/lib/enterprise";
@@ -21,7 +21,12 @@ import { queryClient } from "~/lib/query-client";
 import { copyToClipboard, toast } from "~/components/toast";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import Chip from "~/components/settings/status-chip";
-import type { StatusTone } from "~/components/settings/status-chip";
+import {
+  androidEnrollmentStatus,
+  appleEnrollmentStatus,
+  windowsEnrollmentStatus,
+} from "~/lib/enrollment-settings";
+import type { EnrollmentPlatformStatus } from "~/lib/enrollment-settings";
 import AppleByodPanel from "~/components/settings/apple-byod-panel";
 
 export const route = {
@@ -70,8 +75,6 @@ export const route = {
     ]);
   },
 };
-
-type PlatformStatus = { label: string; tone: StatusTone };
 
 export default function EnrollmentSettingsPage() {
   const params = useParams();
@@ -198,27 +201,22 @@ export default function EnrollmentSettingsPage() {
 
   // One status per platform. A row owns both the switch and the readiness it
   // implies, so APNs or Android Enterprise state is never repeated elsewhere.
-  const appleStatus = (): PlatformStatus => {
-    if (!apple()) return { label: "Disabled", tone: "neutral" };
-    if (!apns.data) return { label: "Checking…", tone: "neutral" };
+  const appleStatus = () =>
+    appleEnrollmentStatus({
+      enabled: apple(),
+      apns: apns.data,
+      apnsFailed: apns.isError,
+    });
 
-    return apns.data.configured
-      ? { label: "Ready", tone: "success" }
-      : { label: "APNs setup required", tone: "warning" };
-  };
+  const windowsStatus = () => windowsEnrollmentStatus({ enabled: windows() });
 
-  const windowsStatus = (): PlatformStatus =>
-    windows() ? { label: "Ready", tone: "success" } : { label: "Disabled", tone: "neutral" };
-
-  const androidStatus = (): PlatformStatus => {
-    if (!android()) return { label: "Disabled", tone: "neutral" };
-    if (!enrollment.data) return { label: "Checking…", tone: "neutral" };
-    if (enrollment.data.androidAvailable) return { label: "Ready", tone: "success" };
-
-    return androidEnterprise.data?.configured
-      ? { label: "Not connected", tone: "warning" }
-      : { label: "Not configured", tone: "warning" };
-  };
+  const androidStatus = () =>
+    androidEnrollmentStatus({
+      enabled: android(),
+      enrollment: enrollment.data,
+      enrollmentFailed: enrollment.isError,
+      androidEnterprise: androidEnterprise.data,
+    });
 
   createEffect(
     () => writable(),
@@ -432,7 +430,11 @@ export default function EnrollmentSettingsPage() {
             checked={apple()}
             onChange={setApple}
             title="Apple"
-            description="iPhone, iPad and Mac."
+            description={
+              apple() && apns.data && !apns.data.configured
+                ? "Devices can enroll, but commands and policy updates won't reach them until APNs is connected."
+                : "iPhone, iPad and Mac."
+            }
             status={appleStatus()}
             action={
               apple() && apns.data && !apns.data.configured
@@ -820,8 +822,8 @@ export default function EnrollmentSettingsPage() {
 
           <Show when={writable() && addableQuestions().length > 0}>
             <div class="flex flex-wrap items-center gap-2">
-              <select
-                class="h-8 min-w-48 rounded-lg border border-input bg-transparent px-2 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30"
+              <NativeSelect
+                class="w-auto min-w-48"
                 aria-label="Add an enrollment question"
                 value=""
                 onChange={(event) => {
@@ -853,7 +855,7 @@ export default function EnrollmentSettingsPage() {
                     </option>
                   )}
                 </For>
-              </select>
+              </NativeSelect>
               <Button
                 as="a"
                 variant="outline"
@@ -1050,7 +1052,7 @@ function ToggleRow(props: {
   onChange: (value: boolean) => void;
   title: string;
   description?: string;
-  status?: PlatformStatus;
+  status?: EnrollmentPlatformStatus;
   action?: { href: string; label: string };
 }) {
   return (

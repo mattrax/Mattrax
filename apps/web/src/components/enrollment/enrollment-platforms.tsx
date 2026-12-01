@@ -148,8 +148,8 @@ export default function EnrollmentOptions(props: {
           Set up this device
         </h2>
         <p class="mt-1 text-sm leading-6 text-muted-foreground">
-          We've selected the most likely platform for this device. If you're setting up something
-          else, choose another platform below.
+          We've selected a platform to start with. If you're setting up something else, choose
+          another platform below.
         </p>
       </div>
 
