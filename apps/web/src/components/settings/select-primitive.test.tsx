@@ -39,10 +39,10 @@ describe("NativeSelect", () => {
 
     expect(select).not.toBeNull();
     expect(select?.dataset.slot).toBe("native-select");
-    expect(select?.className).toContain("h-11");
-    expect(select?.className).toContain("text-base");
-    expect(select?.className).toContain("sm:h-8");
-    expect(select?.className).toContain("sm:text-xs");
+    expect(select?.className).toContain("h-8");
+    expect(select?.className).toContain("text-xs");
+    expect(select?.className).not.toContain("h-11");
+    expect(select?.className).not.toContain("text-base");
     expect(select?.className).toContain("rounded-md");
     expect(select?.className).toContain("border-input");
     expect(select?.className).toContain("bg-card");

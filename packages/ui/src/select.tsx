@@ -109,6 +109,11 @@ function SelectChevron() {
  * invalid state) and keeps native keyboard, mobile, autofill and arrow
  * behaviour. It is a single element, so width and alignment classes apply to
  * the control itself rather than to a wrapper the caller cannot see.
+ *
+ * The height deliberately matches Input rather than adding a mobile bump:
+ * selects sit in rows with inputs and dense table controls, so a mobile-only
+ * 44px select made those rows disagree at every breakpoint. Dense call sites
+ * can still pass their own height, exactly like Input.
  */
 function NativeSelect(props: ComponentProps<"select">) {
   const [local, others] = splitProps(props, ["class"]);
@@ -116,7 +121,7 @@ function NativeSelect(props: ComponentProps<"select">) {
   return (
     <select
       data-slot="native-select"
-      class={cn(fieldBase, "h-11 text-base sm:h-8 sm:text-xs", local.class)}
+      class={cn(fieldBase, "h-8", local.class)}
       {...others}
     />
   );
