@@ -957,13 +957,12 @@ class SelectBuilder {
         buckets.set(key, bucket);
       }
 
-      rows = [...buckets.values()]
-        .filter(
-          (bucket) =>
-            !this.havingCondition ||
-            groupedConditionMatches(this.havingCondition, this.fields, bucket),
-        )
-        .map((bucket) => this.projectGrouped(bucket));
+      rows = [...buckets.values()].flatMap((bucket) =>
+        !this.havingCondition ||
+        groupedConditionMatches(this.havingCondition, this.fields, bucket)
+          ? [this.projectGrouped(bucket)]
+          : [],
+      );
     } else if (!(this.fields && "value" in this.fields && Object.keys(this.fields).length === 1)) {
       rows = rows.map((row) => project(this.fields, row));
     }

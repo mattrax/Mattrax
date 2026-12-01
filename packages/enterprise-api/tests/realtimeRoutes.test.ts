@@ -3,10 +3,15 @@ import { describe, expect, it } from "vitest";
 import { EnterpriseUnauthorized } from "@mattrax/enterprise-domain";
 import type { EnterpriseAuth } from "@mattrax/enterprise-domain";
 import {
+  REALTIME_STREAM_TOKEN_TTL_MS,
+  authorizeRealtimeStreamToken,
   authorizeRealtimeTenant,
+  encodeRealtimeTokenFrame,
   latestRealtimeSeq,
   readRealtimeBatch,
   realtimeEventStream,
+  signRealtimeStreamToken,
+  verifyRealtimeStreamToken,
 } from "../src/realtimeRoutes.js";
 import { makeDb } from "./helpers.js";
 
@@ -23,6 +28,7 @@ type TestAccount = {
   totpEnabled: boolean;
   passkeyEnabled: boolean;
   disabled: boolean;
+  authRevision: string;
 };
 
 const account = (overrides: Partial<TestAccount> = {}): TestAccount => ({
@@ -36,6 +42,7 @@ const account = (overrides: Partial<TestAccount> = {}): TestAccount => ({
   totpEnabled: false,
   passkeyEnabled: false,
   disabled: false,
+  authRevision: "revision-1",
   ...overrides,
 });
 
@@ -113,9 +120,10 @@ describe("authorizeRealtimeTenant", () => {
     const db = makeDb();
     const user = seedTenant(db);
 
-    await expect(authorize(db, authFor({ user }))).resolves.toEqual({
+    await expect(authorize(db, authFor({ user }))).resolves.toMatchObject({
       allowed: true,
       accountId: user.id,
+      credential: "session",
     });
   });
 
@@ -217,6 +225,140 @@ describe("authorizeRealtimeTenant", () => {
     const user = seedTenant(db, { requireMfa: true, account: { totpEnabled: true } });
 
     await expect(authorize(db, authFor({ user }))).resolves.toMatchObject({ allowed: true });
+  });
+});
+
+const streamSecret = "realtime-stream-test-secret";
+
+const signStream = (overrides: {
+  tenantId?: string;
+  authRevision?: string;
+  now?: number;
+} = {}) =>
+  Effect.runPromise(
+    signRealtimeStreamToken({
+      secret: streamSecret,
+      accountId: "account-1",
+      tenantId: overrides.tenantId ?? "tenant-1",
+      authRevision: overrides.authRevision ?? "revision-1",
+      now: overrides.now ?? now.getTime(),
+    }),
+  );
+
+describe("realtime stream tokens", () => {
+  it("round-trips a token only for the tenant it was signed for", async () => {
+    const signed = await signStream();
+
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(streamSecret, signed.token, "tenant-1", now.getTime()),
+      ),
+    ).resolves.toEqual({
+      accountId: "account-1",
+      tenantId: "tenant-1",
+      authRevision: "revision-1",
+      expiresAt: signed.expiresAt,
+    });
+
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(streamSecret, signed.token, "tenant-2", now.getTime()),
+      ),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(
+          "another-secret",
+          signed.token,
+          "tenant-1",
+          now.getTime(),
+        ),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("expires and cannot be extended by the client", async () => {
+    const signed = await signStream();
+
+    await expect(
+      Effect.runPromise(
+        verifyRealtimeStreamToken(
+          streamSecret,
+          signed.token,
+          "tenant-1",
+          signed.expiresAt + 1,
+        ),
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(signed.expiresAt - now.getTime()).toBe(REALTIME_STREAM_TOKEN_TTL_MS);
+  });
+
+  it("delivers the token through a named SSE frame", () => {
+    const frame = new TextDecoder().decode(encodeRealtimeTokenFrame("signed-stream-token"));
+
+    expect(frame).toBe("event: realtime-token\ndata: signed-stream-token\n\n");
+  });
+
+  it("authorizes a reconnect and enforces revocation", async () => {
+    const db = makeDb();
+    seedTenant(db);
+
+    const signed = await signStream();
+    const authorizeToken = (token = signed.token, tenantId = "tenant-1") =>
+      Effect.runPromise(
+        authorizeRealtimeStreamToken({
+          db,
+          secret: streamSecret,
+          tenantId,
+          token,
+          now: now.getTime(),
+        }),
+      );
+
+    await expect(authorizeToken()).resolves.toMatchObject({
+      allowed: true,
+      accountId: "account-1",
+      credential: "stream-token",
+    });
+
+    // A security change bumps the account revision, revoking the token.
+    db.store.account[0]!.authRevision = "revision-2";
+
+    await expect(authorizeToken()).resolves.toMatchObject({
+      allowed: false,
+      status: 401,
+    });
+
+    // A removed membership is indistinguishable from a missing tenant.
+    db.store.account[0]!.authRevision = "revision-1";
+    db.store.member.length = 0;
+
+    await expect(authorizeToken()).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+    });
+  });
+
+  it("refuses a token after the account is disabled", async () => {
+    const db = makeDb();
+    seedTenant(db);
+
+    const signed = await signStream();
+    db.store.account[0]!.disabled = true;
+
+    await expect(
+      Effect.runPromise(
+        authorizeRealtimeStreamToken({
+          db,
+          secret: streamSecret,
+          tenantId: "tenant-1",
+          token: signed.token,
+          now: now.getTime(),
+        }),
+      ),
+    ).resolves.toMatchObject({ allowed: false, status: 401 });
   });
 });
 

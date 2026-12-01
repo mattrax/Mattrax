@@ -365,7 +365,15 @@ type EventSourceLike = {
   onmessage: ((event: { readonly data: string }) => void) | null;
   onerror: (() => void) | null;
   close: () => void;
+  /** Named SSE events; the server uses one to deliver a stream token. */
+  addEventListener?: (type: string, listener: (event: { readonly data: string }) => void) => void;
 };
+
+/**
+ * Event that carries a short-lived credential for reconnects. Presenting it
+ * avoids repeating full session/tenant/RBAC resolution every 25 seconds.
+ */
+export const REALTIME_TOKEN_EVENT = "realtime-token";
 
 /** Browser EventSource is only a callback adapter; Effect owns its lifetime. */
 class BrowserEventSource implements EventSourceLike {
@@ -380,6 +388,12 @@ class BrowserEventSource implements EventSourceLike {
     this.source.onopen = () => this.onopen?.();
     this.source.onmessage = (event) => this.onmessage?.({ data: String(event.data) });
     this.source.onerror = () => this.onerror?.();
+  }
+
+  addEventListener(type: string, listener: (event: { readonly data: string }) => void): void {
+    this.source.addEventListener(type, (event) =>
+      listener({ data: String((event as MessageEvent).data) }),
+    );
   }
 
   get readyState(): number {
@@ -486,6 +500,9 @@ export const startTenantRealtimeEffect = (
     const polling = yield* Ref.make(false);
     const connection = yield* Ref.make<Fiber.Fiber<never, never> | undefined>(undefined);
     const makeSource = options.eventSource ?? ((url: string) => new BrowserEventSource(url));
+    // Kept in a closure rather than a Ref: the SSE callback only writes it, and
+    // every reconnect reads the newest value synchronously.
+    let streamToken: string | undefined;
     const fallbackPollMs = options.fallbackPollMs ?? REALTIME_FALLBACK_POLL_MS;
     const maxRetries = options.maxRetries ?? REALTIME_MAX_RETRIES;
     const slowRetryMs = options.slowRetryMs ?? REALTIME_SLOW_RETRY_MS;
@@ -504,12 +521,25 @@ export const startTenantRealtimeEffect = (
       Effect.andThen(Effect.suspend(() => eventLoop)),
     );
 
-    const connectOnce = (url: string): Effect.Effect<never, Error> =>
+    const streamUrl = () => {
+      const params = new URLSearchParams();
+      const after = cursorValue(cursor);
+
+      if (after !== undefined) params.set("after", String(after));
+
+      if (streamToken) params.set("token", streamToken);
+
+      const query = params.toString();
+
+      return realtimeEventsPath(options.tenantId) + (query ? `?${query}` : "");
+    };
+
+    const connectOnce = (): Effect.Effect<never, Error> =>
       Effect.callback<never, Error>((resume) => {
         let source: EventSourceLike;
 
         try {
-          source = makeSource(url);
+          source = makeSource(streamUrl());
         } catch (error) {
           resume(Effect.fail(Predicate.isError(error) ? error : new Error(String(error))));
 
@@ -528,6 +558,11 @@ export const startTenantRealtimeEffect = (
 
           if (event) Queue.offerUnsafe(events, event);
         };
+        source.addEventListener?.(REALTIME_TOKEN_EVENT, (message) => {
+          const token = message.data.trim();
+
+          if (token) streamToken = token;
+        });
         source.onerror = () => {
           source.close();
           resume(Effect.fail(new Error("Realtime stream disconnected")));
@@ -537,11 +572,7 @@ export const startTenantRealtimeEffect = (
       });
 
     const runConnection = (attempt: number): Effect.Effect<never> =>
-      connectOnce(
-        cursorValue(cursor) === undefined
-          ? realtimeEventsPath(options.tenantId)
-          : realtimeEventsPath(options.tenantId) + "?after=" + cursorValue(cursor),
-      ).pipe(
+      connectOnce().pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
             const next = attempt + 1;

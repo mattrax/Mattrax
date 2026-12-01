@@ -143,6 +143,15 @@ const emailVerify: TokenPayloadFor<"email-verify"> = {
   purpose: "email-verify",
 };
 
+const realtimeStream: TokenPayloadFor<"realtime-stream"> = {
+  sub: "user-1",
+  email: "",
+  exp: 1_000,
+  purpose: "realtime-stream",
+  tenantId: "tenant-1",
+  ver: "revision-1",
+};
+
 const samples = {
   "step-up-grant": stepUpGrant,
   "step-up-flow": stepUpFlow,
@@ -155,6 +164,7 @@ const samples = {
   "android-signup": androidSignup,
   "email-verify-code": emailVerifyCode,
   "email-verify": emailVerify,
+  "realtime-stream": realtimeStream,
 } as const satisfies { [Purpose in TokenPurpose]: TokenPayloadFor<Purpose> };
 
 const sign = <Purpose extends TokenPurpose>(purpose: Purpose) =>
@@ -182,6 +192,7 @@ describe("enterprise token codec", () => {
     await expectRoundTrip("android-signup", androidSignup);
     await expectRoundTrip("email-verify-code", emailVerifyCode);
     await expectRoundTrip("email-verify", emailVerify);
+    await expectRoundTrip("realtime-stream", realtimeStream);
   });
 
   it("returns a typed error for malformed token structure and base64", async () => {

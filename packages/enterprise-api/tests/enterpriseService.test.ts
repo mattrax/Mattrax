@@ -5024,9 +5024,9 @@ describe("enterprise service APNs", () => {
     db.store.device[1].lastSeenAt = new Date(REFERENCE - 8 * 24 * 60 * 60 * 1000);
 
     let deviceReads = 0;
-    const select = db.select.bind(db);
+    const select = db.select.bind(db) as (fields?: any) => any;
 
-    db.select = (fields?: any) => {
+    (db as any).select = (fields?: any) => {
       const builder = select(fields);
       const from = builder.from.bind(builder);
 
@@ -5064,9 +5064,9 @@ describe("enterprise service APNs", () => {
     db.store.device[1].lastSeenAt = new Date(REFERENCE - 20 * 24 * 60 * 60 * 1000);
 
     let deviceReads = 0;
-    const select = db.select.bind(db);
+    const select = db.select.bind(db) as (fields?: any) => any;
 
-    db.select = (fields?: any) => {
+    (db as any).select = (fields?: any) => {
       const builder = select(fields);
       const from = builder.from.bind(builder);
 

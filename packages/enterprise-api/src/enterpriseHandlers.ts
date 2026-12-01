@@ -30482,7 +30482,7 @@ const createEnterpriseServiceImpl = ({
             })),
             // A health filter can only count the candidates it evaluated. A
             // sort-only page still knows the full fleet size.
-            total: healthFilter ? matches.length : Number(total?.value ?? 0),
+            total: healthFilter ? matches.length : Number(total?.[0]?.value ?? 0),
           };
         }
 

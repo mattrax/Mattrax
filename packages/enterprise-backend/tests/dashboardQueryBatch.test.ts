@@ -27,9 +27,9 @@ const user = (overrides: {
 /** Count `SELECT ... FROM` executions without reaching into the query builder. */
 const countingSelects = (db: ReturnType<typeof makeDb>) => {
   let reads = 0;
-  const select = db.select.bind(db);
+  const select = db.select.bind(db) as (fields?: any) => any;
 
-  db.select = (fields?: any) => {
+  (db as any).select = (fields?: any) => {
     const builder = select(fields);
     const from = builder.from.bind(builder);
 
