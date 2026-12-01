@@ -54,9 +54,8 @@ describe("client session loading", () => {
   });
 
   it("skips the auth request when presence has expired", async () => {
-    const fetch = setBrowser(
-      `${SESSION_PRESENCE_COOKIE}=v1.${Date.now() - 60_000}`,
-      async () => Response.json(null),
+    const fetch = setBrowser(`${SESSION_PRESENCE_COOKIE}=v1.${Date.now() - 60_000}`, async () =>
+      Response.json(null),
     );
     const store = createSessionStore(undefined);
 
@@ -67,9 +66,8 @@ describe("client session loading", () => {
   });
 
   it("still resolves the session when presence is active", async () => {
-    const fetch = setBrowser(
-      `${SESSION_PRESENCE_COOKIE}=v1.${Date.now() + 60_000}`,
-      async () => Response.json({ _tag: "Success", value: session }),
+    const fetch = setBrowser(`${SESSION_PRESENCE_COOKIE}=v1.${Date.now() + 60_000}`, async () =>
+      Response.json({ _tag: "Success", value: session }),
     );
     const store = createSessionStore(undefined);
 

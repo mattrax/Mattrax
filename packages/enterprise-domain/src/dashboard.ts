@@ -142,15 +142,17 @@ export type DashboardWidget = {
 
 type DashboardWidgetEncoded = Omit<DashboardWidget, "id"> & { readonly id: string };
 
-export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct({
-  id: WidgetId.schema,
-  type: DashboardWidgetType,
-  title: Schema.String,
-  config: DashboardWidgetConfig,
-  ...WidgetLayout.fields,
-  createdAt: Schema.String,
-  updatedAt: Schema.String,
-});
+export const DashboardWidget: Schema.Codec<DashboardWidget, DashboardWidgetEncoded> = Schema.Struct(
+  {
+    id: WidgetId.schema,
+    type: DashboardWidgetType,
+    title: Schema.String,
+    config: DashboardWidgetConfig,
+    ...WidgetLayout.fields,
+    createdAt: Schema.String,
+    updatedAt: Schema.String,
+  },
+);
 
 export const DashboardSummary = Schema.Struct({
   id: DashboardId.schema,

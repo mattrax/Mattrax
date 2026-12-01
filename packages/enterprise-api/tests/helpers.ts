@@ -34,9 +34,7 @@ export const schema = createEnterpriseSchema();
  */
 export const makeTestR2Bucket = (): R2Bucket => {
   const unexpected = (operation: string): never => {
-    throw new Error(
-      `Unexpected R2 ${operation} in a test that did not inject a storage fake.`,
-    );
+    throw new Error(`Unexpected R2 ${operation} in a test that did not inject a storage fake.`);
   };
 
   return {
@@ -292,9 +290,8 @@ const caseAssignment = (
   if (!query) return { found: false };
 
   const text = query.sql.trim();
-  const shape = /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(
-    text,
-  );
+  const shape =
+    /^case\s+"([^"]+)"\."([^"]+)"\s+([\s\S]+)\s+else\s+"([^"]+)"\."([^"]+)"\s+end$/i.exec(text);
 
   if (!shape) return { found: false };
 

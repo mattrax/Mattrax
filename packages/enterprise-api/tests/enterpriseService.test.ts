@@ -13,12 +13,7 @@ import {
   sealSecret,
   toArrayBuffer,
 } from "@mattrax/crypto";
-import {
-  ApnsError,
-  buildApnsCsrPlist,
-  generateApnsKeyPair,
-  makeApnsService,
-} from "@mattrax/apns";
+import { ApnsError, buildApnsCsrPlist, generateApnsKeyPair, makeApnsService } from "@mattrax/apns";
 import { AndroidManagement, GoogleApiError } from "@mattrax/dm-android";
 import {
   EnterpriseBadRequest,
@@ -3860,11 +3855,10 @@ describe("enterprise service APNs", () => {
 
   it("falls back to a local CSR when the services route is missing", async () => {
     const apnsIdentity: ApnsIdentityClient = {
-      status: () => Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
+      status: () =>
+        Effect.succeed({ available: false, state: "error", message: "missing", approval: null }),
       requestCsr: () =>
-        Effect.fail(
-          new ApnsIdentityError({ message: "Not found", status: 404, state: "error" }),
-        ),
+        Effect.fail(new ApnsIdentityError({ message: "Not found", status: 404, state: "error" })),
     };
     const { service, headers } = await makeContext({ apnsIdentity });
     const tenant = await runEffect(
@@ -3880,7 +3874,12 @@ describe("enterprise service APNs", () => {
   it("falls back to a local CSR when the vendor credential is rejected", async () => {
     const apnsIdentity: ApnsIdentityClient = {
       status: () =>
-        Effect.succeed({ available: true, state: "error", message: "unauthorized", approval: null }),
+        Effect.succeed({
+          available: true,
+          state: "error",
+          message: "unauthorized",
+          approval: null,
+        }),
       requestCsr: () =>
         Effect.fail(
           new ApnsIdentityError({ message: "Unauthorized", status: 401, state: "error" }),
@@ -3916,9 +3915,9 @@ describe("enterprise service APNs", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
-    await expect(
-      runEffect(service.getApnsCsr(request(headers), tenant.id)),
-    ).rejects.toBeInstanceOf(EnterpriseUpstreamError);
+    await expect(runEffect(service.getApnsCsr(request(headers), tenant.id))).rejects.toBeInstanceOf(
+      EnterpriseUpstreamError,
+    );
   });
 
   it("reports vendor identity signing as unconfigured without a services client", async () => {

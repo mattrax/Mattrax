@@ -78,13 +78,11 @@ const queryEffect = <A, E, R>(builder: Effect.Effect<A, E, R>): Effect.Effect<A,
   });
 
 /** Run independent reads with bounded concurrency and keep the object keys. */
-const readAll = <T extends Record<string, Effect.Effect<unknown, unknown, unknown>>>(
-  reads: T,
-) =>
+const readAll = <T extends Record<string, Effect.Effect<unknown, unknown, unknown>>>(reads: T) =>
   Effect.all(
-    Object.fromEntries(
-      Object.entries(reads).map(([key, value]) => [key, queryEffect(value)]),
-    ) as { [K in keyof T]: T[K] },
+    Object.fromEntries(Object.entries(reads).map(([key, value]) => [key, queryEffect(value)])) as {
+      [K in keyof T]: T[K];
+    },
     { concurrency: 6 },
   );
 
@@ -114,54 +112,54 @@ export const buildTenantExport = (
       certificates,
       auditRows,
     } = yield* readAll({
-        members: db
-          .select()
-          .from(schema.member)
-          .where(eq(schema.member.organizationId, organizationId)),
-        directoryUserRows: db
-          .select({
-            id: schema.user.id,
-            email: schema.user.email,
-            name: schema.user.name,
-            externalId: schema.user.externalId,
-            source: schema.user.source,
-            disabled: schema.user.disabled,
-          })
-          .from(schema.user)
-          .where(eq(schema.user.organizationId, organizationId))
-          .orderBy(asc(schema.user.email), asc(schema.user.id)),
-        groups: db
-          .select()
-          .from(schema.enterpriseGroup)
-          .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
-        policies: db
-          .select()
-          .from(schema.policy)
-          .where(eq(schema.policy.organizationId, organizationId)),
-        applications: db
-          .select()
-          .from(schema.application)
-          .where(eq(schema.application.organizationId, organizationId)),
-        enrollment: db.query.enterpriseEnrollment.findFirst({
-          where: { organizationId },
-        }),
-        preRegistrations: db
-          .select()
-          .from(schema.devicePreRegistration)
-          .where(eq(schema.devicePreRegistration.organizationId, organizationId)),
-        certificates: db
-          .select()
-          .from(schema.scepIssuedCertificate)
-          .where(eq(schema.scepIssuedCertificate.organizationId, organizationId)),
-        auditRows: options.includeAudit
-          ? db
-              .select()
-              .from(schema.auditLog)
-              .where(eq(schema.auditLog.organizationId, organizationId))
-              .orderBy(desc(schema.auditLog.createdAt))
-              .limit(TENANT_EXPORT_MAX_ROWS + 1)
-          : Effect.succeed<ReadonlyArray<typeof schema.auditLog.$inferSelect>>([]),
-      });
+      members: db
+        .select()
+        .from(schema.member)
+        .where(eq(schema.member.organizationId, organizationId)),
+      directoryUserRows: db
+        .select({
+          id: schema.user.id,
+          email: schema.user.email,
+          name: schema.user.name,
+          externalId: schema.user.externalId,
+          source: schema.user.source,
+          disabled: schema.user.disabled,
+        })
+        .from(schema.user)
+        .where(eq(schema.user.organizationId, organizationId))
+        .orderBy(asc(schema.user.email), asc(schema.user.id)),
+      groups: db
+        .select()
+        .from(schema.enterpriseGroup)
+        .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+      policies: db
+        .select()
+        .from(schema.policy)
+        .where(eq(schema.policy.organizationId, organizationId)),
+      applications: db
+        .select()
+        .from(schema.application)
+        .where(eq(schema.application.organizationId, organizationId)),
+      enrollment: db.query.enterpriseEnrollment.findFirst({
+        where: { organizationId },
+      }),
+      preRegistrations: db
+        .select()
+        .from(schema.devicePreRegistration)
+        .where(eq(schema.devicePreRegistration.organizationId, organizationId)),
+      certificates: db
+        .select()
+        .from(schema.scepIssuedCertificate)
+        .where(eq(schema.scepIssuedCertificate.organizationId, organizationId)),
+      auditRows: options.includeAudit
+        ? db
+            .select()
+            .from(schema.auditLog)
+            .where(eq(schema.auditLog.organizationId, organizationId))
+            .orderBy(desc(schema.auditLog.createdAt))
+            .limit(TENANT_EXPORT_MAX_ROWS + 1)
+        : Effect.succeed<ReadonlyArray<typeof schema.auditLog.$inferSelect>>([]),
+    });
 
     const userIds = [...new Set(members.map((member) => member.accountId))];
     const groupIds = groups.map((group) => group.id);
@@ -184,107 +182,101 @@ export const buildTenantExport = (
       configurations,
       applicationGroups,
     } = yield* readAll({
-        users: userIds.length
-          ? db
-              .select({
-                id: schema.account.id,
-                name: schema.account.name,
-                email: schema.account.email,
-              })
-              .from(schema.account)
-              .where(inArray(schema.account.id, userIds))
-          : Effect.succeed([]),
-        userPolicyRows: policyIds.length
-          ? db
-              .select()
-              .from(schema.userPolicy)
-              .where(
-                and(
-                  eq(schema.userPolicy.organizationId, organizationId),
-                  inArray(schema.userPolicy.policyId, policyIds),
-                ),
-              )
-          : Effect.succeed([]),
-        userGroupPolicyRows: policyIds.length
-          ? db
-              .select()
-              .from(schema.userGroupPolicy)
-              .where(
-                and(
-                  eq(schema.userGroupPolicy.organizationId, organizationId),
-                  inArray(schema.userGroupPolicy.policyId, policyIds),
-                ),
-              )
-          : Effect.succeed([]),
-        installers: applicationIds.length
-          ? db
-              .select()
-              .from(schema.applicationInstaller)
-              .where(inArray(schema.applicationInstaller.applicationId, applicationIds))
-          : Effect.succeed([]),
-        groupDevices: groupIds.length
-          ? db
-              .select()
-              .from(schema.groupDevice)
-              .where(inArray(schema.groupDevice.groupId, groupIds))
-          : Effect.succeed([]),
-        groupChildren: groupIds.length
-          ? db
-              .select()
-              .from(schema.groupGroup)
-              .where(inArray(schema.groupGroup.parentGroupId, groupIds))
-          : Effect.succeed([]),
-        groupExclusions: groupIds.length
-          ? db
-              .select()
-              .from(schema.groupExclusion)
-              .where(inArray(schema.groupExclusion.groupId, groupIds))
-          : Effect.succeed([]),
-        devicePolicies: policyIds.length
-          ? db
-              .select()
-              .from(schema.devicePolicy)
-              .where(inArray(schema.devicePolicy.policyId, policyIds))
-          : Effect.succeed([]),
-        applicationDevices: applicationIds.length
-          ? db
-              .select()
-              .from(schema.applicationDevice)
-              .where(inArray(schema.applicationDevice.applicationId, applicationIds))
-          : Effect.succeed([]),
-        applicationUserGroups: applicationIds.length
-          ? db
-              .select({
-                applicationId: schema.userGroupApplication.applicationId,
-                groupId: schema.userGroupApplication.groupId,
-              })
-              .from(schema.userGroupApplication)
-              .where(
-                and(
-                  eq(schema.userGroupApplication.organizationId, organizationId),
-                  inArray(schema.userGroupApplication.applicationId, applicationIds),
-                ),
-              )
-          : Effect.succeed([]),
-        groupPolicies: groupIds.length
-          ? db
-              .select()
-              .from(schema.groupPolicy)
-              .where(inArray(schema.groupPolicy.groupId, groupIds))
-          : Effect.succeed([]),
-        configurations: policyIds.length
-          ? db
-              .select()
-              .from(schema.configuration)
-              .where(inArray(schema.configuration.policyId, policyIds))
-          : Effect.succeed([]),
-        applicationGroups: applicationIds.length
-          ? db
-              .select()
-              .from(schema.applicationGroup)
-              .where(inArray(schema.applicationGroup.applicationId, applicationIds))
-          : Effect.succeed([]),
-      });
+      users: userIds.length
+        ? db
+            .select({
+              id: schema.account.id,
+              name: schema.account.name,
+              email: schema.account.email,
+            })
+            .from(schema.account)
+            .where(inArray(schema.account.id, userIds))
+        : Effect.succeed([]),
+      userPolicyRows: policyIds.length
+        ? db
+            .select()
+            .from(schema.userPolicy)
+            .where(
+              and(
+                eq(schema.userPolicy.organizationId, organizationId),
+                inArray(schema.userPolicy.policyId, policyIds),
+              ),
+            )
+        : Effect.succeed([]),
+      userGroupPolicyRows: policyIds.length
+        ? db
+            .select()
+            .from(schema.userGroupPolicy)
+            .where(
+              and(
+                eq(schema.userGroupPolicy.organizationId, organizationId),
+                inArray(schema.userGroupPolicy.policyId, policyIds),
+              ),
+            )
+        : Effect.succeed([]),
+      installers: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationInstaller)
+            .where(inArray(schema.applicationInstaller.applicationId, applicationIds))
+        : Effect.succeed([]),
+      groupDevices: groupIds.length
+        ? db.select().from(schema.groupDevice).where(inArray(schema.groupDevice.groupId, groupIds))
+        : Effect.succeed([]),
+      groupChildren: groupIds.length
+        ? db
+            .select()
+            .from(schema.groupGroup)
+            .where(inArray(schema.groupGroup.parentGroupId, groupIds))
+        : Effect.succeed([]),
+      groupExclusions: groupIds.length
+        ? db
+            .select()
+            .from(schema.groupExclusion)
+            .where(inArray(schema.groupExclusion.groupId, groupIds))
+        : Effect.succeed([]),
+      devicePolicies: policyIds.length
+        ? db
+            .select()
+            .from(schema.devicePolicy)
+            .where(inArray(schema.devicePolicy.policyId, policyIds))
+        : Effect.succeed([]),
+      applicationDevices: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationDevice)
+            .where(inArray(schema.applicationDevice.applicationId, applicationIds))
+        : Effect.succeed([]),
+      applicationUserGroups: applicationIds.length
+        ? db
+            .select({
+              applicationId: schema.userGroupApplication.applicationId,
+              groupId: schema.userGroupApplication.groupId,
+            })
+            .from(schema.userGroupApplication)
+            .where(
+              and(
+                eq(schema.userGroupApplication.organizationId, organizationId),
+                inArray(schema.userGroupApplication.applicationId, applicationIds),
+              ),
+            )
+        : Effect.succeed([]),
+      groupPolicies: groupIds.length
+        ? db.select().from(schema.groupPolicy).where(inArray(schema.groupPolicy.groupId, groupIds))
+        : Effect.succeed([]),
+      configurations: policyIds.length
+        ? db
+            .select()
+            .from(schema.configuration)
+            .where(inArray(schema.configuration.policyId, policyIds))
+        : Effect.succeed([]),
+      applicationGroups: applicationIds.length
+        ? db
+            .select()
+            .from(schema.applicationGroup)
+            .where(inArray(schema.applicationGroup.applicationId, applicationIds))
+        : Effect.succeed([]),
+    });
 
     const usersById = new Map(users.map((user) => [user.id, user]));
 
@@ -405,7 +397,6 @@ export const buildTenantExport = (
           createdAt: iso(entry.createdAt),
         }))
       : undefined;
-
 
     const profile: TenantExportProfile = {
       name: organization.name,

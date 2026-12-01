@@ -1,4 +1,13 @@
-import { AuditId, DeviceId, InvitationId, MemberId, ScepCaId, TenantId, newId, sealSecret } from "@mattrax/crypto";
+import {
+  AuditId,
+  DeviceId,
+  InvitationId,
+  MemberId,
+  ScepCaId,
+  TenantId,
+  newId,
+  sealSecret,
+} from "@mattrax/crypto";
 import { Effect } from "effect";
 import { eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
@@ -56,7 +65,6 @@ const CUTOVER_INSERT_CHUNK_SIZE = 200;
 
 const fail = (reason: TenantCutoverError["reason"], message: string) =>
   new TenantCutoverError({ reason, message });
-
 
 type BuiltInRole = "owner" | "admin" | "member" | "auditor";
 
@@ -704,12 +712,10 @@ export const importTenantCutover = (
 
           const claimedIds = new Set(
             candidateKeys.length > 0
-              ? (
-                  yield* tx
-                    .select({ id: schema.device.id })
-                    .from(schema.device)
-                    .where(inArray(schema.device.id, candidateKeys))
-                ).map((row) => row.id)
+              ? (yield* tx
+                  .select({ id: schema.device.id })
+                  .from(schema.device)
+                  .where(inArray(schema.device.id, candidateKeys))).map((row) => row.id)
               : [],
           );
 
@@ -742,8 +748,7 @@ export const importTenantCutover = (
 
             if (!bySerial && idTaken) deviceId = DeviceId.make();
 
-            if (!bySerial && !idTaken && claimedIds.has(deviceId))
-              deviceId = DeviceId.make();
+            if (!bySerial && !idTaken && claimedIds.has(deviceId)) deviceId = DeviceId.make();
 
             deviceIdByKey.set(device.key, deviceId);
 

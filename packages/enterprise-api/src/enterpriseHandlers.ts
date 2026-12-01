@@ -28013,11 +28013,7 @@ const createEnterpriseServiceImpl = ({
         const apps = yield* db
           .select()
           .from(schema.application)
-          .where(
-            and(
-              eq(schema.application.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.application.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.application.name), asc(schema.application.id));
 
         return { applications: yield* applicationRowsFor(ctx.organization.id, apps) };
@@ -30425,11 +30421,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.device)
-          .where(
-            and(
-              eq(schema.device.organizationId, ctx.organization.id),
-            ),
-          );
+          .where(and(eq(schema.device.organizationId, ctx.organization.id)));
 
         const ids = rows.map((row) => row.id);
 
@@ -30467,9 +30459,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
-        const where = and(
-          yield* deviceSearchWhere(ctx.organization, filters),
-        );
+        const where = and(yield* deviceSearchWhere(ctx.organization, filters));
 
         if (filters.query) {
           // Structured filters use the same evaluator as dynamic groups and
@@ -30972,11 +30962,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.dashboard)
-          .where(
-            and(
-              eq(schema.dashboard.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.dashboard.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.dashboard.name));
 
         const widgets = yield* db
@@ -31338,10 +31324,7 @@ const createEnterpriseServiceImpl = ({
 
         // The last entry for an id wins, and ids outside this dashboard are
         // ignored rather than becoming a cross-tenant write.
-        const next = new Map<
-          string,
-          { id: string; x: number; y: number; w: number; h: number }
-        >();
+        const next = new Map<string, { id: string; x: number; y: number; w: number; h: number }>();
 
         for (const change of requested) {
           const existing = byId.get(change.id);
@@ -31700,9 +31683,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
-        const where = and(
-          yield* deviceSearchWhere(ctx.organization, filters),
-        );
+        const where = and(yield* deviceSearchWhere(ctx.organization, filters));
         // Fetch one extra row so truncation is detected without a second count
         // query; the extra row is never written to the CSV.
         let rows: Array<typeof schema.device.$inferSelect>;
@@ -33638,11 +33619,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.enterpriseGroup)
-          .where(
-            and(
-              eq(schema.enterpriseGroup.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.enterpriseGroup.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.enterpriseGroup.name), asc(schema.enterpriseGroup.id));
 
         return { rows: yield* groupRowsFor(ctx.organization.id, rows) };
@@ -33967,11 +33944,7 @@ const createEnterpriseServiceImpl = ({
         const rows = yield* db
           .select()
           .from(schema.policy)
-          .where(
-            and(
-              eq(schema.policy.organizationId, ctx.organization.id),
-            ),
-          )
+          .where(and(eq(schema.policy.organizationId, ctx.organization.id)))
           .orderBy(asc(schema.policy.name), asc(schema.policy.id));
 
         return { rows: yield* policyRowsFor(ctx.organization.id, rows) };
