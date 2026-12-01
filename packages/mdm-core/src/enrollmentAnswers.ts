@@ -6,6 +6,26 @@ import { validateAttributeValue } from "@mattrax/enterprise-domain";
 import { writeSystemAudit } from "./audit.ts";
 
 /**
+ * Rows a delete actually removed. MySQL resolves a delete to a result header;
+ * the in-memory stores used by callers' tests resolve to the removed rows.
+ */
+const deletedRowCount = (result: unknown): number => {
+  if (Array.isArray(result)) {
+    const header = result[0] as { readonly affectedRows?: unknown } | undefined;
+
+    return typeof header?.affectedRows === "number" ? header.affectedRows : result.length;
+  }
+
+  if (result && typeof result === "object") {
+    const affected = (result as { readonly affectedRows?: unknown }).affectedRows;
+
+    if (typeof affected === "number") return affected;
+  }
+
+  return 0;
+};
+
+/**
  * Apply answers submitted on the public enrollment page to devices that exist
  * with the same serial.
  *
@@ -104,8 +124,9 @@ export const claimEnrollmentAnswers = (
 
     // Only the rows we applied are consumed. A concurrent claim converges on
     // the same attribute values through the unique device/attribute key, and
-    // the second delete finds the answers already gone.
-    yield* db.delete(schema.enrollmentAnswer).where(
+    // the second delete removes nothing. Audit only the caller that actually
+    // consumed the answers, so two concurrent claims cannot double-audit.
+    const removed = yield* db.delete(schema.enrollmentAnswer).where(
       and(
         eq(schema.enrollmentAnswer.organizationId, organizationId),
         inArray(
@@ -114,6 +135,8 @@ export const claimEnrollmentAnswers = (
         ),
       ),
     );
+
+    if (deletedRowCount(removed) === 0) return;
 
     for (const [deviceId, keys] of mentioned)
       yield* writeSystemAudit(db, {

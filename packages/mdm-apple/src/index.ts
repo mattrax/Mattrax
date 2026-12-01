@@ -5343,9 +5343,17 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
                 // Enrollment answers submitted on the public page are applied
                 // here, on the device write path, instead of by the first read.
+                // A failure must not abort enrolment: the next authentication
+                // retries the claim.
                 yield* claimEnrollmentAnswers(db, organizationId, [
                   { id: deviceId, serial: serialNumber },
-                ]);
+                ]).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(
+                      `Could not apply enrollment answers for ${deviceId}: ${String(cause)}`,
+                    ),
+                  ),
+                );
 
                 if (preRegistration) {
                   // The group is tenant-scoped at import time; re-check

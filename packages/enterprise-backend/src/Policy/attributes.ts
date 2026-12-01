@@ -441,14 +441,6 @@ export const parseAttributeCsv = (
   return { rows, issues };
 };
 
-/**
- * Enrollment answers are claimed on the device write path (enrollment, or
- * answer submission for an existing device), never by a device read. The
- * implementation lives in `mdm-core` so the Apple, Windows and Android
- * enrollment paths can call it without depending on this package.
- */
-export { claimEnrollmentAnswers } from "@mattrax/mdm-core";
-
 /** Public enrollment questions in display order, joined to their definitions. */
 export const loadEnrollmentQuestions = (
   db: EnterpriseDb,

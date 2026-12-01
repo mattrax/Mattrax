@@ -2545,13 +2545,22 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
         if (Object.keys(inventoryColumns).length > 0)
           yield* db.update(s.device).set(inventoryColumns).where(eq(s.device.id, device.id));
 
-        // The hardware serial only arrives with inventory. Claim once, when it
-        // is first learned: submissions for this serial can then be applied
-        // without a device read ever writing.
-        if (inventoryUpdate.serial && inventoryUpdate.serial !== device.serial)
+        // The hardware serial only arrives with inventory. Claim on every
+        // check-in that knows it (one indexed select): re-running self-heals a
+        // transient claim failure instead of stranding the answers, and a
+        // failure never aborts the check-in.
+        const knownSerial = inventoryUpdate.serial ?? device.serial;
+
+        if (knownSerial)
           yield* claimEnrollmentAnswers(db, organizationId, [
-            { id: device.id, serial: inventoryUpdate.serial },
-          ]);
+            { id: device.id, serial: knownSerial },
+          ]).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Could not apply enrollment answers for ${device.id}: ${String(cause)}`,
+              ),
+            ),
+          );
 
         // Refresh liveness (and dynamic groups, which read model/OS/storage)
         // after the inventory write so group rules see the new values.

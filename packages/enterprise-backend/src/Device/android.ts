@@ -1369,12 +1369,6 @@ const upsertAndroidDevice = (input: {
       });
     }
 
-    // Answers keyed by this device's serial are applied on the device write
-    // path. A later serial change (the resource did not report one before) is
-    // the other moment the pairing can become possible.
-    if (serial && serial !== existingDevice?.serial)
-      yield* claimEnrollmentAnswers(input.db, input.organizationId, [{ id: deviceId, serial }]);
-
     const infoPatch = mergeAndroidDeviceInfo(input.resource);
     const mapping = yield* input.db.query.androidDevice.findFirst({ where: { deviceId } });
 
@@ -1401,6 +1395,23 @@ const upsertAndroidDevice = (input: {
         ...infoPatch,
       });
     }
+
+    // Apply answers for this serial on every device write (one indexed
+    // select), after the android_device mapping exists. Re-running makes a
+    // transient claim failure self-heal on the next notification instead of
+    // stranding the answers, and the claim never aborts the device sync.
+    const claimedSerial = serial ?? existingDevice?.serial ?? null;
+
+    if (claimedSerial)
+      yield* claimEnrollmentAnswers(input.db, input.organizationId, [
+        { id: deviceId, serial: claimedSerial },
+      ]).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Could not apply enrollment answers for ${deviceId}: ${String(cause)}`,
+          ),
+        ),
+      );
 
     // Google only sends `applicationReports` when the applied policy enables
     // status reporting, so an absent list means "not reported", not "no apps".

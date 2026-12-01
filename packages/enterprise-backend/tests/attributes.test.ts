@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { claimEnrollmentAnswers } from "@mattrax/mdm-core";
 import type { AttributeDefinition } from "../src/Policy/attributes.ts";
 import {
   attributeCsvCells,
   attributeCsvHeaders,
   attributeValuesProblem,
-  claimEnrollmentAnswers,
   collectScriptAttributeValues,
   definitionInputProblem,
   mergeAttributeValues,
