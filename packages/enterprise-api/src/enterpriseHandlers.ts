@@ -3505,62 +3505,77 @@ const createEnterpriseServiceImpl = ({
       Effect.map((value) => DeploymentId.fromParam(`dep_${value}`)),
     );
 
+  type AuditContext = {
+    readonly account: { readonly id: string; readonly email: string };
+    readonly organization: { readonly id: string };
+    readonly ip?: string | null;
+    readonly userAgent?: string | null;
+    readonly credential?:
+      | { readonly type: "api_token"; readonly id: string; readonly name: string }
+      | {
+          readonly type: "oauth";
+          readonly id: string;
+          readonly name: string;
+          readonly clientId: string;
+        };
+    readonly rbac?: {
+      readonly permission?: string;
+      readonly roleName: string;
+      readonly roleKind: "built-in" | "custom";
+      readonly roleId?: string | null;
+    };
+  };
+
+  /** The audit row a single action writes, before its webhook side effects. */
+  const auditEntryValues = (
+    ctx: AuditContext,
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    metadata?: Schema.Json,
+  ) => {
+    const metadataObject = Schema.is(Schema.JsonObject)(metadata)
+      ? metadata
+      : metadata === undefined
+        ? {}
+        : { value: metadata };
+
+    const enrichedMetadata = { ...metadataObject };
+
+    if (ctx.credential) Object.assign(enrichedMetadata, { credential: ctx.credential });
+
+    if (ctx.rbac) Object.assign(enrichedMetadata, { rbac: ctx.rbac });
+
+    return {
+      id: AuditId.make(),
+      organizationId: ctx.organization.id,
+      actorAccountId: ctx.account.id,
+      actorEmail: ctx.account.email,
+      // A bearer credential (API token or MCP connection) is a distinct
+      // actor type even though it resolves to the owning account.
+      actorType: ctx.credential ? ("api-token" as const) : ("account" as const),
+      category: "account" as const,
+      action,
+      targetType,
+      targetId,
+      metadata: Object.keys(enrichedMetadata).length === 0 ? null : enrichedMetadata,
+      ip: ctx.ip ?? null,
+      userAgent: ctx.userAgent ?? null,
+      createdAt: now(),
+    };
+  };
+
   const audit = (
-    ctx: {
-      readonly account: { readonly id: string; readonly email: string };
-      readonly organization: { readonly id: string };
-      readonly ip?: string | null;
-      readonly userAgent?: string | null;
-      readonly credential?:
-        | { readonly type: "api_token"; readonly id: string; readonly name: string }
-        | {
-            readonly type: "oauth";
-            readonly id: string;
-            readonly name: string;
-            readonly clientId: string;
-          };
-      readonly rbac?: {
-        readonly permission?: string;
-        readonly roleName: string;
-        readonly roleKind: "built-in" | "custom";
-        readonly roleId?: string | null;
-      };
-    },
+    ctx: AuditContext,
     action: string,
     targetType: string,
     targetId: string | null = null,
     metadata?: Schema.Json,
   ) =>
     Effect.gen(function* () {
-      const metadataObject = Schema.is(Schema.JsonObject)(metadata)
-        ? metadata
-        : metadata === undefined
-          ? {}
-          : { value: metadata };
-
-      const enrichedMetadata = { ...metadataObject };
-
-      if (ctx.credential) Object.assign(enrichedMetadata, { credential: ctx.credential });
-
-      if (ctx.rbac) Object.assign(enrichedMetadata, { rbac: ctx.rbac });
-
-      yield* db.insert(schema.auditLog).values({
-        id: AuditId.make(),
-        organizationId: ctx.organization.id,
-        actorAccountId: ctx.account.id,
-        actorEmail: ctx.account.email,
-        // A bearer credential (API token or MCP connection) is a distinct
-        // actor type even though it resolves to the owning account.
-        actorType: ctx.credential ? "api-token" : "account",
-        category: "account",
-        action,
-        targetType,
-        targetId,
-        metadata: Object.keys(enrichedMetadata).length === 0 ? null : enrichedMetadata,
-        ip: ctx.ip ?? null,
-        userAgent: ctx.userAgent ?? null,
-        createdAt: now(),
-      });
+      yield* db.insert(schema.auditLog).values(
+        auditEntryValues(ctx, action, targetType, targetId, metadata),
+      );
 
       if (ctx.credential?.type === "oauth")
         yield* db
@@ -3593,6 +3608,70 @@ const createEnterpriseServiceImpl = ({
         },
         webhookOptions,
       ).pipe(withWebhookConfig);
+    });
+
+  /**
+   * Write many audit rows for one actor in bounded multi-row inserts. Used by
+   * bulk imports; the per-row {@link audit} path keeps its webhook dispatch.
+   */
+  const auditBatch = (
+    ctx: AuditContext,
+    entries: ReadonlyArray<{
+      readonly action: string;
+      readonly targetType: string;
+      readonly targetId: string | null;
+      readonly metadata?: Schema.Json;
+    }>,
+  ) =>
+    Effect.gen(function* () {
+      if (entries.length === 0) return;
+
+      for (const batch of chunkValues(entries, 100))
+        yield* db
+          .insert(schema.auditLog)
+          .values(
+            batch.map((entry) =>
+              auditEntryValues(
+                ctx,
+                entry.action,
+                entry.targetType,
+                entry.targetId,
+                entry.metadata,
+              ),
+            ),
+          );
+
+      if (ctx.credential?.type === "oauth")
+        yield* db
+          .update(schema.mcpOAuthConnection)
+          .set({
+            lastUsedAt: now(),
+            lastAction: entries.at(-1)!.action,
+            requestCount: sql`${schema.mcpOAuthConnection.requestCount} + ${entries.length}`,
+          })
+          .where(eq(schema.mcpOAuthConnection.id, ctx.credential.id));
+
+      for (const entry of entries) {
+        const webhookEvent = webhookEventForAuditAction(entry.action);
+
+        if (!webhookEvent) continue;
+
+        const context = Schema.is(Schema.JsonObject)(entry.metadata)
+          ? entry.metadata
+          : entry.metadata === undefined
+            ? {}
+            : { metadata: entry.metadata };
+
+        yield* dispatchWebhookEvent(
+          db,
+          {
+            organizationId: ctx.organization.id,
+            type: webhookEvent,
+            data: { ...context, targetType: entry.targetType, targetId: entry.targetId },
+          },
+          webhookOptions,
+        ).pipe(withWebhookConfig);
+      }
     });
 
   /**
@@ -3921,6 +4000,146 @@ const createEnterpriseServiceImpl = ({
       }
 
       return { written, cleared };
+    });
+
+  /**
+   * Write attribute values for many devices in bounded transactions. A failed
+   * chunk marks only its devices failed; callers report those per item and
+   * continue with the rest.
+   */
+  const writeDeviceAttributeValuesBatch = (input: {
+    readonly organizationId: string;
+    readonly definitions: ReadonlyArray<{
+      readonly id: string;
+      readonly key: string;
+      readonly source?: string;
+    }>;
+    readonly updatedByAccountId: string | null;
+    readonly rows: ReadonlyArray<{
+      readonly deviceId: string;
+      readonly values: Readonly<Record<string, string | null>>;
+    }>;
+  }) =>
+    Effect.gen(function* () {
+      const byKey = new Map(
+        input.definitions
+          .filter((definition) => definition.source !== "script")
+          .map((definition) => [definition.key, definition.id]),
+      );
+      const timestamp = now();
+      const merged = new Map<
+        string,
+        {
+          written: Array<string>;
+          cleared: Array<string>;
+          upserts: Array<{ attributeId: string; value: string }>;
+          clearIds: Array<string>;
+        }
+      >();
+
+      for (const row of input.rows) {
+        const entry = merged.get(row.deviceId) ?? {
+          written: [],
+          cleared: [],
+          upserts: [],
+          clearIds: [],
+        };
+
+        for (const [key, value] of Object.entries(row.values)) {
+          const attributeId = byKey.get(key);
+
+          if (!attributeId) continue;
+
+          if (value === null || value === "") {
+            if (!entry.cleared.includes(key)) entry.cleared.push(key);
+
+            entry.upserts = entry.upserts.filter((item) => item.attributeId !== attributeId);
+            if (!entry.clearIds.includes(attributeId)) entry.clearIds.push(attributeId);
+
+            continue;
+          }
+
+          if (!entry.written.includes(key)) entry.written.push(key);
+
+          entry.clearIds = entry.clearIds.filter((id) => id !== attributeId);
+          entry.upserts = entry.upserts.filter((item) => item.attributeId !== attributeId);
+          entry.upserts.push({ attributeId, value });
+        }
+
+        merged.set(row.deviceId, entry);
+      }
+
+      const written = new Map<string, Array<string>>();
+      const cleared = new Map<string, Array<string>>();
+      const failed = new Map<string, string>();
+
+      // Chunk by device so one failed transaction maps cleanly to its rows.
+      for (const batch of chunkValues([...merged.entries()], 50)) {
+        const outcome = yield* Effect.result(
+          db.transaction((tx) =>
+            Effect.gen(function* () {
+              const upserts = batch.flatMap(([deviceId, entry]) =>
+                entry.upserts.map((item) => ({
+                  deviceId,
+                  attributeId: item.attributeId,
+                  organizationId: input.organizationId,
+                  value: item.value,
+                  updatedByAccountId: input.updatedByAccountId,
+                  updatedAt: timestamp,
+                })),
+              );
+
+              if (upserts.length > 0)
+                yield* tx
+                  .insert(schema.deviceAttribute)
+                  .values(upserts)
+                  .onDuplicateKeyUpdate({
+                    set: {
+                      value: sql`values(${schema.deviceAttribute.value})`,
+                      updatedByAccountId: sql`values(${schema.deviceAttribute.updatedByAccountId})`,
+                      updatedAt: sql`values(${schema.deviceAttribute.updatedAt})`,
+                    },
+                  });
+
+              const withClears = batch.filter(([, entry]) => entry.clearIds.length > 0);
+
+              if (withClears.length > 0)
+                yield* tx
+                  .delete(schema.deviceAttribute)
+                  .where(
+                    and(
+                      eq(schema.deviceAttribute.organizationId, input.organizationId),
+                      or(
+                        ...withClears.map(([deviceId, entry]) =>
+                          and(
+                            eq(schema.deviceAttribute.deviceId, deviceId),
+                            inArray(schema.deviceAttribute.attributeId, entry.clearIds),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+            }),
+          ),
+        );
+
+        if (Predicate.isTagged(outcome, "Failure")) {
+          for (const [deviceId] of batch)
+            failed.set(
+              deviceId,
+              "The attribute values could not be written. Try again in a moment.",
+            );
+
+          continue;
+        }
+
+        for (const [deviceId, entry] of batch) {
+          written.set(deviceId, entry.written);
+          cleared.set(deviceId, entry.cleared);
+        }
+      }
+
+      return { written, cleared, failed };
     });
 
   /**
@@ -19304,8 +19523,8 @@ const createEnterpriseServiceImpl = ({
           error: issue.message,
         }));
 
-        let updated = 0;
         const issueRows = new Set(parsed.issues.map((issue) => issue.row));
+        const work: Array<{ row: (typeof parsed.rows)[number]; deviceId: string }> = [];
 
         for (const row of parsed.rows) {
           if (issueRows.has(row.row)) continue;
@@ -19324,27 +19543,49 @@ const createEnterpriseServiceImpl = ({
             continue;
           }
 
-          yield* writeDeviceAttributeValues({
-            organizationId: ctx.organization.id,
-            deviceId,
-            definitions,
-            values: row.values,
-            updatedByAccountId: ctx.account.id,
-          });
+          work.push({ row, deviceId });
+        }
 
-          const writtenKeys = Object.entries(row.values)
-            .filter(([, value]) => value !== null)
-            .map(([key]) => key);
+        // One bounded write (and one audit batch) for the whole import instead
+        // of a statement per attribute per row.
+        const batch = yield* writeDeviceAttributeValuesBatch({
+          organizationId: ctx.organization.id,
+          definitions,
+          updatedByAccountId: ctx.account.id,
+          rows: work.map(({ row, deviceId }) => ({ deviceId, values: row.values })),
+        });
+        const auditEntries: Array<{
+          action: string;
+          targetType: string;
+          targetId: string;
+          metadata: Schema.Json;
+        }> = [];
+        let updated = 0;
 
-          const clearedKeys = Object.entries(row.values)
-            .filter(([, value]) => value === null)
-            .map(([key]) => key);
+        for (const { row, deviceId } of work) {
+          const failure = batch.failed.get(deviceId);
+
+          if (failure) {
+            results.push({
+              row: row.row,
+              serial: row.serial,
+              status: "error",
+              deviceId,
+              error: failure,
+            });
+
+            continue;
+          }
+
+          const writtenKeys = batch.written.get(deviceId) ?? [];
+          const clearedKeys = batch.cleared.get(deviceId) ?? [];
 
           if (writtenKeys.length > 0 || clearedKeys.length > 0)
-            yield* audit(ctx, "device.attributes_updated", "device", deviceId, {
-              source: "csv",
-              written: writtenKeys.sort(),
-              cleared: clearedKeys.sort(),
+            auditEntries.push({
+              action: "device.attributes_updated",
+              targetType: "device",
+              targetId: deviceId,
+              metadata: { source: "csv", written: writtenKeys.sort(), cleared: clearedKeys.sort() },
             });
 
           updated++;
@@ -19356,6 +19597,8 @@ const createEnterpriseServiceImpl = ({
             error: null,
           });
         }
+
+        yield* auditBatch(ctx, auditEntries);
 
         return {
           results,

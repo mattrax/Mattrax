@@ -1,5 +1,5 @@
 import { DeviceId, ExecutionId, ScriptId } from "@mattrax/crypto";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import { schema as s } from "@mattrax/enterprise-core";
 import {
@@ -679,9 +679,17 @@ export const patchScriptAssignments = (
  */
 export const expireScriptExecutions = (
   db: EnterpriseDb,
-  options: { readonly now: Date; readonly scriptId?: string; readonly deviceId?: string },
+  options: {
+    readonly now: Date;
+    readonly scriptId?: string;
+    readonly deviceId?: string;
+    /** Expire one sweep across a fan-out target set. */
+    readonly deviceIds?: ReadonlyArray<string>;
+  },
 ) =>
   Effect.gen(function* () {
+    if (options.deviceIds && options.deviceIds.length === 0) return 0;
+
     const conditions = [
       inArray(s.scriptExecution.status, [...SCRIPT_ACTIVE_STATUSES]),
       lt(s.scriptExecution.expiresAt, options.now),
@@ -690,6 +698,9 @@ export const expireScriptExecutions = (
     if (options.scriptId) conditions.push(eq(s.scriptExecution.scriptId, options.scriptId));
 
     if (options.deviceId) conditions.push(eq(s.scriptExecution.deviceId, options.deviceId));
+
+    if (options.deviceIds)
+      conditions.push(inArray(s.scriptExecution.deviceId, [...options.deviceIds]));
 
     const expired = yield* db
       .select({ id: s.scriptExecution.id })
@@ -872,14 +883,158 @@ export const runScript = (
       });
     }
 
-    const targets: RunScriptTarget[] = [];
+    const targetFor = (
+      device: DeviceRow,
+      executionId: string,
+      skippedReason: string | null,
+    ): RunScriptTarget => ({
+      executionId: ExecutionId.fromParam(executionId),
+      deviceId: DeviceId.fromParam(device.id),
+      deviceName: device.name,
+      skippedReason,
+    });
+
+    const targetsByDevice = new Map<string, RunScriptTarget>();
+    const eligible: DeviceRow[] = [];
 
     for (const device of candidates) {
-      const result = yield* queueScriptRun(db, organizationId, script, device, userId, now);
+      if (device.status !== "enrolled") {
+        targetsByDevice.set(
+          device.id,
+          targetFor(device, "", "The device is not enrolled, so it cannot run a script."),
+        );
+        continue;
+      }
 
-      targets.push({ ...result.target, executionId: ExecutionId.fromParam(result.target.executionId), deviceId: DeviceId.fromParam(result.target.deviceId) });
+      if (device.proto === "android") {
+        targetsByDevice.set(
+          device.id,
+          targetFor(
+            device,
+            "",
+            "Android Management API has no arbitrary-script command. Android scripts are unsupported.",
+          ),
+        );
+        continue;
+      }
+
+      eligible.push(device);
     }
 
+    if (eligible.length > 0) {
+      const deviceIds = eligible.map((device) => device.id);
+
+      // One sweep and one queued-row lookup for the whole fan-out instead of
+      // three statements per device.
+      yield* expireScriptExecutions(db, { now, scriptId: script.id, deviceIds });
+
+      const existing = yield* db
+        .select({ id: s.scriptExecution.id, deviceId: s.scriptExecution.deviceId })
+        .from(s.scriptExecution)
+        .where(
+          and(
+            eq(s.scriptExecution.organizationId, organizationId),
+            eq(s.scriptExecution.scriptId, script.id),
+            inArray(s.scriptExecution.deviceId, deviceIds),
+            eq(s.scriptExecution.status, "queued"),
+          ),
+        )
+        .orderBy(asc(s.scriptExecution.createdAt));
+      const queuedByDevice = new Map<string, string>();
+
+      for (const row of existing)
+        if (!queuedByDevice.has(row.deviceId)) queuedByDevice.set(row.deviceId, row.id);
+
+      const toInsert = eligible.filter((device) => !queuedByDevice.has(device.id));
+      const dedupeKey = yield* manualDedupeKey(script.id);
+
+      for (let index = 0; index < toInsert.length; index += 100) {
+        const batch = toInsert.slice(index, index + 100);
+        const rows = batch.map((device) => ({
+          id: ExecutionId.make(),
+          organizationId,
+          scriptId: script.id,
+          deviceId: device.id,
+          triggerType: "manual" as const,
+          status: "queued" as const,
+          dedupeKey,
+          requestedByAccountId: userId,
+          exitCode: null,
+          stdout: null,
+          stderr: null,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          durationMs: null,
+          resultDetail: null,
+          startedAt: null,
+          finishedAt: null,
+          expiresAt: new Date(now.getTime() + SCRIPT_RUN_EXPIRY_MS),
+          createdAt: now,
+          updatedAt: now,
+        }));
+
+        // A concurrent click may have won the unique index; the read-back
+        // below returns the winner instead of failing the whole fan-out.
+        const inserted = yield* Effect.result(
+          Effect.gen(function* () {
+            yield* db.insert(s.scriptExecution).values(rows).ignore();
+          }),
+        );
+
+        if (Predicate.isTagged(inserted, "Failure")) {
+          for (const device of batch)
+            targetsByDevice.set(
+              device.id,
+              targetFor(
+                device,
+                "",
+                "The script run could not be queued. Try again in a moment.",
+              ),
+            );
+
+          continue;
+        }
+
+        for (const row of rows) queuedByDevice.set(row.deviceId, row.id);
+      }
+
+      // Resolve ids that a racing insert or the ignore rule may have changed.
+      const stored = yield* db
+        .select({ id: s.scriptExecution.id, deviceId: s.scriptExecution.deviceId })
+        .from(s.scriptExecution)
+        .where(
+          and(
+            eq(s.scriptExecution.organizationId, organizationId),
+            eq(s.scriptExecution.scriptId, script.id),
+            inArray(s.scriptExecution.deviceId, deviceIds),
+            eq(s.scriptExecution.status, "queued"),
+          ),
+        )
+        .orderBy(asc(s.scriptExecution.createdAt));
+      const storedByDevice = new Map<string, string>();
+
+      for (const row of stored)
+        if (!storedByDevice.has(row.deviceId)) storedByDevice.set(row.deviceId, row.id);
+
+      for (const device of eligible) {
+        if (targetsByDevice.has(device.id)) continue;
+
+        targetsByDevice.set(
+          device.id,
+          targetFor(
+            device,
+            storedByDevice.get(device.id) ?? queuedByDevice.get(device.id) ?? "",
+            null,
+          ),
+        );
+      }
+    }
+
+    const targets = candidates.map(
+      (device) =>
+        targetsByDevice.get(device.id) ??
+        targetFor(device, "", "The device could not be queued."),
+    );
     const queued = targets.filter((target) => !target.skippedReason).length;
 
     return { queued, skipped: targets.length - queued, targets };
