@@ -30393,6 +30393,34 @@ const createEnterpriseServiceImpl = ({
           const already = existingByMethod.get(planned.methodId);
 
           if (already) {
+            // Re-adding with a selected feed release is the rollback/advance
+            // path: it updates the existing application's installer instead of
+            // creating a second catalogue application. A static method with no
+            // selected release keeps its old idempotent, no-op behaviour.
+            if (planned.releaseId) {
+              const installers = yield* applicationInstallers(ctx.organization.id, already.id);
+              const primary = installers[0];
+
+              if (primary)
+                yield* replaceApplicationInstallers({
+                  organizationId: ctx.organization.id,
+                  applicationId: already.id,
+                  installers: [
+                    {
+                      id: primary.id,
+                      platform: planned.platform,
+                      source: planned.source,
+                      bundleId: planned.bundleId,
+                      manifestUrl: planned.manifestUrl,
+                      storeId: planned.storeId,
+                      version: planned.version,
+                      sha256: planned.sha256,
+                      minOsVersion: planned.minOsVersion,
+                    },
+                  ],
+                });
+            }
+
             applications.push({
               id: already.id,
               name: already.name,
@@ -30400,7 +30428,8 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
-              version: already.version,
+              releaseId: planned.releaseId,
+              version: planned.releaseId ? planned.version : already.version,
             });
             continue;
           }

@@ -772,6 +772,84 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
+
+  it("re-adding a feed method advances or rolls back the existing installer", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const current = detail.releases.find((row: any) => row.installable)!;
+    const older = {
+      ...current,
+      id: "zoom-workplace@macos-pkg@7.2.4.1",
+      version: "7.2.4.1",
+      downloadUrl: "https://cdn.zoom.us/prod/7.2.4.1/arm64/zoomusInstallerFull.pkg",
+      sha256: "a".repeat(64),
+    };
+    const at = new Date();
+
+    for (const release of [older, current])
+      db.store.catalogue_release.push({
+        id: release.id,
+        titleId: release.titleId,
+        methodId: release.methodId,
+        source: release.source,
+        caskToken: release.caskToken,
+        version: release.version,
+        downloadUrl: release.downloadUrl,
+        sha256: release.sha256,
+        bundleId: release.bundleId,
+        minOsVersion: release.minOsVersion,
+        signingTeamId: release.signingTeamId,
+        signingTeamIdSource: release.signingTeamIdSource,
+        artifact: release.artifact,
+        autoUpdates: release.autoUpdates,
+        deprecated: release.deprecated,
+        disabled: release.disabled,
+        deprecationReason: release.deprecationReason,
+        uninstall: release.uninstall,
+        releaseNotesUrl: release.releaseNotesUrl,
+        homepage: release.homepage,
+        sourceRevision: release.sourceRevision,
+        firstSeenAt: at,
+        lastSeenAt: at,
+        missingAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+    const first = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: older.id }],
+      }),
+    );
+    const applicationId = first.applications[0]!.id;
+    const installerId = db.store.application_installer[0]!.id;
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      id: installerId,
+      version: "7.2.4.1",
+      sha256: "a".repeat(64),
+    });
+
+    const second = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+
+    expect(second.applications).toMatchObject([
+      { id: applicationId, created: false, version: current.version },
+    ]);
+    expect(db.store.application).toHaveLength(1);
+    expect(db.store.application_installer).toHaveLength(1);
+    expect(db.store.application_installer[0]).toMatchObject({
+      id: installerId,
+      version: current.version,
+      sha256: current.sha256,
+    });
+  });
+
   it("reports an unknown title as missing", async () => {
     const { service, headers } = makeContext();
 
