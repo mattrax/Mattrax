@@ -250,6 +250,7 @@ import {
   ownershipTransferPreviewState,
 } from "@mattrax/enterprise-domain";
 import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
+import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
 import type { HeaderRecord } from "@mattrax/enterprise-domain";
 import type {
@@ -2205,9 +2206,28 @@ const webRequestFromRequest = (request: HttpServerRequest, origin: string) =>
     headers: headersFromRequest(request),
   });
 
+/**
+ * The auth service memoises one credential resolution per Web Request. Build
+ * that request once per server request so a tenant check and the step-up check
+ * a sensitive mutation performs right after it share the resolution instead of
+ * authenticating the same credential twice.
+ */
+const authWebRequests = new WeakMap<HttpServerRequest, Request>();
+
+const authWebRequest = (request: HttpServerRequest, origin: string) => {
+  let webRequest = authWebRequests.get(request);
+
+  if (!webRequest) {
+    webRequest = webRequestFromRequest(request, origin);
+    authWebRequests.set(request, webRequest);
+  }
+
+  return webRequest;
+};
+
 /** Authenticate with the original method, path and headers intact. */
 const requireUser = (auth: EnterpriseAuth["Service"], request: HttpServerRequest, origin: string) =>
-  auth.requireUser(webRequestFromRequest(request, origin));
+  auth.requireUser(authWebRequest(request, origin));
 
 /** Require a recent step-up for a sensitive action. */
 const requireStepUp = (
@@ -2215,7 +2235,7 @@ const requireStepUp = (
   request: HttpServerRequest,
   origin: string,
   action: StepUpAction,
-) => auth.requireStepUp(webRequestFromRequest(request, origin), action);
+) => auth.requireStepUp(authWebRequest(request, origin), action);
 
 /** Map a cutover failure onto the HTTP error the API schema declares. */
 const cutoverFailure = (error: TenantCutoverError) => {
@@ -11919,14 +11939,10 @@ const createEnterpriseServiceImpl = ({
           ? new Set([...granted].filter((permission) => roleUnion.has(permission)))
           : roleUnion;
 
-        const methods = [
-          ...Object.keys(enterpriseApi.endpoints),
-          ...Object.keys(enterpriseApplicationApi.endpoints),
-          ...Object.keys(enterpriseGroupApi.endpoints),
-          ...Object.keys(enterpriseAttributeApi.endpoints),
-          ...Object.keys(enterpriseSoftwareUpdateApi.endpoints),
-          ...Object.keys(enterpriseOsPolicyApi.endpoints),
-        ].filter((method) => {
+        // Advertise exactly the catalogue the gateway may build tools from.
+        // The same value derives the OAuth route policy, so a method that is
+        // hidden there is never advertised here either.
+        const methods = Object.keys(MCP_EXPOSED_TOOL_ENDPOINTS).filter((method) => {
           const permission = permissionForMethod(method);
 
           return permission !== undefined && effective.has(permission);
@@ -35124,7 +35140,7 @@ const createEnterpriseServiceImpl = ({
       ),
     createApiToken: (request, payload) =>
       Effect.gen(function* () {
-        const webRequest = webRequestFromRequest(request, origin);
+        const webRequest = authWebRequest(request, origin);
 
         // Step-up is checked here first so an unproven session cannot create
         // approval requests. `auth.createApiToken` re-checks the same grant
