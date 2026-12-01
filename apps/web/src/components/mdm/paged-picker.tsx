@@ -172,6 +172,11 @@ export default function PagedPicker(props: {
   readonly viewportHeight?: number;
   readonly rowHeight?: number;
   readonly footer?: JSX.Element;
+  /**
+   * False for rows whose only control is a select: the pinned badge then stays
+   * informational instead of pretending it can toggle the row.
+   */
+  readonly pinnedInteractive?: boolean;
   readonly children: (option: PickerOption) => JSX.Element;
 }) {
   const options = createMemo(() => {
@@ -243,11 +248,15 @@ export default function PagedPicker(props: {
                   <Show when={option.pinned}>
                     <Badge
                       variant="outline"
-                      role="button"
-                      tabindex="0"
-                      class="mr-2 shrink-0 cursor-pointer text-xs"
-                      onClick={togglePinned}
-                      onKeyDown={togglePinned}
+                      role={props.pinnedInteractive === false ? undefined : "button"}
+                      tabindex={props.pinnedInteractive === false ? undefined : "0"}
+                      class={
+                        props.pinnedInteractive === false
+                          ? "mr-2 shrink-0 text-xs"
+                          : "mr-2 shrink-0 cursor-pointer text-xs"
+                      }
+                      onClick={props.pinnedInteractive === false ? undefined : togglePinned}
+                      onKeyDown={props.pinnedInteractive === false ? undefined : togglePinned}
                     >
                       Selected
                     </Badge>

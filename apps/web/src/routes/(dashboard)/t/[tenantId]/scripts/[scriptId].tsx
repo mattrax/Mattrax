@@ -78,6 +78,33 @@ export const shouldSeedScriptAssignments = (
   dirty: boolean,
 ) => seededScriptId !== scriptId || !dirty;
 
+export type ScriptAssignmentSeed = {
+  readonly seededScriptId: string | undefined;
+  readonly dirty: boolean;
+  readonly groupIds: ReadonlySet<string>;
+  readonly deviceIds: ReadonlySet<string>;
+};
+
+/**
+ * The effect seam for assignment seeding: return the next state, or the same
+ * object when a refetch must keep unsaved edits.
+ */
+export const seedScriptAssignments = (
+  state: ScriptAssignmentSeed,
+  scriptId: string | undefined,
+  data: ScriptAssignmentsResponse | undefined,
+): ScriptAssignmentSeed => {
+  if (!data || !shouldSeedScriptAssignments(state.seededScriptId, scriptId, state.dirty))
+    return state;
+
+  return {
+    seededScriptId: scriptId,
+    dirty: false,
+    groupIds: new Set(data.groups.map((group) => group.id)),
+    deviceIds: new Set(data.devices.map((device) => device.id)),
+  };
+};
+
 const statusVariant = (status: string) => {
   switch (status) {
     case "succeeded":
@@ -214,15 +241,21 @@ export default function ScriptDetailPage() {
   createEffect(
     () => ({ scriptId: params.scriptId, data: assignments.data }),
     ({ scriptId, data }) => {
-      if (!data) return;
+      const state: ScriptAssignmentSeed = {
+        seededScriptId,
+        dirty: assignmentsDirty(),
+        groupIds: groupIds(),
+        deviceIds: selectedDeviceIds(),
+      };
+      const next = seedScriptAssignments(state, scriptId, data);
 
       // A background refetch must not discard unsaved selection changes, but a
       // different script must reseed so script A's targets never leak to B.
-      if (!shouldSeedScriptAssignments(seededScriptId, scriptId, assignmentsDirty())) return;
-      seededScriptId = scriptId;
-      setGroupIds(new Set(data.groups.map((group) => group.id)));
-      setSelectedDeviceIds(new Set(data.devices.map((device) => device.id)));
-      setAssignmentsDirty(false);
+      if (next === state) return;
+      seededScriptId = next.seededScriptId;
+      setGroupIds(new Set(next.groupIds));
+      setSelectedDeviceIds(new Set(next.deviceIds));
+      setAssignmentsDirty(next.dirty);
     },
   );
 

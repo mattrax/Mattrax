@@ -176,6 +176,9 @@ export default function NewGroupPage() {
       await qc.invalidateQueries({
         queryKey: enterpriseKeys.entitySearchPrefix(params.tenantId, "group"),
       });
+      await qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      });
       navigate(`/t/${params.tenantId}/groups/${id}`);
     },
   }));

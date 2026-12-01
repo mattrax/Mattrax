@@ -131,7 +131,9 @@ export default function GroupsPanel(props: {
               when={props.joinableGroups.length > 0}
               fallback={
                 <p class="border-t border-border pt-3 text-xs text-muted-foreground">
-                  Every manual group already includes this device.
+                  {props.groupsTotal > 200
+                    ? "The first 200 groups contain no manual group this device can join."
+                    : "Every manual group already includes this device."}
                 </p>
               }
             >
@@ -151,11 +153,6 @@ export default function GroupsPanel(props: {
                     {(group) => <option value={group.id}>{group.name}</option>}
                   </For>
                 </NativeSelect>
-                <Show when={props.groupsTotal > 200}>
-                  <p class="w-full text-xs text-muted-foreground">
-                    The group picker offers the first 200 groups.
-                  </p>
-                </Show>
                 <Button
                   size="sm"
                   disabled={!props.selectedGroupId || props.membershipBusy}
@@ -164,6 +161,11 @@ export default function GroupsPanel(props: {
                   {props.addPending ? "Adding…" : "Add"}
                 </Button>
               </div>
+            </Show>
+            <Show when={props.groupsTotal > 200}>
+              <p class="text-xs text-muted-foreground">
+                The group picker offers the first 200 groups.
+              </p>
             </Show>
           </Show>
         </Show>

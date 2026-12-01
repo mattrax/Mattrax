@@ -520,6 +520,9 @@ export default function GroupDetailPage() {
       }),
       qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") }),
       qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      }),
+      qc.invalidateQueries({
         queryKey: [...enterpriseKeys.item(params.tenantId, "group", params.groupId), "preview"],
       }),
       qc.invalidateQueries({
@@ -703,6 +706,9 @@ export default function GroupDetailPage() {
     onSuccess: ({ id }) => {
       navigate(`/t/${params.tenantId}/groups/${id}`);
       void qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
+      void qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      });
     },
   }));
 
@@ -724,6 +730,9 @@ export default function GroupDetailPage() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: enterpriseKeys.list(params.tenantId, "group") });
+      void qc.invalidateQueries({
+        queryKey: enterpriseKeys.deviceGroupScopeDirectory(params.tenantId),
+      });
     },
     onError: (error, _payload, context) => {
       context?.restore();
@@ -1908,6 +1917,7 @@ export default function GroupDetailPage() {
             <div class="p-3">
               <PagedPicker
                 options={policyPickerOptions()}
+                pinnedInteractive={false}
                 total={policies.data?.pages.at(-1)?.total}
                 search={policySearch()}
                 onSearch={setPolicySearch}

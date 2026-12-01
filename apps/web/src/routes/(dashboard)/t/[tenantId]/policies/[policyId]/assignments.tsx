@@ -216,6 +216,30 @@ export default function PolicyAssignmentsPage() {
     ),
   );
 
+  // Readers still need the per-row include/exclude mode, which the pinned
+  // picker options do not carry.
+  const deviceSummaryOptions = createMemo(() =>
+    [...modes()].map(([id, mode]) => ({
+      id,
+      name: deviceIndex.known().get(id)?.name ?? id,
+      badge: mode,
+    })),
+  );
+  const userSummaryOptions = createMemo(() =>
+    [...userModes()].map(([id, mode]) => {
+      const known = userIndex.known().get(id);
+
+      return { id, name: known?.name ?? id, detail: known?.detail, badge: mode };
+    }),
+  );
+  const userGroupSummaryOptions = createMemo(() =>
+    [...userGroupModes()].map(([id, mode]) => {
+      const known = userGroupIndex.known().get(id);
+
+      return { id, name: known?.name ?? id, detail: known?.detail, badge: mode };
+    }),
+  );
+
   const [message, setMessage] = createSignal<string | null>(null);
   const [dirty, setDirty] = createSignal(false);
   let seededPolicyId: string | undefined;
@@ -446,7 +470,7 @@ export default function PolicyAssignmentsPage() {
                   when={writable()}
                   fallback={
                     <PickerSelectionSummary
-                      options={devicePickerOptions()}
+                      options={deviceSummaryOptions()}
                       empty="No devices assigned."
                     />
                   }
@@ -471,6 +495,7 @@ export default function PolicyAssignmentsPage() {
                   >
                     <PagedPicker
                       options={devicePickerOptions()}
+                      pinnedInteractive={false}
                       total={devices.data?.pages.at(-1)?.total}
                       search={deviceSearch()}
                       onSearch={setDeviceSearch}
@@ -590,7 +615,7 @@ export default function PolicyAssignmentsPage() {
                   when={writable()}
                   fallback={
                     <PickerSelectionSummary
-                      options={userPickerOptions()}
+                      options={userSummaryOptions()}
                       empty="No directory users assigned."
                     />
                   }
@@ -615,6 +640,7 @@ export default function PolicyAssignmentsPage() {
                   >
                     <PagedPicker
                       options={userPickerOptions()}
+                      pinnedInteractive={false}
                       total={users.data?.pages.at(-1)?.total}
                       search={userSearch()}
                       onSearch={setUserSearch}
@@ -693,7 +719,7 @@ export default function PolicyAssignmentsPage() {
                 when={writable()}
                 fallback={
                   <PickerSelectionSummary
-                    options={userGroupPickerOptions()}
+                    options={userGroupSummaryOptions()}
                     empty="No directory groups assigned."
                   />
                 }
@@ -718,6 +744,7 @@ export default function PolicyAssignmentsPage() {
                 >
                   <PagedPicker
                     options={userGroupPickerOptions()}
+                    pinnedInteractive={false}
                     total={userGroups.data?.pages.at(-1)?.total}
                     search={userGroupSearch()}
                     onSearch={setUserGroupSearch}
