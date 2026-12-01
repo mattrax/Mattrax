@@ -35,7 +35,6 @@ import {
   Data,
   Effect,
   Exit,
-  Match,
   Option,
   Predicate,
   Schedule,
@@ -240,6 +239,14 @@ import {
   summariseApplicationAvailability,
   APPLICATION_UNINSTALL_DEADLINE_MS,
   sameApplicationBundle,
+} from "@mattrax/enterprise-domain";
+import {
+  invitationAcceptanceRefusal,
+  invitationCanBeCanceled,
+  invitationCanBeResent,
+  invitationIsExpired,
+  invitationPreviewState,
+  ownershipTransferPreviewState,
 } from "@mattrax/enterprise-domain";
 import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
@@ -2342,9 +2349,6 @@ const maskInvitationEmail = (email: string) => {
   return domainMask ? `${localMask}@${domainMask}` : localMask;
 };
 
-const invitationIsExpired = (invitation: { status: string; expiresAt: Date }) =>
-  invitation.status === "pending" && invitation.expiresAt <= now();
-
 const invitationRoleName = (
   invitation: { role: string | null; customRoleId?: string | null },
   customRoles: ReadonlyMap<string, string>,
@@ -2370,20 +2374,6 @@ const invitationUrl = (origin: string, token: string) =>
 
 const ownershipTransferUrl = (origin: string, token: string) =>
   `${origin.replace(/\/+$/, "")}/accept-ownership?token=${encodeURIComponent(token)}`;
-
-/** Preview state for a token; terminal rows keep their digest for this read. */
-const ownershipTransferPreviewState = (transfer: { status: string; expiresAt: Date }) => {
-  if (transfer.status === "pending")
-    return transfer.expiresAt <= now() ? ("expired" as const) : ("valid" as const);
-
-  if (transfer.status === "accepted") return "accepted" as const;
-
-  if (transfer.status === "cancelled") return "cancelled" as const;
-
-  if (transfer.status === "expired") return "expired" as const;
-
-  return "unknown" as const;
-};
 
 /**
  * Who is allowed to end a pending handover. Either party can stop their own
@@ -15894,7 +15884,10 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseNotFound({ message: "Invitation not found or already used" }),
           );
 
-        if (invitation.status === "accepted") {
+        const timestamp = now();
+        const refusal = invitationAcceptanceRefusal(invitation, timestamp);
+
+        if (refusal === "accepted") {
           const member = yield* db.query.member.findFirst({
             where: { accountId: user.id, organizationId: invitation.organizationId },
           });
@@ -15908,35 +15901,29 @@ const createEnterpriseServiceImpl = ({
           );
         }
 
-        if (invitation.status === "canceled" || invitation.status === "superseded")
+        if (refusal === "canceled" || refusal === "superseded")
           return yield* Effect.fail(
             new EnterpriseConflict({
               message:
-                invitation.status === "canceled"
+                refusal === "canceled"
                   ? "This invitation was canceled"
                   : "This invitation was replaced by a newer invitation",
             }),
           );
 
-        if (invitation.status === "expired")
-          return yield* Effect.fail(
-            diagnoseError(new EnterpriseBadRequest({ message: "Invitation expired" }), {
-              code: "invitation_expired",
-            }),
-          );
-
-        if (invitation.status !== "pending")
-          return yield* Effect.fail(
-            new EnterpriseConflict({ message: "This invitation can no longer be accepted" }),
-          );
-
-        if (invitation.expiresAt <= now()) {
-          yield* db
-            .update(schema.invitation)
-            .set({ status: "expired", updatedAt: now() })
-            .where(
-              and(eq(schema.invitation.id, invitation.id), eq(schema.invitation.status, "pending")),
-            );
+        if (refusal === "expired") {
+          // Close a pending row whose window elapsed. A stored `expired` row
+          // is already in its terminal state and is not written again.
+          if (invitation.status === "pending")
+            yield* db
+              .update(schema.invitation)
+              .set({ status: "expired", updatedAt: timestamp })
+              .where(
+                and(
+                  eq(schema.invitation.id, invitation.id),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
 
           return yield* Effect.fail(
             diagnoseError(new EnterpriseBadRequest({ message: "Invitation expired" }), {
@@ -15944,6 +15931,11 @@ const createEnterpriseServiceImpl = ({
             }),
           );
         }
+
+        if (refusal !== null)
+          return yield* Effect.fail(
+            new EnterpriseConflict({ message: "This invitation can no longer be accepted" }),
+          );
 
         if (invitation.email.trim().toLowerCase() !== user.email.trim().toLowerCase())
           return yield* Effect.fail(
@@ -16055,20 +16047,10 @@ const createEnterpriseServiceImpl = ({
 
         if (!invitation) return { state: "unknown" as const };
 
-        const state: "valid" | "expired" | "accepted" | "canceled" | "superseded" = Match.value(
-          invitation.status,
-        ).pipe(
-          Match.when("pending", () =>
-            invitation.expiresAt <= now() ? ("expired" as const) : ("valid" as const),
-          ),
-          Match.when("accepted", () => "accepted" as const),
-          Match.when("canceled", () => "canceled" as const),
-          Match.when("expired", () => "expired" as const),
-          Match.orElse(() => "superseded" as const),
-        );
+        const state = invitationPreviewState(invitation, now());
 
         // A canceled or superseded token reveals nothing beyond its state.
-        if (state === "canceled" || state === "superseded") return { state };
+        if (state === "unknown" || state === "canceled" || state === "superseded") return { state };
 
         const organization = yield* db.query.organization.findFirst({
           where: { id: invitation.organizationId },
@@ -16151,7 +16133,7 @@ const createEnterpriseServiceImpl = ({
               customRoleId: item.customRoleId ?? null,
               roleName: invitationRoleName(item, custom),
               status: item.status,
-              isExpired: invitationIsExpired(item),
+              isExpired: invitationIsExpired(item, now()),
               invitedBy: inviter
                 ? { id: inviter.id, name: inviter.name, email: inviter.email }
                 : undefined,
@@ -16253,7 +16235,7 @@ const createEnterpriseServiceImpl = ({
         if (!invitation)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Invitation not found" }));
 
-        if (invitation.status !== "pending" && invitation.status !== "expired")
+        if (!invitationCanBeCanceled(invitation.status))
           return yield* Effect.fail(
             new EnterpriseConflict({
               message: "Only pending or expired invitations can be canceled",
@@ -16926,7 +16908,7 @@ const createEnterpriseServiceImpl = ({
         if (!transfer) return { state: "unknown" as const };
 
         let state: ReturnType<typeof ownershipTransferPreviewState> | "stale" =
-          ownershipTransferPreviewState(transfer);
+          ownershipTransferPreviewState(transfer, now());
 
         // A cancelled token reveals nothing beyond its state.
         if (state === "cancelled" || state === "unknown") return { state };
@@ -16991,11 +16973,7 @@ const createEnterpriseServiceImpl = ({
         if (!invitation)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Invitation not found" }));
 
-        if (
-          invitation.status !== "pending" &&
-          invitation.status !== "expired" &&
-          invitation.status !== "superseded"
-        )
+        if (!invitationCanBeResent(invitation.status))
           return yield* Effect.fail(
             new EnterpriseConflict({
               message: "Only pending, expired or superseded invitations can be resent",

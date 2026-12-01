@@ -1,5 +1,7 @@
 import { DeviceId, ExecutionId, GroupId, ScriptId } from "@mattrax/crypto";
 import { Schema } from "effect";
+import { canTransition, isTerminalState } from "./stateMachine.js";
+import type { TransitionTable } from "./stateMachine.js";
 
 /**
  * Script management.
@@ -64,6 +66,32 @@ export const SCRIPT_ACTIVE_STATUSES: ReadonlyArray<ScriptExecutionStatus> = [
   "sent",
   "running",
 ];
+
+/**
+ * Allowed script-run moves.
+ *
+ * A queued run is delivered (`sent`) and then claimed by the device
+ * (`running`); a result can also arrive without a prior claim, and an agent may
+ * repeat a result while still running, so those self-moves stay allowed. A
+ * manual run can expire from any active stage. Every outcome is terminal.
+ */
+export const SCRIPT_EXECUTION_TRANSITIONS = {
+  queued: ["queued", "sent", "running", "succeeded", "failed", "expired", "cancelled"],
+  sent: ["sent", "running", "succeeded", "failed", "expired", "cancelled"],
+  running: ["running", "succeeded", "failed", "expired", "cancelled"],
+  succeeded: [],
+  failed: [],
+  expired: [],
+  cancelled: [],
+} as const satisfies TransitionTable<ScriptExecutionStatus>;
+
+export const scriptExecutionCanTransition = (
+  from: ScriptExecutionStatus,
+  to: ScriptExecutionStatus,
+): boolean => canTransition(SCRIPT_EXECUTION_TRANSITIONS, from, to);
+
+export const scriptExecutionIsTerminal = (status: ScriptExecutionStatus): boolean =>
+  isTerminalState(SCRIPT_EXECUTION_TRANSITIONS, status);
 
 /** 32 KiB is a generous script and small enough for a single SQL statement. */
 export const SCRIPT_BODY_MAX_BYTES = 32 * 1024;

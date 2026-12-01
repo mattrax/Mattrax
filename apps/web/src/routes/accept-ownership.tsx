@@ -3,6 +3,8 @@ import BrandLogo from "~/components/brand-logo";
 import { useNavigate } from "~/lib/navigation";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { OwnershipTransferPreviewResponse } from "@mattrax/enterprise-domain/client";
+import { deriveAcceptOwnershipStage } from "./accept-ownership-state";
+import type { AcceptOwnershipStage as Stage } from "./accept-ownership-state";
 import { ErrorText } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
@@ -16,22 +18,6 @@ import { rememberTenantAlias } from "~/lib/tenant";
 
 /** Inline alerts arrive with a short rise so the state change is legible. */
 const feedbackEnter = "page-enter";
-
-type Stage =
-  | "loading"
-  | "missing"
-  | "error"
-  | "unknown"
-  | "expired"
-  | "accepted"
-  | "cancelled"
-  | "stale"
-  | "signed-out"
-  | "unverified"
-  | "wrong-account"
-  | "ready"
-  | "submitting"
-  | "accepted-now";
 
 /**
  * The target address is only returned masked. A different first character or
@@ -145,41 +131,21 @@ export default function AcceptOwnershipPage() {
 
   const wrongAccount = () => maskMismatch(preview()?.targetEmailMasked, user()?.email);
 
-  const stage = createMemo<Stage>(() => {
-    if (!synced()) return "loading";
-
-    if (!token()) return "missing";
-
-    if (previewLoading()) return "loading";
-
-    if (previewError()) return "error";
-
-    const state = preview()?.state;
-
-    if (state === "unknown") return "unknown";
-
-    if (state === "cancelled") return "cancelled";
-
-    if (state === "stale") return "stale";
-
-    if (state === "expired") return "expired";
-
-    if (state === "accepted") return "accepted";
-
-    if (tenantId()) return "accepted-now";
-
-    if (session().isPending) return "loading";
-
-    if (!user()) return "signed-out";
-
-    if (unverified()) return "unverified";
-
-    if (wrongAccount()) return "wrong-account";
-
-    if (accepting()) return "submitting";
-
-    return "ready";
-  });
+  const stage = createMemo<Stage>(() =>
+    deriveAcceptOwnershipStage({
+      linkRead: synced(),
+      hasToken: Boolean(token()),
+      previewPending: previewLoading(),
+      previewFailed: Boolean(previewError()),
+      previewState: preview()?.state,
+      acceptedNow: Boolean(tenantId()),
+      sessionPending: session().isPending,
+      signedIn: Boolean(user()),
+      accountUnverified: unverified(),
+      wrongAccount: wrongAccount(),
+      accepting: accepting(),
+    }),
+  );
 
   const heading = () => {
     const name = tenantLabel(preview());

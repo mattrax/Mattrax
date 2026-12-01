@@ -8,6 +8,8 @@ import { GroupMembershipKind } from "./Group.js";
 import { NullableString } from "./Errors.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
 import { WindowsFailurePhase } from "@mattrax/management-backend";
+import { canTransition, isTerminalState } from "./stateMachine.js";
+import type { TransitionTable } from "./stateMachine.js";
 
 export { WindowsFailurePhase };
 
@@ -23,6 +25,29 @@ export const DeviceProtocol = Schema.Literals(DEVICE_PROTOCOLS);
 export const DEVICE_STATUSES = ["enrolling", "enrolled", "unenrolling", "unenrolled"] as const;
 
 export const DeviceStatus = Schema.Literals(DEVICE_STATUSES);
+
+export type DeviceStatus = typeof DeviceStatus.Type;
+
+/**
+ * Device enrolment lifecycle.
+ *
+ * `enrolling` covers both a first check-in and a device held in Setup
+ * Assistant; it may repeat while Apple waits for `DeviceConfigured`. A managed
+ * device becomes `unenrolling` when an operator removes management, and only
+ * then does it become `unenrolled`. Unenrolment can also happen directly from
+ * `enrolling` (an abandoned setup) or `enrolled` (a stale check-in window or a
+ * remote wipe), so every non-terminal state may close. An unenrolled row is
+ * kept for inventory and can enrol again.
+ */
+export const DEVICE_LIFECYCLE_TRANSITIONS = {
+  enrolling: ["enrolling", "enrolled", "unenrolled"],
+  enrolled: ["enrolled", "enrolling", "unenrolling", "unenrolled"],
+  unenrolling: ["unenrolling", "enrolled", "unenrolled"],
+  unenrolled: ["unenrolled", "enrolling"],
+} as const satisfies TransitionTable<DeviceStatus>;
+
+export const deviceCanTransition = (from: DeviceStatus, to: DeviceStatus): boolean =>
+  canTransition(DEVICE_LIFECYCLE_TRANSITIONS, from, to);
 
 export const DeviceFileVaultStatus = Schema.Literals(["enabled", "disabled", "unknown"]);
 
@@ -784,6 +809,72 @@ export const normalizeDeviceCommandStatus = (
     default:
       return "unknown";
   }
+};
+
+/**
+ * Allowed command moves.
+ *
+ * Delivery is a retry loop: a `sent` command may be re-queued after a missed
+ * acknowledge, and iOS reports `Idle` or `NotNow` after delivery, so the active
+ * states can move back and forth. Only the outcomes are terminal. `unknown` is
+ * the read-only result of normalising a legacy row; it is never written.
+ */
+export const DEVICE_COMMAND_TRANSITIONS = {
+  queued: [
+    "queued",
+    "sent",
+    "accepted",
+    "deferred",
+    "succeeded",
+    "failed",
+    "expired",
+    "superseded",
+    "cancelled",
+  ],
+  sent: [
+    "sent",
+    "queued",
+    "accepted",
+    "deferred",
+    "succeeded",
+    "failed",
+    "expired",
+    "superseded",
+    "cancelled",
+  ],
+  accepted: ["accepted", "succeeded", "failed", "expired", "superseded", "cancelled"],
+  deferred: [
+    "deferred",
+    "queued",
+    "sent",
+    "accepted",
+    "succeeded",
+    "failed",
+    "expired",
+    "superseded",
+    "cancelled",
+  ],
+  succeeded: [],
+  failed: [],
+  expired: [],
+  superseded: [],
+  cancelled: [],
+  unknown: [],
+} as const satisfies TransitionTable<DeviceCommandStatus>;
+
+export const deviceCommandCanTransition = (
+  from: DeviceCommandStatus,
+  to: DeviceCommandStatus,
+): boolean => canTransition(DEVICE_COMMAND_TRANSITIONS, from, to);
+
+export const deviceCommandIsTerminal = (status: DeviceCommandStatus): boolean =>
+  isTerminalState(DEVICE_COMMAND_TRANSITIONS, status);
+
+/** Whether the device can still run the command. */
+export const deviceCommandIsActive = (value: string | null | undefined): boolean => {
+  const status = normalizeDeviceCommandStatus(value);
+
+  return (DEVICE_COMMAND_ACTIVE_STATUSES as readonly DeviceCommandStatus[]).includes(status);
 };
 
 /** Short, human-readable label for a stored command status. */

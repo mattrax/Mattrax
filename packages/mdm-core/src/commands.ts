@@ -4,6 +4,7 @@ import type { CryptoError } from "@mattrax/crypto";
 import {
   DEVICE_COMMAND_ACTIVE_STATUSES,
   DEVICE_COMMAND_RECONCILED_RESULT_STATUS,
+  deviceCommandIsActive,
   normalizeDeviceCommandStatus,
 } from "@mattrax/enterprise-domain";
 import { parseCatalogueApplicationAssetIdentifier } from "./configuration.js";
@@ -112,16 +113,8 @@ export const DEVICE_COMMAND_ACTIVE_LIMIT = 100;
 
 export const ACTIVE_COMMAND_STATUSES = DEVICE_COMMAND_ACTIVE_STATUSES;
 
-export const commandStatusIsActive = (status: string | null | undefined): boolean => {
-  const normalized = normalizeDeviceCommandStatus(status);
-
-  return (
-    normalized === "queued" ||
-    normalized === "sent" ||
-    normalized === "accepted" ||
-    normalized === "deferred"
-  );
-};
+export const commandStatusIsActive = (status: string | null | undefined): boolean =>
+  deviceCommandIsActive(status);
 
 /** Result status recorded when the server, not the device, resolved a command. */
 export const RECONCILED_RESULT_STATUS = DEVICE_COMMAND_RECONCILED_RESULT_STATUS;

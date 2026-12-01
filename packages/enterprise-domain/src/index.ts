@@ -43,6 +43,44 @@ export * from "./windowsSecurity.ts";
 
 export * from "./scripts.ts";
 
+export * from "./stateMachine.ts";
+
+export {
+  INVITATION_ACCEPTABLE_STATUSES,
+  INVITATION_CANCELABLE_STATUSES,
+  INVITATION_EXPIRABLE_STATUSES,
+  INVITATION_LIVE_STATUSES,
+  INVITATION_PREVIEW_STATES,
+  INVITATION_RESENDABLE_STATUSES,
+  INVITATION_STATUSES,
+  INVITATION_SUPERSEDABLE_STATUSES,
+  INVITATION_TRANSITIONS,
+  invitationAcceptanceRefusal,
+  invitationCanBeCanceled,
+  invitationCanBeResent,
+  invitationCanTransition,
+  invitationIsAcceptable,
+  invitationIsExpired,
+  invitationIsTerminal,
+  invitationPreviewState,
+  invitationTransitionTargets,
+} from "./invitationLifecycle.js";
+export type { InvitationAcceptanceRefusal } from "./invitationLifecycle.js";
+
+export {
+  OWNERSHIP_TRANSFER_PENDING_STATUSES,
+  OWNERSHIP_TRANSFER_PREVIEW_STATES,
+  OWNERSHIP_TRANSFER_STATUSES,
+  OWNERSHIP_TRANSFER_TRANSITIONS,
+  ownershipTransferCanTransition,
+  ownershipTransferIsExpired,
+  ownershipTransferIsTerminal,
+  ownershipTransferPreviewIsActionable,
+  ownershipTransferPreviewState,
+} from "./ownershipTransferLifecycle.js";
+
+export * from "./accountRecoveryLifecycle.js";
+
 export * from "./restrictedSoftware.ts";
 
 export * from "./fleetMigration.ts";

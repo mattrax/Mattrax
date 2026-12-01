@@ -8,7 +8,19 @@ import { Db, authCredentials, authRequirementForSubject, schema } from "@mattrax
 import type { AppAuthCompletion, AppAuthStrategyDefinition } from "@mattrax/enterprise-domain";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import type { AuthClaims } from "@mattrax/enterprise-domain";
-import { EnterpriseInternal, RecoveryRejected } from "@mattrax/enterprise-domain";
+import {
+  ACCOUNT_RECOVERY_APPROVABLE_STATUSES,
+  ACCOUNT_RECOVERY_LIVE_STATUSES,
+  ACCOUNT_RECOVERY_MINTABLE_STATUSES,
+  ACCOUNT_RECOVERY_PROOF_STATUSES,
+  ACCOUNT_RECOVERY_REDEEMABLE_STATUSES,
+  accountRecoveryCanBeApproved,
+  accountRecoveryCanBeCancelled,
+  accountRecoveryCanBeRedeemed,
+  accountRecoveryCanConsumeProof,
+  EnterpriseInternal,
+  RecoveryRejected,
+} from "@mattrax/enterprise-domain";
 import { ACCOUNT_AUDIT, recordAccountAudit } from "./accountAudit.ts";
 import type { OnboardingEmailBranding } from "../Tenant/onboardingEmail.ts";
 import {
@@ -227,7 +239,7 @@ const cancelLiveCeremonies = (
     .where(
       and(
         eq(schema.accountRecovery.accountId, accountId),
-        inArray(schema.accountRecovery.status, ["pending_proof", "pending_approval", "ready"]),
+        inArray(schema.accountRecovery.status, [...ACCOUNT_RECOVERY_LIVE_STATUSES]),
       ),
     );
 
@@ -451,7 +463,7 @@ export const verifyAccountRecoveryProof = (
 
     if (
       !record ||
-      record.status !== "pending_proof" ||
+      !accountRecoveryCanConsumeProof(record.status) ||
       record.cancelledAt != null ||
       new Date(record.expiresAt).getTime() <= now.getTime()
     )
@@ -471,7 +483,7 @@ export const verifyAccountRecoveryProof = (
             .where(
               and(
                 eq(schema.accountRecovery.id, record.id),
-                eq(schema.accountRecovery.status, "pending_proof"),
+                inArray(schema.accountRecovery.status, [...ACCOUNT_RECOVERY_PROOF_STATUSES]),
                 isNull(schema.accountRecovery.cancelledAt),
               ),
             );
@@ -532,7 +544,7 @@ const mintCompletion = (
       .where(
         and(
           eq(schema.accountRecovery.id, record.id),
-          inArray(schema.accountRecovery.status, ["pending_proof", "pending_approval"]),
+          inArray(schema.accountRecovery.status, [...ACCOUNT_RECOVERY_MINTABLE_STATUSES]),
         ),
       );
 
@@ -576,7 +588,7 @@ export const approveAccountRecovery = (
       record.approvalOrganizationId !== input.organizationId ||
       record.approvedAt != null ||
       record.cancelledAt != null ||
-      (record.status !== "pending_approval" && record.status !== "pending_proof") ||
+      !accountRecoveryCanBeApproved(record.status) ||
       new Date(record.expiresAt).getTime() <= now.getTime()
     )
       return yield* Effect.fail(invalid);
@@ -609,7 +621,7 @@ export const approveAccountRecovery = (
               eq(schema.accountRecovery.id, record.id),
               isNull(schema.accountRecovery.approvedAt),
               isNull(schema.accountRecovery.cancelledAt),
-              inArray(schema.accountRecovery.status, ["pending_proof", "pending_approval"]),
+              inArray(schema.accountRecovery.status, [...ACCOUNT_RECOVERY_APPROVABLE_STATUSES]),
             ),
           );
 
@@ -703,7 +715,7 @@ export const cancelAccountRecovery = (
 
     if (
       !record ||
-      record.status !== "pending_proof" ||
+      !accountRecoveryCanBeCancelled(record.status) ||
       record.cancelledAt != null ||
       new Date(record.expiresAt).getTime() <= now.getTime()
     )
@@ -765,7 +777,7 @@ export const redeemRecoveryToken = (
 
     if (
       !record ||
-      record.status !== "ready" ||
+      !accountRecoveryCanBeRedeemed(record.status) ||
       record.completedAt != null ||
       record.cancelledAt != null ||
       new Date(record.expiresAt).getTime() <= now.getTime()
@@ -786,7 +798,7 @@ export const redeemRecoveryToken = (
           .where(
             and(
               eq(schema.accountRecovery.id, record.id),
-              eq(schema.accountRecovery.status, "ready"),
+              inArray(schema.accountRecovery.status, [...ACCOUNT_RECOVERY_REDEEMABLE_STATUSES]),
             ),
           );
 

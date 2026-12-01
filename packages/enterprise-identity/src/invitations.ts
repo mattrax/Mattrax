@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import { INVITATION_LIVE_STATUSES } from "@mattrax/enterprise-domain";
 
 type InvitationDatabase = Pick<EnterpriseDb, "select" | "update">;
 
@@ -27,7 +28,7 @@ export const settlePendingInvitations = (
       .where(
         and(
           eq(schema.invitation.organizationId, organizationId),
-          eq(schema.invitation.status, "pending"),
+          inArray(schema.invitation.status, [...INVITATION_LIVE_STATUSES]),
         ),
       );
 

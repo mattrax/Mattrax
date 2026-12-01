@@ -1,6 +1,7 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Db } from "@mattrax/enterprise-core";
+import { INVITATION_EXPIRABLE_STATUSES } from "@mattrax/enterprise-domain";
 import { schema as s } from "../../schema.ts";
 
 export type InvitationExpirySweepOptions = {
@@ -28,7 +29,12 @@ export const runInvitationExpirySweep = (
     const expiredInvitations = yield* db
       .select({ id: s.invitation.id })
       .from(s.invitation)
-      .where(and(eq(s.invitation.status, "pending"), lt(s.invitation.expiresAt, now)));
+      .where(
+        and(
+          inArray(s.invitation.status, [...INVITATION_EXPIRABLE_STATUSES]),
+          lt(s.invitation.expiresAt, now),
+        ),
+      );
 
     if (expiredInvitations.length > 0) {
       yield* db

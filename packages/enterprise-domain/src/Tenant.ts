@@ -9,6 +9,11 @@ import {
 } from "@mattrax/crypto";
 import { Permission } from "./rbac.js";
 import { Schema } from "effect";
+import { INVITATION_PREVIEW_STATES, INVITATION_STATUSES } from "./invitationLifecycle.js";
+import {
+  OWNERSHIP_TRANSFER_PREVIEW_STATES,
+  OWNERSHIP_TRANSFER_STATUSES,
+} from "./ownershipTransferLifecycle.js";
 import { JsonRecord } from "./Errors.js";
 import { NullableString } from "./Errors.js";
 import { BULK_MEMBER_LIMIT } from "./Common.js";
@@ -246,13 +251,7 @@ export const InviteTenantAccountRequest = Schema.Struct({
   roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
 });
 
-export const InvitationStatus = Schema.Literals([
-  "pending",
-  "accepted",
-  "canceled",
-  "expired",
-  "superseded",
-]);
+export const InvitationStatus = Schema.Literals(INVITATION_STATUSES);
 
 export type InvitationStatus = typeof InvitationStatus.Type;
 
@@ -296,14 +295,7 @@ export const ListTenantInvitationsQuery = Schema.Struct({
 
 export type ListTenantInvitationsQuery = typeof ListTenantInvitationsQuery.Type;
 
-export const InvitationPreviewState = Schema.Literals([
-  "valid",
-  "expired",
-  "accepted",
-  "canceled",
-  "superseded",
-  "unknown",
-]);
+export const InvitationPreviewState = Schema.Literals(INVITATION_PREVIEW_STATES);
 
 export type InvitationPreviewState = typeof InvitationPreviewState.Type;
 
@@ -370,12 +362,7 @@ export const PatchTenantAccountRolesRequest = Schema.Struct({
   roleId: Schema.optional(Schema.NullOr(RoleId.schema)),
 });
 
-export const OwnershipTransferStatus = Schema.Literals([
-  "pending",
-  "accepted",
-  "cancelled",
-  "expired",
-]);
+export const OwnershipTransferStatus = Schema.Literals(OWNERSHIP_TRANSFER_STATUSES);
 
 export type OwnershipTransferStatus = typeof OwnershipTransferStatus.Type;
 
@@ -432,14 +419,7 @@ export const RequestTenantOwnershipTransferResponse = Schema.Struct({
 export type RequestTenantOwnershipTransferResponse =
   typeof RequestTenantOwnershipTransferResponse.Type;
 
-export const OwnershipTransferPreviewState = Schema.Literals([
-  "valid",
-  "expired",
-  "accepted",
-  "cancelled",
-  "stale",
-  "unknown",
-]);
+export const OwnershipTransferPreviewState = Schema.Literals(OWNERSHIP_TRANSFER_PREVIEW_STATES);
 
 export type OwnershipTransferPreviewState = typeof OwnershipTransferPreviewState.Type;
 
