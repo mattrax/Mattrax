@@ -121,6 +121,7 @@ touches the current tenant.
 | `mttx.apple.declaration.<id>`   | Apple    | Raw DDM declaration                                  |
 | `mttx.apple.application.<id>`   | Apple    | App install: catalogue reference or inline app       |
 | `mttx.apple.lockScreenMessage`  | Apple    | Lock screen default: message and include-asset-tag   |
+| `mttx.appProtection`            | Apple/Android | App protection (MAM) settings for BYOD devices  |
 | `mttx.windows.custom.<id>`      | Windows  | OMA-URI node or `{ nodes: [...] }`                   |
 | `mttx.windows.certificate.<id>` | Windows  | Trusted root certificate                             |
 | `mttx.windows.pkcs.<id>`        | Windows  | PKCS certificate profile with sealed PKCS#12         |
@@ -260,6 +261,45 @@ device page explains why. A per-device override on the device page wins over thi
 default; removing the default removes the profile when no override remains. Policy
 delivery state only tracks declarative kinds, so follow the `InstallProfile` command
 under the device's Command history.
+
+### App protection (BYOD)
+
+`mttx.appProtection` protects work data and its only supported settings are the
+ones the platform's own management channel can enforce without an app SDK:
+
+```json
+{
+  "mttx.appProtection": {
+    "blockCopyPaste": true,
+    "blockSaveAs": true,
+    "requireWorkProfileLock": true,
+    "encryptWorkData": true
+  }
+}
+```
+
+The policy is device-scoped. Mattrax projects it per platform:
+
+| Setting                  | Apple User Enrollment                                              | Android work profile                                                   |
+| ------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `blockCopyPaste`         | `allowOpenFromManagedToUnmanaged`, `allowOpenFromUnmanagedToManaged` false, `requireManagedPasteboard` true | `crossProfilePolicies.crossProfileCopyPaste` = `COPY_FROM_WORK_TO_PERSONAL_DISALLOWED` |
+| `blockSaveAs`            | `allowOpenFromManagedToUnmanaged` false                            | `crossProfilePolicies.crossProfileDataSharing` = `CROSS_PROFILE_DATA_SHARING_DISALLOWED` |
+| `requireWorkProfileLock` | Not available; needs an app SDK                                     | `passwordRequirements` with `SCOPE_PROFILE`, `REQUIRE_SEPARATE_WORK_LOCK` and a required password |
+| `encryptWorkData`        | Already provided; iOS encrypts managed app data under the user's passcode | `encryptionPolicy` = `ENABLED_WITH_PASSWORD`                   |
+
+Apple's settings are delivered as a `com.apple.applicationaccess` profile (through the
+DDM legacy declaration, or `InstallProfile` on a pre-DDM device). A policy whose settings
+only apply to Android is reported as skipped for Apple devices rather than installing an
+empty profile. Android settings are merged **after** the tenant's
+`mttx.android.policy.*` fragments, so the dedicated policy wins for the same AMAPI keys.
+
+Windows app protection (MAM) needs Intune or a wrapped app. The Windows OMA-DM channel
+cannot protect data inside an application, so this policy delivers nothing to Windows and
+the dashboard says so. There is no per-app PIN, per-app encryption key or conditional
+launch on iOS without an app SDK.
+
+Use [selective wipe](/manage/devices#selective-wipe-byod) to remove the work data when a
+person leaves; it is the only destructive control offered on a BYOD device.
 
 ## The designer
 

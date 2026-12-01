@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { createEnterpriseService, scriptWritePayloadHash } from "@mattrax/enterprise-api";
+import { EnterpriseBadRequest } from "@mattrax/enterprise-domain";
 import {
   makeDb,
   request,
@@ -912,6 +913,74 @@ describe("every gated endpoint asks for approval", () => {
   });
 });
 
+describe("BYOD destructive actions", () => {
+  const byodApple = (context: Context) => {
+    context.db.store.device.push({
+      id: "device-1",
+      organizationId: "org-1",
+      proto: "apple",
+      status: "enrolled",
+      name: "Personal iPhone",
+      serial: "SERIAL-1",
+      model: "iPhone15,2",
+      dmIdentifier: "enrollment-1",
+      osEdition: "iOS",
+      osVersion: "18.1",
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+    context.db.store.device_apple.push({
+      deviceId: "device-1",
+      organizationId: "org-1",
+      enrollmentMode: "user",
+    });
+  };
+
+  it("refuses a full erase on a BYOD device before approval", async () => {
+    const context = makeContext();
+    byodApple(context);
+    seedPolicy(context, { action: "device.wipe" });
+
+    const outcome = await submit(
+      context.service.deviceAction(request(headers("owner")), "org-1", "device-1", {
+        action: "wipe",
+      }),
+    );
+
+    expect(isFailure(outcome)).toBe(true);
+    expect((outcome as any).failure).toBeInstanceOf(EnterpriseBadRequest);
+    expect((outcome as any).failure.message).toContain("selective wipe");
+    expect(context.db.store.approval_request).toHaveLength(0);
+  });
+
+  it("refuses selective wipe on a supervised Apple device", async () => {
+    const context = makeContext();
+    context.db.store.device.push({
+      id: "device-1",
+      organizationId: "org-1",
+      proto: "apple",
+      status: "enrolled",
+      name: "Company Mac",
+      serial: "SERIAL-1",
+      model: "MacBookPro18,3",
+      dmIdentifier: "udid-1",
+      osEdition: "macOS 15",
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+
+    const outcome = await submit(
+      context.service.deviceAction(request(headers("owner")), "org-1", "device-1", {
+        action: "selective-wipe",
+      }),
+    );
+
+    expect(isFailure(outcome)).toBe(true);
+    expect((outcome as any).failure).toBeInstanceOf(EnterpriseBadRequest);
+    expect((outcome as any).failure.message).toContain("Apple User Enrollment");
+  });
+});
+
 describe("an approved request allows the original action", () => {
   const withApproval = (approvalId: string) =>
     headers("owner", { "x-mattrax-approval": approvalId });
@@ -1095,6 +1164,38 @@ describe("an approved request allows the original action", () => {
           "org-1",
           "device-1",
           { action: "return-to-service" },
+        ),
+    },
+    {
+      name: "device.selective-wipe",
+      action: "device.selective-wipe",
+      prepare: (context) => {
+        context.db.store.device.push({
+          id: "device-1",
+          organizationId: "org-1",
+          proto: "apple",
+          status: "enrolled",
+          name: "Personal iPhone",
+          serial: "SERIAL-1",
+          model: "iPhone15,2",
+          dmIdentifier: "enrollment-1",
+          osEdition: "iOS",
+          osVersion: "18.1",
+          enrolledAt: timestamp,
+          lastSeenAt: timestamp,
+        });
+        context.db.store.device_apple.push({
+          deviceId: "device-1",
+          organizationId: "org-1",
+          enrollmentMode: "user",
+        });
+      },
+      run: (context, approvalId) =>
+        context.service.deviceAction(
+          request(approvalId ? withApproval(approvalId) : headers("owner")),
+          "org-1",
+          "device-1",
+          { action: "selective-wipe" },
         ),
     },
     {

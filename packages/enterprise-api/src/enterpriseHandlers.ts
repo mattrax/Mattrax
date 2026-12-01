@@ -24231,6 +24231,95 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
+        // Selective wipe is the only destructive control a BYOD device is
+        // offered. Apple User Enrollment removes managed apps and their data
+        // when the MDM profile is removed; Android deletes the work profile.
+        // Personal apps, photos and accounts survive on both.
+        if (requestedAction === "selective-wipe") {
+          yield* requireStepUp(auth, request, origin, "device-command");
+          yield* requireApproval(ctx, request, {
+            action: "device.selective-wipe",
+            target: { deviceIds: [device.id], groupIds: [] },
+            resourceId: device.id,
+            details: { platform: device.proto, mode: requestedAction },
+            summary: {
+              deviceId: device.id,
+              deviceName: device.name,
+              platform: device.proto,
+              mode: requestedAction,
+            },
+          });
+
+          if (device.proto === "android") {
+            yield* mapAndroidFailure(
+              unenrollAndroidDevice({
+                db,
+                config: androidConfig,
+                organizationId: ctx.organization.id,
+                device: { id: device.id, dmIdentifier: device.dmIdentifier },
+              }),
+            );
+
+            const revoked = yield* revokeDeviceCertificates(ctx.organization.id, [device]);
+
+            yield* audit(ctx, "device.unenrolled", "device", device.id, {
+              selectiveWipe: true,
+              mode: "work-profile",
+              platform: "android",
+              revokedCertificates: revoked,
+            });
+            yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
+
+            return { status: "ok" as const };
+          }
+
+          // Apple: retire the User Enrollment. Removing the MDM profile removes
+          // the managed apps, their data and the organisation's key. The
+          // device row stays auditable while the device acknowledges.
+          if (device.status === "enrolled")
+            yield* db
+              .update(schema.device)
+              .set({ status: "unenrolling" })
+              .where(
+                and(
+                  eq(schema.device.id, device.id),
+                  eq(schema.device.organizationId, ctx.organization.id),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              );
+
+          // Nothing queued can run after the device leaves management; a
+          // pending wipe especially must not fire on the way out.
+          yield* db
+            .update(schema.deviceCommand)
+            .set({
+              status: "cancelled",
+              dedupeKey: null,
+              resultStatus: RECONCILED_RESULT_STATUS,
+              resultDetail: "The device was selectively wiped before this action could run.",
+              updatedAt: now(),
+            })
+            .where(
+              and(
+                eq(schema.deviceCommand.deviceId, device.id),
+                inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+              ),
+            );
+
+          yield* applePush.pushAppleDevice(device.id, true);
+          const revoked = yield* revokeDeviceCertificates(ctx.organization.id, [device]);
+
+          yield* audit(ctx, "device.unenrolled", "device", device.id, {
+            selectiveWipe: true,
+            mode: "user-enrollment",
+            platform: "apple",
+            revokedCertificates: revoked,
+          });
+          yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
+
+          return { status: "ok" as const };
+        }
+
         // A bulk Apply on a DDM device is a wake-up, not a command. Validate
         // that the tenant rule really delivers the declaration before the
         // audit trail records it as an OS-update action.

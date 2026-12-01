@@ -55,6 +55,7 @@ export const DeviceActionName = Schema.Literals([
   "fresh-start",
   "collect-diagnostics",
   "rotate-bitlocker-key",
+  "selective-wipe",
   "unenroll",
 ]);
 
@@ -121,6 +122,7 @@ const APPLE_ACTIONS: ReadonlyArray<DeviceActionName> = [
   "play-lost-mode-sound",
   "refresh-local-accounts",
   "rotate-local-admin-password",
+  "selective-wipe",
   "unenroll",
 ];
 
@@ -159,6 +161,7 @@ const ANDROID_ACTIONS: ReadonlyArray<DeviceActionName> = [
   "clear-app-data",
   "request-device-info",
   "relinquish-ownership",
+  "selective-wipe",
 ];
 
 /**
@@ -213,6 +216,8 @@ const ACTION_CAPABILITIES: ReadonlyMap<string, DeviceActionName> = new Map([
   ["diagnostics", "collect-diagnostics"],
   ["rotate-bitlocker-key", "rotate-bitlocker-key"],
   ["bitlocker-rotation", "rotate-bitlocker-key"],
+  ["selective-wipe", "selective-wipe"],
+  ["selectivewipe", "selective-wipe"],
   ["unenroll", "unenroll"],
 ]);
 
@@ -453,6 +458,37 @@ const supportsReturnToService = (input: DeviceActionInput): boolean => {
  * report, or a call site that did not load the Android row) leave the action
  * available rather than hiding a control the operator may need.
  */
+/**
+ * Whether a full erase is safe to offer. A personally-owned phone must never
+ * show a control that erases the whole device: Android's work profile and an
+ * Apple User Enrollment boundary both have a selective alternative.
+ */
+const fullWipeSupported = (input: DeviceActionInput): boolean => {
+  if (input.proto === "apple") return input.enrollmentMode !== "user";
+
+  if (input.proto === "android")
+    return input.ownership?.trim().toUpperCase() !== "PERSONALLY_OWNED";
+
+  return true;
+};
+
+/**
+ * Selective wipe removes organisation data without erasing the personal
+ * device: it deletes the Android work profile or retires an Apple User
+ * Enrollment, which removes the managed apps and their data.
+ *
+ * Windows has no BYOD management channel, and a supervised Apple device leaves
+ * management through Unenroll or Erase instead.
+ */
+export const selectiveWipeSupported = (input: DeviceActionInput): boolean => {
+  if (input.proto === "apple") return input.enrollmentMode === "user";
+
+  if (input.proto === "android")
+    return input.ownership?.trim().toUpperCase() === "PERSONALLY_OWNED";
+
+  return false;
+};
+
 const androidActionSupported = (input: DeviceActionInput, action: DeviceActionName): boolean => {
   const ownership = input.ownership?.trim().toUpperCase();
   const managementMode = input.managementMode?.trim().toUpperCase();
@@ -492,6 +528,10 @@ export const deviceAvailableActions = (
     // `ScheduleOSUpdate` is the explicit fallback where the DDM declaration
     // is unavailable; see `supportsScheduleOsUpdate`.
     .filter((action) => action !== "schedule-os-update" || appleScheduleOsUpdateSupported(input))
+    // A BYOD phone is never offered a full erase: personal photos and apps
+    // must survive. Selective wipe is the only destructive control there.
+    .filter((action) => action !== "wipe" || fullWipeSupported(input))
+    .filter((action) => action !== "selective-wipe" || selectiveWipeSupported(input))
     // Apple's `Settings` command is supervised-only. A User Enrollment is a
     // BYOD device we know is not supervised, so never advertise the rename.
     .filter(
@@ -597,6 +637,20 @@ export const deviceActionUnavailableReason = (
 
   if (input.proto === "android" && action === "relinquish-ownership")
     return "Relinquishing ownership is only available on company-owned work profiles, not on fully managed or personally-owned devices.";
+
+  if (action === "wipe" && !fullWipeSupported(input))
+    return input.proto === "apple"
+      ? "A full erase is not available on an Apple User Enrollment (BYOD) device: it would erase personal data. Use selective wipe instead."
+      : "A full erase is not available on a personally-owned Android device. Use selective wipe to remove the work profile instead.";
+
+  if (action === "selective-wipe" && input.proto === "win")
+    return "Windows has no BYOD management channel. Selective wipe needs an Android work profile or an Apple User Enrollment device.";
+
+  if (action === "selective-wipe" && input.proto === "apple")
+    return "Selective wipe is only available on Apple User Enrollment (BYOD) devices. Supervised devices leave management with Unenroll or Erase.";
+
+  if (action === "selective-wipe")
+    return "Selective wipe is only available on a personally-owned Android work profile.";
 
   if (action === "fresh-start" && input.proto !== "win")
     return "Fresh Start is a Windows CleanPC action and is not available on this platform.";

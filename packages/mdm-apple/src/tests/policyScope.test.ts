@@ -587,6 +587,24 @@ describe("derivePolicyPlatformSupport", () => {
     );
   });
 
+  it("reports app protection only on the platforms it configures", async () => {
+    const both = await derivePolicyPlatformSupport([
+      configuration("policy-a", "mttx.appProtection", {
+        data: { blockCopyPaste: true, requireWorkProfileLock: true },
+      }),
+    ]);
+
+    expect(both.platforms).toEqual(["android", "apple"]);
+
+    const androidOnly = await derivePolicyPlatformSupport([
+      configuration("policy-a", "mttx.appProtection", {
+        data: { requireWorkProfileLock: true, encryptWorkData: true },
+      }),
+    ]);
+
+    expect(androidOnly.platforms).toEqual(["android"]);
+  });
+
   it("does not advertise a family whose payload was removed", async () => {
     const support = await derivePolicyPlatformSupport([
       configuration("policy-a", "mttx.apple.declaration.legacy", {

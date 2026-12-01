@@ -354,12 +354,25 @@ export function useDeviceRemoteActions(
   >("InstallASAP");
   const [osUpdateDeadline, setOsUpdateDeadline] = createSignal("");
 
+  let lastCommandAction: NonNullable<DeviceCommandPayload>["action"] | undefined;
+
   const command = useMutation(() => ({
     meta: { inlineError: true },
-    mutationFn: (payload: DeviceCommandPayload) =>
-      scope.enterprise.deviceAction(scope.tenantId, scope.deviceId, payload),
+    mutationFn: (payload?: DeviceCommandPayload) => {
+      const value = payload ?? { action: "sync" as const };
+
+      lastCommandAction = value.action;
+
+      return scope.enterprise.deviceAction(scope.tenantId, scope.deviceId, value);
+    },
     onSuccess: async (result) => {
       setLockPin(result.pin ?? null);
+
+      if (lastCommandAction === "selective-wipe")
+        scope.toast.success("Selective wipe requested", {
+          description:
+            "Only organisation data is removed. The device leaves management and must be enrolled again to use work apps.",
+        });
 
       if (result.returnToService) {
         const summary = result.returnToService;

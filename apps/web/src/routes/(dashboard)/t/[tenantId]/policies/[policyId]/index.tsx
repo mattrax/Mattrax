@@ -5,8 +5,18 @@ import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import {
   APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH,
+  APP_PROTECTION_CONFIGURATION_KIND,
+  APP_PROTECTION_FEATURES,
+  APP_PROTECTION_FEATURE_DESCRIPTIONS,
+  APP_PROTECTION_FEATURE_LABELS,
+  APP_PROTECTION_PLATFORM_SUPPORT,
   PolicyRow,
   certificateRenewalDueAt,
+  parseAppProtectionPolicy,
+} from "@mattrax/enterprise-domain/client";
+import type {
+  AppProtectionFeature,
+  AppProtectionPolicy,
 } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
@@ -273,6 +283,29 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
       platforms: ["windows"],
     };
 
+  if (kind === APP_PROTECTION_CONFIGURATION_KIND) {
+    const policy = parseAppProtectionPolicy(record);
+    const enabled = APP_PROTECTION_FEATURES.filter((feature) => policy?.[feature] === true);
+
+    return {
+      title: "App protection",
+      subtitle:
+        enabled.length === 0
+          ? "No protections enabled"
+          : enabled.map((feature) => APP_PROTECTION_FEATURE_LABELS[feature]).join(" · "),
+      collections: enabled.map((feature) => ({
+        label: APP_PROTECTION_FEATURE_LABELS[feature],
+        platform: "android" as const,
+      })),
+      platforms: [
+        ...(policy?.blockCopyPaste === true || policy?.blockSaveAs === true
+          ? ["apple" as const]
+          : []),
+        "android" as const,
+      ],
+    };
+  }
+
   if (kind === "mttx.apple.lockScreenMessage")
     return {
       title: "Lock screen message",
@@ -314,6 +347,8 @@ const kindLabel = (kind: string) => {
   if (kind.startsWith("mttx.apple.mail")) return "Mail account (S/MIME)";
 
   if (kind === "mttx.apple.lockScreenMessage") return "Lock screen message";
+
+  if (kind === APP_PROTECTION_CONFIGURATION_KIND) return "App protection";
 
   if (kind === "mttx.apple.custom.wifi" || kind === "mttx.windows.custom.wifi") return "Wi-Fi";
 
@@ -669,13 +704,109 @@ export default function PolicyDetailPage() {
   }));
 
   const LOCK_SCREEN_KIND = "mttx.apple.lockScreenMessage";
+  const APP_PROTECTION_KIND = APP_PROTECTION_CONFIGURATION_KIND;
+
+  const EMPTY_APP_PROTECTION: Record<AppProtectionFeature, boolean> = {
+    blockCopyPaste: false,
+    blockSaveAs: false,
+    requireWorkProfileLock: false,
+    encryptWorkData: false,
+  };
+
+  const [appProtection, setAppProtection] =
+    createSignal<Record<AppProtectionFeature, boolean>>(EMPTY_APP_PROTECTION);
+
+  const appProtectionConfiguration = (): AppProtectionPolicy | undefined => {
+    const data = configurations().find(([kind]) => kind === APP_PROTECTION_KIND)?.[1];
+
+    return data === undefined ? undefined : parseAppProtectionPolicy(data);
+  };
+
+  const appProtectionSelection = () => {
+    const stored = appProtectionConfiguration();
+    const selection = { ...EMPTY_APP_PROTECTION };
+
+    for (const feature of APP_PROTECTION_FEATURES)
+      selection[feature] = stored?.[feature] === true;
+
+    return selection;
+  };
+
+  const appProtectionDirty = () => {
+    const stored = appProtectionSelection();
+    const current = appProtection();
+
+    return APP_PROTECTION_FEATURES.some((feature) => stored[feature] !== current[feature]);
+  };
+
+  const appProtectionCount = () =>
+    APP_PROTECTION_FEATURES.filter((feature) => appProtection()[feature]).length;
+
+  const setAppProtectionFeature = (feature: AppProtectionFeature, enabled: boolean) =>
+    setAppProtection((current) => ({ ...current, [feature]: enabled }));
+
+  const saveAppProtection = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (value: Record<AppProtectionFeature, boolean>) =>
+      enterprise.patchPolicy(params.tenantId, params.policyId, {
+        configurations: { [APP_PROTECTION_KIND]: value },
+        expectedUpdatedAt: row()?.updatedAt,
+      }),
+    onSuccess: () => {
+      toast.success("App protection saved", {
+        description:
+          "Android work profiles and Apple User Enrollment devices apply the supported settings on their next sync.",
+      });
+      void invalidate();
+    },
+    onError: (error) => {
+      if (handleStaleWriteWithToast(error, { reload: invalidate })) return;
+
+      toast.error("Could not save app protection", {
+        description: errorMessage(raisedFailure(error), "Try again in a moment."),
+      });
+    },
+  }));
+
+  const removeAppProtection = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.patchPolicy(params.tenantId, params.policyId, {
+        configurations: { [APP_PROTECTION_KIND]: null },
+        expectedUpdatedAt: row()?.updatedAt,
+      }),
+    onSuccess: () => {
+      toast.success("App protection removed", {
+        description:
+          "Devices withdraw the Apple managed open-in profile and the Android work-profile restrictions on their next sync.",
+      });
+      setAppProtection(EMPTY_APP_PROTECTION);
+      void invalidate();
+    },
+    onError: (error) => {
+      if (handleStaleWriteWithToast(error, { reload: invalidate })) return;
+
+      toast.error("Could not remove app protection", {
+        description: errorMessage(raisedFailure(error), "Try again in a moment."),
+      });
+    },
+  }));
+
+  createEffect(
+    () => `${row()?.id ?? ""}:${reseed()}`,
+    () => {
+      setAppProtection(appProtectionSelection());
+    },
+  );
 
   const configurations = () =>
     Object.entries(Option.getOrUndefined(decodeJsonObject(row()?.configurations)) ?? {});
 
   /** The lock screen default has its own editor, so it is not a generic card. */
   const visibleConfigurations = () =>
-    configurations().filter(([kind]) => kind !== LOCK_SCREEN_KIND);
+    configurations().filter(
+      ([kind]) => kind !== LOCK_SCREEN_KIND && kind !== APP_PROTECTION_KIND,
+    );
 
   const lockScreenConfiguration = () => {
     const data = configurations().find(([kind]) => kind === LOCK_SCREEN_KIND)?.[1];
@@ -1005,6 +1136,102 @@ export default function PolicyDetailPage() {
                 <span class="text-xs text-muted-foreground">Unsaved changes</span>
               </Show>
             </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="App protection (BYOD)"
+          description="Protect work data in managed apps on personally-owned phones and tablets without erasing the personal device."
+        >
+          <div class="space-y-4">
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              Mattrax has no app SDK, so each platform enforces only the subset its management
+              channel supports. The notes below state the exact limits. Windows receives nothing
+              from this policy.
+            </p>
+            <div class="grid gap-2 sm:grid-cols-3">
+              <For each={Object.values(APP_PROTECTION_PLATFORM_SUPPORT)}>
+                {(support) => (
+                  <div class="rounded-lg border border-border p-3">
+                    <p class="text-xs font-medium text-foreground">{support.label}</p>
+                    <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {support.summary}
+                    </p>
+                  </div>
+                )}
+              </For>
+            </div>
+            <div class="space-y-3">
+              <For each={APP_PROTECTION_FEATURES}>
+                {(feature) => {
+                  const apple = () => APP_PROTECTION_PLATFORM_SUPPORT.apple.features[feature];
+                  const appleStatus = () =>
+                    apple().status === "supported"
+                      ? "enforced"
+                      : apple().status === "inherent"
+                        ? "already provided"
+                        : "not available";
+
+                  return (
+                    <label class="flex items-start gap-2 text-xs text-muted-foreground">
+                      <Checkbox
+                        checked={appProtection()[feature]}
+                        disabled={!writable()}
+                        onCheckedChange={(checked) =>
+                          setAppProtectionFeature(feature, checked === true)
+                        }
+                      />
+                      <span class="min-w-0">
+                        <span class="font-medium text-foreground">
+                          {APP_PROTECTION_FEATURE_LABELS[feature]}
+                        </span>
+                        <span class="mt-0.5 block leading-relaxed">
+                          {APP_PROTECTION_FEATURE_DESCRIPTIONS[feature]}
+                        </span>
+                        <span class="mt-1 block leading-relaxed">
+                          Android: enforced · Apple: {appleStatus()}
+                          {apple().reason ? ` (${apple().reason})` : ""} · Windows: not available
+                        </span>
+                      </span>
+                    </label>
+                  );
+                }}
+              </For>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <Show when={writable()}>
+                <Button
+                  size="sm"
+                  disabled={
+                    !appProtectionDirty() ||
+                    appProtectionCount() === 0 ||
+                    saveAppProtection.isPending
+                  }
+                  onClick={() => saveAppProtection.mutate(appProtection())}
+                >
+                  {saveAppProtection.isPending ? "Saving…" : "Save protections"}
+                </Button>
+                <Show when={appProtectionConfiguration()}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={removeAppProtection.isPending}
+                    onClick={() => removeAppProtection.mutate()}
+                  >
+                    {removeAppProtection.isPending ? "Removing…" : "Remove"}
+                  </Button>
+                </Show>
+              </Show>
+              <Show when={appProtectionDirty()}>
+                <span class="text-xs text-muted-foreground">Unsaved changes</span>
+              </Show>
+              <Show when={writable() && appProtectionDirty() && appProtectionCount() === 0}>
+                <span class="text-xs text-destructive">
+                  Turn on at least one protection, or remove the configuration.
+                </span>
+              </Show>
+            </div>
+            <ErrorText error={saveAppProtection.error ?? removeAppProtection.error} />
           </div>
         </Panel>
 

@@ -783,6 +783,21 @@ The device channel and a user channel never share a queue. A command queued for 
 is not delivered on a user check-in, and a user command is only acknowledged by the same
 user's channel. Results from a user channel never overwrite device inventory.
 
+### Selective wipe (BYOD)
+
+A personally-owned device is never offered a full erase. **Selective wipe** removes only
+organisation data:
+
+- **Apple User Enrollment**: retirement removes the MDM profile, the managed apps and
+  their data, and the organisation's key. Personal apps, photos and accounts stay.
+- **Android**: deleting the Google enterprise device removes the work profile and its
+  data. The personal profile is untouched.
+
+The action requires a step-up confirmation, can be gated by a
+`device.selective-wipe` four-eyes policy, and is recorded on the device timeline with
+`selectiveWipe: true`. Removed work data cannot be recovered and the device must be
+enrolled again to use work apps.
+
 ## Unenroll and delete
 
 These are different operations.

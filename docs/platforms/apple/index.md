@@ -512,6 +512,7 @@ deliver scripts yet, so attribute collection is reported as unsupported there. S
 | `install-app`           | Requires `manifestUrl` or `iTunesStoreId`                                                                                  |
 | `collect-security-info` | Requests FileVault/bootstrap-token state                                                                                   |
 | `refresh-applications`  | Replaces installed-application inventory                                                                                   |
+| `selective-wipe`        | User Enrollment only: retires the enrollment, removing managed apps and their data, and leaves personal data alone          |
 | `schedule-os-update`    | `ScheduleOSUpdate` on macOS; iOS/iPadOS only where the DDM declaration is unavailable (below 17 or legacy delivery)        |
 
 Every action except `sync`, `collect-security-info` and `refresh-applications` requires a
@@ -538,6 +539,10 @@ pending actions, and a reported inventory reconciles installs that already lande
 - `mttx.apple.application.<id>` installs a catalogue, manifest, store or uploaded app on
   the policy's devices. An uploaded catalogue `.pkg` targets macOS and an uploaded `.ipa`
   targets iOS/iPadOS; a package uploaded against the policy itself is `.pkg`-only.
+- Apple User Enrollment (BYOD) has no per-app PIN, biometric gate, save-as switch or
+  per-app encryption key through MDM. `mttx.appProtection` can only enforce managed
+  open-in and the managed pasteboard on iOS; those need an app SDK. A BYOD device is
+  offered **selective wipe** instead of a full erase.
 - Apple User Enrollment (BYOD) account-driven enrollment is a preview: Mattrax hosts the
   discovery document, tenant SSO sign-in, one-time token and BYOD profile, but real-device
   validation and a tenant-controlled discovery domain are required before it is supported. See

@@ -199,7 +199,9 @@ export const appProtectionConfigurationProblem = (
   scope: "device" | "user" = "device",
 ): string | undefined => {
   if (!Schema.is(Schema.JsonObject)(value))
-    return '"' + APP_PROTECTION_CONFIGURATION_KIND + '" must be an object of app protection settings';
+    return (
+      '"' + APP_PROTECTION_CONFIGURATION_KIND + '" must be an object of app protection settings'
+    );
 
   if (scope === "user")
     return "App protection is a device policy. Android has no per-user policy and Apple delivers it to the device; use device scope.";
@@ -213,7 +215,8 @@ export const appProtectionConfigurationProblem = (
 
   const policy = parseAppProtectionPolicy(value);
 
-  if (!policy) return '"' + APP_PROTECTION_CONFIGURATION_KIND + '" is not a valid app protection policy';
+  if (!policy)
+    return '"' + APP_PROTECTION_CONFIGURATION_KIND + '" is not a valid app protection policy';
 
   if (!appProtectionEnabled(policy))
     return "Turn on at least one app protection setting, or remove the configuration.";
@@ -225,9 +228,7 @@ export const appProtectionConfigurationProblem = (
  * The Apple payload keys this policy needs, or null when nothing in it applies
  * to Apple. Apple publishes these in `com.apple.applicationaccess`.
  */
-export const appleAppProtectionPayload = (
-  value: unknown,
-): Record<string, Schema.Json> | null => {
+export const appleAppProtectionPayload = (value: unknown): Record<string, Schema.Json> | null => {
   const policy = parseAppProtectionPolicy(value);
 
   if (!policy) return null;
@@ -256,42 +257,35 @@ export const appleAppProtectionPayload = (
  * tenant's `mttx.android.policy.*` fragments so a dedicated app protection
  * policy wins for the same keys.
  */
-export const androidAppProtectionPolicy = (
-  value: unknown,
-): Schema.JsonObject | null => {
+export const androidAppProtectionPolicy = (value: unknown): Schema.JsonObject | null => {
   const policy = parseAppProtectionPolicy(value);
 
   if (!policy) return null;
 
-  const crossProfilePolicies = {
-    ...(policy.blockCopyPaste === true
-      ? { crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED" }
-      : {}),
-    ...(policy.blockSaveAs === true
-      ? { crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED" }
-      : {}),
-  };
+  const crossProfilePolicies: Record<string, Schema.Json> = {};
 
-  const passwordRequirements = {
-    // A separate work lock is the Android equivalent of an app PIN: the
-    // person unlocks work before a work app opens, while the personal profile
-    // keeps its own lock.
-    ...(policy.requireWorkProfileLock === true
-      ? {
-          passwordScope: "SCOPE_PROFILE",
-          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
-          passwordQuality: "SOMETHING",
-        }
-      : {}),
-  };
+  if (policy.blockCopyPaste === true)
+    crossProfilePolicies["crossProfileCopyPaste"] = "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED";
 
-  const fragment: Schema.JsonObject = {
-    ...(Object.keys(crossProfilePolicies).length > 0 ? { crossProfilePolicies } : {}),
-    ...(Object.keys(passwordRequirements).length > 0 ? { passwordRequirements } : {}),
-    ...(policy.encryptWorkData === true
-      ? { encryptionPolicy: "ENABLED_WITH_PASSWORD" }
-      : {}),
-  };
+  if (policy.blockSaveAs === true)
+    crossProfilePolicies["crossProfileDataSharing"] = "CROSS_PROFILE_DATA_SHARING_DISALLOWED";
+
+  const fragment: Record<string, Schema.Json> = {};
+
+  if (Object.keys(crossProfilePolicies).length > 0)
+    fragment["crossProfilePolicies"] = crossProfilePolicies;
+
+  // A separate work lock is the Android equivalent of an app PIN: the person
+  // unlocks work before a work app opens, while the personal profile keeps its
+  // own lock.
+  if (policy.requireWorkProfileLock === true)
+    fragment["passwordRequirements"] = {
+      passwordScope: "SCOPE_PROFILE",
+      unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+      passwordQuality: "SOMETHING",
+    };
+
+  if (policy.encryptWorkData === true) fragment["encryptionPolicy"] = "ENABLED_WITH_PASSWORD";
 
   return Object.keys(fragment).length > 0 ? fragment : null;
 };

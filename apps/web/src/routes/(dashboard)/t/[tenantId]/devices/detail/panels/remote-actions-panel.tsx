@@ -210,6 +210,24 @@ export default function RemoteActionsPanel(props: {
               Collect diagnostics
             </Button>
           </Show>
+          <Show when={props.supports("selective-wipe")}>
+            <Button
+              variant="destructive"
+              size="sm"
+              class="col-span-2"
+              disabled={props.pending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Selectively wipe this device? Only organisation data is removed: managed apps and their data on an Apple User Enrollment, or the Android work profile. Personal photos, apps and accounts stay. Removed work data cannot be recovered, and the device must be enrolled again to use work apps.",
+                  )
+                )
+                  props.onCommand({ action: "selective-wipe" });
+              }}
+            >
+              Selective wipe · remove work data
+            </Button>
+          </Show>
           <Show when={props.supports("wipe")}>
             <Button
               variant="destructive"
