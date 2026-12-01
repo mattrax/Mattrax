@@ -20,6 +20,7 @@ import type {
   enterpriseListApi,
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
+  enterpriseSelfServiceApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
@@ -51,6 +52,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
+  | typeof enterpriseSelfServiceApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
@@ -1011,6 +1013,20 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"installApplication", "tenantId">,
     id: ParamOf<"installApplication", "id">,
   ) => ServiceEffect<"installApplication", R>;
+  installSelfServiceApplication: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"installSelfServiceApplication", "tenantId">,
+    id: ParamOf<"installSelfServiceApplication", "id">,
+    payload: PayloadOf<"installSelfServiceApplication">,
+  ) => ServiceEffect<"installSelfServiceApplication", R>;
+  getSelfServiceAdmin: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSelfServiceAdmin", "tenantId">,
+  ) => ServiceEffect<"getSelfServiceAdmin", R>;
+  getSelfServicePortal: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSelfServicePortal", "tenantId">,
+  ) => ServiceEffect<"getSelfServicePortal", R>;
   installVppAsset: (
     request: HttpServerRequest,
     tenantId: ParamOf<"installVppAsset", "tenantId">,
@@ -1382,6 +1398,23 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchScriptSettings", "tenantId">,
     payload: PayloadOf<"patchScriptSettings">,
   ) => ServiceEffect<"patchScriptSettings", R>;
+  patchSelfServiceApplication: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceApplication", "tenantId">,
+    id: ParamOf<"patchSelfServiceApplication", "id">,
+    payload: PayloadOf<"patchSelfServiceApplication">,
+  ) => ServiceEffect<"patchSelfServiceApplication", R>;
+  patchSelfServiceScript: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceScript", "tenantId">,
+    id: ParamOf<"patchSelfServiceScript", "id">,
+    payload: PayloadOf<"patchSelfServiceScript">,
+  ) => ServiceEffect<"patchSelfServiceScript", R>;
+  patchSelfServiceSettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceSettings", "tenantId">,
+    payload: PayloadOf<"patchSelfServiceSettings">,
+  ) => ServiceEffect<"patchSelfServiceSettings", R>;
   patchSsoConfig: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchSsoConfig", "tenantId">,
@@ -1639,6 +1672,12 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"runScript", "id">,
     payload: PayloadOf<"runScript">,
   ) => ServiceEffect<"runScript", R>;
+  runSelfServiceScript: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"runSelfServiceScript", "tenantId">,
+    id: ParamOf<"runSelfServiceScript", "id">,
+    payload: PayloadOf<"runSelfServiceScript">,
+  ) => ServiceEffect<"runSelfServiceScript", R>;
   runTenantBackup: (
     request: HttpServerRequest,
     tenantId: ParamOf<"runTenantBackup", "tenantId">,

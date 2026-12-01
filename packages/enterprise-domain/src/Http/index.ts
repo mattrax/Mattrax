@@ -31,6 +31,7 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import { enterpriseSelfServiceApi } from "./SelfServiceApi.js";
 
 export * from "./AccountApi.js";
 
@@ -72,6 +73,8 @@ export * from "./Params.js";
 
 export * from "./ScriptApi.js";
 
+export * from "./SelfServiceApi.js";
+
 export * from "./RestrictedSoftwareApi.js";
 
 export * from "./MigrationApi.js";
@@ -102,6 +105,7 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseWindowsApi
   | typeof enterpriseApprovalApi
   | typeof enterpriseJobApi
+  | typeof enterpriseSelfServiceApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
   .add(enterpriseApi)
@@ -122,7 +126,8 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseSoftwareCatalogueApi)
   .add(enterpriseWindowsApi)
   .add(enterpriseApprovalApi)
-  .add(enterpriseJobApi);
+  .add(enterpriseJobApi)
+  .add(enterpriseSelfServiceApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
 
@@ -245,7 +250,8 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseSoftwareCatalogueApi> &
   HttpApiClient.Client<typeof enterpriseWindowsApi> &
   HttpApiClient.Client<typeof enterpriseApprovalApi> &
-  HttpApiClient.Client<typeof enterpriseJobApi>;
+  HttpApiClient.Client<typeof enterpriseJobApi> &
+  HttpApiClient.Client<typeof enterpriseSelfServiceApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

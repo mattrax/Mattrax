@@ -10,6 +10,7 @@ import {
   CommandId,
   DashboardId,
   DeploymentId,
+  DeviceId,
   EnrollmentId,
   GroupId,
   InstallerId,
@@ -22,6 +23,7 @@ import {
   RevisionId,
   JobId,
   RoleId,
+  ScriptId,
   TenantId,
   TokenId,
   TransferId,
@@ -63,6 +65,7 @@ import type {
   enterpriseSoftwareCatalogueApi,
   enterpriseWindowsApi,
   enterpriseApprovalApi,
+  enterpriseSelfServiceApi,
   fleetMigrationApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
@@ -73,6 +76,7 @@ import {
   enterpriseDeviceHandoverApi,
   MOBILECONFIG_REQUEST_MAX_BYTES,
   MobileconfigRequest,
+  SelfService,
 } from "@mattrax/enterprise-domain";
 import {
   applicationKey,
@@ -1820,6 +1824,18 @@ export const createConcurrencyGate = (limit: number): ConcurrencyGate => {
     active: () => active,
   };
 };
+
+/**
+ * Narrows an ordinary catalogue install to the devices a Self Service caller
+ * may touch. The self-service handler already proves the caller owns these
+ * devices and that the item is published; providing this scope reuses the
+ * existing install pipeline (installer selection, VPP, deadlines, auditing)
+ * without duplicating it.
+ */
+class SelfServiceInstallScope extends Context.Service<
+  SelfServiceInstallScope,
+  { readonly deviceIds: ReadonlySet<string> }
+>()("@mattrax/enterprise-api/SelfServiceInstallScope") {}
 
 const mobileconfigParses = createConcurrencyGate(MOBILECONFIG_MAX_CONCURRENT);
 
@@ -3806,7 +3822,6 @@ const createEnterpriseServiceImpl = ({
       } else yield* run;
     });
 
-
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
     readonly organization: { readonly id: string };
@@ -4627,7 +4642,8 @@ const createEnterpriseServiceImpl = ({
       // error for the person entering the URL, so it is rejected here.
       const check = yield* webhookDestination.check(url);
 
-      if (!check.ok) return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
+      if (!check.ok)
+        return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
 
       return url.trim();
     });
@@ -5130,6 +5146,336 @@ const createEnterpriseServiceImpl = ({
         );
 
       return devices;
+    });
+
+  /**
+   * Devices linked to the signed-in member.
+   *
+   * Mattrax links directory people (not accounts) to devices. The account's
+   * verified email is the only bridge the dashboard owns, so the portal uses
+   * it and never falls back to a tenant-wide device list.
+   */
+  const selfServiceDevicesForAccount = (
+    organizationId: string,
+    account: { readonly email: string },
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
+      const directoryUser = yield* exec.query.user.findFirst({
+        where: {
+          organizationId,
+          email: account.email,
+          disabled: false,
+        },
+      });
+
+      if (!directoryUser) return [];
+
+      return yield* exec
+        .select({
+          id: schema.device.id,
+          name: schema.device.name,
+          proto: schema.device.proto,
+          status: schema.device.status,
+          lastSeenAt: schema.device.lastSeenAt,
+        })
+        .from(schema.deviceUser)
+        .innerJoin(schema.device, eq(schema.device.id, schema.deviceUser.deviceId))
+        .where(
+          and(
+            eq(schema.deviceUser.organizationId, organizationId),
+            eq(schema.deviceUser.userId, directoryUser.id),
+            eq(schema.device.organizationId, organizationId),
+          ),
+        )
+        .orderBy(asc(schema.device.name));
+    });
+
+  const selfServiceInstalledApplications = (
+    organizationId: string,
+    deviceIds: ReadonlyArray<string>,
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
+      if (deviceIds.length === 0) return [];
+
+      return yield* exec
+        .select({
+          deviceId: schema.applicationInstall.deviceId,
+          applicationId: schema.applicationInstall.applicationId,
+        })
+        .from(schema.applicationInstall)
+        .where(
+          and(
+            eq(schema.applicationInstall.organizationId, organizationId),
+            inArray(schema.applicationInstall.deviceId, [...deviceIds]),
+          ),
+        );
+    });
+
+  const selfServiceSettingsFrom = (organization: {
+    readonly selfServiceEnabled: boolean;
+    readonly selfServiceIntro: string | null;
+    readonly selfServiceSupportUrl: string | null;
+    readonly selfServiceLinks: ReadonlyArray<{
+      id: string;
+      label: string;
+      url: string;
+      description?: string | null;
+    }> | null;
+    readonly updatedAt: Date;
+  }): SelfService.SelfServiceSettings => ({
+    enabled: organization.selfServiceEnabled,
+    intro: organization.selfServiceIntro,
+    supportUrl: organization.selfServiceSupportUrl,
+    links: Array.isArray(organization.selfServiceLinks)
+      ? organization.selfServiceLinks.flatMap((link) =>
+          typeof link?.id === "string" &&
+          typeof link.label === "string" &&
+          typeof link.url === "string"
+            ? [
+                {
+                  id: link.id,
+                  label: link.label,
+                  url: link.url,
+                  description: link.description ?? null,
+                },
+              ]
+            : [],
+        )
+      : [],
+    updatedAt: iso(organization.updatedAt),
+  });
+
+  /** Published catalogue rows and the caller's own device state. */
+  const selfServicePortalFor = (ctx: {
+    readonly organization: Parameters<typeof selfServiceSettingsFrom>[0] & {
+      readonly id: string;
+      readonly scriptsEnabled: boolean;
+    };
+    readonly account: { readonly email: string };
+  }) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(ctx.organization);
+      const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
+      const deviceIds = devices.map((device) => device.id);
+      const installs = yield* selfServiceInstalledApplications(ctx.organization.id, deviceIds);
+      const installedByDevice = new Map<string, Set<string>>();
+
+      for (const row of installs) {
+        const set = installedByDevice.get(row.deviceId) ?? new Set<string>();
+
+        set.add(row.applicationId);
+        installedByDevice.set(row.deviceId, set);
+      }
+
+      if (!settings.enabled)
+        return {
+          enabled: false as const,
+          settings,
+          devices: [],
+          applications: [],
+          scripts: [],
+          capabilities: [],
+        };
+
+      const applications = (yield* db.query.application.findMany({
+        where: { organizationId: ctx.organization.id, selfService: true },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+
+      const scripts = ctx.organization.scriptsEnabled
+        ? (yield* db.query.script.findMany({
+            where: {
+              organizationId: ctx.organization.id,
+              selfService: true,
+              enabled: true,
+            },
+          })).sort((left, right) => left.name.localeCompare(right.name))
+        : [];
+
+      const visibleApplications: Array<SelfService.SelfServiceApplication> = [];
+
+      for (const app of applications) {
+        const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
+        const assignedIds = new Set(assigned.map((device) => device.id));
+
+        // Scope is the approval: an app is visible only when the caller's own
+        // device is inside its assignments. Publishing alone is never enough.
+        const callerDevices = devices.filter((device) => assignedIds.has(device.id));
+
+        if (callerDevices.length === 0) continue;
+
+        const eligibleDeviceIds = callerDevices
+          .filter((device) => device.status === "enrolled" && device.proto === app.platform)
+          .map((device) => device.id);
+        const installedDeviceIds = callerDevices
+          .filter((device) => installedByDevice.get(device.id)?.has(app.id))
+          .map((device) => device.id);
+
+        visibleApplications.push({
+          id: ApplicationId.fromParam(app.id),
+          name: app.name,
+          description: app.notes,
+          category: SelfService.normaliseSelfServiceCategory(app.selfServiceCategory),
+          platform: app.platform,
+          version: app.version,
+          installedDeviceIds: installedDeviceIds.map((id) => DeviceId.fromParam(id)),
+          eligibleDeviceIds: eligibleDeviceIds.map((id) => DeviceId.fromParam(id)),
+          unavailableReason:
+            eligibleDeviceIds.length > 0
+              ? null
+              : app.availability === "unavailable"
+                ? (app.availabilityReason ??
+                  "This app is not currently available from its vendor storefront.")
+                : callerDevices.every((device) => device.status !== "enrolled")
+                  ? "Your device is not enrolled yet, so Mattrax cannot install anything on it."
+                  : "This app has no installer for your device's platform.",
+        });
+      }
+
+      const visibleScripts: Array<SelfService.SelfServiceScript> = [];
+
+      for (const script of scripts) {
+        const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+        const callerDevices = devices.filter((device) =>
+          assigned.some((row) => row.id === device.id),
+        );
+
+        if (callerDevices.length === 0) continue;
+
+        const eligibleDeviceIds = callerDevices
+          .filter((device) => device.status === "enrolled" && device.proto !== "android")
+          .map((device) => device.id);
+
+        const executions =
+          eligibleDeviceIds.length > 0
+            ? yield* db
+                .select({
+                  deviceId: schema.scriptExecution.deviceId,
+                  status: schema.scriptExecution.status,
+                  createdAt: schema.scriptExecution.createdAt,
+                })
+                .from(schema.scriptExecution)
+                .where(
+                  and(
+                    eq(schema.scriptExecution.organizationId, ctx.organization.id),
+                    eq(schema.scriptExecution.scriptId, script.id),
+                    inArray(schema.scriptExecution.deviceId, eligibleDeviceIds),
+                  ),
+                )
+                .orderBy(desc(schema.scriptExecution.createdAt))
+            : [];
+
+        const lastByDevice = new Map<string, { status: string; at: Date }>();
+
+        for (const execution of executions)
+          if (!lastByDevice.has(execution.deviceId))
+            lastByDevice.set(execution.deviceId, {
+              status: execution.status,
+              at: execution.createdAt,
+            });
+
+        visibleScripts.push({
+          id: ScriptId.fromParam(script.id),
+          name: script.name,
+          description: script.description,
+          category: SelfService.normaliseSelfServiceCategory(script.selfServiceCategory),
+          language: script.language,
+          eligibleDeviceIds: eligibleDeviceIds.map((id) => DeviceId.fromParam(id)),
+          lastRuns: [...lastByDevice.entries()].map(([deviceId, run]) => ({
+            deviceId: DeviceId.fromParam(deviceId),
+            status: run.status,
+            at: iso(run.at),
+          })),
+          unavailableReason:
+            eligibleDeviceIds.length > 0
+              ? null
+              : callerDevices.every((device) => device.proto === "android")
+                ? "Android has no arbitrary-script command, so this action is unsupported on your device."
+                : "Your device is not enrolled yet, so Mattrax cannot run this action.",
+        });
+      }
+
+      return {
+        enabled: true as const,
+        settings,
+        devices: devices.map((device) => ({
+          id: DeviceId.fromParam(device.id),
+          name: device.name,
+          proto: device.proto,
+          status: device.status,
+          lastSeenAt: iso(device.lastSeenAt),
+          installedApplicationIds: [...(installedByDevice.get(device.id) ?? new Set<string>())].map(
+            (id) => ApplicationId.fromParam(id),
+          ),
+        })),
+        applications: visibleApplications,
+        scripts: visibleScripts,
+        capabilities: SelfService.SELF_SERVICE_CAPABILITIES,
+      };
+    });
+
+  /** The administrator configuration view: every catalogue row plus its flag. */
+  const selfServiceAdminFor = (
+    organization: {
+      readonly id: string;
+      readonly scriptsEnabled: boolean;
+    } & Parameters<typeof selfServiceSettingsFrom>[0],
+  ) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(organization);
+      const applications = (yield* db.query.application.findMany({
+        where: { organizationId: organization.id },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+      const scripts = (yield* db.query.script.findMany({
+        where: { organizationId: organization.id },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+
+      const items: Array<SelfService.SelfServiceAdminItem> = [];
+
+      for (const app of applications) {
+        const assigned = yield* applicationAssignedDeviceIds(organization.id, app.id);
+        const publishable = SelfService.selfServiceItemPublishable({
+          selfService: app.selfService,
+          assignedDeviceCount: assigned.length,
+          featureEnabled: settings.enabled,
+        });
+
+        items.push({
+          id: app.id,
+          kind: "application",
+          name: app.name,
+          platform: app.platform,
+          selfService: app.selfService,
+          category: app.selfServiceCategory,
+          assignedDeviceCount: assigned.length,
+          eligible: publishable.eligible,
+          reason: publishable.reason ?? null,
+        });
+      }
+
+      for (const script of scripts) {
+        const assigned = yield* scriptAssignedDeviceIds(db, organization.id, script.id);
+        const publishable = SelfService.selfServiceItemPublishable({
+          selfService: script.selfService,
+          assignedDeviceCount: assigned.length,
+          featureEnabled: settings.enabled && organization.scriptsEnabled,
+        });
+
+        items.push({
+          id: script.id,
+          kind: "script",
+          name: script.name,
+          platform: null,
+          selfService: script.selfService,
+          category: script.selfServiceCategory,
+          assignedDeviceCount: assigned.length,
+          eligible: publishable.eligible,
+          reason: publishable.reason ?? null,
+        });
+      }
+
+      return { settings, items };
     });
 
   /** Apple enrollment mode per device, for supervised-only command gating. */
@@ -8934,11 +9280,7 @@ const createEnterpriseServiceImpl = ({
         detail: "Enrollment requires an account that is a member of this organization",
       };
 
-    if (
-      identity.kind === "authenticated" &&
-      requiredAccess === "directory" &&
-      !identity.directory
-    )
+    if (identity.kind === "authenticated" && requiredAccess === "directory" && !identity.directory)
       return {
         reason: "directory_link_required",
         outcome: "unauthorized",
@@ -12883,6 +13225,20 @@ const createEnterpriseServiceImpl = ({
       ),
     );
 
+  type SelfServiceMethodKeys =
+    | "getSelfServicePortal"
+    | "getSelfServiceAdmin"
+    | "patchSelfServiceSettings"
+    | "patchSelfServiceApplication"
+    | "patchSelfServiceScript"
+    | "installSelfServiceApplication"
+    | "runSelfServiceScript";
+
+  type BaseServiceResults = Omit<
+    EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>,
+    SelfServiceMethodKeys
+  >;
+
   const service = {
     /**
      * The account and tenant shell. Kept as one helper so bootstrap reuses the
@@ -13758,8 +14114,7 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
         );
 
-        if (!row)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+        if (!row) return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
 
         return tenantJobInfo(row);
       }),
@@ -13851,9 +14206,10 @@ const createEnterpriseServiceImpl = ({
           content: artifact.text,
           filename:
             artifact.manifest?.filename ??
-            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-              run.startedAt,
-            ).slice(0, 10)}.json`,
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(run.startedAt).slice(
+              0,
+              10,
+            )}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -14129,9 +14485,7 @@ const createEnterpriseServiceImpl = ({
         }).pipe(
           // Rejecting a concurrent restore must not leave its staged bundle
           // behind in object storage.
-          Effect.tapError(() =>
-            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
-          ),
+          Effect.tapError(() => r2.delete(inputKey).pipe(Effect.catch(() => Effect.void))),
           Effect.mapError((cause) =>
             cause instanceof TenantJobConflict
               ? new EnterpriseConflict({ message: cause.message })
@@ -16551,8 +16905,7 @@ const createEnterpriseServiceImpl = ({
         const url = yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () => webhookDescription(body.description),
-          catch: () =>
-            new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+          catch: () => new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const { endpoint, secret } = yield* insertWebhookEndpoint({
@@ -16583,8 +16936,7 @@ const createEnterpriseServiceImpl = ({
 
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
 
-        const url =
-          body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
+        const url = body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () =>
             body.description === undefined ? undefined : webhookDescription(body.description),
@@ -20570,7 +20922,8 @@ const createEnterpriseServiceImpl = ({
           .update(schema.enterpriseEnrollment)
           .set({
             code: body.code !== undefined ? body.code : undefined,
-            enrollmentAccess: body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
+            enrollmentAccess:
+              body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
             directoryEnrollmentEnabled:
               body.directoryEnrollmentEnabled !== undefined
                 ? body.directoryEnrollmentEnabled
@@ -31761,7 +32114,17 @@ const createEnterpriseServiceImpl = ({
                 },
               ];
 
-        const devices = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
+        const assignedDevices = yield* applicationAssignedDeviceIds(
+          ctx.organization.id,
+          applicationId,
+        );
+        const installScope = yield* Effect.serviceOption(SelfServiceInstallScope);
+
+        // A self-service action may only touch a device the caller owns. The
+        // assignment list still applies, so an out-of-scope app stays hidden.
+        const devices = Option.isSome(installScope)
+          ? assignedDevices.filter((device) => installScope.value.deviceIds.has(device.id))
+          : assignedDevices;
 
         const appleEnrollment = yield* appleEnrollmentModes(
           devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
@@ -37814,7 +38177,7 @@ const createEnterpriseServiceImpl = ({
       auth.beginStepUpPasskey(webRequestFromRequest(request, origin), payload),
     completeStepUpPasskey: (request, payload) =>
       auth.completeStepUpPasskey(webRequestFromRequest(request, origin), payload),
-  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
+  } satisfies BaseServiceResults;
 
   const observeMcpActivity: McpActivityObserver = (dispatch) =>
     Effect.gen(function* () {
@@ -37859,7 +38222,304 @@ const createEnterpriseServiceImpl = ({
       });
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("MCP activity audit failed", cause)));
 
-  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity, r2);
+  const serviceWithSelfService = {
+    ...service,
+    getSelfServicePortal: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* selfServicePortalFor(ctx);
+      }),
+    getSelfServiceAdmin: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    patchSelfServiceSettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const current = selfServiceSettingsFrom(ctx.organization);
+        const next: SelfService.SelfServiceSettings = {
+          enabled: payload.enabled ?? current.enabled,
+          intro: payload.intro === undefined ? current.intro : payload.intro?.trim() || null,
+          supportUrl:
+            payload.supportUrl === undefined
+              ? current.supportUrl
+              : payload.supportUrl?.trim() || null,
+          links: (payload.links ?? current.links).map((link) => ({
+            id: link.id.trim(),
+            label: link.label.trim(),
+            url: link.url.trim(),
+            description: link.description?.trim() || null,
+          })),
+          updatedAt: current.updatedAt,
+        };
+
+        const problem = SelfService.selfServiceSettingsProblem(next);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const at = now();
+
+        yield* db
+          .update(schema.organization)
+          .set({
+            selfServiceEnabled: next.enabled,
+            selfServiceIntro: next.intro ?? null,
+            selfServiceSupportUrl: next.supportUrl ?? null,
+            selfServiceLinks: [...next.links],
+            updatedAt: at,
+          })
+          .where(eq(schema.organization.id, ctx.organization.id));
+
+        yield* audit(ctx, "self_service.settings_updated", "tenant", ctx.organization.id, {
+          enabled: next.enabled,
+          links: next.links.length,
+        });
+
+        return yield* selfServiceAdminFor({
+          ...ctx.organization,
+          selfServiceEnabled: next.enabled,
+          selfServiceIntro: next.intro ?? null,
+          selfServiceSupportUrl: next.supportUrl ?? null,
+          selfServiceLinks: next.links,
+          updatedAt: at,
+        });
+      }),
+    patchSelfServiceApplication: (request, tenantId, applicationId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const app = yield* db.query.application.findFirst({
+          where: { id: applicationId, organizationId: ctx.organization.id },
+        });
+
+        if (!app)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+        const category =
+          payload.category === undefined
+            ? app.selfServiceCategory
+            : payload.category?.trim() || null;
+
+        yield* db
+          .update(schema.application)
+          .set({
+            selfService: payload.selfService,
+            selfServiceCategory: category,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.application.id, applicationId),
+              eq(schema.application.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "self_service.application_published", "application", applicationId, {
+          selfService: payload.selfService,
+          category,
+        });
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    patchSelfServiceScript: (request, tenantId, scriptId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const script = yield* db.query.script.findFirst({
+          where: { id: scriptId, organizationId: ctx.organization.id },
+        });
+
+        if (!script)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
+
+        const category =
+          payload.category === undefined
+            ? script.selfServiceCategory
+            : payload.category?.trim() || null;
+
+        yield* db
+          .update(schema.script)
+          .set({
+            selfService: payload.selfService,
+            selfServiceCategory: category,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.script.id, scriptId),
+              eq(schema.script.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "self_service.script_published", "script", scriptId, {
+          selfService: payload.selfService,
+          category,
+        });
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    installSelfServiceApplication: (request, tenantId, applicationId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!ctx.organization.selfServiceEnabled)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({ message: "Self Service is disabled for this tenant." }),
+          );
+
+        const app = yield* db.query.application.findFirst({
+          where: {
+            id: applicationId,
+            organizationId: ctx.organization.id,
+            selfService: true,
+          },
+        });
+
+        if (!app)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This application is not available to you." }),
+          );
+
+        if (app.availability === "unavailable")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: app.availabilityReason ?? "This application is not currently available.",
+            }),
+          );
+
+        const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
+        const target = devices.find((device) => device.id === payload.deviceId);
+
+        if (!target)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+          );
+
+        if (target.status !== "enrolled")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "This device is not enrolled, so Mattrax cannot install anything on it.",
+            }),
+          );
+
+        const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
+
+        if (!assigned.some((device) => device.id === payload.deviceId))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "This application is not available for your device.",
+            }),
+          );
+
+        if (!service.installApplication)
+          return yield* Effect.fail(
+            new EnterpriseInternal({ message: "The install service is not ready." }),
+          );
+
+        const result = yield* service
+          .installApplication(request, tenantId, ApplicationId.fromParam(app.id))
+          .pipe(
+            Effect.provideService(SelfServiceInstallScope, {
+              deviceIds: new Set([payload.deviceId]),
+            }),
+          );
+
+        yield* audit(ctx, "self_service.application_installed", "application", app.id, {
+          deviceId: payload.deviceId,
+          queued: result.queued,
+          skipped: result.skipped,
+        });
+
+        return result;
+      }),
+    runSelfServiceScript: (request, tenantId, scriptId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!ctx.organization.selfServiceEnabled || !ctx.organization.scriptsEnabled)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Self Service scripts are disabled for this tenant.",
+            }),
+          );
+
+        const script = yield* db.query.script.findFirst({
+          where: {
+            id: scriptId,
+            organizationId: ctx.organization.id,
+            selfService: true,
+            enabled: true,
+          },
+        });
+
+        if (!script)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This action is not available to you." }),
+          );
+
+        const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
+        const target = devices.find((device) => device.id === payload.deviceId);
+
+        if (!target)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+          );
+
+        if (target.status !== "enrolled")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({ message: "This device is not enrolled." }),
+          );
+
+        if (target.proto === "android")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Android devices cannot run arbitrary scripts.",
+            }),
+          );
+
+        const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+
+        if (!assigned.some((device) => device.id === payload.deviceId))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({ message: "This action is not available for your device." }),
+          );
+
+        const result = yield* runScript(
+          db,
+          ctx.organization.id,
+          script,
+          { devices: [payload.deviceId] },
+          ctx.account.id,
+          now(),
+        );
+
+        const queuedDeviceIds = result.targets
+          .filter((target) => !target.skippedReason && target.executionId)
+          .map((target) => target.deviceId);
+
+        yield* applePush.pushAppleDevices(queuedDeviceIds, {
+          organizationId: ctx.organization.id,
+        });
+
+        yield* audit(ctx, "self_service.script_run", "script", script.id, {
+          deviceId: payload.deviceId,
+          queued: result.queued,
+          skipped: result.skipped,
+        });
+
+        return result;
+      }),
+  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
+
+  return wrapServiceErrors(
+    serviceWithSelfService,
+    true,
+    analytics,
+    diagnostics,
+    observeMcpActivity,
+    r2,
+  );
 };
 
 /**
@@ -39676,6 +40336,47 @@ export const enterpriseIdentityHandlers = (
       service.linkDirectoryUserSso(request, params.tenantId, params.id),
     ),
   );
+
+/** Tenant Self Service handlers. */
+export const enterpriseSelfServiceHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSelfServiceApi>,
+) =>
+  handlers
+    .handle("getSelfServicePortal", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServicePortal(request, params.tenantId),
+      ),
+    )
+    .handle("getSelfServiceAdmin", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceAdmin(request, params.tenantId),
+      ),
+    )
+    .handle("patchSelfServiceSettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceSettings(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchSelfServiceApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceApplication(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("patchSelfServiceScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceScript(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("installSelfServiceApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.installSelfServiceApplication(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("runSelfServiceScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.runSelfServiceScript(request, params.tenantId, params.id, payload),
+      ),
+    );
 
 /**
  * Script management handlers. Registered against `scriptApi`, a group separate

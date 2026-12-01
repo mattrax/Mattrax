@@ -47,6 +47,7 @@ import {
   enterpriseUserHandlers,
   enterpriseListHandlers,
   enterpriseSoftwareCatalogueHandlers,
+  enterpriseSelfServiceHandlers,
   enterpriseWindowsHandlers,
   fleetMigrationHandlers,
   mcpOAuthRoutes,
@@ -454,6 +455,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseApproval", enterpriseApprovalHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseJob", enterpriseJobHandlers),
   HttpApiBuilder.group(apiRoot, "FleetMigration", fleetMigrationHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseSelfService", enterpriseSelfServiceHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptApi", scriptHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
@@ -1430,9 +1432,7 @@ const makeAppLayer = (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     // Authenticated, tenant-scoped SSE invalidation. Mounted as a raw route so
     // it can return a bounded streaming body instead of an HttpApi JSON value.
-    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(
-      Layer.provide(HttpServer.layerServices),
-    ),
+    realtimeRoutes({ authSecret: env.AUTH_SECRET }).pipe(Layer.provide(HttpServer.layerServices)),
   );
 
   const scimNotifierLayer = Layer.succeed(
@@ -1502,9 +1502,7 @@ const makeAppLayer = (
     // Raw MDM/audit paths (Windows check-ins in particular) dispatch webhooks
     // outside the API service graph, so the resolver must be in the request
     // fibre's context rather than only in layer construction.
-    Layer.provideMerge(
-      Layer.succeed(WebhookDestinationPolicy, webhookDestination),
-    ),
+    Layer.provideMerge(Layer.succeed(WebhookDestinationPolicy, webhookDestination)),
     Layer.provideMerge(telemetryLayer),
   );
 };
