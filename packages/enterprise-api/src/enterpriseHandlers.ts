@@ -14437,15 +14437,28 @@ const createEnterpriseServiceImpl = ({
     revokeScimToken: (request, tenantId, tokenId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        yield* db
+        const timestamp = now();
+
+        // Revocation is a one-way, tenant-scoped transition. Conditioning the
+        // update on the token still being active means a missing, foreign or
+        // already-revoked id cannot produce a success response or an audit row
+        // claiming a revocation that never happened.
+        const revoked = yield* db
           .update(schema.scimToken)
-          .set({ revokedAt: now(), updatedAt: now() })
+          .set({ revokedAt: timestamp, updatedAt: timestamp })
           .where(
             and(
               eq(schema.scimToken.id, tokenId),
               eq(schema.scimToken.organizationId, ctx.organization.id),
+              isNull(schema.scimToken.revokedAt),
             ),
           );
+
+        if (revoked.affectedRows !== 1)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "SCIM token not found or already revoked" }),
+          );
+
         yield* audit(ctx, "scim.token_revoked", "scim_token", tokenId);
 
         return ok;
