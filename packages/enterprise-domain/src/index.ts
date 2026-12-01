@@ -90,6 +90,7 @@ export * from "./deviceInventory.ts";
 export * from "./dynamicGroups.ts";
 
 export * from "./deviceQuery.ts";
+export * from "./catalogueState.ts";
 
 export * from "./storageUsage.ts";
 
