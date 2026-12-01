@@ -671,7 +671,8 @@ export const runDashboardQueryBatch = (
     // a mixed dashboard does not serialise them.
     const [snapshots, sharedUsers] = yield* Effect.all(
       [
-        sharedSnapshot !== undefined
+        sharedSnapshot !== undefined &&
+        (sharedSnapshot !== null || !payloads.some(needsDeviceSnapshot))
           ? Effect.succeed(sharedSnapshot)
           : payloads.some(needsDeviceSnapshot)
             ? queryEffect(

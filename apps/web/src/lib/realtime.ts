@@ -140,7 +140,9 @@ export const realtimeInvalidationKeys = (
     case "device":
     case "commands":
     case "declarations":
-      return deviceKeys();
+      // The overview response carries fleet widgets and health, so a
+      // device-scoped event must refresh it as well as the device itself.
+      return [...deviceKeys(), enterpriseKeys.overview(tenantId)];
 
     case "fleet":
       return [

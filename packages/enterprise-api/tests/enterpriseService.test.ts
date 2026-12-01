@@ -670,6 +670,74 @@ describe("enterprise service tenant flow", () => {
       service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
     );
 
+    const now = new Date(REFERENCE);
+
+    for (const [id, proto, serial] of [
+      ["device-1", "apple", "S1"],
+      ["device-2", "win", "S2"],
+      ["device-3", "android", "S3"],
+    ] as const)
+      db.store.device.push({
+        id,
+        organizationId: tenant.id,
+        proto,
+        status: "enrolled",
+        name: id,
+        serial,
+        enrolledAt: now,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+    db.store.device_application.push(
+      {
+        deviceId: "device-1",
+        organizationId: tenant.id,
+        bundleId: "com.example.editor",
+        name: "Editor",
+        version: "1.0",
+        shortVersion: "1.0",
+        hasUpdateAvailable: false,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+      {
+        deviceId: "device-2",
+        organizationId: tenant.id,
+        bundleId: "com.example.editor",
+        name: "Editor",
+        version: "2.0",
+        shortVersion: "2.0",
+        hasUpdateAvailable: true,
+        isManaged: false,
+        lastReportedAt: now,
+      },
+    );
+
+    db.store.user.push(
+      {
+        id: "user-1",
+        organizationId: tenant.id,
+        name: "Active Person",
+        email: "active@example.com",
+        disabled: false,
+        source: "manual",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "user-2",
+        organizationId: tenant.id,
+        name: "Disabled Person",
+        email: "disabled@example.com",
+        disabled: true,
+        source: "entra",
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
     const alpha = await runEffect(
       service.createDashboard(request(headers), tenant.id, {
         name: "Alpha",
@@ -677,7 +745,10 @@ describe("enterprise service tenant flow", () => {
       }),
     );
     const beta = await runEffect(
-      service.createDashboard(request(headers), tenant.id, { name: "Beta" }),
+      service.createDashboard(request(headers), tenant.id, {
+        name: "Beta",
+        template: "overview",
+      }),
     );
 
     // A newly created dashboard is default; moving the flag must move the
@@ -685,6 +756,34 @@ describe("enterprise service tenant flow", () => {
     await runEffect(
       service.patchDashboard(request(headers), tenant.id, beta.id, { isDefault: true }),
     );
+
+    // Cover every widget kind and both batch chunks: the overview must return
+    // the same results the batch endpoint returns for each 24-query slice.
+    for (const [type, title, config] of [
+      ["pie", "Software by name", { dataset: "software", query: { all: [] }, dimension: "name" }],
+      ["table", "Software table", { dataset: "software", query: { all: [] }, limit: 5 }],
+      [
+        "table",
+        "Directory",
+        { dataset: "users", query: { all: [] }, columns: ["name", "email"], limit: 5 },
+      ],
+    ] as const)
+      await runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+          type,
+          title,
+          config,
+        }),
+      );
+
+    for (let index = 0; index < 20; index++)
+      await runEffect(
+        service.createDashboardWidget(request(headers), tenant.id, beta.id, {
+          type: "stat",
+          title: `Extra stat ${index}`,
+          config: { dataset: "devices", query: { all: [] }, label: "devices" },
+        }),
+      );
 
     let deviceReads = 0;
     const select = db.select.bind(db) as (fields?: any) => any;
@@ -709,27 +808,28 @@ describe("enterprise service tenant flow", () => {
     expect(overview.dashboard?.id).toBe(beta.id);
     expect(overview.dashboard?.isDefault).toBe(true);
     expect(overview.dashboard?.widgets).toBeDefined();
-    expect(overview.health?.counts).toEqual({
-      total: 0,
-      healthy: 0,
-      attention: 0,
-      critical: 0,
-      missing: 0,
-      stale: 0,
-      unknown: 0,
-    });
+    expect(overview.dashboard?.widgetCount).toBe(overview.dashboard?.widgets.length);
+    expect(overview.health?.counts.total).toBe(3);
 
     const queries = (overview.dashboard?.widgets ?? [])
       .filter((widget) => widget.type !== "markdown")
       .map(dashboardQueryForWidget);
-    const batch = await runEffect(
-      service.queryDashboardBatch(request(headers), tenant.id, { queries }),
-    );
+
+    expect(queries.length).toBeGreaterThan(24);
+    expect(overview.widgets.results).toHaveLength(queries.length);
+    expect(overview.widgets.results[0]).toMatchObject({ total: 3 });
 
     // The overview's widget payload is the batch endpoint's payload, so a
     // dashboard editor and the overview can never disagree about a widget.
-    expect(overview.widgets.results).toEqual(batch.results);
-    expect(overview.widgets.results).toHaveLength(queries.length);
+    // Compare each chunk the browser would seed from this response.
+    for (let start = 0; start < queries.length; start += 24) {
+      const chunk = queries.slice(start, start + 24);
+      const batch = await runEffect(
+        service.queryDashboardBatch(request(headers), tenant.id, { queries: chunk }),
+      );
+
+      expect(overview.widgets.results.slice(start, start + 24)).toEqual(batch.results);
+    }
 
     // Clearing the flag falls back to the first dashboard by name. The patch
     // endpoint cannot unset a default, so clear the stored flag directly.

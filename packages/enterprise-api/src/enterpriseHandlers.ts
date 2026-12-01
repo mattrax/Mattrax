@@ -9764,7 +9764,10 @@ const createEnterpriseServiceImpl = ({
     });
 
   const dashboardSummaryRow = (
-    row: typeof schema.dashboard.$inferSelect,
+    row: Pick<
+      typeof schema.dashboard.$inferSelect,
+      "id" | "name" | "description" | "isDefault" | "createdAt" | "updatedAt"
+    >,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
     widgets?: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>>,
@@ -32845,7 +32848,14 @@ const createEnterpriseServiceImpl = ({
         // This is the same selection the dashboards list used to make, so the
         // gallery and the overview cannot disagree about which is default.
         const rows = yield* db
-          .select()
+          .select({
+            id: schema.dashboard.id,
+            name: schema.dashboard.name,
+            description: schema.dashboard.description,
+            isDefault: schema.dashboard.isDefault,
+            createdAt: schema.dashboard.createdAt,
+            updatedAt: schema.dashboard.updatedAt,
+          })
           .from(schema.dashboard)
           .where(eq(schema.dashboard.organizationId, ctx.organization.id))
           .orderBy(asc(schema.dashboard.name));
@@ -32877,12 +32887,16 @@ const createEnterpriseServiceImpl = ({
             query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
         );
 
+        const canReadDevices = hasPermission(ctx.permissions, "devices.read");
+        const needsSoftwareFeed =
+          canReadDevices || queries.some((query) => query.dataset === "software");
+
         const [snapshots, softwareUpdates] = yield* Effect.all(
           [
             loadDeviceSnapshots(db, ctx.organization.id, undefined, {
               includeApplications,
             }),
-            loadSoftwareUpdates(),
+            needsSoftwareFeed ? loadSoftwareUpdates() : Effect.succeed(null),
           ],
           { concurrency: "unbounded" },
         );
@@ -32898,9 +32912,10 @@ const createEnterpriseServiceImpl = ({
           // A dashboards-only role still gets the dashboard and its widgets;
           // the health banners were hidden for that role before this endpoint
           // existed, so they stay hidden.
-          health: hasPermission(ctx.permissions, "devices.read")
-            ? deviceHealthSummaryFor(snapshots, softwareUpdates)
-            : null,
+          health:
+            canReadDevices && softwareUpdates
+              ? deviceHealthSummaryFor(snapshots, softwareUpdates)
+              : null,
           dashboard: selected
             ? {
                 ...dashboardSummaryRow(selected, widgetRows.length, widgetRows.slice(0, 3)),
