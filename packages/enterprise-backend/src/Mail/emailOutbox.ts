@@ -262,9 +262,13 @@ export const enqueueEmailAtomic = (
 
     return yield* writeEmailRecord(db, input, outboxId(), dedupeKey, now).pipe(
       Effect.as("queued" as const),
-      Effect.catchIf(
-        (error): boolean => duplicateDedupeKey(error, dedupeKey),
-        () => Effect.succeed("duplicate" as const),
+      // Drivers may surface the unique race as either a typed failure or a
+      // defect; only the dedupe index is idempotent, everything else aborts
+      // the caller's transaction.
+      Effect.catchCause((cause) =>
+        duplicateDedupeKey(Cause.squash(cause), dedupeKey)
+          ? Effect.succeed("duplicate" as const)
+          : Effect.failCause(cause),
       ),
     );
   }).pipe(Effect.orDie);

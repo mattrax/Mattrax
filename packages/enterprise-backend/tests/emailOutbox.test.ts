@@ -10,6 +10,7 @@ import {
   drainEmailOutbox,
   emailOutboxBackoffMs,
   enqueueEmail,
+  enqueueEmailAtomic,
   purgeEmailOutbox,
   sendTransactionalEmail,
 } from "../src/Mail/emailOutbox.ts";
@@ -140,6 +141,35 @@ describe("email outbox enqueue", () => {
       new Error("Duplicate entry 'outbox-1' for key 'email_outbox.PRIMARY'"),
     );
     await expect(enqueue(primary)).resolves.toBe("failed");
+  });
+
+  it("applies the same dedupe-index rule to the atomic enqueue", async () => {
+    const input = {
+      recipient: "invitee@example.com",
+      template: "invitation" as const,
+      message,
+      organizationId: "org-1",
+      dedupeKey: "invitation:inv-1:1",
+      now,
+    };
+
+    const duplicate = makeDb();
+    duplicate.failNextWrite(
+      "insert",
+      "email_outbox",
+      new Error(
+        "Duplicate entry 'invitation:inv-1:1' for key 'email_outbox.email_outbox_dedupe_key_unique'",
+      ),
+    );
+    await expect(runEffect(enqueueEmailAtomic(duplicate, input))).resolves.toBe("duplicate");
+
+    const primary = makeDb();
+    primary.failNextWrite(
+      "insert",
+      "email_outbox",
+      new Error("Duplicate entry 'outbox-1' for key 'email_outbox.PRIMARY'"),
+    );
+    await expect(runEffect(enqueueEmailAtomic(primary, input))).rejects.toThrow();
   });
 
   it("never fails the request when the queue write fails", async () => {
