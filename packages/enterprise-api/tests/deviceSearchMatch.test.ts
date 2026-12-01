@@ -180,9 +180,7 @@ describe("device free-text search modes", () => {
     // collapse identical branch predicates before counting them.
     const branchSqls = [
       ...new Set(
-        deviceReads
-          .map((candidate) => candidate.sql)
-          .filter((sql) => /"\w+" like/.test(sql)),
+        deviceReads.map((candidate) => candidate.sql).filter((sql) => /"\w+" like/.test(sql)),
       ),
     ];
 
