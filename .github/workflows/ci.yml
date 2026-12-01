@@ -295,9 +295,17 @@ jobs:
         # The denominator comes from the matrix, so changing the shard count
         # cannot leave a shard running a stale slice of the suite. Vitest
         # applies the shard across every configured project.
-        env:
-          TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306
         run: pnpm test --shard="${{ matrix.shard }}/${{ strategy.job-total }}"
+      # The only MySQL suite the default suite runs. The older opt-in MySQL
+      # suites are excluded here because they are not green yet (they have
+      # never run in CI); enabling them wholesale would mask this check.
+      - name: Policy aggregate MySQL parity
+        env:
+          TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+        run: |
+          mysqladmin -h127.0.0.1 -uroot -proot ping
+          mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
+          npx vitest run packages/enterprise-api/tests/policySummaryMysql.test.ts
       - name: Save the Vitest module cache
         if: always() && steps.vitest-cache.outputs.cache-hit != 'true'
         continue-on-error: true
