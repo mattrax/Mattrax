@@ -1,4 +1,5 @@
-import { Effect, Exit } from "effect";
+import { Effect, Layer } from "effect";
+import { TestConsole } from "effect/testing";
 import { describe, expect, it } from "vitest";
 import { Db, R2 } from "@mattrax/enterprise-core";
 import {
@@ -80,28 +81,68 @@ describe("maintenance orchestrator", () => {
     expect(db.store.invitation[0]).toMatchObject({ status: "pending" });
   });
 
-  it("propagates a sweep failure instead of returning a partial result", async () => {
+  it("isolates a sweep failure so every later sweep still runs", async () => {
     const db = makeDb();
+    const calls: string[] = [];
     const sweeps: ReadonlyArray<MaintenanceSweepDefinition> = [
       {
-        name: "ok",
-        run: () => Effect.sync(() => ({ expiredInvitations: 1 })),
+        name: "before",
+        run: () =>
+          Effect.sync(() => {
+            calls.push("before");
+
+            return { expiredInvitations: 1 };
+          }),
       },
       {
         name: "boom",
-        run: () => Effect.fail(new Error("sweep failed")),
+        run: () =>
+          Effect.suspend(() => {
+            calls.push("boom");
+
+            return Effect.fail(new Error("sweep failed"));
+          }),
+      },
+      {
+        name: "after",
+        run: () =>
+          Effect.sync(() => {
+            calls.push("after");
+
+            return { expiredAuthSessions: 2 };
+          }),
       },
     ];
 
-    const exit = await Effect.runPromiseExit(
-      runMaintenanceSweeps(sweeps, { now }).pipe(
-        Effect.provideService(Db, db),
-        Effect.provideService(R2, makeTestR2()),
-        Effect.provide(HttpClientTest),
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const result = yield* runMaintenanceSweeps(sweeps, { now }).pipe(
+          Effect.provideService(Db, db),
+        );
+
+        const logs = yield* TestConsole.logLines;
+
+        return {
+          result,
+          lines: logs.map((entry) =>
+            typeof entry === "string" ? entry : JSON.stringify(entry),
+          ),
+        };
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(TestConsole.layer, HttpClientTest, Layer.succeed(R2, makeTestR2())),
+        ),
       ),
     );
 
-    expect(Exit.isFailure(exit)).toBe(true);
+    expect(calls).toEqual(["before", "boom", "after"]);
+    // The failed sweep contributes no counters and does not erase earlier ones.
+    expect(outcome.result).toMatchObject({
+      expiredInvitations: 1,
+      staleDevices: 0,
+      expiredAuthSessions: 2,
+    });
+    expect(outcome.lines.some((line) => line.includes("Maintenance sweep boom failed"))).toBe(true);
   });
 
   it("passes a sweep's context to the next sweep", async () => {
