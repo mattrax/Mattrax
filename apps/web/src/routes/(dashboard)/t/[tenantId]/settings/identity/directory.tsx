@@ -10,7 +10,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import SetupNotice from "~/components/settings/setup-notice";
 import { toast } from "~/components/toast";
 import { Checkbox, IndeterminateBar, LoadingState } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ArrowUpRight, RotateCcw } from "~/components/ui/app-icons";
@@ -30,9 +30,6 @@ const SYNC_INTERVALS = [
   { minutes: 1440, label: "Daily" },
   { minutes: 10080, label: "Weekly" },
 ] as const;
-
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground sm:text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60 sm:max-w-60";
 
 export const route = {
   preload: ({ params, intent }: RoutePreloadFuncArgs) => {
@@ -452,9 +449,9 @@ export default function DirectorySyncPage() {
                         {automaticSyncHint(value())}
                       </span>
                     </label>
-                    <select
+                    <NativeSelect
                       id="entra-sync-interval"
-                      class={cn(selectClass, "shrink-0 sm:w-60")}
+                      class="shrink-0 sm:w-60"
                       disabled={!writable() || interval.isPending}
                       value={String(value().syncIntervalMinutes)}
                       onChange={(event) => interval.mutate(Number(event.currentTarget.value))}
@@ -462,7 +459,7 @@ export default function DirectorySyncPage() {
                       {intervalOptions().map((option) => (
                         <option value={String(option.minutes)}>{option.label}</option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </div>
 
                   <Show when={writable()}>
@@ -688,9 +685,9 @@ export default function DirectorySyncPage() {
                         {automaticSyncHint(value())}
                       </span>
                     </label>
-                    <select
+                    <NativeSelect
                       id="google-sync-interval"
-                      class={cn(selectClass, "shrink-0 sm:w-60")}
+                      class="shrink-0 sm:w-60"
                       disabled={!writable() || googleInterval.isPending}
                       value={String(value().syncIntervalMinutes)}
                       onChange={(event) => googleInterval.mutate(Number(event.currentTarget.value))}
@@ -698,7 +695,7 @@ export default function DirectorySyncPage() {
                       {googleIntervalOptions().map((option) => (
                         <option value={String(option.minutes)}>{option.label}</option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </div>
 
                   <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -1097,8 +1094,8 @@ export default function DirectorySyncPage() {
               {selectedUsers().length} selected
             </span>
             <span class="h-4 w-px bg-border" aria-hidden="true" />
-            <select
-              class={cn(selectClass, "sm:w-auto")}
+            <NativeSelect
+              class="sm:w-auto"
               value={targetGroupId()}
               onChange={(event) => setTargetGroupId(event.currentTarget.value)}
               aria-label="Directory group to add the selected users to"
@@ -1111,7 +1108,7 @@ export default function DirectorySyncPage() {
                   </option>
                 )}
               </For>
-            </select>
+            </NativeSelect>
             <Button
               size="sm"
               class="min-h-11 sm:min-h-0"

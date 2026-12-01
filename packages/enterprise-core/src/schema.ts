@@ -2766,11 +2766,9 @@ export const attributeDefinition = mysqlTable(
     /**
      * Where the value comes from. `manual` is the dashboard, CSV import and
      * enrollment answers; `script` is only ever written by the result of the
-     * bound script, so manual writes are rejected; `directory` records an
-     * intended directory connector, which is not implemented yet, so the
-     * attribute still accepts manual values.
+     * bound script, so manual writes are rejected.
      */
-    source: varchar("source", { length: 16, enum: ["manual", "script", "directory"] })
+    source: varchar("source", { length: 16, enum: ["manual", "script"] })
       .notNull()
       .default("manual"),
     /** Script that reports a `script`-sourced value; null for the other sources. */
@@ -2846,7 +2844,7 @@ export const attributeCollection = mysqlTable(
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
     /** Definition source at the last attempt; only `script` is implemented. */
-    source: varchar("source", { length: 16, enum: ["script", "directory"] }).notNull(),
+    source: varchar("source", { length: 16, enum: ["script"] }).notNull(),
     /** Script that produced the attempt; null once the definition is unbound. */
     scriptId: id("script_id").references(() => script.id, { onDelete: "set null" }),
     /** Last successful collection; a later failure does not move it. */

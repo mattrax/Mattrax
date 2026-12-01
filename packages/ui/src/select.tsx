@@ -102,25 +102,26 @@ function SelectChevron() {
 }
 
 /**
- * A styled native select for the many compact filters in the dashboard. It
- * keeps native keyboard and mobile behaviour while matching the design system.
+ * The dashboard's one native select.
+ *
+ * It keeps native keyboard, mobile, autofill and arrow behaviour while
+ * matching the Input primitive's height, radius, surface and focus ring. It is
+ * a single element, so width and alignment classes apply to the control itself
+ * rather than to a wrapper the caller cannot see.
  */
 function NativeSelect(props: ComponentProps<"select">) {
   const [local, others] = splitProps(props, ["class"]);
 
   return (
-    <div class="relative">
-      <select
-        data-slot="native-select"
-        class={cn(
-          "h-8 w-full appearance-none rounded-md border border-input bg-card pl-2.5 pr-7 text-xs text-foreground outline-none transition",
-          "hover:border-border-strong focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50",
-          local.class,
-        )}
-        {...others}
-      />
-      <ChevronDown class="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-    </div>
+    <select
+      data-slot="native-select"
+      class={cn(
+        "h-8 w-full rounded-md border border-input bg-card pl-2.5 pr-7 text-xs text-foreground shadow-card outline-none transition duration-150",
+        "hover:border-border-strong focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50",
+        local.class,
+      )}
+      {...others}
+    />
   );
 }
 

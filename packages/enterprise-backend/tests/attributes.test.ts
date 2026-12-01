@@ -284,7 +284,7 @@ describe("attribute sources and script bindings", () => {
         key: "antivirus",
         label: "Antivirus",
         type: "text",
-        source: "directory",
+        source: "manual",
         scriptOutputKey: "product",
       }),
     ).toMatch(/output key/);

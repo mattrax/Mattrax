@@ -11,7 +11,7 @@ import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import {
   Boxes,
   CheckCircle2,
@@ -38,9 +38,6 @@ import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { downloadBlob } from "~/lib/download";
 import { apnsIdentityPresentation } from "~/lib/apns-identity-presentation";
-
-const selectClass =
-  "h-8 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground outline-none transition-colors focus-visible:border-ring sm:text-xs focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60";
 
 const textareaClass =
   "min-h-28 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none sm:text-xs transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50";
@@ -1438,8 +1435,7 @@ export default function ManagementSettingsPage() {
                     </Field>
                     <div class="grid gap-3 sm:grid-cols-2">
                       <Field label="Deployment mode">
-                        <select
-                          class={selectClass}
+                        <NativeSelect
                           value={profileMode()}
                           onChange={(event) => {
                             const value = Option.getOrUndefined(
@@ -1454,11 +1450,10 @@ export default function ManagementSettingsPage() {
                           <option value="userDriven">User driven</option>
                           <option value="selfDeploying">Self deploying</option>
                           <option value="preProvisioned">Pre-provisioned</option>
-                        </select>
+                        </NativeSelect>
                       </Field>
                       <Field label="Join type">
-                        <select
-                          class={selectClass}
+                        <NativeSelect
                           value={profileJoinType()}
                           onChange={(event) => {
                             const value = Option.getOrUndefined(
@@ -1479,7 +1474,7 @@ export default function ManagementSettingsPage() {
                             Entra join (device auth)
                           </option>
                           <option value="hybridAzureADJoin">Hybrid Entra join</option>
-                        </select>
+                        </NativeSelect>
                       </Field>
                     </div>
                     <div class="grid gap-3 sm:grid-cols-2">

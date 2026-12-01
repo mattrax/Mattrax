@@ -5,13 +5,10 @@ import { Option, Schema } from "effect";
 import { createSignal, Show } from "solid-js";
 import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/common";
 import { Button } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { Package } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys } from "~/lib/enterprise";
 import { AccessDenied, useCan } from "~/lib/permissions";
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const textareaClass =
   "min-h-24 w-full rounded-lg border border-input bg-transparent px-2.5 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
@@ -133,8 +130,7 @@ export default function NewApplicationPage() {
               </Field>
               <div class="grid gap-4 sm:grid-cols-2">
                 <Field label="Platform">
-                  <select
-                    class={selectClass}
+                  <NativeSelect
                     value={platform()}
                     onChange={(event) => {
                       const value = Option.getOrUndefined(
@@ -153,11 +149,10 @@ export default function NewApplicationPage() {
                     <option value="apple">Apple</option>
                     <option value="win">Windows</option>
                     <option value="android">Android</option>
-                  </select>
+                  </NativeSelect>
                 </Field>
                 <Field label="Source" hint="How Mattrax should resolve the installer.">
-                  <select
-                    class={selectClass}
+                  <NativeSelect
                     value={source()}
                     onChange={(event) => {
                       const value = Option.getOrUndefined(
@@ -174,7 +169,7 @@ export default function NewApplicationPage() {
                       <option value="store">App Store ID</option>
                     </Show>
                     <option value="upload">Uploaded file</option>
-                  </select>
+                  </NativeSelect>
                 </Field>
                 <Field label={identityLabel(platform())} hint={identityHint(platform())}>
                   <Input
