@@ -78,6 +78,19 @@ export const enterpriseKeys = {
     [...enterpriseKeys.item(tenantId, "device", id), "commands"] as const,
   deviceWindowsSecurity: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "windows-security", keyTenant(tenantId), id ?? ""] as const,
+  securityOverview: (tenantId: RouteParam) =>
+    ["enterprise", "security-overview", keyTenant(tenantId)] as const,
+  securityEvents: (
+    tenantId: RouteParam,
+    query: {
+      severity?: string;
+      action?: string;
+      deviceId?: string;
+      limit?: number;
+    } = {},
+  ) => ["enterprise", "security-events", keyTenant(tenantId), query] as const,
+  deviceSecurity: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "device-security", keyTenant(tenantId), id ?? ""] as const,
   deviceWindowsDiagnostics: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "windows-diagnostics", keyTenant(tenantId), id ?? ""] as const,
   accountSessions: () => ["enterprise", "account-sessions"] as const,

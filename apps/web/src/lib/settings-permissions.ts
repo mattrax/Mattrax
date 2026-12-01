@@ -92,6 +92,8 @@ export function tenantSectionPermission(section: string): Permission | undefined
       return "applications.read";
     case "scripts":
       return "scripts.read";
+    case "security":
+      return "security.read";
     case "settings":
       return "tenant.read";
     default:

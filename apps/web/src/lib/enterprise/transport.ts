@@ -46,6 +46,7 @@ import {
   makeEnterpriseClient,
   restrictedSoftwareHttpApi,
   scriptHttpApi,
+  securityHttpApi,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 
@@ -103,6 +104,7 @@ const enterpriseClientCache = createClientCache();
 const scriptClientCache = createClientCache();
 const migrationClientCache = createClientCache();
 const restrictedSoftwareClientCache = createClientCache();
+const securityClientCache = createClientCache();
 
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
@@ -285,6 +287,22 @@ const restrictedSoftwareClientEffect = (context: EnterpriseRequestContext = {}) 
     restrictedSoftwareClientCache(transport, baseUrl, () =>
       Effect.runSync(
         HttpApiClient.make(restrictedSoftwareHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
+      ),
+    ),
+  );
+};
+
+/** Endpoint security is its own contract for the same declaration-size reason. */
+const securityClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
+
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    securityClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(securityHttpApi, {
           baseUrl,
           transformClient: withRequestHeaders,
         }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
@@ -574,6 +592,8 @@ type RestrictedSoftwareApiClient = Effect.Success<
   ReturnType<typeof restrictedSoftwareClientEffect>
 >["RestrictedSoftwareApi"];
 
+type SecurityApiClient = Effect.Success<ReturnType<typeof securityClientEffect>>["SecurityApi"];
+
 function restrictedSoftwareEndpoint<A, E>(
   call: (api: RestrictedSoftwareApiClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -581,6 +601,17 @@ function restrictedSoftwareEndpoint<A, E>(
   return endpointWith(
     (context) =>
       Effect.map(restrictedSoftwareClientEffect(context), (client) => client.RestrictedSoftwareApi),
+    call,
+    options,
+  );
+}
+
+function securityEndpoint<A, E>(
+  call: (api: SecurityApiClient) => Effect.Effect<A, E, never>,
+  options: EndpointStepUp = { stepUp: false },
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(securityClientEffect(context), (client) => client.SecurityApi),
     call,
     options,
   );
@@ -615,6 +646,7 @@ export type {
   EnterpriseOsPolicyClient,
   EnterpriseCutoverClient,
   FleetMigrationApiClient,
+  SecurityApiClient,
 };
 
 export {
@@ -633,6 +665,7 @@ export {
   windowsEndpoint,
   migrationEndpoint,
   restrictedSoftwareEndpoint,
+  securityEndpoint,
   scriptEndpoint,
   download,
 };

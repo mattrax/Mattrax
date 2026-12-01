@@ -20,6 +20,7 @@ export { createDevicesClient } from "./devices";
 export { createGroupsClient } from "./groups";
 export { createPoliciesClient } from "./policies";
 export { createSoftwareClient } from "./software";
+export { createSecurityClient } from "./security";
 export { createDirectoryClient } from "./directory";
 export { createApplicationsClient } from "./applications";
 export { createEnrollmentClient } from "./enrollment";
