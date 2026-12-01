@@ -1,8 +1,11 @@
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import type { CatalogueRelease } from "@mattrax/software";
 import {
   applyCatalogueReleaseRefresh,
   loadCatalogueReleases,
+  refreshCatalogueReleases,
 } from "../src/Catalogue/releases.ts";
 import { makeDb, runEffect } from "./helpers.js";
 
@@ -235,5 +238,69 @@ describe("catalogue release refresh", () => {
     const loaded = await load(db);
 
     expect(loaded.releases.every((row) => row.titleId === "zoom-workplace")).toBe(true);
+  });
+});
+
+describe("catalogue release upstream fetch", () => {
+  const cask = {
+    token: "zoom",
+    name: ["Zoom"],
+    homepage: "https://zoom.us/",
+    url: "https://cdn.zoom.us/prod/7.2.5.90525/arm64/zoomusInstallerFull.pkg",
+    version: "7.2.5.90525",
+    sha256: "4c26ebed8bd29ce258ac9dbe0f2b327fad0a0734246ea588339a2cc5fd10533e",
+    artifacts: [{ pkg: ["zoomusInstallerFull.pkg"] }],
+    depends_on: { macos: { ">=": ["13"] } },
+    auto_updates: true,
+    deprecated: false,
+    disabled: false,
+    deprecation_reason: null,
+    tap_git_head: "abc123",
+  };
+
+  const client = (failCasks: ReadonlyArray<string> = []) =>
+    HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          request.url.endsWith(".json")
+            ? failCasks.some((token) => request.url.includes("/" + token + ".json"))
+              ? new Response("upstream unavailable", { status: 503 })
+              : new Response(JSON.stringify(cask), { status: 200 })
+            : new Response('zoom)\n    expectedTeamID="BJ4HAAB9B3"\n', { status: 200 }),
+        ),
+      ),
+    );
+
+  it("fetches, parses and applies a curated cask", async () => {
+    const db = makeDb();
+    const curation = [
+      { titleId: "zoom-workplace", methodId: "macos-pkg", caskToken: "zoom", label: "zoom", bundleId: "us.zoom.xos" },
+    ];
+
+    const result = await runEffect(
+      refreshCatalogueReleases({ db, httpClient: client(), curation, now }),
+    );
+
+    expect(result).toMatchObject({ status: "ok", releases: 1 });
+    expect(db.store.catalogue_release[0]).toMatchObject({
+      version: "7.2.5.90525",
+      signingTeamId: "BJ4HAAB9B3",
+    });
+  });
+
+  it("records a failed upstream as a failed run without throwing", async () => {
+    const db = makeDb();
+    const curation = [
+      { titleId: "zoom-workplace", methodId: "macos-pkg", caskToken: "zoom", label: "zoom", bundleId: "us.zoom.xos" },
+    ];
+
+    const result = await runEffect(
+      refreshCatalogueReleases({ db, httpClient: client(["zoom"]), curation, now }),
+    );
+
+    expect(result).toMatchObject({ status: "failed", releases: 0, failures: 1 });
+    expect(db.store.catalogue_feed_run[0]).toMatchObject({ status: "failed" });
+    expect(db.store.catalogue_release).toHaveLength(0);
   });
 });
