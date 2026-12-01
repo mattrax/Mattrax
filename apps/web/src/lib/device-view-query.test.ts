@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DEVICE_SEARCH_MAX_OFFSET } from "@mattrax/enterprise-domain/client";
 import {
   DEVICE_LIST_DEFAULT_PAGE_SIZE,
   deviceFilterConditions,
@@ -104,6 +105,13 @@ describe("device search preload key", () => {
     expect(key).not.toHaveProperty("import");
     expect(key.limit).toBe(DEVICE_LIST_DEFAULT_PAGE_SIZE);
     expect(key.offset).toBe(0);
+  });
+
+  it("clamps a deep-linked page to the API offset ceiling", () => {
+    expect(deviceSearchQueryFromParams({ page: "100000", pageSize: "50" })).toMatchObject({
+      limit: 50,
+      offset: DEVICE_SEARCH_MAX_OFFSET,
+    });
   });
 
   it("falls back to the first page when paging values are out of range", () => {

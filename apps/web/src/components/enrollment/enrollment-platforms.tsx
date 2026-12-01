@@ -7,6 +7,7 @@ import { copyToClipboard } from "~/components/toast";
 import { Button } from "@mattrax/ui";
 import { Input, Label } from "@mattrax/ui";
 import {
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   CheckCircle2,
@@ -38,7 +39,7 @@ import {
   formatEnrollmentDate,
   WindowsReady,
 } from "~/lib/enrollment-presentation";
-import { EnrollmentNotice, EnrollmentStatus, EnrollmentSteps } from "./enrollment-feedback";
+import { EnrollmentNotice, EnrollmentSteps } from "./enrollment-feedback";
 
 type AuthenticatedEnrollment = Extract<EnrollmentResponse, { authenticated: true }>;
 type PlatformValue = PlatformEnrollment | WindowsEnrollment | AndroidEnrollment;
@@ -138,42 +139,53 @@ export default function EnrollmentOptions(props: {
   return (
     <div>
       <div class="mb-5">
-        <p class="label-caps">Choose your platform</p>
+        <p class="label-caps">Enrollment</p>
         <h2
           id="enrollment-platform-heading"
           tabindex={-1}
           class="mt-1 text-xl font-semibold text-foreground outline-none"
         >
-          What are you setting up?
+          Set up this device
         </h2>
         <p class="mt-1 text-sm leading-6 text-muted-foreground">
-          Select your device type and follow the steps. Unavailable platforms explain what to do
-          next.
+          We've selected a platform to start with. If you're setting up something else, choose
+          another platform below.
         </p>
       </div>
 
-      <div
-        role="tablist"
-        aria-label="Enrollment platform"
-        aria-orientation="horizontal"
-        tabindex={-1}
-        data-enrollment-platform={initial}
-        data-enrollment-for={props.id}
-        class="grid grid-cols-3 gap-1 rounded-xl border border-border bg-muted p-1"
-        onKeyDown={handleTabKeyDown}
-      >
-        <For each={platforms()}>
-          {(platform) => (
-            <TabButton
-              platform={platform}
-              active={active() === platform}
-              available={enrollmentPlatformAvailable(platform, valueFor(platform))}
-              onSelect={() => selectTab(platform)}
-              ref={(element) => tabRefs.set(platform, element)}
-            />
-          )}
-        </For>
-      </div>
+      {/* Choosing another platform is the exception, so it stays collapsed
+          until asked for. The tab list keeps its keyboard and status semantics
+          when it is expanded. */}
+      <details class="mb-5 rounded-xl border border-border bg-muted/30 px-4 py-3">
+        <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xs text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <span class="disclosure-chevron inline-flex text-muted-foreground">
+            <ChevronDown class="size-4 shrink-0" />
+          </span>
+          Setting up a different device?
+        </summary>
+        <div
+          role="tablist"
+          aria-label="Enrollment platform"
+          aria-orientation="horizontal"
+          tabindex={-1}
+          data-enrollment-platform={initial}
+          data-enrollment-for={props.id}
+          class="mt-3 grid grid-cols-3 gap-1 rounded-xl border border-border bg-muted p-1"
+          onKeyDown={handleTabKeyDown}
+        >
+          <For each={platforms()}>
+            {(platform) => (
+              <TabButton
+                platform={platform}
+                active={active() === platform}
+                available={enrollmentPlatformAvailable(platform, valueFor(platform))}
+                onSelect={() => selectTab(platform)}
+                ref={(element) => tabRefs.set(platform, element)}
+              />
+            )}
+          </For>
+        </div>
+      </details>
 
       <TabPanel platform="apple" active={active() === "apple"}>
         <ApplePane
@@ -282,22 +294,15 @@ function UnavailablePlatform(props: {
 
   return (
     <div class="space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-xl font-semibold text-foreground">
-          {enrollmentPlatformLabel(props.platform)} enrollment
-        </h2>
-        <EnrollmentStatus available={false} label={enrollmentPlatformLabel(props.platform)} />
-      </div>
+      <h2 class="text-xl font-semibold text-foreground">
+        {enrollmentPlatformLabel(props.platform)} enrollment
+      </h2>
       <EnrollmentNotice
         tone={copy().tone}
         title={copy().title}
         message={copy().message}
-        action={{ href: "mailto:" + props.supportEmail, label: "Contact administrator" }}
+        action={{ href: "mailto:" + props.supportEmail, label: "Contact your admin" }}
       />
-      <p class="text-sm leading-6 text-muted-foreground">
-        You do not need to erase or reset your device. Wait until your administrator confirms that
-        enrollment is ready.
-      </p>
     </div>
   );
 }
@@ -322,10 +327,7 @@ function ApplePane(props: {
 
   return (
     <div class="space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-xl font-semibold text-foreground">Enroll an Apple device</h2>
-        <EnrollmentStatus available label="Apple" />
-      </div>
+      <h2 class="text-xl font-semibold text-foreground">Enroll an Apple device</h2>
       <p class="text-sm leading-6 text-muted-foreground">
         Install a signed enrollment profile. Your device will use it to register securely with your
         organization.
@@ -399,10 +401,7 @@ function WindowsPane(props: { windows: WindowsEnrollment; supportEmail: string }
 
   return (
     <div class="space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-xl font-semibold text-foreground">Enroll a Windows device</h2>
-        <EnrollmentStatus available label="Windows" />
-      </div>
+      <h2 class="text-xl font-semibold text-foreground">Enroll a Windows device</h2>
       <p class="text-sm leading-6 text-muted-foreground">
         Use this secure enrollment link on the Windows device you want to set up.
       </p>
@@ -506,10 +505,7 @@ function AndroidPane(props: { android: AndroidEnrollment; supportEmail: string }
 
   return (
     <div class="space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-xl font-semibold text-foreground">Enroll an Android device</h2>
-        <EnrollmentStatus available label="Android" />
-      </div>
+      <h2 class="text-xl font-semibold text-foreground">Enroll an Android device</h2>
       <p class="text-sm leading-6 text-muted-foreground">{provisioningDescription()}</p>
 
       <Show when={android.qrCode}>

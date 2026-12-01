@@ -23,11 +23,10 @@ export type AttributeVisibility = typeof AttributeVisibility.Type;
  * Who owns an attribute's values.
  *
  * `script` attributes are written only by the bound script's reported result
- * and reject manual edits. `directory` is reserved for a directory connector:
- * it is part of the model so bindings can be planned, but nothing collects it
- * yet, so it still accepts manual values.
+ * and reject manual edits. Directory collection is not implemented, so there
+ * is no directory source to configure.
  */
-export const AttributeSource = Schema.Literals(["manual", "script", "directory"]);
+export const AttributeSource = Schema.Literals(["manual", "script"]);
 
 export type AttributeSource = typeof AttributeSource.Type;
 

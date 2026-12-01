@@ -1247,3 +1247,49 @@ describe("Windows diagnostics and Fresh Start", () => {
     ).rejects.toMatchObject({ _tag: "EnterpriseBadRequest" });
   });
 });
+
+describe("Windows rotation history", () => {
+  it("skips rotation history repair when no rotation is in flight", async () => {
+    const { db, service, headers, tenant } = await makeContext();
+    seedDevice(db, tenant.id, "win-1");
+
+    // A long, terminal history is exactly what read-repair would scan. With no
+    // rotation in flight the security read must stay a single active lookup.
+    db.store.device_command.push({
+      id: "old-rotate",
+      organizationId: tenant.id,
+      deviceId: "win-1",
+      requestType: "WindowsBitLockerRotate",
+      payload: null,
+      status: "succeeded",
+      dedupeKey: null,
+      expiresAt: null,
+      resultStatus: "200",
+      resultDetail: "Status 0",
+      createdAt: new Date("2026-10-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-10-01T00:00:00.000Z"),
+    });
+
+    let deviceCommandSelects = 0;
+    const select = db.select.bind(db);
+
+    (db as any).select = (fields: any) => {
+      const builder: any = select(fields);
+      const from = builder.from.bind(builder);
+
+      builder.from = (table: any) => {
+        if (table === schema.deviceCommand) deviceCommandSelects++;
+
+        return from(table);
+      };
+
+      return builder;
+    };
+
+    await runEffect(service.getDeviceWindowsSecurity(request(headers), tenant.id, "win-1"));
+
+    // The active-command lookup plus the latest BitLocker status. A third scan
+    // would be the unconditional rotation-history repair.
+    expect(deviceCommandSelects).toBe(2);
+  });
+});

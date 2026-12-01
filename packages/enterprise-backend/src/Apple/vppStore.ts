@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { ApplicationId } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
@@ -162,6 +162,21 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
       return yield* db.query.device.findFirst({ where: { id: deviceId, organizationId } });
     }),
 
+  findDevices: (organizationId, deviceIds) =>
+    Effect.gen(function* () {
+      if (deviceIds.length === 0) return [];
+
+      return yield* db
+        .select()
+        .from(schema.device)
+        .where(
+          and(
+            eq(schema.device.organizationId, organizationId),
+            inArray(schema.device.id, [...deviceIds]),
+          ),
+        );
+    }),
+
   findAssignment: (organizationId, deviceId, adamId) =>
     Effect.gen(function* () {
       return yield* db.query.deviceVppAssignment.findFirst({
@@ -185,6 +200,39 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
       };
 
       yield* db.insert(schema.deviceVppAssignment).values(values);
+    }),
+
+  listAssignments: (organizationId, adamId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.deviceVppAssignment)
+        .where(
+          and(
+            eq(schema.deviceVppAssignment.organizationId, organizationId),
+            eq(schema.deviceVppAssignment.adamId, adamId),
+          ),
+        );
+    }),
+
+  insertAssignments: (organizationId, assignments) =>
+    Effect.gen(function* () {
+      if (assignments.length === 0) return;
+
+      yield* db.insert(schema.deviceVppAssignment).values(
+        assignments.map((assignment) => ({
+          organizationId,
+          deviceId: assignment.deviceId,
+          adamId: assignment.adamId,
+          serial: assignment.serial ?? "",
+          pricingParam: assignment.pricingParam ?? null,
+          state: assignment.state ?? "assigned",
+          eventId: assignment.eventId ?? null,
+          lastError: assignment.lastError ?? null,
+          createdAt: assignment.createdAt,
+          updatedAt: assignment.updatedAt ?? assignment.createdAt,
+        })),
+      );
     }),
 
   updateAssignment: (organizationId, deviceId, adamId, patch) =>

@@ -21,6 +21,12 @@ export const APP_STORE_LOOKUP_BASE_URL = "https://itunes.apple.com";
 /** A public lookup must never hold a request open when the API stalls. */
 export const APP_STORE_LOOKUP_TIMEOUT_MS = 10_000;
 
+/**
+ * Storefront lookups made in parallel. Four keeps a full refresh within a few
+ * timeout windows instead of serialising every stalled region.
+ */
+export const APP_STORE_LOOKUP_CONCURRENCY = 4;
+
 export type AppStoreLookupConfig = {
   /** Override for tests or an egress proxy; defaults to the runtime `fetch`. */
   readonly fetch?: typeof globalThis.fetch;

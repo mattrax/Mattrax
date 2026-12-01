@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { clientCacheBuilds } from "./enterprise/client-cache";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
 import { deviceExportPath, enterprise } from "./enterprise";
 import { ApprovalRequiredError, approvalRetryFor, clearApprovalRetry } from "./approval-retry";
@@ -103,6 +104,39 @@ describe("enterprise client request security headers", () => {
     expect(transportState.requests[0]?.headers["x-effect-auth-csrf"]).toBe("1");
     expect(transportState.requests[0]?.headers.origin).toBe("https://dashboard.test");
     expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=ssr-session");
+  });
+
+  it("constructs the typed client once across repeated calls on one transport", async () => {
+    // A transport object unique to this case gives the cache its own scope, so
+    // the build count cannot include work from another test.
+    const transport = HttpClient.make((request) =>
+      Effect.sync(() => HttpClientResponse.fromWeb(request, Response.json({ tenants: [] }))),
+    );
+    const isolated = { transport: Layer.succeed(HttpClient.HttpClient, transport) };
+
+    await enterprise.listTenants(isolated);
+    await enterprise.listTenants(isolated);
+
+    expect(clientCacheBuilds(transport)).toBe(1);
+  });
+
+  it("keeps SSR request cookies isolated when the typed client is reused", async () => {
+    installResponses({ status: "ok" }, { status: "ok" });
+
+    // The expensive typed client is cached across calls; a request's cookie
+    // must still come from its own fiber and never from the previous call.
+    const requestContext = (cookie: string): EnterpriseRequestContext => ({
+      transport: recordingTransport,
+      event: {
+        request: new Request("https://dashboard.test/settings", { headers: { cookie } }),
+      },
+    });
+
+    await enterprise.updateMe({ name: "First" }, requestContext("__Host-mattrax_session=first"));
+    await enterprise.updateMe({ name: "Second" }, requestContext("__Host-mattrax_session=second"));
+
+    expect(transportState.requests[0]?.headers.cookie).toBe("__Host-mattrax_session=first");
+    expect(transportState.requests[1]?.headers.cookie).toBe("__Host-mattrax_session=second");
   });
 
   it("preserves bearer and custom headers on unsafe downloads", async () => {

@@ -7,6 +7,7 @@ import {
   EnterpriseNotFound,
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
+import { sealVppToken } from "@mattrax/apple-business-manager";
 import {
   APPLICATION_UPLOAD_MAX_BYTES,
   applicationUploadLimitProblem,
@@ -498,6 +499,67 @@ describe("Apple Business Manager API flow", () => {
 
     expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+    const encryptedToken = await sealVppToken(authSecret, {
+      contentToken: "vpp-org-token",
+      tokenId: "vpp-org-token",
+      orgName: "ORG12345",
+      expiresAt: new Date("2000-01-01T00:00:00.000Z"),
+    });
+
+    db.store.vpp_token.push({
+      organizationId,
+      encryptedToken,
+      tokenExpiry: new Date("2000-01-01T00:00:00.000Z"),
+      appleOrgId: "ORG12345",
+      status: "active",
+      lastSyncedAt: at,
+      lastError: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.vpp_asset.push({
+      organizationId,
+      adamId: "361309726",
+      name: "Pages",
+      bundleId: "com.apple.Pages",
+      totalLicenses: 5,
+      availableLicenses: 5,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: true,
+      revocable: true,
+      productType: null,
+      supportedPlatforms: null,
+      lastSyncedAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "app-1"),
+    );
+
+    expect(result).toMatchObject({ status: "ok", queued: 0, skipped: 1 });
+    expect(result.message).toMatch(/token has expired/);
+    expect(db.store.device_command).toHaveLength(0);
+
+    const assetResult = await runEffect(
+      service.installVppAsset(request(headers), organizationId, "361309726", {
+        devices: ["device-1"],
+      }),
+    );
+
+    expect(assetResult).toMatchObject({ status: "ok", assigned: 0, failed: 1 });
+    expect(assetResult.message).toMatch(/token has expired/);
+    expect(
+      db.store.audit_log.find((row: any) => row.action === "vpp.install_queued")?.metadata,
+    ).toMatchObject({ failureReason: expect.stringMatching(/token has expired/) });
   });
 
   it("queues an InstallEnterpriseApplication for an uploaded Apple package", async () => {

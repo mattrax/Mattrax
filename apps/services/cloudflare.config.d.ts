@@ -22,6 +22,11 @@ declare const _default: ({ isPreview }: import("cf/config").ConfigContext) => {
       SERVICES_TOKEN: import("cf/config").SecretBinding;
       /** Application origin that receives entitlement updates. */
       MATTRAX_CLOUD_URL: import("cf/config").SecretBinding;
+      /**
+       * Development-only opt-in for a plaintext loopback `MATTRAX_CLOUD_URL`.
+       * Never set this on a hosted deployment.
+       */
+      MATTRAX_ALLOW_INSECURE_CLOUD_URL: import("cf/config").TextBinding<string>;
       /** Same JSON plan catalogue the application enforces. */
       MATTRAX_PLAN_LIMITS: import("cf/config").SecretBinding;
       /** Product analytics; unset disables both delivery and the proxy. */

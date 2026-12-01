@@ -75,6 +75,36 @@ const makeContext = () => {
 };
 
 describe("Entra directory schedule settings", () => {
+  it("audits a manual sync exactly once as the requesting account", async () => {
+    const { db, service, headers } = makeContext();
+    const timestamp = new Date();
+    db.store.sso_config.push({
+      organizationId: "org-1",
+      enabled: true,
+      azureTenantId: "entra-1",
+      autoProvision: true,
+      requireMfa: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const result = await runEffect(service.syncEntraDirectory(request(headers), "org-1"));
+
+    expect(result.status).toBe("ok");
+    expect(db.store.audit_log).toHaveLength(1);
+    expect(db.store.audit_log[0]).toMatchObject({
+      organizationId: "org-1",
+      actorAccountId: "user-1",
+      actorEmail: "owner@example.com",
+      actorType: "account",
+      category: "account",
+      action: "entra.sync_completed",
+      targetType: "entra",
+      targetId: "org-1",
+      metadata: { users: 0, groups: 0, domains: 0 },
+    });
+  });
+
   it("defaults the schedule to off and reports the next run", async () => {
     const { service, headers } = makeContext();
 

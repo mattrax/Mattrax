@@ -64,6 +64,13 @@ const servicesWorker = {
     SERVICES_TOKEN: bindings.secret(),
     /** Application origin that receives entitlement updates. */
     MATTRAX_CLOUD_URL: bindings.secret(),
+    /**
+     * Development-only opt-in for a plaintext loopback `MATTRAX_CLOUD_URL`.
+     * Never set this on a hosted deployment.
+     */
+    MATTRAX_ALLOW_INSECURE_CLOUD_URL: bindings.text(
+      process.env.MATTRAX_ALLOW_INSECURE_CLOUD_URL ?? "",
+    ),
     /** Same JSON plan catalogue the application enforces. */
     MATTRAX_PLAN_LIMITS: bindings.secret(),
     /** Product analytics; unset disables both delivery and the proxy. */

@@ -1,3 +1,5 @@
+export * from "./audit.js";
+
 export * from "./provider.js";
 
 export * from "./registry.js";

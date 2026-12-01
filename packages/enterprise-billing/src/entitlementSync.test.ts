@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
-import { makeEntitlementSync } from "./entitlementSync.ts";
+import { entitlementTargetProblem, makeEntitlementSync } from "./entitlementSync.ts";
 
 const entitlement = {
   organizationId: "org-1",
@@ -10,6 +10,21 @@ const entitlement = {
 } as const;
 
 describe("entitlement sync", () => {
+  it("reports the destination problem so composition roots can fail fast", () => {
+    expect(entitlementTargetProblem("https://app.example.com")).toBeNull();
+    expect(entitlementTargetProblem("ftp://app.example.com")).toBe(
+      "CLOUD_URL must be an http(s) URL",
+    );
+    expect(entitlementTargetProblem("http://app.example.com")).toContain("must be an https URL");
+    expect(entitlementTargetProblem("http://localhost:8787")).toContain("must be an https URL");
+    expect(
+      entitlementTargetProblem("http://localhost:8787", { allowInsecureHttp: "development-only" }),
+    ).toBeNull();
+    expect(
+      entitlementTargetProblem("http://app.example.com", { allowInsecureHttp: "development-only" }),
+    ).toContain("must be an https URL");
+  });
+
   it("sends the billing revision with the authenticated entitlement snapshot", async () => {
     let request: Request | undefined;
     const sync = makeEntitlementSync({
@@ -41,6 +56,84 @@ describe("entitlement sync", () => {
       _tag: "EntitlementSyncMisconfigured",
       message: "CLOUD_URL must be an http(s) URL",
     });
+  });
+
+  it("refuses to send the shared token to a non-loopback HTTP origin", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://cloud.example.com",
+      token: "services-token",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({ _tag: "EntitlementSyncMisconfigured" });
+    expect(requested).toBe(false);
+  });
+
+  it("refuses loopback HTTP unless development mode is explicit", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://127.0.0.1:8787",
+      token: "services-token",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({
+      _tag: "EntitlementSyncMisconfigured",
+      message:
+        "CLOUD_URL must be an https URL; plaintext HTTP is only allowed for an explicit loopback development origin.",
+    });
+    expect(requested).toBe(false);
+  });
+
+  it("allows loopback HTTP only in the explicit development mode", async () => {
+    let request: Request | undefined;
+    const sync = makeEntitlementSync({
+      url: "http://localhost:8787",
+      token: "services-token",
+      allowInsecureHttp: "development-only",
+      fetch: async (input, init) => {
+        request = new Request(input, init);
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await Effect.runPromise(sync(entitlement));
+
+    expect(request?.url).toBe("http://localhost:8787/api/internal/billing/entitlement");
+    expect(request?.headers.get("authorization")).toBe("Bearer services-token");
+  });
+
+  it("keeps development mode loopback-only", async () => {
+    let requested = false;
+    const sync = makeEntitlementSync({
+      url: "http://cloud.example.com",
+      token: "services-token",
+      allowInsecureHttp: "development-only",
+      fetch: async () => {
+        requested = true;
+
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const error = await Effect.runPromise(sync(entitlement).pipe(Effect.flip));
+
+    expect(error).toMatchObject({ _tag: "EntitlementSyncMisconfigured" });
+    expect(requested).toBe(false);
   });
 
   it("distinguishes a missing HTTP client from a network failure", async () => {

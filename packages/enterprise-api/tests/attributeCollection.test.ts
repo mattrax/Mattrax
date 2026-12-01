@@ -659,3 +659,63 @@ describe("attribute binding edits", () => {
     expect(patched).toMatchObject({ label: "Endpoint protection", source: "script" });
   });
 });
+
+describe("attribute CSV import", () => {
+  const csvFor = (serials: ReadonlyArray<string>) =>
+    ["serial,attribute:note", ...serials.map((serial) => `${serial},note-${serial}`)].join("\n");
+
+  it("writes every device and its audit row in batches", async () => {
+    const { db, service, headers } = await context();
+    const serials = Array.from({ length: 12 }, (_, index) => `SERIAL-${index}`);
+
+    for (const [index, serial] of serials.entries())
+      db.store.device.push({ ...device, id: `csv-device-${index}`, serial });
+
+    let attributeInserts = 0;
+    let auditInserts = 0;
+    const insert = db.insert.bind(db);
+
+    (db as any).insert = (table: any) => {
+      if (table === schema.deviceAttribute) attributeInserts++;
+      if (table === schema.auditLog) auditInserts++;
+
+      return insert(table);
+    };
+
+    const result = await runEffect(
+      service.importDeviceAttributes(request(headers), orgId, { csv: csvFor(serials) }),
+    );
+
+    expect(result).toMatchObject({ updated: 12, skipped: 0, failed: 0 });
+    expect(attributeInserts).toBe(1);
+    expect(auditInserts).toBe(1);
+    expect(db.store.device_attribute).toHaveLength(12);
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === "device.attributes_updated"),
+    ).toHaveLength(12);
+  });
+
+  it("reports only the devices in a failed batch", async () => {
+    const { db, service, headers } = await context();
+    const serials = Array.from({ length: 60 }, (_, index) => `BATCH-${index}`);
+
+    for (const [index, serial] of serials.entries())
+      db.store.device.push({ ...device, id: `batch-device-${index}`, serial });
+
+    // The first 50-device chunk fails; the tail must still be imported.
+    db.failNextWrite("insert", "device_attribute");
+
+    const result = await runEffect(
+      service.importDeviceAttributes(request(headers), orgId, { csv: csvFor(serials) }),
+    );
+
+    expect(result.updated).toBe(10);
+    expect(result.failed).toBe(50);
+    expect(db.store.device_attribute).toHaveLength(10);
+    expect(
+      result.results.filter((row: any) => row.status === "error").every(
+        (row: any) => row.error && row.serial.startsWith("BATCH-"),
+      ),
+    ).toBe(true);
+  });
+});

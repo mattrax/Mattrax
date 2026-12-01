@@ -113,7 +113,7 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
     if (deviceLimit()?.reached) return deviceLimitCardDescription();
     if (needsDetails() && !detailsSaved()) return "First, tell us which device you are enrolling.";
 
-    return "Choose your device type, then follow the setup steps.";
+    return "Follow the setup steps for this device.";
   };
 
   const pageWidth = () => {
@@ -269,7 +269,7 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
                           <EnrollmentNotice
                             tone="info"
                             title="Device details saved"
-                            message="Now choose the platform you are setting up."
+                            message="Now follow the setup steps for this device."
                           />
                         </div>
                       </Show>

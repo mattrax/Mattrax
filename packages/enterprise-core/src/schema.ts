@@ -1982,9 +1982,19 @@ export const auditLog = mysqlTable(
      */
     principalId: shortText("principal_id"),
     protocol: varchar("protocol", { length: 16, enum: ["apple", "win", "android"] }),
+    /**
+     * SHA-256 of the full fold key for a coalesced row (organisation, action,
+     * target, bucket, principal and presenting identity). Unique so two
+     * concurrent first check-ins in one bucket cannot append duplicate rows;
+     * null for every row that never coalesces.
+     */
+    coalesceKey: varchar("coalesce_key", { length: 64 }),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [
+    // One folded row per fold key. MySQL allows many nulls in a unique index,
+    // so ordinary (non-coalesced) audit rows are unaffected.
+    uniqueIndex("audit_log_coalesce_key_unique").on(table.coalesceKey),
     index("audit_log_organization_created_idx").on(table.organizationId, table.createdAt),
     // Search/export add one equality filter before paging newest-first. The
     // descending keys match the query exactly: MySQL otherwise prefers the
@@ -2776,11 +2786,9 @@ export const attributeDefinition = mysqlTable(
     /**
      * Where the value comes from. `manual` is the dashboard, CSV import and
      * enrollment answers; `script` is only ever written by the result of the
-     * bound script, so manual writes are rejected; `directory` records an
-     * intended directory connector, which is not implemented yet, so the
-     * attribute still accepts manual values.
+     * bound script, so manual writes are rejected.
      */
-    source: varchar("source", { length: 16, enum: ["manual", "script", "directory"] })
+    source: varchar("source", { length: 16, enum: ["manual", "script"] })
       .notNull()
       .default("manual"),
     /** Script that reports a `script`-sourced value; null for the other sources. */
@@ -2856,7 +2864,7 @@ export const attributeCollection = mysqlTable(
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
     /** Definition source at the last attempt; only `script` is implemented. */
-    source: varchar("source", { length: 16, enum: ["script", "directory"] }).notNull(),
+    source: varchar("source", { length: 16, enum: ["script"] }).notNull(),
     /** Script that produced the attempt; null once the definition is unbound. */
     scriptId: id("script_id").references(() => script.id, { onDelete: "set null" }),
     /** Last successful collection; a later failure does not move it. */
@@ -3057,6 +3065,14 @@ export const deviceCommand = mysqlTable(
     // Command history (device detail, Apple/Windows check-in) reads one
     // device's commands oldest- or newest-first by creation.
     index("device_command_device_created_idx").on(table.deviceId, table.createdAt),
+    // Windows security read-repair reads the newest parent and status row for
+    // one request type at a time, newest-first. The ordered scan stops at the
+    // first match instead of walking the whole per-device history.
+    index("device_command_device_request_created_idx").on(
+      table.deviceId,
+      table.requestType,
+      table.createdAt,
+    ),
     uniqueIndex("device_command_device_dedupe_unique").on(table.deviceId, table.dedupeKey),
     index("device_command_organization_idx").on(table.organizationId, table.createdAt),
     // Deployment-wide maintenance: expiry scans by deadline and retention
