@@ -307,6 +307,8 @@ jobs:
           npx vitest run \
             apps/docker/src/cronLock.mysql.test.ts \
             packages/enterprise-api/tests/policySummaryMysql.test.ts \
+            packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
+            packages/enterprise-api/tests/policyDeploymentHandlerMysql.test.ts \
             packages/enterprise-backend/tests/deploymentIdentity.mysql.test.ts \
             packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
             packages/enterprise-backend/tests/billingSecurity.mysql.test.ts \
@@ -324,6 +326,8 @@ jobs:
             const expected = [
               "cronLock.mysql.test.ts",
               "policySummaryMysql.test.ts",
+              "policyDeploymentMysql.test.ts",
+              "policyDeploymentHandlerMysql.test.ts",
               "deploymentIdentity.mysql.test.ts",
               "passkeyRegistration.mysql.test.ts",
               "billingSecurity.mysql.test.ts",
