@@ -304,7 +304,6 @@ jobs:
         run: |
           mysqladmin -h127.0.0.1 -uroot -proot ping
           mysql -h127.0.0.1 -uroot -proot -e 'CREATE DATABASE IF NOT EXISTS mattrax_test'
-          mkdir -p .ci
           npx vitest run \
             apps/docker/src/cronLock.mysql.test.ts \
             packages/enterprise-api/tests/policySummaryMysql.test.ts \
@@ -312,13 +311,33 @@ jobs:
             packages/enterprise-backend/tests/passkeyRegistration.mysql.test.ts \
             packages/enterprise-backend/tests/billingSecurity.mysql.test.ts \
             packages/enterprise-backend/tests/stepUpTotp.mysql.test.ts \
-            --reporter=default --reporter=json --outputFile=.ci/mysql-report.json
+            --reporter=default --reporter=json \
+            --outputFile="$RUNNER_TEMP/mysql-report.json"
           # These suites skip when TEST_MYSQL_URL is absent, so a lost env
           # var would leave this step green without executing any MySQL SQL.
+          # Vitest treats a positional argument as a filter, so a renamed or
+          # deleted suite would match nothing and still exit 0. Check that every
+          # expected file produced at least one result as well as the totals.
           node -e '
-            const report = require("./.ci/mysql-report.json");
-            if (report.numPassedTests === 0 || report.numPendingTests !== 0) {
-              console.error(report);
+            const path = require("node:path");
+            const report = require(path.join(process.env.RUNNER_TEMP, "mysql-report.json"));
+            const expected = [
+              "cronLock.mysql.test.ts",
+              "policySummaryMysql.test.ts",
+              "deploymentIdentity.mysql.test.ts",
+              "passkeyRegistration.mysql.test.ts",
+              "billingSecurity.mysql.test.ts",
+              "stepUpTotp.mysql.test.ts",
+            ];
+            const ran = new Map(
+              report.testResults.map((file) => [
+                path.basename(file.name),
+                file.assertionResults.length,
+              ]),
+            );
+            const missing = expected.filter((name) => !(ran.get(name) > 0));
+            if (missing.length > 0 || report.numPassedTests === 0 || report.numPendingTests !== 0) {
+              console.error({ missing, report });
               process.exit(1);
             }
           '
