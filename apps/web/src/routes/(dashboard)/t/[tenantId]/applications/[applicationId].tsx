@@ -4,10 +4,6 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { Match, Option, Schema } from "effect";
 import { ApplicationNode } from "@mattrax/enterprise-domain/client";
-import type {
-  PatchApplicationAssignmentsRequest,
-  PatchApplicationRequest,
-} from "@mattrax/enterprise-domain/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { Checkbox } from "@mattrax/ui";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
@@ -31,6 +27,13 @@ import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import {
+  applicationAssignmentDiff,
+  applicationMetadataPatch,
+  buildApplicationSaveRequest,
+  installerDraft,
+} from "~/lib/enterprise/application-save";
+import type { ApplicationSaveDraft, InstallerDraft } from "~/lib/enterprise/application-save";
 import type { ApplicationRow, DeviceRow, GroupRow } from "~/lib/enterprise";
 import {
   combineRestores,
@@ -79,161 +82,6 @@ type StorefrontDraft = {
   region: string;
   storeId: string;
 };
-
-type InstallerDraft = {
-  id?: string;
-  platform: "apple" | "win" | "android";
-  source: "manifest" | "store" | "upload";
-  bundleId: string;
-  version: string;
-  manifestUrl: string;
-  storeId: string;
-  minOsVersion: string;
-  requiredCapability: string;
-  priority: string;
-};
-
-type ApplicationAssignmentPatch = PatchApplicationAssignmentsRequest;
-
-/** Diff against the loaded row before an optimistic write can hide the change. */
-const applicationAssignmentDiff = (
-  current:
-    | {
-        readonly groups: ReadonlyArray<{ readonly id: string }>;
-        readonly userGroups: ReadonlyArray<{ readonly id: string }>;
-        readonly devices: ReadonlyArray<{ readonly id: string }>;
-      }
-    | undefined,
-  next: {
-    readonly groups: ReadonlySet<string>;
-    readonly userGroups: ReadonlySet<string>;
-    readonly devices: ReadonlySet<string>;
-  },
-): ApplicationAssignmentPatch | undefined => {
-  const oldGroups = current?.groups.map((group) => group.id) ?? [];
-  const oldUserGroups = current?.userGroups.map((group) => group.id) ?? [];
-  const oldDevices = current?.devices.map((device) => device.id) ?? [];
-  const assignGroups = [...next.groups].filter((id) => !oldGroups.includes(id));
-  const assignUserGroups = [...next.userGroups].filter((id) => !oldUserGroups.includes(id));
-  const assignDevices = [...next.devices].filter((id) => !oldDevices.includes(id));
-  const unassignGroups = oldGroups.filter((id) => !next.groups.has(id));
-  const unassignUserGroups = oldUserGroups.filter((id) => !next.userGroups.has(id));
-  const unassignDevices = oldDevices.filter((id) => !next.devices.has(id));
-
-  if (
-    assignGroups.length +
-      assignUserGroups.length +
-      assignDevices.length +
-      unassignGroups.length +
-      unassignUserGroups.length +
-      unassignDevices.length ===
-    0
-  )
-    return undefined;
-
-  return {
-    assign: {
-      groups: assignGroups.map((id) => GroupId.fromParam(id)),
-      userGroups: assignUserGroups.map((id) => GroupId.fromParam(id)),
-      devices: assignDevices.map((id) => DeviceId.fromParam(id)),
-    },
-    unassign: {
-      groups: unassignGroups.map((id) => GroupId.fromParam(id)),
-      userGroups: unassignUserGroups.map((id) => GroupId.fromParam(id)),
-      devices: unassignDevices.map((id) => DeviceId.fromParam(id)),
-    },
-  };
-};
-
-type ApplicationSaveDraft = {
-  name: string;
-  notes: string | null;
-  removeOnUnassign: boolean;
-  expectedUpdatedAt?: string;
-  installers: InstallerDraft[];
-  groups: ApplicationNode["groups"];
-  userGroups: ApplicationNode["userGroups"];
-  devices: ApplicationNode["devices"];
-  /** Omitted when the save only changes assignments. */
-  metadataPatch?: PatchApplicationRequest;
-  assignmentPatch?: ApplicationAssignmentPatch;
-};
-
-/** Comparable form of an installer draft; empty text is the same as absent. */
-const installerDraftSignature = (installer: InstallerDraft) =>
-  JSON.stringify([
-    installer.id ?? null,
-    installer.platform,
-    installer.source,
-    installer.bundleId.trim(),
-    installer.version.trim(),
-    installer.manifestUrl.trim(),
-    installer.storeId.trim(),
-    installer.minOsVersion.trim(),
-    installer.requiredCapability.trim(),
-    Number(installer.priority) || 0,
-  ]);
-
-const installerDraftsChanged = (
-  current: ApplicationNode["installers"],
-  next: ReadonlyArray<InstallerDraft>,
-) =>
-  current.length !== next.length ||
-  current.some(
-    (installer, index) =>
-      installerDraftSignature(installerDraft(installer)) !== installerDraftSignature(next[index]!),
-  );
-
-const installerDraftPayload = (installer: InstallerDraft) => ({
-  ...(installer.id ? { id: InstallerId.fromParam(installer.id) } : {}),
-  platform: installer.platform,
-  source: installer.source,
-  bundleId: installer.bundleId || null,
-  version: installer.version || null,
-  manifestUrl: installer.manifestUrl || null,
-  storeId: installer.storeId || null,
-  minOsVersion: installer.minOsVersion || null,
-  requiredCapability: installer.requiredCapability || null,
-  priority: Number(installer.priority) || 0,
-});
-
-/**
- * Build the metadata/installer patch, or nothing when only assignments moved.
- * The dashboard always holds the full record, so comparing against the loaded
- * row is what keeps an assignment-only save from rewriting metadata first.
- */
-const applicationMetadataPatch = (
-  current: ApplicationNode | undefined,
-  draft: Pick<ApplicationSaveDraft, "name" | "notes" | "removeOnUnassign" | "installers">,
-): PatchApplicationRequest | undefined => {
-  if (!current) return undefined;
-
-  const patch = {
-    ...(draft.name !== current.name ? { name: draft.name } : {}),
-    ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
-    ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
-      ? { removeOnUnassign: draft.removeOnUnassign }
-      : {}),
-    ...(installerDraftsChanged(current.installers, draft.installers)
-      ? { installers: draft.installers.map(installerDraftPayload) }
-      : {}),
-  } satisfies PatchApplicationRequest;
-
-  return Object.keys(patch).length > 0 ? patch : undefined;
-};
-
-const installerDraft = (value: ApplicationNode["installers"][number]): InstallerDraft => ({
-  id: value.id,
-  platform: value.platform,
-  source: value.source,
-  bundleId: value.bundleId ?? "",
-  version: value.version ?? "",
-  manifestUrl: value.manifestUrl ?? "",
-  storeId: value.storeId ?? "",
-  minOsVersion: value.minOsVersion ?? "",
-  requiredCapability: value.requiredCapability ?? "",
-  priority: String(value.priority),
-});
 
 const sourceLabel = (source: ApplicationNode["source"]) =>
   Match.value(source).pipe(
@@ -487,21 +335,16 @@ export default function ApplicationDetailPage() {
   const save = useMutation(() => ({
     meta: { inlineError: true },
     mutationFn: async (draft: ApplicationSaveDraft) => {
-      // Skip the metadata request entirely when the save only moved
-      // assignments: an unchanged write would burn a second round trip and a
-      // stale precondition could reject an otherwise valid assignment change.
-      if (draft.metadataPatch)
-        await enterprise.patchApplication(params.tenantId, params.applicationId, {
-          ...draft.metadataPatch,
-          expectedUpdatedAt: draft.expectedUpdatedAt,
-        });
+      // Clicking save on an unchanged draft must not bump the row version.
+      if (!draft.metadataPatch && !draft.assignmentPatch) return;
 
-      if (draft.assignmentPatch)
-        await enterprise.patchApplicationAssignments(
-          params.tenantId,
-          params.applicationId,
-          draft.assignmentPatch,
-        );
+      // One request writes the metadata, installers and assignments in one
+      // transaction, so a failure cannot leave the application half-saved.
+      await enterprise.saveApplication(
+        params.tenantId,
+        params.applicationId,
+        buildApplicationSaveRequest(draft),
+      );
     },
     onMutate: async (draft: ApplicationSaveDraft) => {
       const restores = await Promise.all([

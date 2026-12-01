@@ -117,8 +117,10 @@ const seedTenant = async (context: ReturnType<typeof makeContext>) => {
   );
 
   await runEffect(
-    service.patchApplicationAssignments(request(headers), tenant.id, application.id, {
-      assign: { groups: [group.id] },
+    service.saveApplication(request(headers), tenant.id, application.id, {
+      assignments: {
+        assign: { groups: [group.id] },
+      },
     }),
   );
   await runEffect(

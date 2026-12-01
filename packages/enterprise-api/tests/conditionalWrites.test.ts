@@ -229,7 +229,7 @@ describe("optimistic concurrency", () => {
     );
 
     await runEffect(
-      context.service.patchGroup(request(headers), tenant.id, created.id, {
+      context.service.saveGroup(request(headers), tenant.id, created.id, {
         name: "Saved",
         expectedUpdatedAt: loaded.updatedAt,
       }),
@@ -242,7 +242,7 @@ describe("optimistic concurrency", () => {
     expect(saved.name).toBe("Saved");
 
     await expectPreconditionFailure(
-      context.service.patchGroup(request(headers), tenant.id, created.id, {
+      context.service.saveGroup(request(headers), tenant.id, created.id, {
         name: "Stale",
         expectedUpdatedAt: earlier(loaded.updatedAt),
       }),
@@ -250,7 +250,7 @@ describe("optimistic concurrency", () => {
     );
 
     await runEffect(
-      context.service.patchGroup(request(headers), tenant.id, created.id, { name: "Legacy" }),
+      context.service.saveGroup(request(headers), tenant.id, created.id, { name: "Legacy" }),
     );
 
     expect(
@@ -260,7 +260,7 @@ describe("optimistic concurrency", () => {
     const other = await otherTenant(context);
 
     await expectNotFound(
-      context.service.patchGroup(request(headers), other.id, created.id, {
+      context.service.saveGroup(request(headers), other.id, created.id, {
         name: "Cross tenant",
         expectedUpdatedAt: earlier(saved.updatedAt),
       }),
@@ -290,7 +290,7 @@ describe("optimistic concurrency", () => {
     );
 
     await runEffect(
-      context.service.patchApplication(request(headers), tenant.id, created.id, {
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
         name: "Saved",
         expectedUpdatedAt: loaded.updatedAt,
       }),
@@ -303,7 +303,7 @@ describe("optimistic concurrency", () => {
     expect(saved.name).toBe("Saved");
 
     await expectPreconditionFailure(
-      context.service.patchApplication(request(headers), tenant.id, created.id, {
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
         name: "Stale",
         expectedUpdatedAt: earlier(loaded.updatedAt),
       }),
@@ -311,7 +311,7 @@ describe("optimistic concurrency", () => {
     );
 
     await runEffect(
-      context.service.patchApplication(request(headers), tenant.id, created.id, {
+      context.service.saveApplication(request(headers), tenant.id, created.id, {
         name: "Legacy",
       }),
     );
@@ -324,7 +324,7 @@ describe("optimistic concurrency", () => {
     const other = await otherTenant(context);
 
     await expectNotFound(
-      context.service.patchApplication(request(headers), other.id, created.id, {
+      context.service.saveApplication(request(headers), other.id, created.id, {
         name: "Cross tenant",
         expectedUpdatedAt: earlier(saved.updatedAt),
       }),

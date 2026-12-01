@@ -349,7 +349,7 @@ describe("Apple Business Manager API flow", () => {
     expect(first.installers.map((installer) => installer.source)).toEqual(["store", "manifest"]);
 
     await runEffect(
-      service.patchApplication(request(headers), organizationId, created.id, {
+      service.saveApplication(request(headers), organizationId, created.id, {
         installers: [
           {
             id: first.installers[1].id,
@@ -414,7 +414,7 @@ describe("Apple Business Manager API flow", () => {
     });
 
     await runEffect(
-      service.patchApplication(request(headers), organizationId, "app-switch", {
+      service.saveApplication(request(headers), organizationId, "app-switch", {
         installers: [
           {
             id: "installer-switch",
@@ -501,7 +501,7 @@ describe("Apple Business Manager API flow", () => {
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
   });
 
-it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
+  it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
     const { db, service, headers } = await makeContext();
     const at = new Date();
     const encryptedToken = await sealVppToken(authSecret, {

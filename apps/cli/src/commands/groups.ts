@@ -246,8 +246,7 @@ const apply = Command.make(
       listGroups: () => api.listGroups(tenantId),
       getGroup: (groupId) => api.getGroup(tenantId, groupId),
       createGroup: (payload) => api.createGroup(tenantId, payload),
-      patchGroup: (groupId, payload) => api.patchGroup(tenantId, groupId, payload),
-      patchGroupMembers: (groupId, payload) => api.patchGroupMembers(tenantId, groupId, payload),
+      saveGroup: (groupId, payload) => api.saveGroup(tenantId, groupId, payload),
       listPolicies: () => api.listPolicies(tenantId),
       listDevices: () => api.listDevices(tenantId),
     };

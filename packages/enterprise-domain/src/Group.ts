@@ -137,17 +137,6 @@ export const CreateGroupRequest = Schema.Struct({
   childGroups: Schema.optional(Schema.Array(GroupId.schema)),
 });
 
-export const PatchGroupRequest = Schema.Struct({
-  /** The group's `updatedAt` when the caller loaded it; a mismatch is a 412. */
-  expectedUpdatedAt: Schema.optional(Schema.String),
-  name: Schema.optional(Schema.String),
-  notes: Schema.optional(NullableString),
-  kind: Schema.optional(DynamicGroupKind),
-  rules: Schema.optional(Schema.NullOr(DynamicGroupRules)),
-  /** Null unlinks the directory group and leaves membership empty. */
-  directoryGroupId: Schema.optional(Schema.NullOr(GroupId.schema)),
-});
-
 export const GroupMemberTargets = Schema.Struct({
   devices: Schema.optional(Schema.Array(DeviceId.schema)),
   policies: Schema.optional(Schema.Array(PolicyAssignmentRef)),
@@ -167,3 +156,27 @@ export const PatchGroupMembersRequest = Schema.Struct({
   exclude: Schema.optional(GroupExclusionTargets),
   unexclude: Schema.optional(GroupExclusionTargets),
 });
+
+export type PatchGroupMembersRequest = typeof PatchGroupMembersRequest.Type;
+
+/**
+ * Save a group's header and membership in one request.
+ *
+ * Header fields and the membership patch are optional; omitted fields keep
+ * their current values. Both are applied in one transaction, and derived
+ * membership (dynamic rules, directory links, nesting and dependents) is
+ * recomputed from the final state before the transaction commits.
+ */
+export const SaveGroupRequest = Schema.Struct({
+  /** The group's `updatedAt` when the caller loaded it; a mismatch is a 412. */
+  expectedUpdatedAt: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  notes: Schema.optional(NullableString),
+  kind: Schema.optional(DynamicGroupKind),
+  rules: Schema.optional(Schema.NullOr(DynamicGroupRules)),
+  /** Null unlinks the directory group and leaves membership empty. */
+  directoryGroupId: Schema.optional(Schema.NullOr(GroupId.schema)),
+  membership: Schema.optional(PatchGroupMembersRequest),
+});
+
+export type SaveGroupRequest = typeof SaveGroupRequest.Type;

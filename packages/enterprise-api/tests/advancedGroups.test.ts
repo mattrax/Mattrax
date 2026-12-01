@@ -200,8 +200,10 @@ describe("nested groups", () => {
     );
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        unassign: { childGroups: [child.id] },
+      context.service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          unassign: { childGroups: [child.id] },
+        },
       }),
     );
 
@@ -233,8 +235,10 @@ describe("nested groups", () => {
     ]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        unassign: { childGroups: [child.id] },
+      context.service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          unassign: { childGroups: [child.id] },
+        },
       }),
     );
 
@@ -292,8 +296,10 @@ describe("nested groups", () => {
     );
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, child.id, {
-        assign: { devices: ["device-1"] },
+      context.service.saveGroup(request(headers), tenant.id, child.id, {
+        membership: {
+          assign: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -314,8 +320,10 @@ describe("nested groups", () => {
     ]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        unassign: { childGroups: [child.id] },
+      context.service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          unassign: { childGroups: [child.id] },
+        },
       }),
     );
 
@@ -339,16 +347,20 @@ describe("nested groups", () => {
 
     await expect(
       runEffect(
-        context.service.patchGroupMembers(request(headers), tenant.id, a.id, {
-          assign: { childGroups: [b.id] },
+        context.service.saveGroup(request(headers), tenant.id, a.id, {
+          membership: {
+            assign: { childGroups: [b.id] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
     await expect(
       runEffect(
-        context.service.patchGroupMembers(request(headers), tenant.id, a.id, {
-          assign: { childGroups: [a.id] },
+        context.service.saveGroup(request(headers), tenant.id, a.id, {
+          membership: {
+            assign: { childGroups: [a.id] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
@@ -391,8 +403,10 @@ describe("group exclusions", () => {
     );
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        exclude: { devices: ["device-1"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          exclude: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -400,8 +414,10 @@ describe("group exclusions", () => {
 
     await expect(
       runEffect(
-        context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-          assign: { devices: ["device-1"] },
+        context.service.saveGroup(request(headers), tenant.id, group.id, {
+          membership: {
+            assign: { devices: ["device-1"] },
+          },
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
@@ -409,8 +425,10 @@ describe("group exclusions", () => {
     // Removing the exclusion releases the group's own row; a parent that
     // inherits the group re-materialises it.
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        unexclude: { devices: ["device-1"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          unexclude: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -437,16 +455,20 @@ describe("group exclusions", () => {
     );
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        exclude: { devices: ["device-1"] },
+      context.service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          exclude: { devices: ["device-1"] },
+        },
       }),
     );
 
     expect(groupDevices(context, parent.id)).toEqual([]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, parent.id, {
-        unexclude: { devices: ["device-1"] },
+      context.service.saveGroup(request(headers), tenant.id, parent.id, {
+        membership: {
+          unexclude: { devices: ["device-1"] },
+        },
       }),
     );
 
@@ -497,8 +519,10 @@ describe("group exclusions", () => {
     ).toEqual(["shared", "single"]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        exclude: { users: ["user-1"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          exclude: { users: ["user-1"] },
+        },
       }),
     );
 
@@ -511,8 +535,10 @@ describe("group exclusions", () => {
     ).toEqual(["shared", "single"]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        exclude: { users: ["user-2"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          exclude: { users: ["user-2"] },
+        },
       }),
     );
 
@@ -611,8 +637,10 @@ describe("user conditions in dynamic groups", () => {
     ]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        exclude: { users: ["scim-user"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          exclude: { users: ["scim-user"] },
+        },
       }),
     );
 
@@ -621,8 +649,10 @@ describe("user conditions in dynamic groups", () => {
     expect(groupDevices(context, group.id)).toEqual([]);
 
     await runEffect(
-      context.service.patchGroupMembers(request(headers), tenant.id, group.id, {
-        unexclude: { users: ["scim-user"] },
+      context.service.saveGroup(request(headers), tenant.id, group.id, {
+        membership: {
+          unexclude: { users: ["scim-user"] },
+        },
       }),
     );
 

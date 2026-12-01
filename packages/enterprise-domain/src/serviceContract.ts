@@ -1238,18 +1238,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchAppleByodConfig", "tenantId">,
     payload: PayloadOf<"patchAppleByodConfig">,
   ) => ServiceEffect<"patchAppleByodConfig", R>;
-  patchApplication: (
+  saveApplication: (
     request: HttpServerRequest,
-    tenantId: ParamOf<"patchApplication", "tenantId">,
-    id: ParamOf<"patchApplication", "id">,
-    payload: PayloadOf<"patchApplication">,
-  ) => ServiceEffect<"patchApplication", R>;
-  patchApplicationAssignments: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"patchApplicationAssignments", "tenantId">,
-    id: ParamOf<"patchApplicationAssignments", "id">,
-    payload: PayloadOf<"patchApplicationAssignments">,
-  ) => ServiceEffect<"patchApplicationAssignments", R>;
+    tenantId: ParamOf<"saveApplication", "tenantId">,
+    id: ParamOf<"saveApplication", "id">,
+    payload: PayloadOf<"saveApplication">,
+  ) => ServiceEffect<"saveApplication", R>;
   patchApplicationStorefronts: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchApplicationStorefronts", "tenantId">,
@@ -1321,18 +1315,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchGoogleDirectorySync", "tenantId">,
     payload: PayloadOf<"patchGoogleDirectorySync">,
   ) => ServiceEffect<"patchGoogleDirectorySync", R>;
-  patchGroup: (
+  saveGroup: (
     request: HttpServerRequest,
-    tenantId: ParamOf<"patchGroup", "tenantId">,
-    id: ParamOf<"patchGroup", "id">,
-    payload: PayloadOf<"patchGroup">,
-  ) => ServiceEffect<"patchGroup", R>;
-  patchGroupMembers: (
-    request: HttpServerRequest,
-    tenantId: ParamOf<"patchGroupMembers", "tenantId">,
-    id: ParamOf<"patchGroupMembers", "id">,
-    payload: PayloadOf<"patchGroupMembers">,
-  ) => ServiceEffect<"patchGroupMembers", R>;
+    tenantId: ParamOf<"saveGroup", "tenantId">,
+    id: ParamOf<"saveGroup", "id">,
+    payload: PayloadOf<"saveGroup">,
+  ) => ServiceEffect<"saveGroup", R>;
   patchPolicy: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchPolicy", "tenantId">,
