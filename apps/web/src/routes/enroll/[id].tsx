@@ -32,6 +32,11 @@ const isAuthenticatedEnrollment = (
   value: EnrollmentResponse | undefined,
 ): value is Extract<EnrollmentResponse, { authenticated: true }> => value?.authenticated === true;
 
+const isLockedEnrollment = (
+  value: EnrollmentResponse | undefined,
+): value is Extract<EnrollmentResponse, { authenticated: false }> =>
+  value?.authenticated === false && value.accessRequired !== undefined;
+
 const codeFromQuery = (query: Record<string, string | string[] | undefined>) => {
   const value = query.code;
 
@@ -85,6 +90,11 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
 
     return isAuthenticatedEnrollment(value) ? value : undefined;
   };
+  const locked = () => {
+    const value = found();
+
+    return isLockedEnrollment(value) ? value : undefined;
+  };
   const brandName = () => branding()?.displayName ?? "Mattrax";
   const brandColor = () => branding()?.brandColor ?? DEFAULT_BRAND_COLOR;
   const supportEmail = () => enrollmentSupportEmail(branding());
@@ -109,6 +119,10 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
     const status = data().status;
 
     if (status !== "found") return enrollmentLinkProblemCopy(status).description;
+    if (locked())
+      return locked()?.accessRequired === "directory"
+        ? "Sign in with your organization account to enroll this device."
+        : "Sign in with your Mattrax account to enroll this device.";
     if (!authenticated()) return "Enter the enrollment password from your administrator.";
     if (deviceLimit()?.reached) return deviceLimitCardDescription();
     if (needsDetails() && !detailsSaved()) return "First, tell us which device you are enrolling.";
@@ -183,7 +197,30 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
               />
             </Show>
 
-            <Show when={found()?.authenticated === false}>
+            <Show when={locked()}>
+              <div class="mx-auto max-w-sm space-y-4">
+                <div class="flex items-start gap-3 rounded-xl border border-border bg-card p-3">
+                  <span class="mt-0.5 text-brand">
+                    <ShieldCheck class="size-4 shrink-0" aria-hidden="true" />
+                  </span>
+                  <p class="text-sm leading-6 text-muted-foreground">
+                    {locked()?.accessRequired === "directory"
+                      ? "This organization requires a directory account. Sign in with the account your administrator configured."
+                      : "This organization requires a Mattrax account. Sign in with an account that belongs to it."}
+                  </p>
+                </div>
+                <Button
+                  as="a"
+                  href={locked()?.signInUrl ?? "/login"}
+                  class="min-h-11 w-full"
+                >
+                  Sign in to continue
+                  <ChevronRight class="size-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </Show>
+
+            <Show when={found()?.authenticated === false && !locked()}>
               <form
                 class="mx-auto max-w-sm space-y-4"
                 method="get"

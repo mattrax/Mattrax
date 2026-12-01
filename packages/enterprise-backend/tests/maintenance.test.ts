@@ -6,6 +6,7 @@ import * as pkijs from "pkijs";
 import { Db, R2 } from "@mattrax/enterprise-core";
 import { TestConsole } from "effect/testing";
 import { pruneWebhookDeliveries } from "@mattrax/mdm-core";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 import { sweepWindowsStateCommands } from "@mattrax/mdm-windows";
 import { createApnsCsrDer, importApnsKeyJwk } from "@mattrax/apns";
 import { openSecret, sealSecret } from "@mattrax/crypto";
@@ -764,7 +765,11 @@ describe("maintenance webhook deliveries", () => {
         credentialAlerts: false,
         dynamicGroups: false,
         webhookAuthSecret: "maintenance-secret",
-      }).pipe(Effect.provide(Layer.mergeAll(transport, Layer.succeed(Db, db as never)))),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(transport, Layer.succeed(Db, db as never), WebhookDestinationPolicyTest),
+        ),
+      ),
     );
 
     expect(result.webhookRetries).toBe(1);

@@ -12,6 +12,8 @@ export type EnrollmentAttemptPlatform = (typeof ENROLLMENT_ATTEMPT_PLATFORMS)[nu
 
 export const ENROLLMENT_ATTEMPT_OUTCOMES = [
   "ok",
+  /** The page required an account or directory sign-in that was not present. */
+  "unauthorized",
   "bad_code",
   "disabled",
   "limit",

@@ -84,6 +84,10 @@ export default function EnrollmentSettingsPage() {
 
   const enrollment = useQuery(() => enterpriseQueries.enrollment(params.tenantId));
 
+  // Whether a directory identity provider is configured decides whether the
+  // directory access option can authorize an enrollment at all.
+  const sso = useQuery(() => enterpriseQueries.sso(params.tenantId));
+
   const apns = useQuery(() => enterpriseQueries.apns(params.tenantId));
 
   const scepCa = useQuery(() => enterpriseQueries.scepCa(params.tenantId));
@@ -184,6 +188,8 @@ export default function EnrollmentSettingsPage() {
   const [apple, setApple] = createSignal(false);
   const [windows, setWindows] = createSignal(false);
   const [android, setAndroid] = createSignal(false);
+  const [access, setAccess] = createSignal<"open" | "account" | "directory">("open");
+  const [directoryEnabled, setDirectoryEnabled] = createSignal(true);
 
   createEffect(
     () => ({ data: enrollment.data, edit: edit() }),
@@ -194,6 +200,8 @@ export default function EnrollmentSettingsPage() {
       setApple(data.enabledApple);
       setWindows(data.enabledWindows);
       setAndroid(data.enabledAndroid);
+      setAccess(data.enrollmentAccess);
+      setDirectoryEnabled(data.directoryEnrollmentEnabled);
     },
   );
 
@@ -218,6 +226,36 @@ export default function EnrollmentSettingsPage() {
       androidEnterprise: androidEnterprise.data,
     });
 
+  /** Directory sign-in needs both an enabled IdP and the admin's permission. */
+  const directoryConfigured = () => sso.data?.enabled === true && Boolean(sso.data.azureTenantId);
+  const directoryAvailable = () => directoryConfigured() && directoryEnabled();
+
+  const accessOptions = [
+    {
+      value: "open",
+      title: "Open self-service",
+      description:
+        "Anyone with the enrollment link can start. Add an enrollment password for a shared secret.",
+    },
+    {
+      value: "account",
+      title: "Mattrax account",
+      description:
+        "The person must be signed in to a Mattrax account that is a member of this organization.",
+    },
+    {
+      value: "directory",
+      title: "Directory account",
+      description:
+        "The person must be signed in through this organization's configured directory provider.",
+    },
+  ] as const;
+
+  const chooseAccess = (value: "open" | "account" | "directory") => {
+    if (value === "directory" && !directoryAvailable()) return;
+    setAccess(value);
+  };
+
   createEffect(
     () => writable(),
     (allowed) => {
@@ -240,6 +278,8 @@ export default function EnrollmentSettingsPage() {
 
       return enterprise.patchTenantEnrollment(params.tenantId, {
         code: code() || null,
+        enrollmentAccess: access(),
+        directoryEnrollmentEnabled: directoryEnabled(),
         maxDevices: maxDevices(),
         enabledApple: apple(),
         enabledWindows: windows(),
@@ -255,6 +295,8 @@ export default function EnrollmentSettingsPage() {
         (current) => ({
           ...current,
           code: code() || null,
+          enrollmentAccess: access(),
+          directoryEnrollmentEnabled: directoryEnabled(),
           maxDevices: maxDevices(),
           enabledApple: apple(),
           enabledWindows: windows(),
@@ -468,6 +510,79 @@ export default function EnrollmentSettingsPage() {
             }
           />
         </fieldset>
+
+        <div class="mt-5 border-t border-border pt-4">
+          <p class="text-xs font-medium text-foreground">Who can enroll</p>
+          <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+            Choose how a person proves they may enroll a device. This applies to the enrollment
+            page for every platform, including the Apple profile download.
+          </p>
+          <fieldset disabled={!edit()} class="mt-3 grid gap-2 disabled:opacity-70">
+            <For each={accessOptions}>
+              {(option) => {
+                const unavailable = () =>
+                  option.value === "directory" && !directoryAvailable();
+
+                return (
+                  <label
+                    class="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface p-3 transition-colors has-[:checked]:border-brand has-[:checked]:bg-brand/5 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+                    aria-disabled={unavailable() ? "true" : undefined}
+                  >
+                    <Input
+                      type="radio"
+                      name="enrollment-access"
+                      class="mt-0.5"
+                      checked={access() === option.value}
+                      disabled={unavailable()}
+                      onChange={() => chooseAccess(option.value)}
+                    />
+                    <span class="min-w-0">
+                      <span class="block text-xs font-medium text-foreground">{option.title}</span>
+                      <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        {option.description}
+                      </span>
+                      <Show when={option.value === "directory" && !directoryConfigured()}>
+                        <span class="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                          Connect Microsoft Entra single sign-on in Identity settings first.
+                        </span>
+                      </Show>
+                    </span>
+                  </label>
+                );
+              }}
+            </For>
+          </fieldset>
+
+          <div class="mt-3 divide-y divide-border rounded-lg border border-border bg-surface px-3">
+            <ToggleRow
+              checked={directoryEnabled()}
+              onChange={(value) => {
+                setDirectoryEnabled(value);
+
+                // Turning the provider off must not leave a tenant on a mode
+                // that can no longer be satisfied. The API also falls back to
+                // requiring a Mattrax account, so a stale row stays closed.
+                if (!value && access() === "directory") setAccess("account");
+              }}
+              title="Allow directory provider enrollment"
+              description={
+                directoryConfigured()
+                  ? "Directory users linked to this tenant may enroll. Turn this off to require a Mattrax account instead."
+                  : "Requires an enabled Entra identity provider. Without one, directory enrollment is unavailable."
+              }
+            />
+          </div>
+
+          <Show when={access() === "open"}>
+            <p class="mt-3 flex items-start gap-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
+              <Info class="mt-px size-3.5 shrink-0" />
+              <span>
+                The link is the only requirement. Set an enrollment password if the link may be
+                shared beyond the people who should enroll.
+              </span>
+            </p>
+          </Show>
+        </div>
 
         <p class="mt-4 flex items-start gap-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
           <Info class="mt-px size-3.5 shrink-0" />
@@ -1009,6 +1124,7 @@ export default function EnrollmentSettingsPage() {
 
 const outcomeLabels = new Map<string, string>([
   ["ok", "Success"],
+  ["unauthorized", "Not signed in"],
   ["bad_code", "Bad password"],
   ["disabled", "Disabled"],
   ["limit", "Device limit"],
@@ -1020,6 +1136,7 @@ const outcomeLabels = new Map<string, string>([
 const outcomeTone = (outcome: string) =>
   Match.value(outcome).pipe(
     Match.when("ok", () => "success" as const),
+    Match.when("unauthorized", () => "warning" as const),
     Match.when("bad_code", () => "warning" as const),
     Match.when("disabled", () => "neutral" as const),
     Match.when("limit", () => "warning" as const),

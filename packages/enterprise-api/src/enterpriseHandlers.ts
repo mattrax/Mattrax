@@ -8657,6 +8657,8 @@ const createEnterpriseServiceImpl = ({
   const rowEnrollment = (row: EnterpriseEnrollment) => ({
     id: EnrollmentId.fromParam(row.id),
     code: row.code,
+    enrollmentAccess: row.enrollmentAccess ?? "open",
+    directoryEnrollmentEnabled: row.directoryEnrollmentEnabled ?? true,
     enabledApple: row.enabledApple,
     enabledWindows: row.enabledWindows,
     enabledAndroid: row.enabledAndroid,
@@ -8704,6 +8706,8 @@ const createEnterpriseServiceImpl = ({
         })) ?? {
           ...enrollment,
           code: null,
+          enrollmentAccess: "open" as const,
+          directoryEnrollmentEnabled: true,
           enabledApple: true,
           enabledWindows: true,
           enabledAndroid: false,
@@ -8711,6 +8715,79 @@ const createEnterpriseServiceImpl = ({
           maxDevices: 100,
         }
       );
+    });
+
+  /**
+   * Resolve the person viewing the public enrollment page from the forwarded
+   * session cookie. Returns null for an anonymous or expired session, an
+   * account that is not a member of this tenant, or any auth failure — the
+   * route is public, so every failure is simply "not signed in".
+   *
+   * `directory` records whether the account is linked to this tenant's
+   * configured identity provider, which is what the stricter policy requires.
+   */
+  const resolveEnrollmentIdentity = (
+    inputHeaders: Readonly<Record<string, string | undefined>> | undefined,
+    organizationId: string,
+    directoryProviderConfigured: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const headers = Object.fromEntries(
+        Object.entries(inputHeaders ?? {}).filter(
+          (entry): entry is [string, string] => entry[1] !== undefined,
+        ),
+      );
+
+      // The public page is served from the same origin as the API, so the
+      // session cookie arrives only when the person is signed in.
+      if (!headers.cookie) return null;
+
+      const resolved = yield* auth.requireUser({ headers }).pipe(Effect.option);
+
+      if (Option.isNone(resolved)) return null;
+      const accountId = resolved.value.user.id;
+      const member = yield* db.query.member.findFirst({
+        where: { organizationId, accountId },
+      });
+
+      if (!member) return null;
+      const directory = directoryProviderConfigured
+        ? Boolean(
+            yield* db.query.ssoIdentity.findFirst({
+              where: { organizationId, accountId },
+            }),
+          )
+        : false;
+
+      return { accountId, directory };
+    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+  /**
+   * Resolve the tenant's configured enrollment requirement. Directory access
+   * needs an enabled identity provider and the admin's permission; withdrawing
+   * either falls back to requiring a signed-in member rather than opening the
+   * link.
+   */
+  const enrollmentAccessRequirement = (enrollment: EnterpriseEnrollment) =>
+    Effect.gen(function* () {
+      const configuredAccess = enrollment.enrollmentAccess ?? "open";
+      let directoryProviderConfigured = false;
+      let requiredAccess: "open" | "account" | "directory" = configuredAccess;
+
+      if (configuredAccess === "directory") {
+        const sso = yield* db.query.ssoConfig.findFirst({
+          where: { organizationId: enrollment.organizationId },
+        });
+
+        directoryProviderConfigured = Boolean(sso?.enabled && sso.azureTenantId);
+
+        const directoryEnabled =
+          (enrollment.directoryEnrollmentEnabled ?? true) && directoryProviderConfigured;
+
+        if (!directoryEnabled) requiredAccess = "account";
+      }
+
+      return { requiredAccess, directoryProviderConfigured };
     });
 
   /**
@@ -18946,6 +19023,12 @@ const createEnterpriseServiceImpl = ({
         readonly platform?: string | null;
         readonly ip?: string | null;
         readonly userAgent?: string | null;
+        /**
+         * Forwarded request headers. The enrollment page is public, so the
+         * session cookie in these headers is the only way to satisfy an
+         * account/directory policy.
+         */
+        readonly headers?: Readonly<Record<string, string | undefined>>;
       },
     ) =>
       Effect.gen(function* () {
@@ -19012,6 +19095,42 @@ const createEnterpriseServiceImpl = ({
             ip: options?.ip,
             userAgent: options?.userAgent,
           });
+
+        // #1057: enrollment is not necessarily self-service. Authenticate the
+        // viewer against the tenant policy before revealing any platform
+        // artifact. A session is only a candidate until membership (and, for
+        // directory mode, the SSO link) is confirmed here.
+        // A row created before the access policy existed (or a fixture that
+        // omits the column) keeps the historical open behaviour.
+        const { requiredAccess, directoryProviderConfigured } =
+          yield* enrollmentAccessRequirement(enrollment);
+
+        if (requiredAccess !== "open") {
+          const identity = yield* resolveEnrollmentIdentity(
+            options?.headers,
+            organization.id,
+            directoryProviderConfigured,
+          );
+          const allowed =
+            identity !== null && (requiredAccess === "account" || identity.directory);
+
+          if (!allowed) {
+            yield* record(
+              "unauthorized",
+              requiredAccess === "directory"
+                ? "Enrollment requires a signed-in directory account"
+                : "Enrollment requires a signed-in Mattrax account",
+            );
+
+            return {
+              name: organization.name,
+              branding,
+              authenticated: false as const,
+              accessRequired: requiredAccess,
+              signInUrl: `/login?returnTo=${encodeURIComponent(`/enroll/${enrollment.id}`)}`,
+            };
+          }
+        }
 
         if (enrollment.code && enrollment.code !== code) {
           yield* record("bad_code", "The enrollment password did not match");
@@ -19248,6 +19367,7 @@ const createEnterpriseServiceImpl = ({
         readonly platform?: string | null;
         readonly ip?: string | null;
         readonly userAgent?: string | null;
+        readonly headers?: Readonly<Record<string, string | undefined>>;
       },
     ): Effect.Effect<
       { profile: Uint8Array; filename: string },
@@ -19270,12 +19390,19 @@ const createEnterpriseServiceImpl = ({
           platform: options?.platform ?? "apple",
           ip: options?.ip ?? null,
           userAgent: options?.userAgent ?? null,
+          headers: options?.headers,
         });
 
-        if (!result.authenticated)
-          return yield* Effect.fail(
-            new EnterpriseForbidden({ message: "The enrollment password is invalid." }),
-          );
+        if (!result.authenticated) {
+          const message =
+            "accessRequired" in result
+              ? result.accessRequired === "directory"
+                ? "Sign in with your organization directory account to download this profile."
+                : "Sign in with a Mattrax account to download this enrollment profile."
+              : "The enrollment password is invalid.";
+
+          return yield* Effect.fail(new EnterpriseForbidden({ message }));
+        }
 
         if (!result.apple || "error" in result.apple)
           return yield* Effect.fail(
@@ -19772,6 +19899,8 @@ const createEnterpriseServiceImpl = ({
 
         const body: {
           code?: string | null;
+          enrollmentAccess?: "open" | "account" | "directory";
+          directoryEnrollmentEnabled?: boolean;
           enabledApple?: boolean;
           enabledWindows?: boolean;
           enabledAndroid?: boolean;
@@ -19790,6 +19919,11 @@ const createEnterpriseServiceImpl = ({
           .update(schema.enterpriseEnrollment)
           .set({
             code: body.code !== undefined ? body.code : undefined,
+            enrollmentAccess: body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
+            directoryEnrollmentEnabled:
+              body.directoryEnrollmentEnabled !== undefined
+                ? body.directoryEnrollmentEnabled
+                : undefined,
             enabledApple: body.enabledApple !== undefined ? body.enabledApple : undefined,
             enabledWindows: body.enabledWindows !== undefined ? body.enabledWindows : undefined,
             enabledAndroid: body.enabledAndroid !== undefined ? body.enabledAndroid : undefined,
@@ -19799,8 +19933,18 @@ const createEnterpriseServiceImpl = ({
           })
           .where(eq(schema.enterpriseEnrollment.organizationId, ctx.organization.id));
         yield* invalidateUnusedScepChallenges(ctx.organization.id);
+        // The access decision is security-relevant, so record the resulting
+        // values rather than only the field names. A denied attempt is visible
+        // in the enrollment activity log; this row explains who changed the
+        // policy that denied it.
         yield* audit(ctx, "enrollment.updated", "enrollment", null, {
           fields: Object.keys(body),
+          ...(body.enrollmentAccess !== undefined
+            ? { enrollmentAccess: body.enrollmentAccess }
+            : {}),
+          ...(body.directoryEnrollmentEnabled !== undefined
+            ? { directoryEnrollmentEnabled: body.directoryEnrollmentEnabled }
+            : {}),
         });
 
         return ok;
@@ -19820,6 +19964,8 @@ const createEnterpriseServiceImpl = ({
           id: newId,
           organizationId: ctx.organization.id,
           code: existing.code,
+          enrollmentAccess: existing.enrollmentAccess,
+          directoryEnrollmentEnabled: existing.directoryEnrollmentEnabled,
           enabledApple: existing.enabledApple,
           enabledWindows: existing.enabledWindows,
           enabledAndroid: existing.enabledAndroid,
@@ -20792,7 +20938,11 @@ const createEnterpriseServiceImpl = ({
           failed: results.filter((result) => result.status === "error").length,
         };
       }),
-    submitEnrollmentAnswers: (enrollmentId, payload) =>
+    submitEnrollmentAnswers: (
+      enrollmentId,
+      payload,
+      options?: { readonly headers?: Readonly<Record<string, string | undefined>> },
+    ) =>
       Effect.gen(function* () {
         const enrollment = yield* db.query.enterpriseEnrollment.findFirst({
           where: { id: enrollmentId },
@@ -20800,6 +20950,41 @@ const createEnterpriseServiceImpl = ({
 
         if (!enrollment)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Enrollment not found" }));
+
+        // The answers form is a second public entry point into the same
+        // enrollment. It must not let someone who cannot open the page write
+        // device details just because they know the password.
+        const { requiredAccess, directoryProviderConfigured } =
+          yield* enrollmentAccessRequirement(enrollment);
+
+        if (requiredAccess !== "open") {
+          const identity = yield* resolveEnrollmentIdentity(
+            options?.headers,
+            enrollment.organizationId,
+            directoryProviderConfigured,
+          );
+          const allowed =
+            identity !== null && (requiredAccess === "account" || identity.directory);
+
+          if (!allowed) {
+            yield* recordEnrollmentAttempt({
+              organizationId: enrollment.organizationId,
+              enrollmentId: enrollment.id,
+              platform: "unknown",
+              outcome: "unauthorized",
+              detail: "Enrollment answers require a signed-in identity",
+            });
+
+            return yield* Effect.fail(
+              new EnterpriseForbidden({
+                message:
+                  requiredAccess === "directory"
+                    ? "Sign in with your organization directory account to continue."
+                    : "Sign in with a Mattrax account to continue.",
+              }),
+            );
+          }
+        }
 
         if (enrollment.code && enrollment.code !== (payload.code ?? ""))
           return yield* Effect.fail(
@@ -37247,9 +37432,11 @@ export const enterpriseAttributeHandlers = (
         service.getGroupScope(request, params.tenantId, params.id),
       ),
     )
-    .handle("submitEnrollmentAnswers", ({ params, payload }) =>
+    .handle("submitEnrollmentAnswers", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.submitEnrollmentAnswers(params.id, payload),
+        service.submitEnrollmentAnswers(params.id, payload, {
+          headers: Object.fromEntries(headersFromRequest(request)),
+        }),
       ),
     )
     .handleRaw("extractMobileconfig", ({ request }) =>
@@ -37880,6 +38067,7 @@ export const enterpriseHandlers = (
           platform: query.platform,
           ip: headers["cf-connecting-ip"] ?? forwarded,
           userAgent: headers["user-agent"],
+          headers,
         });
       }),
     )
@@ -37893,6 +38081,7 @@ export const enterpriseHandlers = (
             platform: query.platform ?? "apple",
             ip: headers["cf-connecting-ip"] ?? forwarded,
             userAgent: headers["user-agent"],
+            headers,
           }),
           (result: { profile: Uint8Array; filename: string }) =>
             appleEnrollmentProfileResponse(result),

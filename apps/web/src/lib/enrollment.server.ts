@@ -30,6 +30,8 @@ const ServerEnrollmentResponse = Schema.Union([
     name: Schema.String,
     branding: TenantBranding,
     authenticated: Schema.Literal(false),
+    accessRequired: Schema.optional(Schema.Literals(["account", "directory"])),
+    signInUrl: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     name: Schema.String,

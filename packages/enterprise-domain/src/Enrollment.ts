@@ -48,11 +48,32 @@ export const EnrollmentDeviceLimit = Schema.Struct({
 
 export type EnrollmentDeviceLimit = typeof EnrollmentDeviceLimit.Type;
 
+/**
+ * Who may start an enrollment for this tenant.
+ *
+ * `open` preserves the historical self-service link. `account` requires a
+ * signed-in Mattrax account that is a member of the tenant, and `directory`
+ * requires that account to be linked to the tenant's configured directory
+ * identity provider. Directory-provider enrollment can be disabled separately,
+ * in which case a `directory` tenant falls back to `account` rather than
+ * opening up.
+ */
+export const EnrollmentAccess = Schema.Literals(["open", "account", "directory"]);
+
+export type EnrollmentAccess = typeof EnrollmentAccess.Type;
+
 export const EnrollmentResponse = Schema.Union([
   Schema.Struct({
     name: Schema.String,
     branding: TenantBranding,
     authenticated: Schema.Literal(false),
+    /**
+     * Set when the page is locked behind an identity rather than (only) the
+     * enrollment password. The page renders a sign-in prompt for it.
+     */
+    accessRequired: Schema.optional(Schema.Literals(["account", "directory"])),
+    /** Relative sign-in URL that returns to this enrollment page. */
+    signInUrl: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     name: Schema.String,
@@ -91,6 +112,8 @@ export type EnrollmentAttemptPlatform = typeof EnrollmentAttemptPlatform.Type;
 
 export const EnrollmentAttemptOutcome = Schema.Literals([
   "ok",
+  /** The page required an account or directory sign-in that was not present. */
+  "unauthorized",
   "bad_code",
   "disabled",
   "limit",
@@ -121,6 +144,9 @@ export type EnrollmentAttemptsResponse = typeof EnrollmentAttemptsResponse.Type;
 export const TenantEnrollmentInfo = Schema.Struct({
   id: EnrollmentId.schema,
   code: Schema.optional(NullableString),
+  enrollmentAccess: EnrollmentAccess,
+  /** False when directory sign-in may not authorize an enrollment. */
+  directoryEnrollmentEnabled: Schema.Boolean,
   enabledApple: Schema.Boolean,
   enabledWindows: Schema.Boolean,
   enabledAndroid: Schema.Boolean,
@@ -260,6 +286,8 @@ export const ImportTenantScepCaRequest = Schema.Struct({
 
 export const PatchTenantEnrollmentRequest = Schema.Struct({
   code: Schema.optional(NullableString),
+  enrollmentAccess: Schema.optional(EnrollmentAccess),
+  directoryEnrollmentEnabled: Schema.optional(Schema.Boolean),
   enabledApple: Schema.optional(Schema.Boolean),
   enabledWindows: Schema.optional(Schema.Boolean),
   enabledAndroid: Schema.optional(Schema.Boolean),

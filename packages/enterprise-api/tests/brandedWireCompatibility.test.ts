@@ -114,6 +114,8 @@ const response = {
   enrollment: {
     id: legacyEnrollmentId,
     code: null,
+    enrollmentAccess: "open" as const,
+    directoryEnrollmentEnabled: true,
     enabledApple: true,
     enabledWindows: true,
     enabledAndroid: false,
