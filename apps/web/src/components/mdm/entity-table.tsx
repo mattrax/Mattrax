@@ -35,6 +35,7 @@ import { cn } from "~/lib/utils";
 import { QueryError } from "./common";
 import { toggleVisibleColumnIds } from "./table-columns";
 import { readTableColumnVisibility } from "~/lib/table-column-visibility";
+import { planRowMoveAnimation } from "./row-move-animation";
 import {
   TABLE_COLUMN_OVERSCAN,
   TABLE_COLUMN_WIDTH,
@@ -658,16 +659,70 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
   // speaks the previous position back as a transform before paint. Web
   // Animations only touch `transform`, and `fill: none` means a finished move
   // leaves no containing block behind for fixed-position UI (the bulk bar) and
-  // cannot affect hit-testing once it settles. The first capture is skipped so
-  // a page load does not animate, and the whole effect is off under
-  // `prefers-reduced-motion`.
+  // cannot affect hit-testing once it settles.
+  //
+  // Geometry reads are not free: a full fleet row table would force layout for
+  // every row after each render, including renders that cannot animate. The
+  // first frame and each page change only capture (on an idle callback), and a
+  // reduced-motion, virtualised or oversized table skips geometry entirely.
   const rowAnimations = new WeakMap<HTMLElement, Animation>();
   let rowTops = new Map<string, number>();
   let rowTopsCaptured = false;
+  let rowTopsPageToken: typeof props.pageToken;
   let rowMoveFrame: number | undefined;
+  let rowCaptureHandle: number | undefined;
 
   const reducedMotion = () =>
     typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const resetRowTops = () => {
+    rowTops = new Map();
+    rowTopsCaptured = false;
+    rowTopsPageToken = undefined;
+  };
+
+  const cancelScheduledCapture = () => {
+    if (rowCaptureHandle === undefined) return;
+
+    if (typeof window !== "undefined" && typeof window.cancelIdleCallback === "function")
+      window.cancelIdleCallback(rowCaptureHandle);
+    else clearTimeout(rowCaptureHandle);
+
+    rowCaptureHandle = undefined;
+  };
+
+  /** Record positions outside the frame callback; never called when animating. */
+  const captureRowTops = () => {
+    rowCaptureHandle = undefined;
+    const table = tableRef;
+
+    if (!table || virtualized()) return;
+
+    const elements = table.querySelectorAll<HTMLTableRowElement>("tbody tr[data-row-id]");
+    const tableTop = table.getBoundingClientRect().top;
+    const nextTops = new Map<string, number>();
+
+    for (const element of elements) {
+      const id = element.dataset.rowId;
+
+      if (!id) continue;
+      // Table-relative, so page scrolling between renders is not mistaken for
+      // rows moving.
+      nextTops.set(id, element.getBoundingClientRect().top - tableTop);
+    }
+
+    rowTops = nextTops;
+    rowTopsCaptured = true;
+    rowTopsPageToken = props.pageToken;
+  };
+
+  const scheduleRowTopsCapture = () => {
+    if (rowCaptureHandle !== undefined || typeof window === "undefined") return;
+
+    if (typeof window.requestIdleCallback === "function")
+      rowCaptureHandle = window.requestIdleCallback(captureRowTops, { timeout: 500 });
+    else rowCaptureHandle = window.setTimeout(captureRowTops, 0);
+  };
 
   const animateRowMoves = () => {
     const table = tableRef;
@@ -675,14 +730,41 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
     if (!table || virtualized()) {
       // The table is showing the loading skeleton or no rows; a later render
       // starts from a fresh capture instead of animating in from stale offsets.
-      rowTops = new Map();
-      rowTopsCaptured = true;
+      cancelScheduledCapture();
+      resetRowTops();
 
       return;
     }
 
     const elements = table.querySelectorAll<HTMLTableRowElement>("tbody tr[data-row-id]");
-    const shouldAnimate = rowTopsCaptured && !reducedMotion() && elements.length <= 200;
+    const plan = planRowMoveAnimation({
+      rendered: true,
+      rowCount: elements.length,
+      captured: rowTopsCaptured,
+      pageChanged: rowTopsPageToken !== props.pageToken,
+      reducedMotion: reducedMotion(),
+    });
+
+    if (plan === "skip") {
+      cancelScheduledCapture();
+      resetRowTops();
+
+      return;
+    }
+
+    if (plan === "capture") {
+      // No geometry reads in this frame: the new layout is recorded when the
+      // browser is idle, and the next render can animate from it.
+      rowTops = new Map();
+      rowTopsCaptured = false;
+      rowTopsPageToken = props.pageToken;
+      scheduleRowTopsCapture();
+
+      return;
+    }
+
+    cancelScheduledCapture();
+
     const viewport = typeof window === "undefined" ? 0 : window.innerHeight;
     const tableTop = table.getBoundingClientRect().top;
     const nextTops = new Map<string, number>();
@@ -705,7 +787,6 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
 
       nextTops.set(id, top);
 
-      if (!shouldAnimate) continue;
       const previous = rowTops.get(id);
 
       if (previous === undefined) continue;
@@ -719,6 +800,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
 
     rowTops = nextTops;
     rowTopsCaptured = true;
+    rowTopsPageToken = props.pageToken;
 
     for (const move of moves) {
       rowAnimations.set(
@@ -752,6 +834,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
 
   onCleanup(() => {
     if (rowMoveFrame !== undefined) cancelAnimationFrame(rowMoveFrame);
+    cancelScheduledCapture();
     if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
     viewportResizeObserver?.disconnect();
     rowResizeObserver?.disconnect();

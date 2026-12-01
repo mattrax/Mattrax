@@ -9,7 +9,12 @@ import type {
   SoftwareSearchRow,
   UserSearchRow,
 } from "@mattrax/enterprise-domain/client";
-import { groupRank, matchesSearchTerm, searchRowCommand } from "./command-palette-search";
+import {
+  groupRank,
+  indexCommands,
+  matchesSearchTerm,
+  searchRowCommand,
+} from "./command-palette-search";
 
 const deviceRow = (overrides: Partial<Omit<DeviceRow, "id">> & { id?: string }): DeviceRow => {
   const { id = "device-1", ...rest } = overrides;
@@ -60,7 +65,9 @@ const applicationRow = (overrides: Partial<ApplicationSearchRow>): ApplicationSe
   ...overrides,
 });
 
-const userRow = (overrides: Partial<Omit<UserSearchRow, "id">> & { id?: string }): UserSearchRow => {
+const userRow = (
+  overrides: Partial<Omit<UserSearchRow, "id">> & { id?: string },
+): UserSearchRow => {
   const { id = "directory-user-1", ...rest } = overrides;
 
   return {
@@ -95,6 +102,18 @@ const softwareRow = (overrides: Partial<SoftwareSearchRow>): SoftwareSearchRow =
   publisher: "Figma Inc.",
   deviceCount: 1,
   ...overrides,
+});
+
+describe("indexCommands", () => {
+  it("maps each row to its rendered position", () => {
+    const first = { id: "first" };
+    const second = { id: "second" };
+    const index = indexCommands([first, second]);
+
+    expect(index.get(first)).toBe(0);
+    expect(index.get(second)).toBe(1);
+    expect(index.get({ id: "absent" })).toBeUndefined();
+  });
 });
 
 describe("command palette search rows", () => {

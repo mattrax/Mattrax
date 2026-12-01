@@ -1,6 +1,10 @@
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 import type { FilterCondition } from "@mattrax/ui";
-import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
+import {
+  DEVICE_SEARCH_MAX_OFFSET,
+  formatDeviceQueryText,
+  parseDeviceQueryText,
+} from "@mattrax/enterprise-domain/client";
 import type { DeviceSearchParams } from "~/lib/routes";
 
 /** The device table's default page size, shared with its preload key. */
@@ -118,7 +122,9 @@ export const deviceSearchQueryFromParams = (
     sort: params.sort ?? "name",
     direction: params.direction ?? "asc",
     limit: pageSize,
-    offset: page * pageSize,
+    // Preload the same clamped slice the table will read; the API rejects
+    // offsets beyond its ceiling, so a deep link cannot warm a rejected key.
+    offset: Math.min(page * pageSize, DEVICE_SEARCH_MAX_OFFSET),
   };
 };
 

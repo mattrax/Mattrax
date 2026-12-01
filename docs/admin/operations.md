@@ -53,9 +53,13 @@ the bucket is **fixed**, not sliding: `createdAt` is the bucket start, so a devi
 keeps polling produces one row per window instead of one row forever. The fold key is the
 organisation, action, device, bucket, user principal and presenting identity (certificate
 fingerprint, serial and address). Two tenants, two devices, two users on one device, a
-rotated certificate and a changed address therefore never share a row. The row carries the
-bucket's first and latest event times, its check-in count and the latest identity.
-Certificate PEMs, tokens and payload bodies are never stored.
+rotated certificate and a changed address therefore never share a row. The fold predicate
+is stored as a unique SHA-256 key, so concurrent first check-ins in one bucket converge on
+one row. A folded check-in writes one realtime notification per bucket: open dashboards
+refresh when the bucket row is created, not on every poll, while state transitions still
+publish immediately. The row carries the bucket's first and latest event times, its
+check-in count and the latest identity. Certificate PEMs, tokens and payload bodies are
+never stored.
 
 During a rolling deploy, an older worker that still writes audit rows without the new
 columns uses the database default (`actor_type = account`, `category = account`). Those

@@ -32,6 +32,7 @@ import type {
   StepUpMethod,
 } from "@mattrax/enterprise-domain";
 import { Db, authIdentifiers, schema } from "@mattrax/enterprise-core";
+import { isMcpCredentialRouteAllowed } from "@mattrax/enterprise-domain/mcpRoutes";
 import { ACCOUNT_AUDIT, clientDescriptor, recordAccountAudit } from "../Account/accountAudit.ts";
 import { sessionCookie } from "../Account/auth.ts";
 import type { AppAuthService } from "../Account/auth.ts";
@@ -256,6 +257,14 @@ export const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
  * round trip to every request for metadata nobody reads at that resolution.
  */
 export const API_TOKEN_USED_REFRESH_MILLIS = 5 * 60 * 1000;
+
+/**
+ * The same floor for an MCP OAuth access token and the connection it belongs
+ * to. A single tool call resolves the credential for the catalogue and again
+ * for the REST call, so writing both rows on every lookup turned reads into
+ * timestamp churn on shared MCP connections.
+ */
+export const MCP_OAUTH_USED_REFRESH_MILLIS = 5 * 60 * 1000;
 
 /** An email change must complete within the hour, like a password reset link. */
 const EMAIL_CHANGE_TTL_MS = 60 * 60 * 1000;
@@ -560,6 +569,8 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
               clientId: schema.mcpOAuthClient.id,
               clientName: schema.mcpOAuthClient.name,
               scopes: schema.mcpOAuthConnection.scopes,
+              tokenLastUsedAt: schema.mcpOAuthToken.lastUsedAt,
+              connectionLastUsedAt: schema.mcpOAuthConnection.lastUsedAt,
             })
             .from(schema.mcpOAuthToken)
             .innerJoin(
@@ -582,14 +593,24 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
             .limit(1);
 
           if (!row) return undefined;
-          yield* db
-            .update(schema.mcpOAuthToken)
-            .set({ lastUsedAt: now })
-            .where(eq(schema.mcpOAuthToken.id, row.tokenId));
-          yield* db
-            .update(schema.mcpOAuthConnection)
-            .set({ lastUsedAt: now })
-            .where(eq(schema.mcpOAuthConnection.id, row.connectionId));
+
+          // Both timestamps are operator metadata, not authorization inputs.
+          // Refreshing them only once per window keeps a tool call from
+          // write-amplifying every credential lookup.
+          const stale = (value: Date | null | undefined) =>
+            value == null || now.getTime() - value.getTime() >= MCP_OAUTH_USED_REFRESH_MILLIS;
+
+          if (stale(row.tokenLastUsedAt))
+            yield* db
+              .update(schema.mcpOAuthToken)
+              .set({ lastUsedAt: now })
+              .where(eq(schema.mcpOAuthToken.id, row.tokenId));
+
+          if (stale(row.connectionLastUsedAt))
+            yield* db
+              .update(schema.mcpOAuthConnection)
+              .set({ lastUsedAt: now })
+              .where(eq(schema.mcpOAuthConnection.id, row.connectionId));
 
           return {
             accountId: row.accountId,
@@ -600,7 +621,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           };
         });
 
-      const requireUser = (requestLike: Request | { headers: HeadersRecord }) =>
+      const requireUserUncached = (requestLike: Request | { headers: HeadersRecord }) =>
         Effect.gen(function* () {
           const request = requestFrom(requestLike);
           const session = yield* resolveSession(request);
@@ -665,6 +686,34 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
               ),
             );
 
+          // A header-only caller has no route to evaluate: the synthetic
+          // request is https://auth.invalid, so the policy would see "/". An
+          // OAuth credential must be bound to the route it calls, so fail
+          // closed rather than treating the synthetic path as allowed.
+          if (oauth && !(requestLike instanceof Request))
+            return yield* Effect.fail(
+              diagnoseError(
+                new EnterpriseForbidden({
+                  message: "MCP tokens cannot call this endpoint.",
+                }),
+                { code: "mcp_route_scope" },
+              ),
+            );
+
+          // The MCP gateway hides administrator routes from its tool catalogue,
+          // but the same bearer is accepted by the REST API. Enforce that policy
+          // here so a delegated client cannot create a webhook (or reach any
+          // other hidden surface) by calling REST directly.
+          if (oauth && !isMcpCredentialRouteAllowed(path))
+            return yield* Effect.fail(
+              diagnoseError(
+                new EnterpriseForbidden({
+                  message: "MCP tokens cannot call this endpoint.",
+                }),
+                { code: "mcp_route_scope" },
+              ),
+            );
+
           // A narrowed token is a delegated credential: reject mutations
           // before the handler runs. Tenant methods also get the precise
           // per-permission check in `requireTenant`; this guard covers account
@@ -705,6 +754,35 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
             return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthenticated" }));
 
           return { user, session, apiToken, oauth };
+        });
+
+      /**
+       * A sensitive mutation authenticates twice in a row: the tenant check
+       * resolves the credential, then the step-up check resolves it again from
+       * the same headers. The API hands both checks the same `Request`, so
+       * memoise the resolution against that request object and replay it
+       * instead of repeating the session/token/account lookups.
+       *
+       * Only reuse this within one request, before any handler changes the
+       * account: it is a point-in-time snapshot, not a durable auth cache.
+       */
+      const resolutions = new WeakMap<Request, ReturnType<typeof requireUserUncached>>();
+
+      const requireUser = (
+        requestLike: Request | { headers: HeadersRecord },
+      ): ReturnType<typeof requireUserUncached> =>
+        Effect.gen(function* () {
+          if (!(requestLike instanceof Request)) return yield* requireUserUncached(requestLike);
+
+          const cached = resolutions.get(requestLike);
+
+          if (cached) return yield* cached;
+
+          const resolution = yield* Effect.cached(requireUserUncached(requestLike));
+
+          resolutions.set(requestLike, resolution);
+
+          return yield* resolution;
         });
 
       const listMcpConnections = (request: Request) =>

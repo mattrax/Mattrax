@@ -219,9 +219,10 @@ Core tables:
 - `realtime_event`: a transient, append-only notification stream (auto-increment `seq`,
   `organization_id`, `kind`, optional `device_id`/`protocol`, `created_at`). It is written
   from `writeSystemAudit` for the mapped check-in, enrollment, command-result,
-  declaration and status actions and read by the dashboard's SSE endpoint;
-  daily maintenance prunes it after a day. It is not a history table: audit retention
-  and the activity feed still read `audit_log`.
+  declaration and status actions and read by the dashboard's SSE endpoint. A folded
+  check-in notifies only when it opens a new bucket (one notification per device per
+  window); transitions publish immediately. Daily maintenance prunes it after a day. It
+  is not a history table: audit retention and the activity feed still read `audit_log`.
 - `webhook_endpoint`, `webhook_delivery`, `backup_run`, `subscription`,
   and `email_outbox` (one row per transactional message, claimed and retried by the
   cron with exponential backoff and a permanent-failure audit entry).

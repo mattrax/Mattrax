@@ -27,7 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@mattrax/ui";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { UsersRound } from "~/components/ui/app-icons";
 import AdministratorRow from "~/components/settings/administrator-row";
 import { authClient } from "~/lib/auth";
@@ -52,7 +52,6 @@ import {
   optimisticallyUpdateCollection,
   optimisticUpdate,
 } from "~/lib/optimistic";
-import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
@@ -60,9 +59,6 @@ import { queryClient } from "~/lib/query-client";
 
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;
-
-const selectClass =
-  "h-11 w-full rounded-lg border border-input bg-surface px-2.5 text-base text-foreground sm:h-8 sm:text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 sm:w-auto";
 
 const statusLabels: Record<TenantInvitation["status"], string> = {
   pending: "Pending",
@@ -954,8 +950,8 @@ export default function AdministratorsSettingsPage() {
               </label>
               <label class="grid gap-1.5">
                 <span class="text-xs font-medium text-foreground">Role</span>
-                <select
-                  class={cn(selectClass, "w-full sm:w-full")}
+                <NativeSelect
+                  class="h-11 w-full text-base sm:h-8 sm:text-xs"
                   value={role()}
                   onChange={(event) => setRole(event.currentTarget.value)}
                   aria-label="Invitation role"
@@ -979,7 +975,7 @@ export default function AdministratorsSettingsPage() {
                       )}
                     </For>
                   </Show>
-                </select>
+                </NativeSelect>
               </label>
             </form>
             <ErrorText error={invite.error} />
@@ -1263,8 +1259,8 @@ export default function AdministratorsSettingsPage() {
               {selectedAccounts().length} selected
             </span>
             <span class="h-4 w-px bg-border" aria-hidden="true" />
-            <select
-              class={selectClass}
+            <NativeSelect
+              class="sm:w-auto"
               value={bulkRole()}
               onChange={(event) => setBulkRole(event.currentTarget.value)}
               aria-label="Role for selected administrators"
@@ -1283,7 +1279,7 @@ export default function AdministratorsSettingsPage() {
                   </option>
                 )}
               </For>
-            </select>
+            </NativeSelect>
             <Button
               size="sm"
               class="min-h-11 sm:min-h-0"

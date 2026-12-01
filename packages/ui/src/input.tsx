@@ -2,7 +2,8 @@ import type { ComponentProps } from "@solidjs/web";
 import { splitProps } from "./lib/solid";
 import { cn } from "./lib/cn";
 
-const fieldBase =
+/** Shared field surface for text inputs, textareas and native selects. */
+export const fieldBase =
   "w-full rounded-md border border-input bg-card px-2.5 text-xs text-foreground shadow-card outline-none transition duration-150 placeholder:text-subtle-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/15";
 
 function Input(props: ComponentProps<"input">) {

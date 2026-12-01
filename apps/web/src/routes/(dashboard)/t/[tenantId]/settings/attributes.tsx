@@ -14,7 +14,7 @@ import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { Input } from "@mattrax/ui";
+import { Input, NativeSelect } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
 import { responseFailure } from "~/components/settings/http-failure";
 import { downloadBlob } from "~/lib/download";
@@ -25,9 +25,6 @@ import {
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
-
-const selectClass =
-  "h-9 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
 
 const textareaClass =
   "min-h-40 w-full rounded-lg border border-input bg-transparent p-2.5 font-mono text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 dark:bg-input/30";
@@ -43,17 +40,21 @@ const typeLabels: Readonly<Record<AttributeType, string>> = {
 const sourceLabels: Readonly<Record<AttributeSource, string>> = {
   manual: "Manual",
   script: "Script",
-  directory: "Directory",
 };
 
 const sourceOptions: ReadonlyArray<{ value: AttributeSource; label: string }> = [
   { value: "manual", label: "Manual — an administrator or CSV sets the value" },
   { value: "script", label: "Script — the bound script reports the value" },
-  {
-    value: "directory",
-    label: "Directory — reserved, no directory connector collects it yet",
-  },
 ];
+
+/**
+ * Rows written while the removed `directory` source existed have no current
+ * label and cannot be saved back. Display them as manual and normalise them if
+ * edited, so a development database never shows a blank cell or rejects the
+ * next save. Production has no such rows.
+ */
+const sourceLabel = (source: string): string =>
+  sourceLabels[source as AttributeSource] ?? sourceLabels.manual;
 
 type Draft = {
   key: string;
@@ -88,7 +89,7 @@ const draftFromRow = (row: AttributeDefinitionRow): Draft => ({
   options: (row.options ?? []).join(", "),
   required: row.required,
   visibility: row.visibility,
-  source: row.source,
+  source: row.source === "script" ? "script" : "manual",
   scriptId: row.scriptId ?? "",
   scriptOutputKey: row.scriptOutputKey ?? "",
   sortOrder: row.sortOrder,
@@ -369,7 +370,7 @@ export default function AttributeSettingsPage() {
                       </td>
                       <td class="px-3 py-2.5">{typeLabels[row.type]}</td>
                       <td class="px-3 py-2.5">
-                        <Show when={row.source === "script"} fallback={sourceLabels[row.source]}>
+                        <Show when={row.source === "script"} fallback={sourceLabel(row.source)}>
                           <span title={`Output key: ${row.scriptOutputKey ?? row.key}`}>
                             Script · {row.scriptName ?? "unavailable"}
                           </span>
@@ -436,8 +437,7 @@ export default function AttributeSettingsPage() {
             />
           </Field>
           <Field label="Type">
-            <select
-              class={selectClass}
+            <NativeSelect
               value={draft().type}
               disabled={!writable()}
               onChange={(event) => {
@@ -450,7 +450,7 @@ export default function AttributeSettingsPage() {
               <For each={Object.entries(typeLabels)}>
                 {([value, label]) => <option value={value}>{label}</option>}
               </For>
-            </select>
+            </NativeSelect>
           </Field>
           <Show when={draft().type === "select"}>
             <Field label="Options" hint="Comma separated, for example EMEA, AMER, APAC.">
@@ -463,8 +463,7 @@ export default function AttributeSettingsPage() {
             </Field>
           </Show>
           <Field label="Visibility">
-            <select
-              class={selectClass}
+            <NativeSelect
               value={draft().visibility}
               disabled={!writable()}
               onChange={(event) => {
@@ -476,14 +475,13 @@ export default function AttributeSettingsPage() {
             >
               <option value="visible">Visible in tables and exports</option>
               <option value="hidden">Hidden from tables and exports</option>
-            </select>
+            </NativeSelect>
           </Field>
           <Field
             label="Source"
             hint="Script values are read-only here: the bound script owns them."
           >
-            <select
-              class={selectClass}
+            <NativeSelect
               value={draft().source}
               disabled={!writable()}
               onChange={(event) => {
@@ -496,7 +494,7 @@ export default function AttributeSettingsPage() {
               <For each={sourceOptions}>
                 {(option) => <option value={option.value}>{option.label}</option>}
               </For>
-            </select>
+            </NativeSelect>
           </Field>
           <Show when={draft().source === "script"}>
             <Field
@@ -507,8 +505,7 @@ export default function AttributeSettingsPage() {
                   : "The script must be enabled and assigned to the devices it should report for."
               }
             >
-              <select
-                class={selectClass}
+              <NativeSelect
                 value={draft().scriptId}
                 disabled={!writable()}
                 onChange={(event) => setDraft({ ...draft(), scriptId: event.currentTarget.value })}
@@ -517,7 +514,7 @@ export default function AttributeSettingsPage() {
                 <For each={scriptOptions()}>
                   {(script) => <option value={script.id}>{script.name}</option>}
                 </For>
-              </select>
+              </NativeSelect>
             </Field>
             <Field
               label="Output key"
@@ -532,12 +529,6 @@ export default function AttributeSettingsPage() {
                 }
               />
             </Field>
-          </Show>
-          <Show when={draft().source === "directory"}>
-            <p class="text-xs text-muted-foreground sm:col-span-2">
-              Directory collection is not implemented yet. Choosing it records intent; values can
-              still be edited manually until a directory connector lands.
-            </p>
           </Show>
           <label class="flex items-center gap-2 self-end pb-2 text-xs">
             <Checkbox

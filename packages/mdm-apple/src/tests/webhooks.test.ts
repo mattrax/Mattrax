@@ -403,6 +403,51 @@ describe("webhook delivery", () => {
     expect(deliveries(db)[0]).toMatchObject({ attempt: 1, status: "succeeded" });
   });
 
+it("writes attempt-0 rows in one batched insert for every matching endpoint", async () => {
+    const db = await setupMany(6);
+    const { fetch } = countingFetch();
+
+    const ids = await runWithFetch(
+      enqueueWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_batch" },
+        { authSecret, now },
+      ),
+      fetch,
+    );
+
+    expect(ids).toHaveLength(6);
+    expect(deliveries(db)).toHaveLength(6);
+    expect(db.queries.filter((query) => query.table === tableName(schema.webhookDelivery))).toEqual([
+      expect.objectContaining({ operation: "insert" }),
+    ]);
+    expect(db.queries).toHaveLength(2);
+  });
+
+  it("loads a queued delivery and its endpoint with one joined read", async () => {
+    const { db } = await setup();
+    const { fetch } = countingFetch();
+    const [id] = await runWithFetch(
+      enqueueWebhookEvent(
+        webhookDb(db),
+        { organizationId: "org-1", type: "device.enrolled", id: "evt_joined" },
+        { authSecret, now },
+      ),
+      fetch,
+    );
+
+    db.queries.length = 0;
+
+    await runWithFetch(deliverQueuedWebhook(webhookDb(db), id!, { authSecret, now }), fetch);
+
+    expect(db.queries.map((query) => `${query.operation}:${query.table}`)).toEqual([
+      `select:${tableName(schema.webhookDelivery)}`,
+      `update:${tableName(schema.webhookDelivery)}`,
+      `update:${tableName(schema.webhookEndpoint)}`,
+    ]);
+    expect(deliveries(db)[0]).toMatchObject({ attempt: 1, status: "succeeded" });
+  });
+
   it("completes a durable queue row without inserting a duplicate attempt", async () => {
     const { db } = await setup();
     const { fetch } = countingFetch();
@@ -959,6 +1004,50 @@ describe("webhook retries", () => {
       error: null,
     });
     expect(row).toBeDefined();
+  });
+
+it("retries the queue with a joined endpoint read", async () => {
+    const { db } = await setup();
+    db.store[tableName(schema.webhookDelivery)] = [
+      {
+        __table: tableName(schema.webhookDelivery),
+        id: "whd_joined",
+        endpointId: "wh_1",
+        organizationId: "org-1",
+        event: "device.enrolled",
+        eventId: "evt_joined",
+        payload: {
+          id: "evt_joined",
+          type: "device.enrolled",
+          occurredAt: now.toISOString(),
+          organizationId: "org-1",
+          data: {},
+        },
+        status: "failed",
+        attempt: 1,
+        responseStatus: 500,
+        error: "Endpoint responded with HTTP 500",
+        createdAt: now,
+      },
+    ];
+    const { fetch } = countingFetch();
+    db.queries.length = 0;
+
+    const result = await runWithFetch(
+      retryFailedWebhookDeliveries(webhookDb(db), {
+        authSecret,
+        now: new Date(now.getTime() + 60_000),
+        maxAttempts: 3,
+      }),
+      fetch,
+    );
+
+    expect(result).toEqual({ retried: 1, succeeded: 1, failed: 0 });
+    expect(db.queries.map((query) => `${query.operation}:${query.table}`)).toEqual([
+      `select:${tableName(schema.webhookDelivery)}`,
+      `update:${tableName(schema.webhookDelivery)}`,
+      `update:${tableName(schema.webhookEndpoint)}`,
+    ]);
   });
 
   it("leaves exhausted rows alone", async () => {
