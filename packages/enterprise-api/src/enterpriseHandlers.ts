@@ -309,8 +309,14 @@ import {
   planCatalogueAddition,
   searchCatalogue,
 } from "@mattrax/software";
-import { derivePolicyDelivery, PolicySummaryCache, resolvePolicyScopes } from "./policyList.js";
-import { PolicyDeploymentResolutionCache, resolvePolicyDeployment } from "./policyDeployment.js";
+import { derivePolicyDelivery, isDeclarableAppleKind, resolvePolicyScopes } from "./policyList.js";
+import type { PolicySummaryConfiguration, RawPolicyAggregateRow } from "./policySummary.js";
+import {
+  buildPolicySummaryQuery,
+  policyAggregateRow,
+  policySummariesFromAggregate,
+} from "./policySummary.js";
+import { resolvePolicyDeployment } from "./policyDeployment.js";
 import {
   assertTenantOwnsIds,
   authCredentials,
@@ -412,6 +418,7 @@ import {
   syncGroupInheritance,
   toWebhookEndpointInfo,
   webhookDeliveryConfig,
+  isLegacyKind,
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
@@ -2533,21 +2540,6 @@ const createEnterpriseServiceImpl = ({
    */
   const storageUsageCache = new StorageUsageCache();
 
-  /**
-   * Recent deployment resolutions. Pagination asks for another offset on every
-   * scroll; a short-lived snapshot keeps that to a slice instead of expanding
-   * the fleet again. The TTL is intentionally shorter than a dashboard session
-   * so scope and declaration changes appear promptly.
-   */
-  const policyDeploymentResolutionCache = new PolicyDeploymentResolutionCache();
-
-  /**
-   * Enriched list rows for recent policy pages. A write request clears this
-   * tenant's entries, so the mutation that follows a save cannot be served a
-   * stale badge; declaration reports from MDM routes age out on the TTL.
-   */
-  const policySummaryCache = new PolicySummaryCache();
-
   const entraConsentRevocationTimeoutMs = configuredEntraConsentRevocationTimeoutMs ?? 20_000;
 
   const enrollmentProfileTtlSeconds = normalizeEnrollmentProfileTtlSeconds(
@@ -2819,11 +2811,6 @@ const createEnterpriseServiceImpl = ({
         if (apiToken.tenantId && apiToken.tenantId !== tenantId)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found" }));
       }
-
-      // A dashboard mutation can change a policy's scope, configuration or
-      // deployment. Drop its cached list summaries before the request proceeds
-      // so a list refreshed after the save cannot show the old badges.
-      if (access !== "read") policySummaryCache.invalidate(tenantId);
 
       // The credential's own ceiling. A browser session has none; an API token
       // or MCP connection may be narrowed to specific permissions, and the
@@ -9477,30 +9464,11 @@ const createEnterpriseServiceImpl = ({
    * renders. Every read is bounded by the supplied rows, so the paginated
    * search and the unpaginated picker share one implementation without an N+1.
    */
-  const policyRowsFor = (
-    organizationId: string,
-    rows: EnterprisePolicy[],
-    /**
-     * Only the paginated search opts into the summary cache. The unpaginated
-     * picker stays live because it is also used to verify an edit that just
-     * landed, and external declaration reports do not pass through a write
-     * request that could invalidate it.
-     */
-    cache = false,
-  ) =>
+  const policyRowsFor = (organizationId: string, rows: EnterprisePolicy[]) =>
     Effect.gen(function* () {
       if (rows.length === 0) return [];
 
       const policyIds = rows.map((row: EnterprisePolicy) => row.id);
-
-      // The exact page is often requested again (refresh, paging back). A
-      // dashboard write invalidates the tenant before it runs, so this never
-      // serves counts from before a mutation made through this API.
-      const cachedRows = cache
-        ? policySummaryCache.get(organizationId, policyIds, now())
-        : undefined;
-
-      if (cachedRows) return cachedRows;
 
       // The list needs counts for every row, so load the tenant's assignment
       // edges once instead of running the per-device resolver per policy (or
@@ -9899,7 +9867,7 @@ const createEnterpriseServiceImpl = ({
       const baseRows = yield* Effect.all(rows.map((row: EnterprisePolicy) => rowPolicy(row)));
       const baseById = new Map(baseRows.map((row) => [row.id, row]));
 
-      const summaries = policyIds.map((policyId) => ({
+      return policyIds.map((policyId) => ({
         ...baseById.get(policyId)!,
         configurationCount: configurationCountsByPolicy.get(policyId) ?? 0,
         userConfigurationCount: userConfigurationCountsByPolicy.get(policyId) ?? 0,
@@ -9907,11 +9875,95 @@ const createEnterpriseServiceImpl = ({
         scopedUserCount: scopes.get(policyId)?.userIds.size ?? 0,
         delivery: deliveryByPolicy.get(policyId),
       }));
-
-      if (cache) policySummaryCache.set(organizationId, policyIds, summaries, now());
-
-      return summaries;
     });
+
+  /**
+   * Set-based variant of {@link policyRowsFor} for the paginated search.
+   *
+   * It returns the same public row shape from one grouped query instead of
+   * expanding the assignment graph in memory. Configuration payloads are not
+   * selected at all: `hasVariables` is derived by the database, so the bytes
+   * transferred scale with the number of configuration kinds on the page rather
+   * than their JSON size.
+   */
+  const policyRowsAggregated = (organizationId: string, rows: EnterprisePolicy[]) =>
+    Effect.gen(function* () {
+      if (rows.length === 0) return [];
+
+      const policyIds = rows.map((row: EnterprisePolicy) => row.id);
+
+      const [configurationRows, deployments] = yield* Effect.all(
+        [
+          queryEffect(
+            db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                hash: schema.configuration.hash,
+                // JSON_SEARCH only walks string values, which is exactly what
+                // `containsPolicyVariables` does; the payload never leaves SQL.
+                hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
+              })
+              .from(schema.configuration)
+              .where(inArray(schema.configuration.policyId, policyIds)),
+          ),
+          queryEffect(
+            db
+              .select({
+                policyId: schema.policyDeployment.policyId,
+                value: max(schema.policyDeployment.version),
+              })
+              .from(schema.policyDeployment)
+              .where(inArray(schema.policyDeployment.policyId, policyIds))
+              .groupBy(schema.policyDeployment.policyId),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const configurationsByPolicy = new Map<string, Array<PolicySummaryConfiguration>>();
+
+      for (const configuration of configurationRows) {
+        if (configuration.scope === "user") continue;
+
+        if (!isDeclarableAppleKind(configuration.kind)) continue;
+
+        const list = configurationsByPolicy.get(configuration.policyId) ?? [];
+
+        list.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          hash: configuration.hash,
+          hasVariables: Number(configuration.hasVariables) === 1,
+          legacy: isLegacyKind(configuration.kind),
+          ordinal: list.length,
+        });
+        configurationsByPolicy.set(configuration.policyId, list);
+      }
+
+      const aggregateRows = yield* db.execute<RawPolicyAggregateRow>(
+        buildPolicySummaryQuery({
+          organizationId,
+          policyIds,
+          configurations: [...configurationsByPolicy.values()].flat(),
+        }),
+        "objects",
+      );
+
+      const baseRows = yield* Effect.all(rows.map((row: EnterprisePolicy) => rowPolicy(row)));
+
+      return policySummariesFromAggregate({
+        policyIds,
+        baseRows,
+        configurationRows,
+        deployments,
+        aggregates: aggregateRows.map(policyAggregateRow),
+      });
+    });
+
+  const supportsPolicyAggregates = () =>
+    typeof (db as { readonly execute?: unknown }).execute === "function";
 
   const groupRowsFor = (organizationId: string, rows: EnterpriseGroup[]) =>
     Effect.gen(function* () {
@@ -26582,31 +26634,6 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseNotFound({ message: "Policy deployment not found" }),
           );
 
-        const integer = (value: number | undefined, fallback: number) =>
-          value !== undefined && Number.isSafeInteger(value) ? value : fallback;
-
-        const limit = Math.min(Math.max(integer(query.limit, 50), 1), 200);
-        const offset = Math.max(integer(query.offset, 0), 0);
-
-        const cachedResolution = policyDeploymentResolutionCache.get(deployment.id, now());
-
-        const respond = (resolved: NonNullable<typeof cachedResolution>) => ({
-          policyId,
-          version: deployment.version,
-          createdAt: iso(deployment.createdAt),
-          createdByAccountId: deployment.createdByAccountId ?? null,
-          state: resolved.state,
-          counts: resolved.counts,
-          devices: resolved.devices.slice(offset, offset + limit),
-          offset,
-          nextOffset: offset + limit < resolved.devices.length ? offset + limit : null,
-        });
-
-        // A second page of the same deployment reuses the resolution instead
-        // of rebuilding the assignment graph, declarations and commands. The
-        // cache is short-lived because scope and evidence are not snapshotted.
-        if (cachedResolution) return respond(cachedResolution);
-
         // The assignment graph this policy can reach, loaded once. Scope
         // arithmetic is shared with the policy list, so the device set and the
         // counts here describe exactly the devices the policy targets.
@@ -26909,9 +26936,25 @@ const createEnterpriseServiceImpl = ({
           })),
         });
 
-        policyDeploymentResolutionCache.set(deployment.id, resolution, now());
+        const integer = (value: number | undefined, fallback: number) =>
+          value !== undefined && Number.isSafeInteger(value) ? value : fallback;
 
-        return respond(resolution);
+        const limit = Math.min(Math.max(integer(query.limit, 50), 1), 200);
+        const offset = Math.max(integer(query.offset, 0), 0);
+        const page = resolution.devices.slice(offset, offset + limit);
+
+        return {
+          policyId,
+          version: deployment.version,
+          createdAt: iso(deployment.createdAt),
+          createdByAccountId: deployment.createdByAccountId ?? null,
+          state: resolution.state,
+          counts: resolution.counts,
+          devices: page,
+          offset,
+          nextOffset:
+            offset + page.length < resolution.devices.length ? offset + page.length : null,
+        };
       }),
     rollbackPolicy: (request, tenantId, policyId, deploymentId) =>
       Effect.gen(function* () {
@@ -34058,7 +34101,12 @@ const createEnterpriseServiceImpl = ({
         );
 
         return {
-          policies: yield* policyRowsFor(ctx.organization.id, rows, true),
+          // The real database computes one grouped row per policy; the
+          // in-memory test store has no joins, so it keeps using the resolver,
+          // which is also the source of truth for the aggregate parity tests.
+          policies: supportsPolicyAggregates()
+            ? yield* policyRowsAggregated(ctx.organization.id, rows)
+            : yield* policyRowsFor(ctx.organization.id, rows),
           total: Number(total?.value ?? 0),
         };
       }),
