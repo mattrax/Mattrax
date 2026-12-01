@@ -3,7 +3,8 @@
  *
  * A script is a single file with no imports. The runtime provides `console`
  * and the `mattrax` host object; there is no filesystem, network or process
- * API. Reference this package to get completion for the host:
+ * API. `global.d.ts` declares the host for `"types": ["@mattrax/scripts"]`;
+ * this module exports the same contract for direct imports:
  *
  * ```ts
  * import type { MattraxScriptHost } from "@mattrax/scripts";
@@ -59,10 +60,3 @@ export interface MattraxScriptHost {
   /** Stop the script with an OS exit status (masked to eight bits). */
   exit(code?: number): never;
 }
-
-declare global {
-  /** The host object available to every TypeScript script. */
-  const mattrax: MattraxScriptHost;
-}
-
-export {};

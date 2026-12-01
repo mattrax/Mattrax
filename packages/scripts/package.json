@@ -7,13 +7,16 @@
   "license": "AGPL-3.0-only",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "types": "./global.d.ts",
       "default": "./src/index.ts"
     },
     "./package.json": "./package.json"
   },
-  "types": "./src/index.ts",
-  "files": ["src"],
+  "types": "./global.d.ts",
+  "files": ["global.d.ts", "src"],
+  "scripts": {
+    "test:types": "node scripts/typecheck-consumer.mjs"
+  },
   "devDependencies": {
     "typescript": "catalog:"
   }

@@ -80,10 +80,11 @@ The editor uses the TypeScript grammar and highlights the body. On save, the ser
    `satisfies`, non-null assertions); and
 3. stores the compiled JavaScript next to the source and delivers that to the device.
 
-This is syntax validation and type erasure, not a full type check. Install
-[`@mattrax/scripts`](https://github.com/mattrax/Mattrax/tree/main/packages/scripts) in a
-local project for editor completion and `tsc` checking before pasting the body into
-Mattrax.
+This is syntax validation and type erasure, not a full type check. The
+[`@mattrax/scripts`](https://github.com/mattrax/Mattrax/tree/main/packages/scripts) types
+are in this repository but are **not yet published on npm**. For a local editor/CI check,
+add the checkout as a `file:` dependency (`"@mattrax/scripts": "file:../Mattrax/packages/scripts"`)
+and set `"types": ["@mattrax/scripts"]`; publishing the package is a follow-up.
 
 The runtime is intentionally small. A TypeScript script gets:
 
@@ -97,7 +98,9 @@ mattrax.exit(0);                                         // optional exit code
   `console.warn` and `console.error` write to stderr. Object arguments are encoded as
   JSON.
 - `mattrax.env` is a read-only copy of the script environment plus
-  `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`.
+  `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`. The
+  `mattrax` global, `console` and the environment entries are read-only; assigning
+  to them does not change the runtime.
 - `mattrax.scriptId`, `mattrax.trigger` and `mattrax.runAs` describe the run.
 - `mattrax.exit(code)` finishes with that exit code. An uncaught exception exits 1 and its
   message goes to stderr.
