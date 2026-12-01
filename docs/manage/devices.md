@@ -13,6 +13,12 @@ filters, sorting, pagination, CSV export and bulk delete.
 - Sort by name, health, last seen, enrollment date or status.
 - API pagination up to 200 rows per page; the dashboard shows 50.
 
+The table itself is windowed: above 60 rows (and always for the paged fleet
+table) only the rows in and around the viewport are mounted, and above 12 columns
+only the visible columns are mounted. Scrolling, keyboard navigation, selection
+and the row-move animation all operate on the full row set, not just the mounted
+window. Dashboard table widgets use the same windowing inside their card.
+
 ### What search matches
 
 Search is case-insensitive and substring-based (`LIKE '%text%'`), across:
@@ -241,7 +247,10 @@ Tenants define their own device fields — cost centre, warranty end, loaner own
 else they track — instead of putting them in notes. A definition has a stable key, a label,
 a type (`text`, `number`, `boolean`, `date` or `select`), optional select options, a
 required flag and a visibility (`visible` attributes get table columns and CSV columns;
-`hidden` ones are API-only).
+`hidden` ones are API-only). The first four visible attributes are shown as fleet
+table columns by default; further attribute columns are declared and can be enabled
+from the table's **Columns** menu, so a tenant with dozens of attributes does not push
+the operational columns off the first screen.
 
 ### Sources
 

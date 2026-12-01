@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import { Match, Option, Schema } from "effect";
 import type { MdmColumn, MdmSortState } from "~/components/mdm/entity-table";
+import { attributeColumnHiddenByDefault } from "~/components/mdm/table-columns";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
 import { Badge, EmptyState, FilterBar, Skeleton } from "@mattrax/ui";
@@ -1085,13 +1086,19 @@ export default function DevicesPage() {
     setPage(0);
   };
 
-  /** One table column per visible custom attribute. */
+  /**
+   * One table column per visible custom attribute. Only the first few are
+   * shown by default: an attribute-heavy tenant would otherwise push the
+   * operational columns past the first viewport. The rest stay in the Columns
+   * menu and are still searchable.
+   */
   const attributeColumns = () =>
     (attributeDefinitions.data?.rows ?? [])
       .filter((definition) => definition.visibility === "visible")
-      .map((definition) => ({
+      .map((definition, index) => ({
         id: `attribute:${definition.key}`,
         header: definition.label,
+        defaultHidden: attributeColumnHiddenByDefault(index),
         search: (row: DeviceRow) => row.attributes?.[definition.key],
         cell: (row: DeviceRow) => {
           const value = row.attributes?.[definition.key];

@@ -13,9 +13,18 @@ import {
   DashboardWidgetConfig as DashboardWidgetConfigSchema,
 } from "@mattrax/enterprise-domain/client";
 import { Match, Option, Schema } from "effect";
-import { For, Show, createContext, createMemo, createSignal, useContext } from "solid-js";
+import {
+  For,
+  Show,
+  createContext,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isServer } from "@solidjs/web";
+import { getTableRenderWindow } from "~/components/mdm/table-render-window";
 import TimeHoverCard from "~/components/time-hover-card";
 import Markdown from "~/components/dashboard/markdown";
 import { useEnterprise } from "~/lib/enterprise/context";
@@ -581,6 +590,26 @@ export function DashboardWidgetView(props: {
   );
 }
 
+/** Widget rows are one line of `text-xs`; offsets stay a cheap prefix sum. */
+const WIDGET_TABLE_ROW_HEIGHT = 24;
+
+/** Cards are small, so the window starts here until the card measures itself. */
+const WIDGET_TABLE_DEFAULT_VIEWPORT = 240;
+
+/** Hard ceiling on mounted rows even if a card somehow measures as huge. */
+const WIDGET_TABLE_MAX_RENDERED_ROWS = 24;
+
+/** Below this, every row stays mounted so the table reads as plain markup. */
+const WIDGET_TABLE_VIRTUALIZE_THRESHOLD = 20;
+
+/**
+ * A dashboard widget table whose DOM is bounded by the card, not the query.
+ *
+ * A table widget may request up to 500 rows, while the card only shows a
+ * handful. Mounting every cell made a dashboard with several tables spend most
+ * of its render time on rows nobody can see. Rows outside the measured window
+ * are replaced with one spacer row, matching the fleet table's approach.
+ */
 function WidgetTable(props: {
   rows: ReadonlyArray<DashboardQueryRow>;
   columns: ReadonlyArray<string>;
@@ -588,13 +617,54 @@ function WidgetTable(props: {
   total: number;
   pending: boolean;
 }) {
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportHeight, setViewportHeight] = createSignal(WIDGET_TABLE_DEFAULT_VIEWPORT);
+  let viewportRef: HTMLDivElement | undefined;
+
+  const virtualized = () => props.rows.length > WIDGET_TABLE_VIRTUALIZE_THRESHOLD;
+  const offsets = createMemo(() =>
+    Array.from({ length: props.rows.length + 1 }, (_, index) => index * WIDGET_TABLE_ROW_HEIGHT),
+  );
+  const renderWindow = createMemo(() =>
+    virtualized()
+      ? getTableRenderWindow({
+          rowCount: props.rows.length,
+          offsets: offsets(),
+          scrollTop: scrollTop(),
+          viewportHeight: viewportHeight(),
+          overscan: 4,
+          maxRows: WIDGET_TABLE_MAX_RENDERED_ROWS,
+        })
+      : { start: 0, end: props.rows.length, top: 0, bottom: 0 },
+  );
+  const rendered = createMemo(() => props.rows.slice(renderWindow().start, renderWindow().end));
+
+  onSettled(() => {
+    const element = viewportRef;
+
+    if (!element || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (element.clientHeight > 0) setViewportHeight(element.clientHeight);
+    });
+
+    observer.observe(element);
+
+    return () => observer.disconnect();
+  });
+
   return (
-    <>
-      <div class="overflow-x-auto" aria-busy={props.pending ? "true" : undefined}>
-        <table class="w-full text-xs">
+    <div class="flex h-full min-h-0 flex-col">
+      <div
+        ref={viewportRef}
+        class="min-h-0 flex-1 overflow-auto overscroll-contain"
+        aria-busy={props.pending ? "true" : undefined}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      >
+        <table class="w-full text-xs" aria-rowcount={props.rows.length + 1}>
           <caption class="sr-only">{datasetRowsLabel(props.dataset)} matching this widget</caption>
           <thead class="text-left text-xs uppercase tracking-widest text-muted-foreground">
-            <tr>
+            <tr aria-rowindex="1">
               <For each={props.columns}>
                 {(column) => (
                   <th scope="col" class="whitespace-nowrap px-1.5 py-1.5 font-medium">
@@ -605,9 +675,22 @@ function WidgetTable(props: {
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <For each={props.rows}>
-              {(row) => (
-                <tr class="transition-colors duration-150 ease-swift hover:bg-hover">
+            <Show when={renderWindow().top > 0}>
+              <tr
+                aria-hidden="true"
+                class="h-(--widget-table-gap)"
+                style={{ "--widget-table-gap": `${renderWindow().top}px` }}
+              >
+                <td colspan={Math.max(props.columns.length, 1)} class="p-0" />
+              </tr>
+            </Show>
+            <For each={rendered()}>
+              {(row, index) => (
+                <tr
+                  aria-rowindex={renderWindow().start + index() + 2}
+                  class="h-(--widget-table-row) transition-colors duration-150 ease-swift hover:bg-hover"
+                  style={{ "--widget-table-row": `${WIDGET_TABLE_ROW_HEIGHT}px` }}
+                >
                   <For each={props.columns}>
                     {(column) => (
                       <td class="max-w-48 px-1.5 py-1.5 text-muted-foreground">
@@ -618,13 +701,22 @@ function WidgetTable(props: {
                 </tr>
               )}
             </For>
+            <Show when={renderWindow().bottom > 0}>
+              <tr
+                aria-hidden="true"
+                class="h-(--widget-table-gap)"
+                style={{ "--widget-table-gap": `${renderWindow().bottom}px` }}
+              >
+                <td colspan={Math.max(props.columns.length, 1)} class="p-0" />
+              </tr>
+            </Show>
           </tbody>
         </table>
       </div>
       <p role="status" class="mt-1.5 text-xs text-muted-foreground">
         {props.rows.length} of {props.total} rows
       </p>
-    </>
+    </div>
   );
 }
 

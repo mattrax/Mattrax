@@ -238,7 +238,7 @@ describe("dashboard widget config decoding", () => {
     expect(decode).toHaveBeenCalledTimes(2);
   });
 
-  it("decodes once for a 200-row, nine-column table with no per-cell decode", () => {
+  it("bounds the mounted cells of a 200-row, nine-column table", () => {
     const probe = countedConfig();
 
     dashboardWidgetQueryRequest(widget({ config: probe.config }));
@@ -256,11 +256,34 @@ describe("dashboard widget config decoding", () => {
       ),
     );
 
-    expect(html.match(/<td/g)).toHaveLength(1_800);
+    // The card is clipped, so only the measured window is mounted. 24 rows is
+    // the hard cap; a nine-column table therefore stays far below 1,800 cells.
+    const cells = html.match(/<td/g) ?? [];
+
+    expect(cells.length).toBeGreaterThan(0);
+    expect(cells.length).toBeLessThanOrEqual(24 * COLUMNS.length);
     expect(html).toContain('scope="col"');
     expect(html).toContain("Devices matching this widget");
+    expect(html).toContain('aria-rowcount="201"');
     expect(text).toContain("200 of 200 rows");
     expect(accesses).toEqual(probe.accesses);
+  });
+
+  it("keeps every row mounted below the virtualization threshold", () => {
+    const small = rows.slice(0, 9);
+
+    const { html, text } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: widget({ config: { dataset: "devices", columns: COLUMNS, limit: 9 } }),
+          tenantId: "tenant-1",
+          batch: batchOf({ total: 9, rows: small, buckets: [] }),
+        }),
+      ),
+    );
+
+    expect(html.match(/<td/g)).toHaveLength(9 * COLUMNS.length);
+    expect(text).toContain("9 of 9 rows");
   });
 
   it("degrades a widget whose stored config predates the typed fields", () => {
