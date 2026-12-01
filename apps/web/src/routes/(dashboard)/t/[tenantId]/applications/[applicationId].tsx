@@ -276,9 +276,6 @@ export default function ApplicationDetailPage() {
   );
 
   const vpp = useQuery(() => enterpriseQueries.vpp(params.tenantId));
-  const compliance = useQuery(() =>
-    enterpriseQueries.applicationCompliance(params.tenantId, row()?.bundleId ?? ""),
-  );
   const vppAssets = useQuery(() => enterpriseQueries.vppAssets(params.tenantId));
   const vppAssignments = useQuery(() => enterpriseQueries.vppAssignments(params.tenantId));
   const directory = useQuery(() => enterpriseQueries.directory(params.tenantId));
@@ -294,6 +291,13 @@ export default function ApplicationDetailPage() {
     (data: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
   );
   const row = () => decodeApplication(settledQueryData(app));
+  // A storefront-only app has no bundle id, so the compliance query is
+  // disabled. Solid Query suspends a disabled query with no data forever;
+  // the placeholder keeps the licence card empty instead of the route stuck.
+  const compliance = useQuery(() => ({
+    ...enterpriseQueries.applicationCompliance(params.tenantId, row()?.bundleId ?? ""),
+    placeholderData: { application: null, licence: null },
+  }));
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   /** Bumped after our own save and by "Reload latest" to reseed the form. */
   const [seedEpoch, setSeedEpoch] = createSignal(0);

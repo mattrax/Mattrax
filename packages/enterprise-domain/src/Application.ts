@@ -27,7 +27,7 @@ export const ApplicationInstallerRow = Schema.Struct({
   storeId: Schema.optional(NullableString),
   fileName: Schema.optional(NullableString),
   contentType: Schema.optional(NullableString),
-  size: Schema.optional(Schema.Number),
+  size: Schema.optional(Schema.NullOr(Schema.Number)),
   sha256: Schema.optional(NullableString),
   /** Minimum device OS version this installer supports. */
   minOsVersion: Schema.optional(NullableString),
@@ -72,7 +72,7 @@ export const ApplicationRow = Schema.Struct({
   storeId: Schema.optional(NullableString),
   fileName: Schema.optional(NullableString),
   contentType: Schema.optional(NullableString),
-  size: Schema.optional(Schema.Number),
+  size: Schema.optional(Schema.NullOr(Schema.Number)),
   sha256: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
   installers: Schema.Array(ApplicationInstallerRow),
@@ -171,7 +171,7 @@ export const ApplicationNode = Schema.Struct({
    */
   catalogueDevices: Schema.optional(Schema.Array(CatalogueDeviceState)),
   /** Roll-up of `catalogueDevices`; present when this is a catalogue app. */
-  catalogueSummary: Schema.optional(CatalogueDeviceStateCounts),
+  catalogueSummary: Schema.optional(Schema.NullOr(CatalogueDeviceStateCounts)),
   /** Installer version the catalogue currently targets for this application. */
   catalogueTargetVersion: Schema.optional(NullableString),
 });
