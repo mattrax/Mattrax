@@ -114,6 +114,7 @@ import {
 } from "@mattrax/mdm-core";
 import {
   WebhookDestinationCache,
+  WebhookDestinationPolicy,
   defaultWebhookDestinationCache,
   makeWebhookDestinationPolicy,
 } from "@mattrax/mdm-core";
@@ -776,7 +777,10 @@ const emailOutboxJob = (env: Env) =>
  * new violations with `notifiedAt = null`; this sweep signs the webhook and
  * queues the optional email, then records that the event went out.
  */
-const restrictedSoftwareNotificationsJob = (env: Env) =>
+const restrictedSoftwareNotificationsJob = (
+  env: Env,
+  webhookDestination: WebhookDestinationPolicyService,
+) =>
   Effect.gen(function* () {
     const db = yield* Db;
 
@@ -785,7 +789,15 @@ const restrictedSoftwareNotificationsJob = (env: Env) =>
       authSecret: env.AUTH_SECRET,
       email: resolveMailer(env).transport,
     });
-  }).pipe(Effect.orDie, Effect.provide(Db.layer), Effect.provide(databaseLayer(env)));
+  }).pipe(
+    Effect.orDie,
+    // The notification helper calls dispatchWebhookEvent directly, outside the
+    // request graph; give it the same resolver as the API instead of the DoH
+    // fallback.
+    Effect.provideService(WebhookDestinationPolicy, webhookDestination),
+    Effect.provide(Db.layer),
+    Effect.provide(databaseLayer(env)),
+  );
 
 /**
  * Review the deployment origin's TLS certificate. Runs from the hourly trigger
@@ -1484,6 +1496,12 @@ const makeAppLayer = (
     // construction: raw HttpRouter routes (MDM, SCEP, SCIM) resolve it when an
     // audit/webhook dispatch runs.
     Layer.provideMerge(httpClientLayer),
+    // Raw MDM/audit paths (Windows check-ins in particular) dispatch webhooks
+    // outside the API service graph, so the resolver must be in the request
+    // fibre's context rather than only in layer construction.
+    Layer.provideMerge(
+      Layer.succeed(WebhookDestinationPolicy, webhookDestination),
+    ),
     Layer.provideMerge(telemetryLayer),
   );
 };
@@ -2183,7 +2201,7 @@ export const createApiRuntime = (
           }),
           observeJob(
             "Scheduled restricted software notifications failed",
-            restrictedSoftwareNotificationsJob(env),
+            restrictedSoftwareNotificationsJob(env, webhookDestination),
             (result) => {
               if (result.notified > 0)
                 console.log("Scheduled restricted software notifications complete", result);
