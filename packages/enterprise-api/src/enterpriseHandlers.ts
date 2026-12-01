@@ -20,6 +20,7 @@ import {
   ReportId,
   RequestId,
   RevisionId,
+  JobId,
   RoleId,
   TenantId,
   TokenId,
@@ -51,6 +52,7 @@ import type {
   EnterpriseServiceResults,
   enterpriseAccountApi,
   enterpriseCutoverApi,
+  enterpriseJobApi,
   enterpriseAdeApi,
   enterpriseDashboardApi,
   enterpriseDeviceViewApi,
@@ -147,7 +149,12 @@ import {
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
   dashboardQueryForWidget,
+  dashboardIconProblem,
   DashboardWidgetConfig,
+  emptySidebarPreference,
+  normalizeSidebarPreference,
+  sidebarPreferenceProblem,
+  SIDEBAR_DASHBOARD_PREFIX,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
   DASHBOARD_LAYOUT_MAX_CHANGES,
@@ -194,8 +201,10 @@ import {
   policyVariableInfo,
   splitEntityValues,
   APPLICATION_LIST_SORTS,
+  DIRECTORY_GROUP_LIST_SORTS,
   GROUP_LIST_SORTS,
   POLICY_LIST_SORTS,
+  USER_LIST_SORTS,
   validateAttributeValue,
   windowsActivationStatusFromLicenseStatus,
   windowsLicenseStatusValue,
@@ -256,6 +265,7 @@ import { DEVICE_HANDOVER_SECRET_KINDS } from "@mattrax/enterprise-domain";
 import { MCP_EXPOSED_TOOL_ENDPOINTS } from "@mattrax/enterprise-domain/mcpRoutes";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain";
 import type { HeaderRecord } from "@mattrax/enterprise-domain";
+import type { SidebarPinnedDashboard, SidebarPreference } from "@mattrax/enterprise-domain";
 import type {
   AttributeSource,
   DevicePreRegistrationImportResponse,
@@ -769,17 +779,30 @@ import { loadScepCaState } from "@mattrax/enterprise-backend";
 import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
+  backupRunFromRow,
+  cleanupTenantJobInputs,
+  enqueueTenantBackup,
+  findTenantJob,
+  listTenantJobs as listTenantJobRuns,
   listTenantBackups as listTenantBackupRuns,
-  runTenantBackup as runTenantBackupForTenant,
+  makeTenantJobHandlers,
+  readArtifact,
+  runTenantJob,
   setBackupRetention,
   deleteBackupRun,
+  tenantJobInfo,
+  TenantJobConflict,
   BackupActionError,
 } from "@mattrax/enterprise-backend";
+
 import { teardownTenant, TenantTeardownStepFailed } from "@mattrax/enterprise-backend";
 import type { DeviceUnenrollSummary, UnreachableDevice } from "@mattrax/enterprise-backend";
 import {
-  restoreTenantFromBackup,
-  restoreTenantFromUploadedBundle,
+  enqueueTenantRestore,
+  enqueueTenantExport,
+  enqueueTenantCutoverExport,
+  enqueueTenantCutoverImport,
+  tenantRestoreInputKey,
   validateTenantRestoreBundle,
 } from "@mattrax/enterprise-backend";
 import {
@@ -789,14 +812,8 @@ import {
   windowsMsiInstallPayload,
 } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
+import { collectTenantStorageUsage, StorageUsageCache } from "@mattrax/enterprise-backend";
 import {
-  buildTenantExport,
-  collectTenantStorageUsage,
-  StorageUsageCache,
-} from "@mattrax/enterprise-backend";
-import {
-  buildTenantCutover,
-  importTenantCutover,
   preflightTenantOriginSwitch,
   previewTenantCutover,
   TenantCutoverError,
@@ -3729,6 +3746,41 @@ const createEnterpriseServiceImpl = ({
     Effect.promise(() => deriveDeploymentId({ origin })).pipe(
       Effect.map((value) => DeploymentId.fromParam(`dep_${value}`)),
     );
+
+  /**
+   * Dispatch a durable job on the request's keep-alive path. The row is
+   * already queued, so a failed enqueue or a crashed isolate still leaves work
+   * for the maintenance sweep; when this host has no background queue the run
+   * is executed inline so a single-node deployment behaves as before.
+   */
+  const dispatchTenantJob = (organizationId: string, jobId: string) =>
+    Effect.gen(function* () {
+      const r2 = yield* R2Storage;
+      const identity = yield* deploymentId();
+
+      const run = Effect.gen(function* () {
+        const startedAt = new Date();
+
+        yield* runTenantJob(db, jobId, {
+          now: startedAt,
+          onTerminal: cleanupTenantJobInputs,
+          handlers: makeTenantJobHandlers(db, startedAt, {
+            authSecret,
+            origin,
+            deploymentId: identity,
+          }),
+        });
+      }).pipe(Effect.provideService(R2Storage, r2));
+
+      if (backgroundDelivery) {
+        const accepted = yield* backgroundDelivery.enqueue("tenant.job", run, {
+          organizationId,
+        });
+
+        if (!accepted) yield* run;
+      } else yield* run;
+    });
+
 
   type AuditContext = {
     readonly account: { readonly id: string; readonly email: string };
@@ -10107,7 +10159,7 @@ const createEnterpriseServiceImpl = ({
   const dashboardSummaryRow = (
     row: Pick<
       typeof schema.dashboard.$inferSelect,
-      "id" | "name" | "description" | "isDefault" | "createdAt" | "updatedAt"
+      "id" | "name" | "description" | "icon" | "iconUrl" | "isDefault" | "createdAt" | "updatedAt"
     >,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
@@ -10116,6 +10168,8 @@ const createEnterpriseServiceImpl = ({
     id: row.id,
     name: row.name,
     description: row.description,
+    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+    iconUrl: row.iconUrl ?? null,
     isDefault: row.isDefault,
     widgetCount,
     previewWidgets,
@@ -10140,6 +10194,50 @@ const createEnterpriseServiceImpl = ({
 
       return row;
     });
+
+  /** Names and artwork for the dashboards a member pinned to their rail. */
+  const sidebarPinnedDashboards = (
+    organizationId: string,
+    preference: { readonly pinned: ReadonlyArray<string> },
+  ) => {
+    const ids = preference.pinned
+      .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+      .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+
+    if (ids.length === 0) return Effect.succeed([]);
+
+    return db
+      .select({
+        id: schema.dashboard.id,
+        name: schema.dashboard.name,
+        icon: schema.dashboard.icon,
+        iconUrl: schema.dashboard.iconUrl,
+      })
+      .from(schema.dashboard)
+      .where(
+        and(eq(schema.dashboard.organizationId, organizationId), inArray(schema.dashboard.id, ids)),
+      )
+      .pipe(
+        Effect.map((rows) => {
+          const byId = new Map(rows.map((row) => [row.id, row]));
+
+          return ids.flatMap((id) => {
+            const row = byId.get(id);
+
+            return row
+              ? [
+                  {
+                    id: row.id,
+                    name: row.name,
+                    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+                    iconUrl: row.iconUrl ?? null,
+                  } satisfies SidebarPinnedDashboard,
+                ]
+              : [];
+          });
+        }),
+      );
+  };
 
   const loadDashboardWidgets = (dashboardId: string) =>
     db
@@ -10596,6 +10694,46 @@ const createEnterpriseServiceImpl = ({
     },
   ];
 
+  const userQueryFields: EntityQueryField[] = [
+    { id: "name", kind: "text" },
+    { id: "email", kind: "text" },
+    {
+      id: "source",
+      kind: "select",
+      options: [
+        { value: "entra", label: "Entra" },
+        { value: "google", label: "Google" },
+        { value: "scim", label: "SCIM" },
+        { value: "manual", label: "Manual" },
+      ],
+    },
+  ];
+
+  const userListFields: EntityListField[] = [
+    { id: "name", kind: "text", target: schema.user.name },
+    { id: "email", kind: "text", target: schema.user.email },
+    { id: "source", kind: "select", target: schema.user.source },
+  ];
+
+  const directoryGroupQueryFields: EntityQueryField[] = [
+    { id: "name", kind: "text" },
+    {
+      id: "source",
+      kind: "select",
+      options: [
+        { value: "scim", label: "SCIM" },
+        { value: "graph", label: "Entra" },
+        { value: "google", label: "Google" },
+        { value: "manual", label: "Manual" },
+      ],
+    },
+  ];
+
+  const directoryGroupListFields: EntityListField[] = [
+    { id: "name", kind: "text", target: schema.userGroup.name },
+    { id: "source", kind: "select", target: schema.userGroup.source },
+  ];
+
   /** One condition as SQL, or `undefined` for a field or operator it cannot express. */
   const entityListConditionWhere = (
     condition: EntityCondition,
@@ -10760,6 +10898,63 @@ const createEnterpriseServiceImpl = ({
     const column = applicationListOrderColumn(filters.sort);
 
     return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.application.id)];
+  };
+
+  const userListWhere = (filters: NormalizedListPage) =>
+    and(
+      filters.q
+        ? or(
+            like(schema.user.name, `%${escapeLike(filters.q)}%`),
+            like(schema.user.email, `%${escapeLike(filters.q)}%`),
+          )
+        : undefined,
+      entityListConditions(filters.conditions, userListFields),
+    );
+
+  const userListOrderColumn = (sort: string): AnyColumn => {
+    switch (sort) {
+      case "email":
+        return schema.user.email;
+      case "source":
+        return schema.user.source;
+      case "updatedAt":
+        return schema.user.updatedAt;
+      case "createdAt":
+        return schema.user.createdAt;
+      default:
+        return schema.user.name;
+    }
+  };
+
+  const userListOrder = (filters: NormalizedListPage) => {
+    const column = userListOrderColumn(filters.sort);
+
+    return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.user.id)];
+  };
+
+  const directoryGroupListWhere = (filters: NormalizedListPage) =>
+    and(
+      filters.q ? like(schema.userGroup.name, `%${escapeLike(filters.q)}%`) : undefined,
+      entityListConditions(filters.conditions, directoryGroupListFields),
+    );
+
+  const directoryGroupListOrderColumn = (sort: string): AnyColumn => {
+    switch (sort) {
+      case "source":
+        return schema.userGroup.source;
+      case "updatedAt":
+        return schema.userGroup.updatedAt;
+      case "createdAt":
+        return schema.userGroup.createdAt;
+      default:
+        return schema.userGroup.name;
+    }
+  };
+
+  const directoryGroupListOrder = (filters: NormalizedListPage) => {
+    const column = directoryGroupListOrderColumn(filters.sort);
+
+    return [filters.direction === "desc" ? desc(column) : asc(column), asc(schema.userGroup.id)];
   };
 
   /**
@@ -13467,21 +13662,45 @@ const createEnterpriseServiceImpl = ({
           summary: { tenantId, includeAudit },
         });
 
-        return yield* buildTenantExport(db, ctx.organization, { includeAudit });
+        const queued = yield* enqueueTenantExport(db, ctx.organization.id, {
+          includeAudit,
+          requestedByAccountId: ctx.account.id,
+        }).pipe(
+          Effect.mapError(
+            () => new EnterpriseDbError({ message: "Could not queue the tenant export" }),
+          ),
+        );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "export" as const, status: "queued" as const };
       }),
     runTenantBackup: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const result = yield* runTenantBackupForTenant(db, ctx.organization.id, "manual", {
+        const queued = yield* enqueueTenantBackup(db, ctx.organization.id, "manual", {
           actor: { accountId: ctx.account.id, email: ctx.account.email },
         }).pipe(
           Effect.mapError(
-            () => new EnterpriseDbError({ message: "Could not record the backup run" }),
+            () => new EnterpriseDbError({ message: "Could not queue the backup run" }),
           ),
         );
 
-        return backupRunInfo(result);
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        // The inline path (no background queue) has already finished; return
+        // the current row so the caller sees the artifact, not the queued stub.
+        const [current] = yield* db
+          .select()
+          .from(schema.backupRun)
+          .where(eq(schema.backupRun.id, queued.run.id))
+          .limit(1);
+
+        return {
+          ...backupRunInfo(current ? backupRunFromRow(current) : queued.run),
+          jobId: queued.jobId,
+        };
       }),
     listTenantBackups: (request, tenantId) =>
       Effect.gen(function* () {
@@ -13492,6 +13711,83 @@ const createEnterpriseServiceImpl = ({
         );
 
         return { backups: rows.map(backupRunInfo) };
+      }),
+    listTenantJobs: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const limit = Number(query?.limit ?? 20);
+        const rows = yield* listTenantJobRuns(db, ctx.organization.id, {
+          ...(query?.kind === undefined ? {} : { kind: query.kind }),
+          ...(Number.isFinite(limit) ? { limit } : {}),
+        }).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load tenant jobs" })),
+        );
+
+        return { jobs: rows.map(tenantJobInfo) };
+      }),
+    getTenantJob: (request, tenantId, jobId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const row = yield* findTenantJob(db, ctx.organization.id, jobId).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
+        );
+
+        if (!row)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Job not found" }));
+
+        return tenantJobInfo(row);
+      }),
+    downloadTenantJobArtifact: (request, tenantId, jobId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "read");
+        const row = yield* findTenantJob(db, ctx.organization.id, jobId).pipe(
+          Effect.mapError(() => new EnterpriseDbError({ message: "Could not load the job" })),
+        );
+
+        if (!row || !row.artifactKey || row.status !== "succeeded")
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "The job has no downloadable artifact yet" }),
+          );
+
+        const input = (row.input ?? {}) as { readonly action?: unknown };
+        const cutover = row.kind === "cutover";
+
+        if (row.kind === "backup" && !ctx.permissions.has("backups.read"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Your role cannot download tenant backups.",
+            }),
+          );
+
+        if (row.kind !== "backup" && !ctx.permissions.has("tenant.export"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Your role cannot download a tenant export.",
+            }),
+          );
+
+        if (cutover && input.action === "export")
+          yield* requireStepUp(auth, request, origin, "cutover-export");
+
+        const r2 = yield* R2Storage;
+        const artifact = yield* readArtifact(r2, row.artifactKey).pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "R2FileNotFound"
+              ? new EnterpriseNotFound({
+                  message: "The job artifact is no longer available",
+                })
+              : new EnterpriseR2InternalError({
+                  message: "Could not read the job artifact",
+                }),
+          ),
+        );
+
+        return {
+          content: artifact.text,
+          filename:
+            artifact.manifest?.filename ??
+            `tenant-${ctx.organization.slug}-${row.kind}-${row.id}.json`,
+        };
       }),
     downloadTenantBackup: (request, tenantId, backupId) =>
       Effect.gen(function* () {
@@ -13515,23 +13811,23 @@ const createEnterpriseServiceImpl = ({
         });
 
         const r2 = yield* R2Storage;
-        const object = yield* r2.get(run.r2Key);
-
-        if (!object)
-          return yield* Effect.fail(
-            new EnterpriseR2FileNotFound({ message: "The backup object is no longer available" }),
-          );
-
-        const content = yield* Effect.tryPromise({
-          try: () => object.text(),
-          catch: () => new EnterpriseR2InternalError({ message: "Could not read the backup" }),
-        });
+        const artifact = yield* readArtifact(r2, run.r2Key).pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "R2FileNotFound"
+              ? new EnterpriseR2FileNotFound({
+                  message: "The backup object is no longer available",
+                })
+              : new EnterpriseR2InternalError({ message: "Could not read the backup" }),
+          ),
+        );
 
         return {
-          content,
-          filename: `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
-            run.startedAt,
-          ).slice(0, 10)}.json`,
+          content: artifact.text,
+          filename:
+            artifact.manifest?.filename ??
+            `tenant-${safeFilename(ctx.organization.slug)}-backup-${iso(
+              run.startedAt,
+            ).slice(0, 10)}.json`,
         };
       }),
     pinTenantBackup: (request, tenantId, backupId) =>
@@ -13587,15 +13883,32 @@ const createEnterpriseServiceImpl = ({
 
         const body: { confirm?: string } = payload ?? {};
 
-        return yield* restoreTenantFromBackup(db, ctx.organization, {
-          backupId,
+        if ((body.confirm ?? "") !== ctx.organization.slug)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Type the tenant slug to confirm this restore",
+            }),
+          );
+
+        const queued = yield* enqueueTenantRestore(db, {
+          organizationId: ctx.organization.id,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
-          confirm: body.confirm ?? "",
+          input: {
+            source: "backup",
+            backupId,
+            confirm: body.confirm ?? "",
+          },
         }).pipe(
-          Effect.mapError((error) =>
-            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          Effect.mapError((cause) =>
+            cause instanceof TenantJobConflict
+              ? new EnterpriseConflict({ message: cause.message })
+              : new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "restore" as const, status: "queued" as const };
       }),
     previewTenantBackupRestore: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -13728,6 +14041,13 @@ const createEnterpriseServiceImpl = ({
           Effect.mapError(restoreFailure),
         );
 
+        if ((payload.confirm ?? "") !== ctx.organization.slug)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Type the tenant slug to confirm this restore",
+            }),
+          );
+
         yield* requireStepUp(auth, request, origin, "backup-restore");
 
         const counts = {
@@ -13761,15 +14081,41 @@ const createEnterpriseServiceImpl = ({
           },
         });
 
-        return yield* restoreTenantFromUploadedBundle(db, ctx.organization, {
-          bundle,
+        const jobId = JobId.make();
+        const inputKey = tenantRestoreInputKey(ctx.organization.id, jobId);
+        const r2 = yield* R2Storage;
+
+        // Stage the validated bundle before queueing; the job can then resume
+        // after a restart without the HTTP request.
+        yield* r2.put(inputKey, JSON.stringify(bundle), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+
+        const queued = yield* enqueueTenantRestore(db, {
+          id: jobId,
+          organizationId: ctx.organization.id,
           actor: { accountId: ctx.account.id, email: ctx.account.email },
-          confirm: payload.confirm ?? "",
+          input: {
+            source: "upload",
+            inputKey,
+            confirm: payload.confirm ?? "",
+          },
         }).pipe(
-          Effect.mapError((error) =>
-            error instanceof BackupActionError ? backupActionFailure(error) : restoreFailure(error),
+          // Rejecting a concurrent restore must not leave its staged bundle
+          // behind in object storage.
+          Effect.tapError(() =>
+            r2.delete(inputKey).pipe(Effect.catch(() => Effect.void)),
+          ),
+          Effect.mapError((cause) =>
+            cause instanceof TenantJobConflict
+              ? new EnterpriseConflict({ message: cause.message })
+              : new EnterpriseDbError({ message: "Could not queue the tenant restore" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "restore" as const, status: "queued" as const };
       }),
     importTenant: (request, payload) =>
       Effect.gen(function* () {
@@ -14438,19 +14784,29 @@ const createEnterpriseServiceImpl = ({
 
         const identity = yield* deploymentId();
 
-        return yield* buildTenantCutover(db, ctx.organization, {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseConflict({
+              message: "AUTH_SECRET must be configured to run a durable cutover export.",
+            }),
+          );
+
+        const queued = yield* enqueueTenantCutoverExport(db, ctx.organization.id, {
           passphrase: payload.passphrase,
-          sections: payload.sections,
+          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
           origin,
           deploymentId: identity,
+          requestedByAccountId: ctx.account.id,
           authSecret,
         }).pipe(
-          Effect.mapError((cause) =>
-            cause instanceof TenantCutoverError
-              ? cutoverFailure(cause)
-              : new EnterpriseInternal({ message: "Could not build the cutover archive" }),
+          Effect.mapError(
+            () => new EnterpriseInternal({ message: "Could not queue the cutover export" }),
           ),
         );
+
+        yield* dispatchTenantJob(ctx.organization.id, queued.jobId);
+
+        return { jobId: queued.jobId, kind: "cutover" as const, status: "queued" as const };
       }),
     previewTenantCutover: (request, payload) =>
       Effect.gen(function* () {
@@ -14535,7 +14891,14 @@ const createEnterpriseServiceImpl = ({
 
         const identity = yield* deploymentId();
 
-        return yield* importTenantCutover(db, {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseConflict({
+              message: "AUTH_SECRET must be configured to run a durable cutover import.",
+            }),
+          );
+
+        const queued = yield* enqueueTenantCutoverImport(db, {
           archive: payload.archive,
           passphrase: payload.passphrase,
           confirm: payload.confirm,
@@ -14544,18 +14907,37 @@ const createEnterpriseServiceImpl = ({
           targetDeploymentId: identity,
           targetOrigin: origin,
           authSecret,
-          allowCrossDeployment: payload.allowCrossDeployment,
-          replaceConfiguration: payload.replaceConfiguration,
-          replaceScepCa: payload.replaceScepCa,
-          replaceEscrowKey: payload.replaceEscrowKey,
-          deviceConflicts: payload.deviceConflicts,
+          ...(payload.allowCrossDeployment === undefined
+            ? {}
+            : { allowCrossDeployment: payload.allowCrossDeployment }),
+          ...(payload.replaceConfiguration === undefined
+            ? {}
+            : { replaceConfiguration: payload.replaceConfiguration }),
+          ...(payload.replaceScepCa === undefined ? {} : { replaceScepCa: payload.replaceScepCa }),
+          ...(payload.replaceEscrowKey === undefined
+            ? {}
+            : { replaceEscrowKey: payload.replaceEscrowKey }),
+          ...(payload.deviceConflicts === undefined
+            ? {}
+            : { deviceConflicts: payload.deviceConflicts }),
         }).pipe(
           Effect.mapError((cause) =>
             cause instanceof TenantCutoverError
               ? cutoverFailure(cause)
-              : new EnterpriseInternal({ message: "Could not import the cutover archive" }),
+              : cause instanceof TenantJobConflict
+                ? new EnterpriseConflict({ message: cause.message })
+                : new EnterpriseDbError({ message: "Could not queue the cutover import" }),
           ),
         );
+
+        yield* dispatchTenantJob(queued.organizationId, queued.jobId);
+
+        return {
+          jobId: queued.jobId,
+          kind: "cutover" as const,
+          status: "queued" as const,
+          tenantId: queued.organizationId,
+        };
       }),
     getTenantCutoverPreflight: (request, tenantId, query) =>
       Effect.gen(function* () {
@@ -15628,6 +16010,113 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
 
         return { requireMfa: ctx.organization.requireMfa };
+      }),
+    getSidebarPreference: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const [row] = yield* db
+          .select({
+            order: schema.accountSidebarPreference.order,
+            pinned: schema.accountSidebarPreference.pinned,
+          })
+          .from(schema.accountSidebarPreference)
+          .where(
+            and(
+              eq(schema.accountSidebarPreference.accountId, ctx.account.id),
+              eq(schema.accountSidebarPreference.organizationId, ctx.organization.id),
+            ),
+          )
+          .limit(1);
+
+        const stored: SidebarPreference = row ?? emptySidebarPreference();
+        const canReadDashboards = hasPermission(ctx.permissions, "dashboards.read");
+        const dashboards = canReadDashboards
+          ? yield* sidebarPinnedDashboards(ctx.organization.id, stored)
+          : [];
+        const existing = new Set(dashboards.map((dashboard) => dashboard.id));
+        const normalized = normalizeSidebarPreference(stored);
+        const preference: SidebarPreference = {
+          order: normalized.order,
+          // A deleted dashboard must not leave a dead rail entry. Keep the
+          // token only while this role can see the dashboard inventory.
+          pinned: normalized.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              !canReadDashboards ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
+        };
+
+        return { preference, dashboards };
+      }),
+    saveSidebarPreference: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const candidate: SidebarPreference = {
+          order: [...payload.order],
+          pinned: [...payload.pinned],
+        };
+        const problem = sidebarPreferenceProblem(candidate);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const dashboardIds = candidate.pinned
+          .filter((token) => token.startsWith(SIDEBAR_DASHBOARD_PREFIX))
+          .map((token) => token.slice(SIDEBAR_DASHBOARD_PREFIX.length));
+        const existing = new Set<string>();
+
+        if (dashboardIds.length > 0) {
+          const rows = yield* db
+            .select({ id: schema.dashboard.id })
+            .from(schema.dashboard)
+            .where(
+              and(
+                eq(schema.dashboard.organizationId, ctx.organization.id),
+                inArray(schema.dashboard.id, dashboardIds),
+              ),
+            );
+
+          for (const row of rows) existing.add(row.id);
+        }
+
+        // A dashboard deleted in another tab (or while pins lived only in
+        // browser storage) must not reject the whole layout. Drop the dead
+        // token and keep every valid pin.
+        const preference: SidebarPreference = {
+          order: candidate.order,
+          pinned: candidate.pinned.filter(
+            (token) =>
+              !token.startsWith(SIDEBAR_DASHBOARD_PREFIX) ||
+              existing.has(token.slice(SIDEBAR_DASHBOARD_PREFIX.length)),
+          ),
+        };
+
+        const timestamp = now();
+        yield* db
+          .insert(schema.accountSidebarPreference)
+          .values({
+            id: crypto.randomUUID(),
+            accountId: ctx.account.id,
+            organizationId: ctx.organization.id,
+            order: [...preference.order],
+            pinned: [...preference.pinned],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .onDuplicateKeyUpdate({
+            set: {
+              order: [...preference.order],
+              pinned: [...preference.pinned],
+              updatedAt: timestamp,
+            },
+          });
+
+        return {
+          preference,
+          dashboards: hasPermission(ctx.permissions, "dashboards.read")
+            ? yield* sidebarPinnedDashboards(ctx.organization.id, preference)
+            : [],
+        };
       }),
     patchTenantSecurity: (request, tenantId, payload) =>
       Effect.gen(function* () {
@@ -28385,9 +28874,7 @@ const createEnterpriseServiceImpl = ({
           // Production MySQL evaluates the page and its totals in one set-based
           // query: the application only transfers the requested rows, not the
           // reachable fleet, declarations and command history.
-          const declarable = configurations.filter((row) =>
-            isDeclarableAppleKind(row.kind),
-          );
+          const declarable = configurations.filter((row) => isDeclarableAppleKind(row.kind));
           const input = {
             organizationId: ctx.organization.id,
             policyId,
@@ -28408,12 +28895,10 @@ const createEnterpriseServiceImpl = ({
           // the end has no row, so the totals come from the same CTE instead.
           const aggregateRow =
             rows[0] ??
-            (
-              yield* db.execute<RawDeploymentRow>(
-                buildPolicyDeploymentCountsQuery(input),
-                "objects",
-              )
-            )[0];
+            (yield* db.execute<RawDeploymentRow>(
+              buildPolicyDeploymentCountsQuery(input),
+              "objects",
+            ))[0];
 
           if (!aggregateRow)
             return yield* Effect.fail(
@@ -28425,18 +28910,17 @@ const createEnterpriseServiceImpl = ({
           // Only a failed page needs its failing kinds, and only for the page's
           // devices. Keeping them out of the aggregate avoids GROUP_CONCAT's
           // silent `group_concat_max_len` truncation.
-          const failedKinds =
-            rows.some((row) => String(row.status) === "failed")
-              ? policyDeploymentFailedKindsByDevice(
-                  yield* db.execute<RawDeploymentRow>(
-                    buildPolicyDeploymentFailedKindsQuery(
-                      input,
-                      rows.map((row) => String(row.deviceId)),
-                    ),
-                    "objects",
+          const failedKinds = rows.some((row) => String(row.status) === "failed")
+            ? policyDeploymentFailedKindsByDevice(
+                yield* db.execute<RawDeploymentRow>(
+                  buildPolicyDeploymentFailedKindsQuery(
+                    input,
+                    rows.map((row) => String(row.deviceId)),
                   ),
-                )
-              : undefined;
+                  "objects",
+                ),
+              )
+            : undefined;
 
           const devices = rows.map((row) =>
             policyDeploymentDeviceFromRow(row, {
@@ -28462,9 +28946,7 @@ const createEnterpriseServiceImpl = ({
             devices,
             offset,
             nextOffset:
-              offset + devices.length < aggregate.counts.total
-                ? offset + devices.length
-                : null,
+              offset + devices.length < aggregate.counts.total ? offset + devices.length : null,
           };
         }
 
@@ -29977,6 +30459,113 @@ const createEnterpriseServiceImpl = ({
 
         return {
           applications: yield* applicationRowsFor(ctx.organization.id, apps),
+          total: Number(total?.value ?? 0),
+        };
+      }),
+    searchUsers: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const filters = normalizeEntityListQuery(query, USER_LIST_SORTS, userQueryFields);
+        const status = query.status ?? "active";
+
+        const where = and(
+          eq(schema.user.organizationId, ctx.organization.id),
+          status === "all" ? undefined : eq(schema.user.disabled, status === "disabled"),
+          userListWhere(filters),
+        );
+
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.user).where(where)),
+            queryEffect(
+              db
+                .select({
+                  id: schema.user.id,
+                  name: schema.user.name,
+                  email: schema.user.email,
+                  externalId: schema.user.externalId,
+                  source: schema.user.source,
+                  disabled: schema.user.disabled,
+                })
+                .from(schema.user)
+                .where(where)
+                .orderBy(...userListOrder(filters))
+                .limit(filters.limit)
+                .offset(filters.offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return {
+          users: rows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            email: row.email,
+            externalId: row.externalId,
+            source: row.source,
+            disabled: row.disabled,
+          })),
+          total: Number(total?.value ?? 0),
+        };
+      }),
+    searchDirectoryGroups: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const filters = normalizeEntityListQuery(
+          query,
+          DIRECTORY_GROUP_LIST_SORTS,
+          directoryGroupQueryFields,
+        );
+
+        const where = and(
+          eq(schema.userGroup.organizationId, ctx.organization.id),
+          directoryGroupListWhere(filters),
+        );
+
+        const [[total], rows] = yield* Effect.all(
+          [
+            queryEffect(db.select({ value: count() }).from(schema.userGroup).where(where)),
+            queryEffect(
+              db
+                .select({
+                  id: schema.userGroup.id,
+                  name: schema.userGroup.name,
+                  source: schema.userGroup.source,
+                })
+                .from(schema.userGroup)
+                .where(where)
+                .orderBy(...directoryGroupListOrder(filters))
+                .limit(filters.limit)
+                .offset(filters.offset),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const ids = rows.map((row) => row.id);
+
+        // One grouped read for the page, never one per group.
+        let counts: Array<{ groupId: string; value: number }> = [];
+
+        if (ids.length)
+          counts = yield* queryEffect(
+            db
+              .select({ groupId: schema.userGroupMember.groupId, value: count() })
+              .from(schema.userGroupMember)
+              .where(inArray(schema.userGroupMember.groupId, ids))
+              .groupBy(schema.userGroupMember.groupId),
+          );
+
+        const countsByGroup = new Map(counts.map((row) => [row.groupId, Number(row.value)]));
+
+        return {
+          groups: rows.map((row) => ({
+            ...row,
+            memberCount: countsByGroup.get(row.id) ?? 0,
+          })),
           total: Number(total?.value ?? 0),
         };
       }),
@@ -32667,6 +33256,43 @@ const createEnterpriseServiceImpl = ({
           };
         }
 
+        // A picker only renders the name, platform and serial. Skip the
+        // declarations, setup/Android state, attributes, software-update
+        // catalogue and group joins; the response shape stays identical so
+        // the table's default request is unchanged.
+        if (filters.view === "options") {
+          const [[total], rows] = yield* Effect.all(
+            [
+              queryEffect(totalQuery()),
+              queryEffect(
+                db
+                  .select()
+                  .from(schema.device)
+                  .where(where)
+                  .orderBy(...deviceOrder(filters))
+                  .limit(filters.limit)
+                  .offset(filters.offset),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+
+          return {
+            devices: rows.map((row) => ({
+              ...rowDevice(row),
+              health: normalizeDeviceHealth(
+                rowDeviceHealth(row, [], undefined, {
+                  lostModeEnabled: null,
+                  localAccounts: null,
+                  localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                }),
+              ),
+              groups: [],
+            })),
+            total: Number(total?.value ?? 0),
+          };
+        }
+
         const [[total], rows] = yield* Effect.all(
           [
             queryEffect(totalQuery()),
@@ -33031,13 +33657,24 @@ const createEnterpriseServiceImpl = ({
     createDashboard: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const body: { name?: string; description?: string | null; template?: string } = payload;
+        const body: {
+          name?: string;
+          description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
+          template?: string;
+        } = payload;
         const name = body.name?.trim();
 
         if (!name)
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         const existing = yield* db
           .select({ id: schema.dashboard.id })
@@ -33052,6 +33689,8 @@ const createEnterpriseServiceImpl = ({
           organizationId: ctx.organization.id,
           name: name.slice(0, 120),
           description: body.description?.trim().slice(0, 2000) || null,
+          icon: body.iconUrl?.trim() ? null : (body.icon ?? null),
+          iconUrl: body.iconUrl?.trim() || null,
           isDefault: existing.length === 0,
           createdByAccountId: ctx.account.id,
           createdAt: timestamp,
@@ -33109,6 +33748,8 @@ const createEnterpriseServiceImpl = ({
         const body: {
           name?: string;
           description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
           isDefault?: boolean;
         } = payload;
 
@@ -33116,6 +33757,11 @@ const createEnterpriseServiceImpl = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         if (body.isDefault === true) {
           yield* db
@@ -33137,6 +33783,11 @@ const createEnterpriseServiceImpl = ({
               body.description !== undefined
                 ? body.description?.trim().slice(0, 2000) || null
                 : undefined,
+            // An explicit preset wins: the settings form sends `icon` and
+            // `iconUrl` together, and an upload sends `icon: null` first.
+            icon:
+              body.icon !== undefined ? body.icon : body.iconUrl !== undefined ? null : undefined,
+            iconUrl: body.iconUrl !== undefined ? body.iconUrl?.trim() || null : undefined,
             isDefault: body.isDefault === true ? true : undefined,
             updatedAt: now(),
           })
@@ -33431,6 +34082,8 @@ const createEnterpriseServiceImpl = ({
             id: schema.dashboard.id,
             name: schema.dashboard.name,
             description: schema.dashboard.description,
+            icon: schema.dashboard.icon,
+            iconUrl: schema.dashboard.iconUrl,
             isDefault: schema.dashboard.isDefault,
             createdAt: schema.dashboard.createdAt,
             updatedAt: schema.dashboard.updatedAt,
@@ -33452,9 +34105,7 @@ const createEnterpriseServiceImpl = ({
         // no dashboard. Evaluating it here keeps the first visit to one
         // request instead of sending the preview widgets through the batch
         // endpoint straight after this response.
-        const queries = (
-          selected ? widgetRows : defaultOverviewWidgets()
-        ).flatMap((widget) =>
+        const queries = (selected ? widgetRows : defaultOverviewWidgets()).flatMap((widget) =>
           widget.type === "markdown" ? [] : [dashboardQueryForWidget(widget)],
         );
 
@@ -33462,8 +34113,7 @@ const createEnterpriseServiceImpl = ({
         // every widget. Applications are loaded only when a widget filter
         // actually reads them.
         const includeApplications = queries.some(
-          (query) =>
-            query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
+          (query) => query.dataset === "devices" && deviceQueryNeedsApplications(query.query),
         );
 
         const canReadDevices = hasPermission(ctx.permissions, "devices.read");
@@ -33480,12 +34130,7 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const results = yield* runDashboardQueryBatch(
-          db,
-          ctx.organization.id,
-          queries,
-          snapshots,
-        );
+        const results = yield* runDashboardQueryBatch(db, ctx.organization.id, queries, snapshots);
 
         return {
           // A dashboards-only role still gets the dashboard and its widgets;
@@ -37215,6 +37860,16 @@ export const enterpriseListHandlers = (
       Effect.flatMap(EnterpriseService, (service) =>
         service.searchApplications(request, params.tenantId, query),
       ),
+    )
+    .handle("searchUsers", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchUsers(request, params.tenantId, query),
+      ),
+    )
+    .handle("searchDirectoryGroups", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchDirectoryGroups(request, params.tenantId, query),
+      ),
     );
 
 /**
@@ -37410,20 +38065,9 @@ export const enterpriseApprovalHandlers = (
         service.cancelApprovalRequest(request, params.tenantId, params.approvalId),
       ),
     )
-    .handleRaw("exportTenant", ({ request, params, query }) =>
+    .handle("exportTenant", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        Effect.map(
-          service.exportTenant(request, params.tenantId, query),
-          (result: { body: string; filename: string; version: number }) =>
-            HttpServerResponse.text(result.body, {
-              contentType: "application/json; charset=utf-8",
-              headers: {
-                "Content-Disposition": `attachment; filename="${result.filename}"`,
-                "Cache-Control": "no-store",
-                "X-Tenant-Export-Version": String(result.version),
-              },
-            }),
-        ),
+        service.exportTenant(request, params.tenantId, query),
       ),
     )
     .handleRaw("downloadTenantBackup", ({ request, params }) =>
@@ -37985,6 +38629,16 @@ export const enterpriseHandlers = (
     .handle("getTenantSecurity", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getTenantSecurity(request, params.tenantId),
+      ),
+    )
+    .handle("getSidebarPreference", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSidebarPreference(request, params.tenantId),
+      ),
+    )
+    .handle("saveSidebarPreference", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.saveSidebarPreference(request, params.tenantId, payload),
       ),
     )
     .handle("patchTenantSecurity", ({ request, params, payload }) =>
@@ -38848,10 +39502,7 @@ export const enterpriseCutoverHandlers = (
     )
     .handle("exportTenantCutover", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        Effect.map(
-          service.exportTenantCutover(request, params.tenantId, payload),
-          (result: { body: string }) => result.body,
-        ),
+        service.exportTenantCutover(request, params.tenantId, payload),
       ),
     )
     .handle("getTenantCutoverPreflight", ({ request, params, query }) =>
@@ -39088,5 +39739,39 @@ export const scriptAgentHandlers = (
     .handle("reportWindowsActivation", ({ request, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.reportWindowsActivation(request, payload),
+      ),
+    );
+
+/** Durable tenant job status/artifact handlers; registered as their own group. */
+export const enterpriseJobHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseJobApi>,
+) =>
+  handlers
+    .handle("listTenantJobs", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listTenantJobs(request, params.tenantId, query),
+      ),
+    )
+    .handle("getTenantJob", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getTenantJob(request, params.tenantId, params.jobId),
+      ),
+    )
+    .handleRaw("downloadTenantJobArtifact", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        Effect.map(
+          service.downloadTenantJobArtifact(request, params.tenantId, params.jobId),
+          (result: { content: string; filename: string }) =>
+            HttpServerResponse.text(result.content, {
+              contentType: "application/json; charset=utf-8",
+              headers: {
+                "content-disposition": `attachment; filename="${result.filename.replaceAll(
+                  /[^A-Za-z0-9._-]+/g,
+                  "-",
+                )}"`,
+                "cache-control": "private, no-store",
+              },
+            }),
+        ),
       ),
     );

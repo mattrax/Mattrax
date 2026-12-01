@@ -16,7 +16,7 @@ export default function Layout(props: ParentProps) {
   return (
     <div
       style="--lx-max: 1200px; --lx-gutter: clamp(20px, 4vw, 32px); --lx-header: 56px; --lx-fast: 180ms; --lx-base: 320ms; --lx-slow: 560ms; --lx-stagger: 26ms;"
-      class={`flex min-h-screen flex-col bg-background font-sans text-foreground ${
+      class={`public-safe-area flex min-h-screen flex-col bg-background font-sans text-foreground ${
         location.pathname === "/designer" ? "h-svh min-h-0 overflow-hidden" : ""
       }`}
     >

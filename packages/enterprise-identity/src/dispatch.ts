@@ -143,6 +143,8 @@ export const DISPATCH_DESCRIPTORS = {
   // backups.read --------------------------------------------------
   downloadTenantBackup: tenant("backups.read"),
   listTenantBackups: tenant("backups.read"),
+  getTenantJob: tenant("tenant.read"),
+  listTenantJobs: tenant("tenant.read"),
 
   // backups.write -------------------------------------------------
   deleteTenantBackup: tenant("backups.write"),
@@ -380,6 +382,7 @@ export const DISPATCH_DESCRIPTORS = {
   // Directory lists expose member names and email addresses, so they need the
   // same permission as the member list rather than plain tenant read.
   listDirectory: tenant("members.read"),
+  searchDirectoryGroups: tenant("members.read"),
   listTenantAccounts: tenant("members.read"),
   listTenantInvitations: tenant("members.read"),
   // Merge candidates and the dry run expose the same directory rows as the
@@ -387,6 +390,7 @@ export const DISPATCH_DESCRIPTORS = {
   listUserMergeCandidates: tenant("members.read"),
   listUsers: tenant("members.read"),
   previewDirectoryUserMerge: tenant("members.read"),
+  searchUsers: tenant("members.read"),
 
   // members.write -------------------------------------------------
   addUserGroupMembers: tenant("members.write"),
@@ -464,6 +468,9 @@ export const DISPATCH_DESCRIPTORS = {
   // tenant.export -------------------------------------------------
   exportTenant: tenant("tenant.export"),
   exportTenantCutover: tenant("tenant.export"),
+  // The handler narrows this to backups.read for a backup job and
+  // tenant.export for an exported bundle/cutover archive.
+  downloadTenantJobArtifact: tenant("tenant.read"),
   getTenantCutoverPreflight: tenant("tenant.export"),
 
   // tenant.import -------------------------------------------------
@@ -496,6 +503,7 @@ export const DISPATCH_DESCRIPTORS = {
   // read-only member can still hide their own card.
   getTenantOnboarding: tenant("tenant.read"),
   // Tenant security settings are tenant-wide, not a device or member surface.
+  getSidebarPreference: tenant("tenant.read"),
   getTenantSecurity: tenant("tenant.read"),
   // A requester can always list their own requests and cancel one without
   // holding the queue permission. The handlers enforce that restriction: the
@@ -511,6 +519,7 @@ export const DISPATCH_DESCRIPTORS = {
   approveAccountRecovery: tenant("tenant.write"),
   generateAppleFdeEscrowKey: tenant("tenant.write"),
   patchTenant: tenant("tenant.write"),
+  saveSidebarPreference: tenant("tenant.read"),
   patchTenantSecurity: tenant("tenant.write"),
   uploadAppleFdeEscrowKey: tenant("tenant.write"),
 

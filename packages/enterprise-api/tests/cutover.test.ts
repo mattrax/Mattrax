@@ -6,7 +6,9 @@ import {
   EnterpriseBadRequest,
   EnterpriseConflict,
 } from "@mattrax/enterprise-domain";
+import type { CutoverImportRequest } from "@mattrax/enterprise-domain";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
+import type { R2Bucket } from "@mattrax/enterprise-core";
 import {
   makeDb,
   request,
@@ -53,13 +55,54 @@ const makeContext = () => {
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
   };
 
+  const objects = new Map<string, string>();
+  const bucket: R2Bucket = {
+    put: async (key, value) => {
+      const body = String(value);
+      objects.set(key, body);
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+      };
+    },
+    get: async (key) => {
+      const body = objects.get(key);
+
+      if (body === undefined) return null;
+
+      return {
+        key,
+        version: "1",
+        size: body.length,
+        etag: "etag",
+        httpEtag: "etag",
+        uploaded: now,
+        body: new ReadableStream(),
+        bodyUsed: false,
+        text: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+        json: async () => JSON.parse(body),
+        blob: async () => new Blob([body]),
+      };
+    },
+    head: async () => null,
+    delete: async (keys) => {
+      for (const key of typeof keys === "string" ? [keys] : keys) objects.delete(key);
+    },
+    list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+  };
+
   const service = createEnterpriseService(
     makeTestEnterpriseConfig({
       db,
       schema,
       origin,
-      // SAFETY: these tests never reach R2.
-      r2: makeTestR2(),
+      r2: makeTestR2(bucket),
       // SAFETY: the fake implements only the auth methods this service calls.
       auth: auth as never,
       authSecret: "cutover-test-secret",
@@ -96,13 +139,38 @@ const seedTenant = async (context: ReturnType<typeof makeContext>) => {
   return { tenant, policy, group };
 };
 
-const exportArchive = async (context: ReturnType<typeof makeContext>, tenantId: string) =>
-  runEffect(
+const exportArchive = async (context: ReturnType<typeof makeContext>, tenantId: string) => {
+  const started = await runEffect(
     context.service.exportTenantCutover(request(headers), tenantId, {
       passphrase,
       sections: { members: true, devices: false, scepCa: false, audit: true },
     }),
   );
+  const job = await runEffect(
+    context.service.getTenantJob(request(headers), tenantId, started.jobId),
+  );
+  if (job.status !== "succeeded") throw new Error(job.lastError ?? "cutover export failed");
+
+  const artifact = await runEffect(
+    context.service.downloadTenantJobArtifact(request(headers), tenantId, started.jobId),
+  );
+
+  return { job, body: artifact.content, result: job.result as any };
+};
+
+const importArchive = async (
+  context: ReturnType<typeof makeContext>,
+  payload: CutoverImportRequest,
+) => {
+  const started = await runEffect(
+    context.service.importTenantCutover(request(headers), payload),
+  );
+  const job = await runEffect(
+    context.service.getTenantJob(request(headers), started.tenantId ?? "", started.jobId),
+  );
+
+  return { started, job, result: job.result as any };
+};
 
 // The service derives the archive key at the production work factor. One real
 // export in setup gives us the same payload; encodeCutoverArchive's documented
@@ -134,7 +202,7 @@ describe("cutover API", () => {
 
     expect(realExport.body).toContain('"format": "mattrax.cutover"');
     expect(realExport.body).not.toContain("correct horse battery staple");
-    expect(realExport.counts.groups).toBe(1);
+    expect(realExport.result.counts.groups).toBe(1);
 
     const before = context.db.store.organization.length;
 
@@ -156,14 +224,12 @@ describe("cutover API", () => {
     const context = makeContext();
     const { tenant } = await seedTenant(context);
 
-    const result = await runEffect(
-      context.service.importTenantCutover(request(headers), {
-        archive: fastArchive,
-        passphrase,
-        confirm: "acme",
-        allowCrossDeployment: true,
-      }),
-    );
+    const { result } = await importArchive(context, {
+      archive: fastArchive,
+      passphrase,
+      confirm: "acme",
+      allowCrossDeployment: true,
+    });
 
     expect(result.mode).toBe("new");
     // The source tenant still exists in this test deployment, so the slug is

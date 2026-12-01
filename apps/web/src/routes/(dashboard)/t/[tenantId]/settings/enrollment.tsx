@@ -477,7 +477,7 @@ export default function EnrollmentSettingsPage() {
             action={
               apple() && apns.data && !apns.data.configured
                 ? {
-                    href: `/t/${params.tenantId}/settings/management`,
+                    href: `/t/${params.tenantId}/settings/management/apple`,
                     label: "Set up push notifications",
                   }
                 : undefined
@@ -499,7 +499,7 @@ export default function EnrollmentSettingsPage() {
             action={
               android() && enrollment.data && !enrollment.data.androidAvailable
                 ? {
-                    href: `/t/${params.tenantId}/settings/management`,
+                    href: `/t/${params.tenantId}/settings/management/android`,
                     label: "Finish Android setup",
                   }
                 : undefined

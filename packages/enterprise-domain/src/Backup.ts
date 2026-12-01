@@ -278,6 +278,8 @@ export type TenantExportQuery = typeof TenantExportQuery.Type;
 /** One scheduled or manual tenant backup attempt. */
 export const BackupRunInfo = Schema.Struct({
   id: BackupId.schema,
+  /** Durable job driving this run; poll it for phase progress. */
+  jobId: Schema.optional(NullableString),
   status: Schema.Literals(["running", "succeeded", "failed"]),
   trigger: Schema.Literals(["scheduled", "manual"]),
   retention: Schema.Literals(["default", "pinned"]),

@@ -174,7 +174,7 @@ function EnrollPage(props: { id: string; code: string; codeProvided: boolean }) 
 
   return (
     <main
-      class="enrollment-page flex min-h-svh flex-col justify-start bg-background px-4 py-6 text-foreground sm:justify-center sm:px-6 sm:py-10"
+      class="enrollment-page flex min-h-svh flex-col justify-start bg-background text-foreground sm:justify-center"
       style={{ "--enrollment-brand": brandColor() } as JSX.CSSProperties}
     >
       <Meta name="color-scheme" content="light dark" />

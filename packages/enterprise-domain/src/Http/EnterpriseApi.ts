@@ -15,6 +15,7 @@ import { HttpApiSchema } from "effect/http-api";
 import { OpenApi } from "effect/http-api";
 import { PatchDashboardRequest } from "../dashboard.js";
 import { PatchDashboardWidgetRequest } from "../dashboard.js";
+import { SidebarPreference, SidebarPreferenceResponse } from "../Sidebar.js";
 import { PatchTenantRoleRequest } from "../rbac.js";
 import { PatchWebhookEndpointRequest } from "../webhooks.js";
 import { RotateWebhookSecretResponse } from "../webhooks.js";
@@ -1200,6 +1201,21 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
       success: DashboardListResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("getSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: SidebarPreferenceResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("saveSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      payload: SidebarPreference,
+      success: SidebarPreferenceResponse,
     }),
   )
   .add(
