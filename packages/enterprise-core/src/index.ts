@@ -1,6 +1,6 @@
 export * as schema from "./schema.ts";
 
-export type { TenantDeletionStep } from "./schema.ts";
+export type { RestrictedSoftwareProfileState, TenantDeletionStep } from "./schema.ts";
 
 export {
   AuthPersistenceConfig,

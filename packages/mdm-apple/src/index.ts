@@ -11,7 +11,7 @@ import {
   resolveRestrictedSoftwareForDevice,
   schema as s,
 } from "@mattrax/enterprise-core";
-import type { PlanLimitsConfig } from "@mattrax/enterprise-core";
+import type { PlanLimitsConfig, RestrictedSoftwareProfileState } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   DeviceHealthManagementApp,
@@ -77,7 +77,11 @@ import {
 } from "@mattrax/mdm-core";
 import { ApnsPrivateKeyJwk } from "./apnsKey.js";
 import { parseManagedCertificates } from "./managedCertificates.js";
-import { planAppleRestrictedSoftwareCandidates } from "./restrictedSoftwareDelivery.js";
+import {
+  planAppleRestrictedSoftwareCandidates,
+  RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION,
+  restrictedSoftwareProfileStateMatches,
+} from "./restrictedSoftwareDelivery.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
 import {
@@ -2769,6 +2773,296 @@ const installedLegacyProfiles = (
     });
   });
 
+const readRestrictedSoftwareProfileState = (
+  deviceId: string,
+): Effect.Effect<RestrictedSoftwareProfileState | null, unknown, Db> =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const [row] = yield* db
+      .select({ state: s.deviceApple.restrictedSoftwareProfiles })
+      .from(s.deviceApple)
+      .where(eq(s.deviceApple.deviceId, deviceId))
+      .limit(1);
+
+    return row?.state ?? null;
+  });
+
+const writeRestrictedSoftwareProfileState = (
+  deviceId: string,
+  state: RestrictedSoftwareProfileState,
+): Effect.Effect<void, unknown, Db> =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+
+    yield* db
+      .update(s.deviceApple)
+      .set({ restrictedSoftwareProfiles: state })
+      .where(eq(s.deviceApple.deviceId, deviceId));
+  });
+
+/**
+ * The newest successful profile command for a device.
+ *
+ * The compact restricted-software state records the command it was derived
+ * from. When this value is unchanged the stored profile set is still what the
+ * device has, so the sealed payload history does not need replaying.
+ */
+const newestSuccessfulProfileCommandId = (
+  deviceId: string,
+): Effect.Effect<string | null, unknown, Db> =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const [row] = yield* db
+      .select({ id: s.deviceCommand.id })
+      .from(s.deviceCommand)
+      .where(
+        and(
+          eq(s.deviceCommand.deviceId, deviceId),
+          inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+          eq(s.deviceCommand.status, "succeeded"),
+        ),
+      )
+      // Tie-break on the id so two commands written in the same millisecond
+      // still resolve deterministically.
+      .orderBy(desc(s.deviceCommand.createdAt), desc(s.deviceCommand.id))
+      .limit(1);
+
+    return row?.id ?? null;
+  });
+
+/**
+ * Install, update and remove `com.mattrax.restricted-software` profiles for one
+ * Apple device. Exported so the check-in wrapper and tests share one path.
+ *
+ * Only agent-enforceable rules (kill process / delete app on macOS) are
+ * delivered; a detection-only rule never becomes a profile the device cannot
+ * honour. A compact per-device record of the installed profiles lets a
+ * steady-state check-in skip replaying the retained profile history.
+ */
+export const syncRestrictedSoftwareProfiles = (input: {
+  readonly device: Pick<DeviceRow, "id" | "organizationId" | "proto" | "osEdition">;
+  readonly at: Date;
+  readonly authSecret?: string;
+  readonly origin: string;
+}): Effect.Effect<{ readonly installed: number; readonly removed: number } | void, unknown, Db> =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const { device, at, authSecret, origin } = input;
+
+    // One profile command in flight per device keeps the queue small and
+    // matches legacy policy delivery's ordering rule.
+    const [active] = yield* db
+      .select({ id: s.deviceCommand.id })
+      .from(s.deviceCommand)
+      .where(
+        and(
+          eq(s.deviceCommand.deviceId, device.id),
+          inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+          inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+        ),
+      )
+      .limit(1);
+
+    if (active) return;
+
+    const removeProfiles = (identifiers: ReadonlyArray<string>) =>
+      Effect.forEach(identifiers, (identifier) =>
+        queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at),
+      );
+
+    // Only macOS runs mattraxd. The platform is checked before the profile
+    // history is touched, so an iOS/iPadOS check-in never pays for the
+    // Mac-only replay.
+    const isMac = device.proto === "apple" && appleOsFamily(device.osEdition) === "macOS";
+
+    const recorded = yield* readRestrictedSoftwareProfileState(device.id);
+    const throughCommandId = yield* newestSuccessfulProfileCommandId(device.id);
+    // A record derived from the newest successful profile command still
+    // describes what the device holds. Anything else replays once.
+    const currentState =
+      recorded !== null && recorded.throughCommandId === throughCommandId ? recorded : null;
+
+    if (!isMac) {
+      const installed = currentState
+        ? currentState.profiles.map((profile) => profile.identifier)
+        : [...(yield* installedLegacyProfiles(device.id, authSecret ?? "", null)).keys()].filter(
+            (identifier) => isRestrictedSoftwareProfileIdentifier(identifier),
+          );
+
+      yield* removeProfiles(installed);
+
+      if (installed.length > 0 || currentState === null)
+        yield* writeRestrictedSoftwareProfileState(device.id, {
+          formatVersion: RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION,
+          throughCommandId: installed.length === 0 ? throughCommandId : null,
+          serverUrl: `${origin}/api`,
+          tokenDigest: "",
+          profiles: [],
+        });
+
+      return;
+    }
+
+    const resolved = yield* resolveRestrictedSoftwareForDevice(db, {
+      organizationId: device.organizationId,
+      deviceId: device.id,
+    });
+
+    const { candidates, skipped } = planAppleRestrictedSoftwareCandidates(resolved.rules);
+
+    yield* Effect.forEach(skipped, (rule) =>
+      Effect.logWarning(
+        `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
+      ),
+    );
+
+    // Nothing applies and the record already says nothing is installed: skip
+    // the history, the agent token and every profile build.
+    if (currentState !== null && candidates.length === 0 && currentState.profiles.length === 0)
+      return { installed: 0, removed: 0 };
+
+    // Removal must not depend on token issuance: a tenant that rotated or
+    // removed AUTH_SECRET still needs stale profiles taken off the Mac.
+    const installedProfiles = currentState
+      ? new Map(currentState.profiles.map((profile) => [profile.identifier, profile.digest]))
+      : new Map(
+          [...(yield* installedLegacyProfiles(device.id, authSecret ?? "", null))].filter(
+            ([identifier]) => isRestrictedSoftwareProfileIdentifier(identifier),
+          ),
+        );
+    const desiredIdentifiers = new Set(
+      candidates.map(({ rule }) => restrictedSoftwareProfileDocumentIdentifier(rule.id)),
+    );
+    const stale = [...installedProfiles.keys()].filter(
+      (identifier) => !desiredIdentifiers.has(identifier),
+    );
+
+    const token = authSecret
+      ? yield* Effect.promise(() => scriptAgentToken(device.id, authSecret))
+      : null;
+    const serverUrl = `${origin}/api`;
+    const tokenDigest =
+      token === null
+        ? null
+        : yield* Effect.promise(() => profileDigest(new TextEncoder().encode(token)));
+
+    // Steady state: the same rules, against the same delivery context, as
+    // the record derived from the newest successful command. Skip the
+    // profile history replay and profile serialisation entirely.
+    if (
+      currentState !== null &&
+      tokenDigest !== null &&
+      currentState.serverUrl === serverUrl &&
+      currentState.tokenDigest === tokenDigest &&
+      restrictedSoftwareProfileStateMatches(currentState, candidates)
+    )
+      return { installed: 0, removed: 0 };
+
+    yield* removeProfiles(stale);
+
+    if (candidates.length === 0) {
+      yield* writeRestrictedSoftwareProfileState(device.id, {
+        formatVersion: RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION,
+        throughCommandId: stale.length === 0 ? throughCommandId : null,
+        serverUrl,
+        tokenDigest: tokenDigest ?? "",
+        profiles: [],
+      });
+
+      return { installed: 0, removed: stale.length };
+    }
+
+    if (token === null || tokenDigest === null) {
+      yield* Effect.logWarning(
+        `Cannot install restricted software on ${device.id}: AUTH_SECRET is not configured. Existing stale profiles were removed.`,
+      );
+
+      // Leave the record unknown so a fixed secret installs on the next
+      // check-in rather than being masked by a matching rule set.
+      yield* writeRestrictedSoftwareProfileState(device.id, {
+        formatVersion: RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION,
+        throughCommandId: null,
+        serverUrl,
+        tokenDigest: "",
+        profiles: [],
+      });
+
+      return { installed: 0, removed: stale.length };
+    }
+
+    const desired: Array<{
+      ruleId: string;
+      identifier: string;
+      digest: string;
+      updatedAt: string;
+      profile: Uint8Array;
+    }> = [];
+
+    for (const { rule, enforcement } of candidates) {
+      const profile = yield* Effect.promise(() =>
+        buildRestrictedSoftwareProfile({
+          ruleId: rule.id,
+          name: rule.name,
+          matchType: enforcement.matchType,
+          matchValue: rule.matchValue,
+          action: enforcement.action,
+          message: rule.message,
+          intervalSeconds: 300,
+          serverUrl,
+          deviceToken: token,
+        }),
+      );
+
+      desired.push({
+        ruleId: rule.id,
+        identifier: restrictedSoftwareProfileDocumentIdentifier(rule.id),
+        digest: yield* Effect.promise(() => profileDigest(profile)),
+        updatedAt: rule.updatedAt.toISOString(),
+        profile,
+      });
+    }
+
+    const changes = planRestrictedSoftwareProfileChanges(desired, installedProfiles);
+
+    for (const profile of changes.install)
+      yield* queueAppleCommand(
+        device,
+        "InstallProfile",
+        installProfilePayload({
+          identifier: profile.identifier,
+          policyId: profile.ruleId,
+          kind: "com.mattrax.restricted-software",
+          content: profile.profile,
+        }),
+        at,
+      );
+
+    for (const identifier of changes.remove)
+      yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
+
+    const queued = changes.install.length + changes.remove.length;
+
+    // A queued command means the device's real state is not confirmed yet,
+    // so the record stays unknown and the next check-in replays once.
+    yield* writeRestrictedSoftwareProfileState(device.id, {
+      formatVersion: RESTRICTED_SOFTWARE_PROFILE_FORMAT_VERSION,
+      throughCommandId: queued === 0 ? throughCommandId : null,
+      serverUrl,
+      tokenDigest,
+      profiles:
+        queued === 0
+          ? desired.map(({ ruleId, identifier, digest, updatedAt }) => ({
+              ruleId,
+              identifier,
+              digest,
+              updatedAt,
+            }))
+          : [],
+    });
+
+    return { installed: changes.install.length, removed: changes.remove.length };
+  });
+
 export class ManagementBackendEnterpriseLive extends ManagementBackend {
   static readonly make = (options: {
     readonly db: Db["Service"];
@@ -3350,12 +3644,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         return { installed: changes.install.length, removed: changes.remove.length };
       });
 
-    /**
-     * Install, update and remove `com.mattrax.restricted-software` profiles
-     * for one Mac. Only agent-enforceable rules (kill process / delete app on
-     * macOS) are delivered; a detection-only rule never becomes a profile the
-     * device cannot honour.
-     */
     const syncAppleRestrictedSoftware = (
       device: DeviceRow,
       at: Date,
@@ -3363,125 +3651,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       { readonly installed: number; readonly removed: number } | void,
       unknown,
       Db
-    > =>
-      Effect.gen(function* () {
-        const [active] = yield* db
-          .select({ id: s.deviceCommand.id })
-          .from(s.deviceCommand)
-          .where(
-            and(
-              eq(s.deviceCommand.deviceId, device.id),
-              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
-              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
-            ),
-          )
-          .limit(1);
-
-        if (active) return;
-
-        const installed = yield* installedLegacyProfiles(device.id, authSecret ?? "", null);
-        const installedProfiles = new Map(
-          [...installed].filter(([identifier]) =>
-            isRestrictedSoftwareProfileIdentifier(identifier),
-          ),
-        );
-
-        const removeProfiles = (identifiers: ReadonlyArray<string>) =>
-          Effect.forEach(identifiers, (identifier) =>
-            queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at),
-          );
-
-        if (device.proto !== "apple" || appleOsFamily(device.osEdition) !== "macOS") {
-          yield* removeProfiles([...installedProfiles.keys()]);
-
-          return;
-        }
-
-        const resolved = yield* resolveRestrictedSoftwareForDevice(db, {
-          organizationId: device.organizationId,
-          deviceId: device.id,
-        });
-
-        const { candidates, skipped } = planAppleRestrictedSoftwareCandidates(resolved.rules);
-
-        yield* Effect.forEach(skipped, (rule) =>
-          Effect.logWarning(
-            `Skipping restricted software rule ${rule.id}: ${rule.matchType}/${rule.action} cannot be enforced by the macOS agent.`,
-          ),
-        );
-
-        // Removal must not depend on token issuance: a tenant that rotated or
-        // removed AUTH_SECRET still needs stale profiles taken off the Mac.
-        const desiredIdentifiers = new Set(
-          candidates.map(({ rule }) => restrictedSoftwareProfileDocumentIdentifier(rule.id)),
-        );
-        const stale = [...installedProfiles.keys()].filter(
-          (identifier) => !desiredIdentifiers.has(identifier),
-        );
-
-        yield* removeProfiles(stale);
-
-        if (candidates.length === 0) return { installed: 0, removed: stale.length };
-
-        if (!authSecret) {
-          yield* Effect.logWarning(
-            `Cannot install restricted software on ${device.id}: AUTH_SECRET is not configured. Existing stale profiles were removed.`,
-          );
-
-          return { installed: 0, removed: stale.length };
-        }
-
-        const token = yield* Effect.promise(() => scriptAgentToken(device.id, authSecret));
-        const desired: Array<{
-          ruleId: string;
-          identifier: string;
-          digest: string;
-          profile: Uint8Array;
-        }> = [];
-
-        for (const { rule, enforcement } of candidates) {
-          const profile = yield* Effect.promise(() =>
-            buildRestrictedSoftwareProfile({
-              ruleId: rule.id,
-              name: rule.name,
-              matchType: enforcement.matchType,
-              matchValue: rule.matchValue,
-              action: enforcement.action,
-              message: rule.message,
-              intervalSeconds: 300,
-              serverUrl: `${origin}/api`,
-              deviceToken: token,
-            }),
-          );
-
-          desired.push({
-            ruleId: rule.id,
-            identifier: restrictedSoftwareProfileDocumentIdentifier(rule.id),
-            digest: yield* Effect.promise(() => profileDigest(profile)),
-            profile,
-          });
-        }
-
-        const changes = planRestrictedSoftwareProfileChanges(desired, installedProfiles);
-
-        for (const profile of changes.install)
-          yield* queueAppleCommand(
-            device,
-            "InstallProfile",
-            installProfilePayload({
-              identifier: profile.identifier,
-              policyId: profile.ruleId,
-              kind: "com.mattrax.restricted-software",
-              content: profile.profile,
-            }),
-            at,
-          );
-
-        for (const identifier of changes.remove)
-          yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
-
-        return { installed: changes.install.length, removed: changes.remove.length };
-      });
+    > => syncRestrictedSoftwareProfiles({ device, at, authSecret, origin });
 
     const requireActiveIdentityCertificate = (device: DeviceRow, scope: CheckinScope) =>
       Effect.gen(function* () {
