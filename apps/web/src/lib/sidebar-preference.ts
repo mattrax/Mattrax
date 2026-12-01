@@ -235,13 +235,16 @@ export async function togglePinnedDashboard(input: {
 }
 
 /** Remove exactly one deleted dashboard from the rail. */
-export function removePinnedDashboard(tenantId: string, dashboardId: string): void {
+export async function removePinnedDashboard(
+  tenantId: string,
+  dashboardId: string,
+): Promise<boolean> {
   const current = sidebarPreferenceFor(tenantId);
   const token = sidebarDashboardToken(dashboardId);
 
-  if (!current.pinned.includes(token)) return;
+  if (!current.pinned.includes(token)) return true;
 
-  void saveSidebarPreference(tenantId, {
+  return saveSidebarPreference(tenantId, {
     ...current,
     pinned: current.pinned.filter((value) => value !== token),
   });

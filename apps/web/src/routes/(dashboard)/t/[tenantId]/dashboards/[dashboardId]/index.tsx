@@ -469,10 +469,15 @@ export default function DashboardPage() {
     },
     onSuccess: () => {
       setRemoveDashboardError(null);
-      removePinnedDashboard(
+      void removePinnedDashboard(
         resolveTenantId(params.tenantId ?? "") ?? params.tenantId ?? "",
         params.dashboardId!,
-      );
+      ).then((saved) => {
+        if (!saved)
+          toast.error("Could not remove the dashboard from the sidebar", {
+            description: "It may stay pinned until the page reloads.",
+          });
+      });
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) });
       void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) });
       void queryClient.invalidateQueries({
