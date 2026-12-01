@@ -82,6 +82,8 @@ catalog:
   "@shikijs/themes": 4.6.0
   "@shikijs/core": 4.6.0
   "@shikijs/engine-javascript": 4.6.0
+  '@e2e-dev/web': 0.17.0
+  e2e: 0.25.0
 catalogMode: prefer
 
 overrides:

@@ -90,3 +90,7 @@ apps/mattraxd/build/
 # CDP (Chrome DevTools Protocol) artifacts
 .cdp/
 .cdp-report/
+
+# e2e (agentic) runner output. The replay cache is committed in a pilot.
+.e2e/*
+!.e2e/cache/
