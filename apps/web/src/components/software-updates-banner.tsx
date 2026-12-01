@@ -16,8 +16,8 @@ const plural = (count: number, singular: string, pluralForm = `${singular}s`) =>
  * and macOS devices the feed could not evaluate are unknown, not healthy.
  *
  * The backend caches the feed and reports no behind devices when it is
- * unavailable, so this component makes no network call of its own and cannot
- * turn a SOFA outage into a dashboard error.
+ * unavailable. This banner reads the rollup from the shared health summary, so
+ * a SOFA outage degrades the counts instead of failing the dashboard.
  */
 /** Read secondary query data only after success so pending async values never throw or suspend during render. */
 export default function SoftwareUpdatesBanner(props: { tenantId: string }) {

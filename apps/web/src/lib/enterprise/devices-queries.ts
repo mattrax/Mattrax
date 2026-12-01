@@ -111,12 +111,6 @@ export const createDevicesQueries = (api: Enterprise) => {
       queryFn: () => api.getDevicePushHealth(tenantId),
       enabled: Boolean(tenantId),
     }),
-  softwareUpdates: (tenantId: RouteParam) =>
-    enterpriseQueryOptions({
-      queryKey: enterpriseKeys.softwareUpdates(tenantId),
-      queryFn: () => api.getSoftwareUpdateSummary(tenantId),
-      enabled: Boolean(tenantId),
-    }),
   osPolicy: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.osPolicy(tenantId),

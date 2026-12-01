@@ -1275,6 +1275,10 @@ export default function DevicesPage() {
 
   const total = () => devices.data?.pages.at(-1)?.total ?? 0;
 
+  // Set when the backend capped the derived-health candidate scan: the total
+  // and the pageable rows then describe only that bounded set.
+  const truncated = () => devices.data?.pages.at(-1)?.truncated ?? false;
+
   /**
    * A brand-new tenant with no filters gets the empty state's call to action.
    * The masthead repeats it, so showing both would put two identical
@@ -1364,6 +1368,15 @@ export default function DevicesPage() {
       <QueryError error={groups.error} onRetry={() => void groups.refetch()} />
 
       <Loading fallback={<DevicesTableSkeleton />}>
+        <Show when={truncated()}>
+          <p
+            role="status"
+            class="rounded-md border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning-foreground"
+          >
+            Health results are capped for large fleets, so this list and its total may be
+            incomplete. Narrow the filters to see every device.
+          </p>
+        </Show>
         <MdmServerTable<DeviceRow>
           rows={deviceRows()}
           rowNumberStart={page() * pageSize()}

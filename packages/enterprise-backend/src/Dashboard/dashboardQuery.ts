@@ -660,11 +660,25 @@ export const runDashboardQueryBatch = (
 
     const timestamp = new Date();
 
-    const snapshots = payloads.some(needsDeviceSnapshot)
-      ? yield* loadDeviceSnapshots(db, organizationId, undefined, {
-          includeApplications: payloads.some(needsApplicationInventory),
-        })
-      : null;
+    // The device snapshot and the user directory are independent; one wave so
+    // a mixed dashboard does not serialise them.
+    const [snapshots, sharedUsers] = yield* Effect.all(
+      [
+        payloads.some(needsDeviceSnapshot)
+          ? queryEffect(
+              loadDeviceSnapshots(db, organizationId, undefined, {
+                includeApplications: payloads.some(needsApplicationInventory),
+              }),
+            )
+          : Effect.succeed(null),
+        // Every user widget would otherwise select the same full directory.
+        // One read for the batch keeps a 24-widget dashboard at one scan.
+        payloads.some((payload) => payload.dataset === "users")
+          ? queryEffect(loadUserDirectory(db, organizationId))
+          : Effect.succeed(undefined),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     // Several software widgets bucket the same inventory, so read it once.
     const sharedApplications =
@@ -675,12 +689,6 @@ export const runDashboardQueryBatch = (
             snapshots.map((snapshot) => snapshot.row.id),
           )
         : undefined;
-
-    // Every user widget would otherwise select the same full directory. One
-    // read for the batch keeps a 24-widget dashboard at one directory scan.
-    const sharedUsers = payloads.some((payload) => payload.dataset === "users")
-      ? yield* loadUserDirectory(db, organizationId)
-      : undefined;
 
     // Duplicate payloads (the same chart repeated) are evaluated once and the
     // result is shared, so the batch costs unique queries rather than widgets.
