@@ -47,7 +47,7 @@ describe("memoizeByVersion", () => {
     const key = ["decode-memo-version"] as const;
     client.setQueryData(key, { value: 1 });
 
-    await new Promise<void>((resolve) =>
+    await new Promise<void>((resolve) => {
       createRoot((dispose) => {
         const version = createQueryVersion(client, key);
         const start = version();
@@ -62,8 +62,8 @@ describe("memoizeByVersion", () => {
           dispose();
           resolve();
         }, 0);
-      }),
-    );
+      });
+    });
   });
 
   it("decodes again when the input reference changes at the same version", () => {
