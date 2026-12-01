@@ -893,7 +893,9 @@ export function AppShell(props: {
       const deltaX = touch.clientX - start.x;
       const deltaY = touch.clientY - start.y;
 
-      if (edgeSwipeAxis(deltaX, deltaY) === "vertical") {
+      const axis = edgeSwipeAxis(deltaX, deltaY);
+
+      if (axis === "vertical" || axis === "cancelled") {
         start = undefined;
 
         return;
@@ -914,12 +916,12 @@ export function AppShell(props: {
     shell?.addEventListener("touchend", end, { passive: true });
     shell?.addEventListener("touchcancel", end, { passive: true });
 
-    onCleanup(() => {
+    return () => {
       shell?.removeEventListener("touchstart", begin);
       shell?.removeEventListener("touchmove", move);
       shell?.removeEventListener("touchend", end);
       shell?.removeEventListener("touchcancel", end);
-    });
+    };
   });
 
   // A tenant switch is a document navigation; the destination shell takes

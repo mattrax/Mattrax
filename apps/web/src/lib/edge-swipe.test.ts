@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   EDGE_SWIPE_INTENT_PX,
+  EDGE_SWIPE_OPEN_PX,
   EDGE_SWIPE_START_PX,
   edgeSwipeAxis,
   edgeSwipeOpensSidebar,
+  isEdgeSwipeBlockedTarget,
   isEdgeSwipeStart,
 } from "./edge-swipe";
 
@@ -27,14 +29,23 @@ describe("left-edge swipe", () => {
     expect(edgeSwipeOpensSidebar(80, 60)).toBe(false);
   });
 
-  it("ignores leftward and stationary gestures", () => {
-    expect(edgeSwipeAxis(-40, 2)).toBe("vertical");
+  it("cancels leftward and stationary gestures", () => {
+    expect(edgeSwipeAxis(-40, 2)).toBe("cancelled");
     expect(edgeSwipeOpensSidebar(0, 0)).toBe(false);
   });
 
   it("opens only after a deliberate horizontal swipe", () => {
-    expect(edgeSwipeOpensSidebar(30, 2)).toBe(false);
-    expect(edgeSwipeOpensSidebar(56, 8)).toBe(true);
+    expect(edgeSwipeOpensSidebar(EDGE_SWIPE_OPEN_PX - 1, 2)).toBe(false);
+    expect(edgeSwipeOpensSidebar(EDGE_SWIPE_OPEN_PX, 8)).toBe(true);
     expect(edgeSwipeOpensSidebar(120, 10)).toBe(true);
+  });
+
+  it("does not treat a missing target as a blocked one", () => {
+    type FakeMatch = { readonly matched: true };
+    const target = (closest: FakeMatch | null) => ({ closest: () => closest });
+
+    expect(isEdgeSwipeBlockedTarget(null)).toBe(false);
+    expect(isEdgeSwipeBlockedTarget(target(null))).toBe(false);
+    expect(isEdgeSwipeBlockedTarget(target({ matched: true }))).toBe(true);
   });
 });

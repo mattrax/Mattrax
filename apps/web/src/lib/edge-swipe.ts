@@ -19,7 +19,7 @@ export const EDGE_SWIPE_OPEN_PX = 56;
 /** Horizontal movement must beat vertical movement by this ratio. */
 export const EDGE_SWIPE_AXIS_RATIO = 1.5;
 
-export type EdgeSwipeAxis = "undecided" | "horizontal" | "vertical";
+export type EdgeSwipeAxis = "undecided" | "horizontal" | "vertical" | "cancelled";
 
 /** True when a touch begins in the strip that may start the gesture. */
 export const isEdgeSwipeStart = (clientX: number): boolean =>
@@ -33,7 +33,9 @@ export const isEdgeSwipeStart = (clientX: number): boolean =>
  */
 export const edgeSwipeAxis = (deltaX: number, deltaY: number): EdgeSwipeAxis => {
   if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < EDGE_SWIPE_INTENT_PX) return "undecided";
-  if (deltaX <= 0) return "vertical";
+  // Only a rightward gesture can reveal the sidebar; a leftward one is not a
+  // vertical scroll, it is simply not ours.
+  if (deltaX <= 0) return "cancelled";
 
   return deltaX > Math.abs(deltaY) * EDGE_SWIPE_AXIS_RATIO ? "horizontal" : "vertical";
 };
@@ -42,8 +44,17 @@ export const edgeSwipeAxis = (deltaX: number, deltaY: number): EdgeSwipeAxis => 
 export const edgeSwipeOpensSidebar = (deltaX: number, deltaY: number): boolean =>
   edgeSwipeAxis(deltaX, deltaY) === "horizontal" && deltaX >= EDGE_SWIPE_OPEN_PX;
 
+/** A matched element; only its presence matters to this check. */
+export type EdgeSwipeMatch = object;
+
+/** The part of an event target this gesture needs; Element satisfies it. */
+export type EdgeSwipeTarget = {
+  readonly closest: (selectors: string) => EdgeSwipeMatch | null;
+};
+
 /** Interactive controls that should keep their own drag/selection gesture. */
-export const isEdgeSwipeBlockedTarget = (target: Element | null): boolean =>
-  target?.closest(
+export const isEdgeSwipeBlockedTarget = (target: EdgeSwipeTarget | null): boolean =>
+  target !== null &&
+  target.closest(
     "input, textarea, select, button, a, [contenteditable='true'], [data-no-edge-swipe]",
   ) !== null;
