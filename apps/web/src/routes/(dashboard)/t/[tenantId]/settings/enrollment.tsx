@@ -4,14 +4,13 @@ import { Match } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { EnrollmentQuestionRow } from "@mattrax/enterprise-domain/client";
-import type { JSX } from "@solidjs/web";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import QrCode from "~/components/mdm/qr-code";
 import { Button } from "@mattrax/ui";
 import { Checkbox, Switch } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
-import { CircleAlert, Info } from "~/components/ui/app-icons";
+import { ChevronDown, Info } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
 import { PasswordInput } from "@mattrax/ui";
 import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
@@ -21,8 +20,8 @@ import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
 import { copyToClipboard, toast } from "~/components/toast";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
-import { cn } from "~/lib/utils";
 import Chip from "~/components/settings/status-chip";
+import type { StatusTone } from "~/components/settings/status-chip";
 import AppleByodPanel from "~/components/settings/apple-byod-panel";
 
 export const route = {
@@ -71,6 +70,8 @@ export const route = {
     ]);
   },
 };
+
+type PlatformStatus = { label: string; tone: StatusTone };
 
 export default function EnrollmentSettingsPage() {
   const params = useParams();
@@ -194,6 +195,30 @@ export default function EnrollmentSettingsPage() {
   );
 
   const enabled = () => apple() || windows() || android();
+
+  // One status per platform. A row owns both the switch and the readiness it
+  // implies, so APNs or Android Enterprise state is never repeated elsewhere.
+  const appleStatus = (): PlatformStatus => {
+    if (!apple()) return { label: "Disabled", tone: "neutral" };
+    if (!apns.data) return { label: "Checking…", tone: "neutral" };
+
+    return apns.data.configured
+      ? { label: "Ready", tone: "success" }
+      : { label: "APNs setup required", tone: "warning" };
+  };
+
+  const windowsStatus = (): PlatformStatus =>
+    windows() ? { label: "Ready", tone: "success" } : { label: "Disabled", tone: "neutral" };
+
+  const androidStatus = (): PlatformStatus => {
+    if (!android()) return { label: "Disabled", tone: "neutral" };
+    if (!enrollment.data) return { label: "Checking…", tone: "neutral" };
+    if (enrollment.data.androidAvailable) return { label: "Ready", tone: "success" };
+
+    return androidEnterprise.data?.configured
+      ? { label: "Not connected", tone: "warning" }
+      : { label: "Not configured", tone: "warning" };
+  };
 
   createEffect(
     () => writable(),
@@ -341,22 +366,6 @@ export default function EnrollmentSettingsPage() {
             only; share the enrollment password separately.
           </p>
         </div>
-
-        <Show when={!enabled()}>
-          <Callout tone="warning">
-            Enrollment is currently disabled. Enable at least one platform below.
-          </Callout>
-        </Show>
-        <Show when={android() && enrollment.data && !enrollment.data.androidAvailable}>
-          <Callout tone="warning">
-            Android enrollment is enabled but Android Enterprise is{" "}
-            {androidEnterprise.data?.configured
-              ? "not connected"
-              : "not configured for this deployment"}
-            . Open Settings → Management to finish setup. The public enrollment page explains this
-            to devices.
-          </Callout>
-        </Show>
       </Panel>
 
       <Show when={windows() && enrollment.data?.windowsDiscoveryUrl}>
@@ -423,33 +432,40 @@ export default function EnrollmentSettingsPage() {
             checked={apple()}
             onChange={setApple}
             title="Apple"
-            badge={!apns.data?.configured ? "APNs setup required" : undefined}
+            description="iPhone, iPad and Mac."
+            status={appleStatus()}
+            action={
+              apple() && apns.data && !apns.data.configured
+                ? {
+                    href: `/t/${params.tenantId}/settings/management`,
+                    label: "Set up push notifications",
+                  }
+                : undefined
+            }
           />
-          <ToggleRow checked={windows()} onChange={setWindows} title="Windows" />
+          <ToggleRow
+            checked={windows()}
+            onChange={setWindows}
+            title="Windows"
+            description="PCs set up through Autopilot or work or school."
+            status={windowsStatus()}
+          />
           <ToggleRow
             checked={android()}
             onChange={setAndroid}
             title="Android"
-            description="Provision devices with a one-time Google enrollment token or QR code."
+            description="Phones and tablets provisioned with a one-time Google token or QR code."
+            status={androidStatus()}
+            action={
+              android() && enrollment.data && !enrollment.data.androidAvailable
+                ? {
+                    href: `/t/${params.tenantId}/settings/management`,
+                    label: "Finish Android setup",
+                  }
+                : undefined
+            }
           />
         </fieldset>
-
-        <Show when={apple() && apns.data && !apns.data.configured}>
-          <p class="mt-4 flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/[0.06] p-3 text-xs leading-relaxed text-warning-foreground">
-            <Info class="mt-px size-3.5 shrink-0" />
-            <span>
-              Apple enrollment is on, but push notifications are not set up. Devices can enroll, yet
-              commands and policy updates will not reach them until APNs is connected.{" "}
-              <a
-                class="font-medium underline underline-offset-2"
-                href={`/t/${params.tenantId}/settings/management`}
-              >
-                Set up push notifications
-              </a>
-              .
-            </span>
-          </p>
-        </Show>
 
         <p class="mt-4 flex items-start gap-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-muted-foreground">
           <Info class="mt-px size-3.5 shrink-0" />
@@ -517,225 +533,203 @@ export default function EnrollmentSettingsPage() {
       <AppleByodPanel tenantId={params.tenantId ?? ""} canWrite={writable()} />
 
       <Panel
-        title="SCEP identity"
-        description="Each tenant has its own CA. Devices receive their management identity from it, and the enrollment profile is signed with it."
+        class="xl:col-span-2"
+        title="Advanced"
+        description="Certificate identity for enrolled devices. Most organizations can leave this as generated."
       >
-        <div class="divide-y divide-border">
-          <ReadinessRow
-            label="Tenant CA"
-            value={scepCa.data?.configured ? "Created" : "Generated on first use"}
-            active={!!scepCa.data?.configured}
-          />
-          <ReadinessRow
-            label="Profile signature"
-            value={scepCa.data?.configured ? "Signed" : "Signs on first download"}
-            active={!!scepCa.data?.configured}
-          />
-        </div>
-
-        <Show when={scepCa.data?.configured}>
-          <dl class="mt-4 grid gap-3 rounded-lg border border-border bg-surface p-3 text-xs sm:grid-cols-2">
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">CA certificate</dt>
-              <dd class="mt-0.5 truncate font-medium text-foreground">
-                {scepCa.data?.commonName ?? "Mattrax SCEP CA"}
-              </dd>
-            </div>
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">Source</dt>
-              <dd class="mt-0.5 font-medium capitalize text-foreground">
-                {scepCa.data?.source ?? "generated"}
-              </dd>
-            </div>
-            <div class="min-w-0 sm:col-span-2">
-              <dt class="text-muted-foreground">SHA-256 fingerprint</dt>
-              <dd class="mt-0.5 break-all font-mono text-xs text-foreground">
-                {scepCa.data?.fingerprintSha256}
-              </dd>
-            </div>
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">Expires</dt>
-              <dd class="mt-0.5 text-foreground">
-                <TimeHoverCard
-                  label="SCEP CA expires"
-                  value={scepCa.data?.notAfter}
-                  display="local"
-                  fallback="Unknown"
-                  class="w-auto"
-                />
-              </dd>
-            </div>
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">Last rotated</dt>
-              <dd class="mt-0.5 text-foreground">
-                <TimeHoverCard
-                  label="SCEP CA last rotated"
-                  value={scepCa.data?.rotatedAt}
-                  display="local"
-                  fallback="Never"
-                  class="w-auto"
-                />
-              </dd>
-            </div>
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">Rotation</dt>
-              <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.rotationDue ? (
-                  "Due now"
-                ) : scepCa.data?.rotationDueAt ? (
-                  <>
-                    Automatic from{" "}
-                    <TimeHoverCard
-                      label="SCEP CA rotation due"
-                      value={scepCa.data.rotationDueAt}
-                      display="local"
-                      class="inline w-auto"
-                    />
-                  </>
-                ) : (
-                  "Not scheduled"
-                )}
-              </dd>
-            </div>
-            <div class="min-w-0">
-              <dt class="text-muted-foreground">Predecessor CAs still trusted</dt>
-              <dd class="mt-0.5 text-foreground">
-                {scepCa.data?.retiring?.length ?? 0}
-                {scepCa.data?.untrustedIdentities
-                  ? ` · ${scepCa.data.untrustedIdentities} identities untrusted`
-                  : ""}
-              </dd>
-            </div>
-          </dl>
-        </Show>
-
-        <div class="mt-4 flex flex-col gap-2 sm:flex-row">
-          <Input
-            readonly
-            aria-label="Tenant SCEP URL"
-            value={scepCa.data?.scepUrl ?? ""}
-            onClick={(e) => e.currentTarget.select()}
-            class="min-w-0 flex-1"
-          />
-          <Button
-            variant="outline"
-            class="shrink-0"
-            onClick={() => void copyToClipboard(scepCa.data?.scepUrl ?? "", "SCEP URL")}
-            disabled={!scepCa.data?.scepUrl}
-          >
-            Copy
-          </Button>
-        </div>
-
-        <Show when={showCaImport()}>
-          <div class="mt-4 space-y-3 border-t border-border pt-4">
-            <Field
-              label="CA certificate"
-              hint="PEM encoded. The CA must permit certificate signing."
-            >
-              <textarea
-                class="min-h-24 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 sm:text-xs"
-                aria-label="SCEP CA certificate PEM"
-                placeholder="-----BEGIN CERTIFICATE-----"
-                value={caCertificatePem()}
-                onInput={(event) => setCaCertificatePem(event.currentTarget.value)}
-              />
-            </Field>
-            <Field
-              label="CA private key"
-              hint="Unencrypted PKCS#8 PEM. It is sealed with the deployment secret before storage."
-            >
-              <textarea
-                class="min-h-24 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 sm:text-xs"
-                aria-label="SCEP CA private key PEM"
-                placeholder="-----BEGIN PRIVATE KEY-----"
-                value={caPrivateKeyPem()}
-                onInput={(event) => setCaPrivateKeyPem(event.currentTarget.value)}
-              />
-            </Field>
+        <details class="group">
+          <summary class="flex cursor-pointer list-none items-center gap-2 rounded-xs text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+            <span class="disclosure-chevron inline-flex text-muted-foreground">
+              <ChevronDown class="size-3.5 shrink-0" />
+            </span>
+            SCEP identity
+          </summary>
+          <div class="mt-4 space-y-4">
             <p class="text-xs leading-relaxed text-muted-foreground">
-              Importing a CA replaces the current one and revokes existing device identities.
-              Devices must enroll again.
+              Each tenant has its own CA. Devices receive their management identity from it, and the
+              enrollment profile is signed with it.
             </p>
-          </div>
-        </Show>
+            <div class="divide-y divide-border">
+              <ReadinessRow
+                label="Tenant CA"
+                value={scepCa.data?.configured ? "Created" : "Generated on first use"}
+                active={!!scepCa.data?.configured}
+              />
+              <ReadinessRow
+                label="Profile signature"
+                value={scepCa.data?.configured ? "Signed" : "Signs on first download"}
+                active={!!scepCa.data?.configured}
+              />
+            </div>
 
-        <ErrorText error={rotateCa.error || importCa.error} />
-
-        <div class="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
-          <Show
-            when={writable()}
-            fallback={
-              <ReadOnlyNotice>
-                Your role can view the SCEP identity but not rotate or import it.
-              </ReadOnlyNotice>
-            }
-          >
-            <Show when={showCaImport()}>
-              <Button onClick={() => importCa.mutate()} disabled={importCa.isPending}>
-                {importCa.isPending ? "Importing…" : "Import CA"}
-              </Button>
-              <Button variant="ghost" onClick={() => setShowCaImport(false)}>
-                Cancel
-              </Button>
+            <Show when={scepCa.data?.configured}>
+              <dl class="mt-4 grid gap-3 rounded-lg border border-border bg-surface p-3 text-xs sm:grid-cols-2">
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">CA certificate</dt>
+                  <dd class="mt-0.5 truncate font-medium text-foreground">
+                    {scepCa.data?.commonName ?? "Mattrax SCEP CA"}
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">Source</dt>
+                  <dd class="mt-0.5 font-medium capitalize text-foreground">
+                    {scepCa.data?.source ?? "generated"}
+                  </dd>
+                </div>
+                <div class="min-w-0 sm:col-span-2">
+                  <dt class="text-muted-foreground">SHA-256 fingerprint</dt>
+                  <dd class="mt-0.5 break-all font-mono text-xs text-foreground">
+                    {scepCa.data?.fingerprintSha256}
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">Expires</dt>
+                  <dd class="mt-0.5 text-foreground">
+                    <TimeHoverCard
+                      label="SCEP CA expires"
+                      value={scepCa.data?.notAfter}
+                      display="local"
+                      fallback="Unknown"
+                      class="w-auto"
+                    />
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">Last rotated</dt>
+                  <dd class="mt-0.5 text-foreground">
+                    <TimeHoverCard
+                      label="SCEP CA last rotated"
+                      value={scepCa.data?.rotatedAt}
+                      display="local"
+                      fallback="Never"
+                      class="w-auto"
+                    />
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">Rotation</dt>
+                  <dd class="mt-0.5 text-foreground">
+                    {scepCa.data?.rotationDue ? (
+                      "Due now"
+                    ) : scepCa.data?.rotationDueAt ? (
+                      <>
+                        Automatic from{" "}
+                        <TimeHoverCard
+                          label="SCEP CA rotation due"
+                          value={scepCa.data.rotationDueAt}
+                          display="local"
+                          class="inline w-auto"
+                        />
+                      </>
+                    ) : (
+                      "Not scheduled"
+                    )}
+                  </dd>
+                </div>
+                <div class="min-w-0">
+                  <dt class="text-muted-foreground">Predecessor CAs still trusted</dt>
+                  <dd class="mt-0.5 text-foreground">
+                    {scepCa.data?.retiring?.length ?? 0}
+                    {scepCa.data?.untrustedIdentities
+                      ? ` · ${scepCa.data.untrustedIdentities} identities untrusted`
+                      : ""}
+                  </dd>
+                </div>
+              </dl>
             </Show>
-            <Show when={!showCaImport()}>
+
+            <div class="mt-4 flex flex-col gap-2 sm:flex-row">
+              <Input
+                readonly
+                aria-label="Tenant SCEP URL"
+                value={scepCa.data?.scepUrl ?? ""}
+                onClick={(e) => e.currentTarget.select()}
+                class="min-w-0 flex-1"
+              />
               <Button
                 variant="outline"
-                onClick={() => setShowCaImport(true)}
-                disabled={importCa.isPending}
+                class="shrink-0"
+                onClick={() => void copyToClipboard(scepCa.data?.scepUrl ?? "", "SCEP URL")}
+                disabled={!scepCa.data?.scepUrl}
               >
-                {scepCa.data?.configured ? "Use a custom CA" : "Upload a CA"}
+                Copy
               </Button>
-              <Show when={scepCa.data?.configured}>
-                <Button
-                  variant="destructive"
-                  onClick={() => setConfirmRotateCa(true)}
-                  disabled={rotateCa.isPending}
-                >
-                  Rotate CA
-                </Button>
-              </Show>
-            </Show>
-          </Show>
-        </div>
-      </Panel>
+            </div>
 
-      <Panel
-        title="Platform readiness"
-        description="What is ready for each family of devices before they can enrol."
-      >
-        <div class="divide-y divide-border">
-          <ReadinessRow
-            label="Apple push notifications"
-            value={apns.data?.configured ? "Configured" : "Setup required"}
-            active={!!apns.data?.configured}
-          />
-          <ReadinessRow
-            label="Apple management"
-            value={apple() ? "Enabled" : "Disabled"}
-            active={apple()}
-          />
-          <ReadinessRow
-            label="Windows management"
-            value={windows() ? "Enabled" : "Disabled"}
-            active={windows()}
-          />
-          <ReadinessRow
-            label="Android management"
-            value={android() ? "Enabled" : "Disabled"}
-            active={android()}
-          />
-        </div>
-        <Show when={!apns.data?.configured}>
-          <p class="mt-3 flex items-start gap-2 rounded-lg border border-warning/20 bg-warning/[0.06] p-3 text-xs leading-relaxed text-warning-foreground">
-            <CircleAlert class="mt-px size-3.5 shrink-0" />
-            <span>
-              Apple devices need an APNs certificate before they can be managed. Set it up from
-              Management.
-            </span>
-          </p>
-        </Show>
+            <Show when={showCaImport()}>
+              <div class="mt-4 space-y-3 border-t border-border pt-4">
+                <Field
+                  label="CA certificate"
+                  hint="PEM encoded. The CA must permit certificate signing."
+                >
+                  <textarea
+                    class="min-h-24 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 sm:text-xs"
+                    aria-label="SCEP CA certificate PEM"
+                    placeholder="-----BEGIN CERTIFICATE-----"
+                    value={caCertificatePem()}
+                    onInput={(event) => setCaCertificatePem(event.currentTarget.value)}
+                  />
+                </Field>
+                <Field
+                  label="CA private key"
+                  hint="Unencrypted PKCS#8 PEM. It is sealed with the deployment secret before storage."
+                >
+                  <textarea
+                    class="min-h-24 w-full rounded-lg border border-input bg-surface p-3 font-mono text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 sm:text-xs"
+                    aria-label="SCEP CA private key PEM"
+                    placeholder="-----BEGIN PRIVATE KEY-----"
+                    value={caPrivateKeyPem()}
+                    onInput={(event) => setCaPrivateKeyPem(event.currentTarget.value)}
+                  />
+                </Field>
+                <p class="text-xs leading-relaxed text-muted-foreground">
+                  Importing a CA replaces the current one and revokes existing device identities.
+                  Devices must enroll again.
+                </p>
+              </div>
+            </Show>
+
+            <ErrorText error={rotateCa.error || importCa.error} />
+
+            <div class="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+              <Show
+                when={writable()}
+                fallback={
+                  <ReadOnlyNotice>
+                    Your role can view the SCEP identity but not rotate or import it.
+                  </ReadOnlyNotice>
+                }
+              >
+                <Show when={showCaImport()}>
+                  <Button onClick={() => importCa.mutate()} disabled={importCa.isPending}>
+                    {importCa.isPending ? "Importing…" : "Import CA"}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setShowCaImport(false)}>
+                    Cancel
+                  </Button>
+                </Show>
+                <Show when={!showCaImport()}>
+                  <Button
+                    variant="outline"
+                    onClick={() => setShowCaImport(true)}
+                    disabled={importCa.isPending}
+                  >
+                    {scepCa.data?.configured ? "Use a custom CA" : "Upload a CA"}
+                  </Button>
+                  <Show when={scepCa.data?.configured}>
+                    <Button
+                      variant="destructive"
+                      onClick={() => setConfirmRotateCa(true)}
+                      disabled={rotateCa.isPending}
+                    >
+                      Rotate CA
+                    </Button>
+                  </Show>
+                </Show>
+              </Show>
+            </div>
+          </div>
+        </details>
       </Panel>
 
       <Panel
@@ -1042,23 +1036,6 @@ const platformLabel = (platform: string) =>
     Match.orElse(() => "Unknown device"),
   );
 
-function Callout(props: { tone: "warning" | "danger"; children: JSX.Element }) {
-  return (
-    <p
-      role="status"
-      class={cn(
-        "mt-4 flex items-start gap-2 rounded-lg border p-3 text-xs leading-relaxed",
-        props.tone === "danger"
-          ? "border-destructive/25 bg-destructive/[0.07] text-destructive"
-          : "border-warning/25 bg-warning/[0.07] text-warning-foreground",
-      )}
-    >
-      <CircleAlert class="mt-px size-3.5 shrink-0" />
-      <span>{props.children}</span>
-    </p>
-  );
-}
-
 function ReadinessRow(props: { label: string; value: string; active: boolean }) {
   return (
     <div class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0">
@@ -1073,21 +1050,32 @@ function ToggleRow(props: {
   onChange: (value: boolean) => void;
   title: string;
   description?: string;
-  badge?: string;
+  status?: PlatformStatus;
+  action?: { href: string; label: string };
 }) {
   return (
     <label class="flex cursor-pointer items-start justify-between gap-4 py-3.5 first:pt-0 last:pb-0">
       <span class="min-w-0">
         <span class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-medium text-foreground">{props.title}</span>
-          <Show when={props.badge}>
-            <Chip tone="warning">{props.badge}</Chip>
+          <Show when={props.status}>
+            {(status) => <Chip tone={status().tone}>{status().label}</Chip>}
           </Show>
         </span>
         <Show when={props.description}>
           <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
             {props.description}
           </span>
+        </Show>
+        <Show when={props.action}>
+          {(action) => (
+            <a
+              href={action().href}
+              class="mt-1 inline-flex text-xs font-medium text-foreground underline decoration-border-strong underline-offset-2 transition-colors hover:text-brand"
+            >
+              {action().label}
+            </a>
+          )}
         </Show>
       </span>
       <Switch

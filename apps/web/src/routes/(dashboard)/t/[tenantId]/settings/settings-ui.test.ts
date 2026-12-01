@@ -15,6 +15,28 @@ const mutationSource = (contents: string, start: string, end: string) => {
 };
 
 describe("settings UI contracts", () => {
+  it("keeps enrollment readiness on each platform row", () => {
+    const enrollment = source("enrollment.tsx");
+
+    // The platform switch, readiness and its one next action live together.
+    expect(enrollment).toContain("status={appleStatus()}");
+    expect(enrollment).toContain("status={windowsStatus()}");
+    expect(enrollment).toContain("status={androidStatus()}");
+    expect(enrollment).toContain('label: "Set up push notifications"');
+    expect(enrollment).toContain('label: "Finish Android setup"');
+    // The separate readiness panel and duplicated callouts are gone.
+    expect(enrollment).not.toContain('title="Platform readiness"');
+    expect(enrollment).not.toContain("<Callout");
+  });
+
+  it("puts the SCEP identity behind an advanced disclosure", () => {
+    const enrollment = source("enrollment.tsx");
+
+    expect(enrollment).toContain('title="Advanced"');
+    expect(enrollment).toContain("<summary");
+    expect(enrollment).toContain("SCEP identity");
+  });
+
   it("persistently labels the attribute CSV file input", () => {
     const attributes = source("attributes.tsx");
 
