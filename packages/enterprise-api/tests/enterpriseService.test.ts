@@ -28,6 +28,7 @@ import {
   EnterpriseUnauthorized,
   EnterpriseUpstreamError,
   StepUpRequired,
+  DASHBOARD_LAYOUT_MAX_CHANGES,
   dashboardQueryForWidget,
   defaultOverviewWidgets,
   enterpriseErrorStatus,
@@ -565,10 +566,47 @@ describe("enterprise service tenant flow", () => {
       expect(moved).toMatchObject({ x: index, y: index + 2 });
     }
 
+    // The last entry for an id wins, and ids from another dashboard are
+    // ignored instead of failing the save.
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: [
+          { id: widgets[0]!.id, x: 5 },
+          { id: "widget-from-another-dashboard", x: 1 },
+          { id: widgets[0]!.id, x: 6 },
+        ],
+      }),
+    );
+
+    const afterDedupe = await runEffect(
+      service.getDashboard(request(headers), tenant.id, created.id),
+    );
+    expect(
+      afterDedupe.widgets.find((item: { id: string }) => item.id === widgets[0]!.id),
+    ).toMatchObject({ x: 6 });
+
+    // Exactly the limit is accepted (and dedupes to one widget write).
+    await runEffect(
+      service.patchDashboardLayout(request(headers), tenant.id, created.id, {
+        widgets: Array.from({ length: DASHBOARD_LAYOUT_MAX_CHANGES }, (_value, index) => ({
+          id: widgets[0]!.id,
+          x: index % 12,
+        })),
+      }),
+    );
+
+    const atLimit = await runEffect(service.getDashboard(request(headers), tenant.id, created.id));
+    expect(
+      atLimit.widgets.find((item: { id: string }) => item.id === widgets[0]!.id),
+    ).toMatchObject({ x: (DASHBOARD_LAYOUT_MAX_CHANGES - 1) % 12 });
+
     await expect(
       runEffect(
         service.patchDashboardLayout(request(headers), tenant.id, created.id, {
-          widgets: Array.from({ length: 201 }, () => ({ id: widgets[0]!.id, x: 1 })),
+          widgets: Array.from({ length: DASHBOARD_LAYOUT_MAX_CHANGES + 1 }, () => ({
+            id: widgets[0]!.id,
+            x: 1,
+          })),
         }),
       ),
     ).rejects.toMatchObject({
@@ -5233,10 +5271,26 @@ describe("enterprise service APNs", () => {
 
     const reloaded = await runEffect(service.getPolicy(request(headers), tenant.id, policy.id));
 
+    // A scope map without configuration data writes no scope, so it is still a
+    // metadata-only patch even though the map differs from the stored scope.
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurationScopes: { "mttx.apple.device": "user" },
+        expectedUpdatedAt: reloaded.updatedAt,
+      }),
+    );
+
+    expect(pushes).toHaveLength(pushed);
+    expect(db.store.policy_deployment).toHaveLength(deployments);
+
+    const beforeConfiguration = await runEffect(
+      service.getPolicy(request(headers), tenant.id, policy.id),
+    );
+
     await runEffect(
       service.patchPolicy(request(headers), tenant.id, policy.id, {
         configurations: { "mttx.apple.device": { camera: true } },
-        expectedUpdatedAt: reloaded.updatedAt,
+        expectedUpdatedAt: beforeConfiguration.updatedAt,
       }),
     );
 

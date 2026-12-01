@@ -25363,9 +25363,11 @@ const createEnterpriseServiceImpl = ({
 
         // Only kind, rules and the directory link derive membership. Name and
         // notes are labels, so a metadata save must not recompute the graph or
-        // wake devices. Rule objects are compared structurally; a false
-        // positive only repeats the work, while a false negative would leave
-        // membership stale.
+        // wake devices. That also means a metadata-only save deliberately does
+        // not repair stale derived rows: membership is expected to be correct
+        // already, and a repair belongs to a mode/rule/link change or a sync.
+        // Rule objects are compared structurally; a false positive only repeats
+        // the work, while a false negative would leave membership stale.
         const membershipChanged =
           kind !== (existing.kind ?? "manual") ||
           nextDirectoryGroupId !== (existing.directoryGroupId ?? null) ||
@@ -26178,10 +26180,16 @@ const createEnterpriseServiceImpl = ({
         // Name and notes are labels, not executable configuration. They must
         // not create a deployment snapshot or wake the fleet, so the delivery
         // tail is skipped unless something a device executes changed.
+        // Only a scope carried alongside configuration data is written by this
+        // patch; a scope-only entry for an unchanged kind is a no-op and must
+        // not snapshot or wake the fleet.
         const scopeChanged =
           body.configurationScopes !== undefined &&
-          Object.entries(body.configurationScopes).some(
-            ([kind, scope]) => (existingScopes.get(kind) ?? "device") !== scope,
+          configurations.some(
+            ([kind, data]) =>
+              data !== null &&
+              body.configurationScopes![kind] !== undefined &&
+              (existingScopes.get(kind) ?? "device") !== body.configurationScopes![kind],
           );
         const deliveryChanged =
           configurations.length > 0 ||
@@ -31312,6 +31320,8 @@ const createEnterpriseServiceImpl = ({
 
         const requested = body.widgets ?? [];
 
+        // The cap applies to the request, before duplicate ids are collapsed.
+        // Clients must not rely on dedupe to fit an oversized change set.
         if (requested.length > DASHBOARD_LAYOUT_MAX_CHANGES)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
