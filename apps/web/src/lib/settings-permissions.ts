@@ -46,7 +46,6 @@ export function settingsTabPermission(tab: string): Permission {
     case "enrollment":
       return "enrollment.read";
     case "management":
-    case "delivery":
       return "management.read";
     case "integrations":
       return "webhooks.read";
@@ -119,7 +118,6 @@ const SETTINGS_TABS = [
   "attributes",
   "management",
   "migration",
-  "delivery",
   "integrations",
   "audit",
   "os-updates",

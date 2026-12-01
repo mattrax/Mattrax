@@ -93,7 +93,6 @@ const clientOnlyPreloadRoutes = [
   "routes/(dashboard)/t/[tenantId]/settings/backups.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/billing.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/storage.tsx",
-  "routes/(dashboard)/t/[tenantId]/settings/delivery.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/enrollment.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/identity/directory.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/identity/domains.tsx",
@@ -102,7 +101,6 @@ const clientOnlyPreloadRoutes = [
   "routes/(dashboard)/t/[tenantId]/settings/identity/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/index.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/integrations.tsx",
-  "routes/(dashboard)/t/[tenantId]/settings/management.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/migration/export.tsx",
   "routes/(dashboard)/t/[tenantId]/settings/os-updates.tsx",
 ];

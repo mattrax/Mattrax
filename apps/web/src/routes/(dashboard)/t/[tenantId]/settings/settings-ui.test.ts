@@ -221,7 +221,7 @@ describe("settings UI contracts", () => {
     expect(about).toContain("Show when={!isCloudDeployment()}");
     expect(about).toContain("Latest version");
     expect(about).toContain("Mattrax Server version");
-    expect(about).toContain('initialData: SERVER_VERSION');
+    expect(about).toContain("initialData: SERVER_VERSION");
     expect(about).toContain("loadDeploymentUpdate");
   });
 
@@ -237,7 +237,10 @@ describe("settings UI contracts", () => {
   });
 
   it("keeps management provider mutations on inline error surfaces", () => {
-    const management = source("management.tsx");
+    const management = readFileSync(
+      join(import.meta.dirname, "../../../../../components/settings/management-settings.tsx"),
+      "utf8",
+    );
     const names = [
       "connectAndroid",
       "syncAndroid",
