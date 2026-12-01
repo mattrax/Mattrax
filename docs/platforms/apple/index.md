@@ -33,7 +33,8 @@ legacy `.mobileconfig` profiles where DDM does not cover the setting.
 1. Configure [APNs](/platforms/apple/#apns) so the tenant can push.
 2. Create the enrollment link and install the profile on a test device.
 3. Create groups and a baseline [policy](/platforms/apple/ddm).
-4. Add [ABM](/platforms/apple/abm) for zero-touch and [VPP](/platforms/apple/vpp) for apps.
+4. Add [ABM](/platforms/apple/abm) for zero-touch, [ASM](/platforms/apple/asm) for school
+   devices and rosters, and [VPP](/platforms/apple/vpp) for apps.
 5. Turn on [FileVault escrow and inventory](/platforms/apple/security) for production.
 
 ## Enrollment
