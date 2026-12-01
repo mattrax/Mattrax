@@ -175,6 +175,19 @@ describe("VirtualSelectionList", () => {
     expect(document.activeElement).toBe(activeControl(container));
   });
 
+  it("keeps exactly one tab stop after a pointer scroll without focus", () => {
+    const container = mount(VIRTUAL_SELECTION_THRESHOLD + 200);
+
+    // No control is focused: wheel/scrollbar scrolling moves the window away
+    // from activeIndex (still 0). The tab stop must follow the window.
+    scrollTo(container, 4_000);
+
+    const tabStops = controls(container).filter((control) => control.tabIndex === 0);
+
+    expect(tabStops).toHaveLength(1);
+    expect(controlIndex(tabStops[0])).toBe(renderedIndices(container)[0]);
+  });
+
   it("moves the roving tab stop to a pointer-focused row after scrolling", async () => {
     const container = mount(VIRTUAL_SELECTION_THRESHOLD + 200);
 

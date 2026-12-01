@@ -84,10 +84,24 @@ export default function VirtualSelectionList<T>(props: {
     });
   });
 
+  /**
+   * The row that owns the tab stop. A wheel or scrollbar scroll can move the
+   * window away from activeIndex without focusing anything, so clamp into the
+   * rendered range: otherwise every control would be tabIndex=-1 and Tab would
+   * skip the list entirely.
+   */
+  const tabStopIndex = createMemo(() => {
+    const window = renderWindow();
+
+    if (!virtualized()) return activeIndex();
+
+    return Math.min(Math.max(activeIndex(), window.start), Math.max(window.start, window.end - 1));
+  });
+
   // Keep the roving tab stop inside the list. Only the active row's control is
   // tabbable, so Tab enters the list once rather than walking every row.
   createEffect(
-    () => (virtualized() ? { rows: rendered(), active: activeIndex() } : undefined),
+    () => (virtualized() ? { rows: rendered(), active: tabStopIndex() } : undefined),
     (state) => {
       const root = containerRef;
 

@@ -202,10 +202,27 @@ export default function NewGroupPage() {
                   linked devices change. Add devices by linking them to directory users on the
                   device page; the group's device list is read-only.
                 </p>
-                <Show when={(directory.data?.groups.length ?? 0) === 0}>
-                  <p class="text-xs text-muted-foreground">
-                    No directory groups are synced yet. Connect Entra ID or SCIM in Settings first.
-                  </p>
+                <Show
+                  when={!directory.isError}
+                  fallback={
+                    <QueryError error={directory.error} onRetry={() => void directory.refetch()} />
+                  }
+                >
+                  <Show
+                    when={!directory.isPending}
+                    fallback={
+                      <p role="status" class="text-xs text-muted-foreground">
+                        Loading directory groups…
+                      </p>
+                    }
+                  >
+                    <Show when={(directory.data?.groups.length ?? 0) === 0}>
+                      <p class="text-xs text-muted-foreground">
+                        No directory groups are synced yet. Connect Entra ID or SCIM in Settings
+                        first.
+                      </p>
+                    </Show>
+                  </Show>
                 </Show>
               </Show>
               <Show when={kind() === "dynamic"}>
