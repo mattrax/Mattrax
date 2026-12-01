@@ -97,6 +97,8 @@ export * from "./dashboard.ts";
 
 export * from "./Sidebar.ts";
 
+export * from "./SelfService.ts";
+
 export * from "./overview.ts";
 
 export * from "./onboarding.ts";
@@ -217,6 +219,8 @@ export * as User from "./User.ts";
 export * as Enrollment from "./Enrollment.ts";
 
 export * as Group from "./Group.ts";
+
+export * as SelfService from "./SelfService.ts";
 
 export * as Http from "./Http/index.ts";
 

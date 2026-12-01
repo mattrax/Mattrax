@@ -19,6 +19,7 @@ export const SIDEBAR_SECTION_IDS = [
   "policies",
   "applications",
   "scripts",
+  "self-service",
   "restricted-software",
 ] as const;
 

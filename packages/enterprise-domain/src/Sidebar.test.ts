@@ -69,6 +69,7 @@ describe("sidebar preference validation", () => {
       "policies",
       "applications",
       "scripts",
+      "self-service",
       "restricted-software",
     ]);
   });

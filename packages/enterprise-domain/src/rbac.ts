@@ -25,6 +25,9 @@ export const PERMISSIONS = [
   "applications.write",
   "scripts.read",
   "scripts.write",
+  "self_service.read",
+  "self_service.use",
+  "self_service.write",
   "restricted_software.read",
   "restricted_software.write",
   "dashboards.read",
@@ -84,6 +87,28 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
         label: "Hand over devices",
         description:
           "Export escrowed device secrets in a passphrase-sealed archive before deleting the device.",
+      },
+    ],
+  },
+  {
+    id: "self-service",
+    label: "Self Service",
+    description: "The end-user portal, its published items and its tenant configuration.",
+    permissions: [
+      {
+        id: "self_service.read",
+        label: "Use Self Service",
+        description: "See the tenant's Self Service portal and published items.",
+      },
+      {
+        id: "self_service.use",
+        label: "Install and run self-service items",
+        description: "Install an approved app or run an approved script on a linked device.",
+      },
+      {
+        id: "self_service.write",
+        label: "Configure Self Service",
+        description: "Enable the portal and choose which applications and scripts are published.",
       },
     ],
   },
@@ -355,12 +380,19 @@ export const BUILT_IN_ROLE_PERMISSIONS: Record<BuiltInTenantRole, ReadonlyArray<
   // Webhook secrets, delivery history, backups and the approval queue are
   // operational admin surfaces. Backups contain full tenant data and stay with
   // owners; the queue exposes destructive requests and who is deciding them.
-  member: READ_PERMISSIONS.filter(
-    (permission) =>
-      permission !== "webhooks.read" &&
-      permission !== "approvals.read" &&
-      !permission.startsWith("backups."),
-  ),
+  // Self Service is the one action a read-only member may take: installing an
+  // approved app or running an approved script is bounded by the item's own
+  // assignment and never exposes tenant administration. Every other member
+  // permission remains read-only.
+  member: [
+    ...READ_PERMISSIONS.filter(
+      (permission) =>
+        permission !== "webhooks.read" &&
+        permission !== "approvals.read" &&
+        !permission.startsWith("backups."),
+    ),
+    "self_service.use",
+  ],
   auditor: READ_PERMISSIONS.filter(
     (permission) =>
       permission !== "webhooks.read" &&

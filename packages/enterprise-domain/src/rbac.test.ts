@@ -18,7 +18,9 @@ describe("RBAC catalogue", () => {
     expect(BUILT_IN_ROLE_PERMISSIONS.admin).not.toContain("tenant.delete");
     expect(BUILT_IN_ROLE_PERMISSIONS.admin).not.toContain("tenant.export");
     expect(
-      BUILT_IN_ROLE_PERMISSIONS.member.every((permission) => permission.endsWith(".read")),
+      BUILT_IN_ROLE_PERMISSIONS.member.every(
+        (permission) => permission.endsWith(".read") || permission === "self_service.use",
+      ),
     ).toBe(true);
     expect(builtInRolePermissions("owner,auditor").size).toBe(PERMISSIONS.length);
     expect(hasAnyWritePermission(builtInRolePermissions("member"))).toBe(false);

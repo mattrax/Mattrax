@@ -856,6 +856,21 @@ export const organization = mysqlTable(
      */
     scriptsEnabled: boolean("scripts_enabled").notNull().default(true),
     /**
+     * Tenant opt-in for the end-user Self Service portal. Publishing an item
+     * still requires its own flag; this switch makes the whole surface
+     * unavailable and stops members taking self-service actions.
+     */
+    selfServiceEnabled: boolean("self_service_enabled").notNull().default(false),
+    /** Short copy shown above the portal catalogue. */
+    selfServiceIntro: text("self_service_intro"),
+    /** Where a member asks for help when an item is not available. */
+    selfServiceSupportUrl: shortText("self_service_support_url"),
+    /** Published bookmarks; bounded and validated by the domain module. */
+    selfServiceLinks:
+      json("self_service_links").$type<
+        Array<{ id: string; label: string; url: string; description?: string | null }>
+      >(),
+    /**
      * Tenant opt-out for local-account health reasons on macOS. Apple's
      * `UserList` inventory is useful but a shared Mac with deliberate extra
      * admin accounts should not be flagged as unhealthy unless the tenant
@@ -4881,6 +4896,14 @@ export const application = mysqlTable(
      * next application inventory no longer lists the app.
      */
     removeOnUnassign: boolean("remove_on_unassign").notNull().default(false),
+    /**
+     * Offer this app in the end-user Self Service portal. The app keeps normal
+     * assignments and exclusions; this only lets a member installed on a
+     * linked device request it. Off means the app is not exposed at all.
+     */
+    selfService: boolean("self_service").notNull().default(false),
+    /** Heading used to group the app in the portal. */
+    selfServiceCategory: shortText("self_service_category"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -5484,6 +5507,14 @@ export const script = mysqlTable(
     /** Five-field cron expression for the `cron` trigger. */
     cronExpression: shortText("cron_expression"),
     enabled: boolean("enabled").notNull().default(true),
+    /**
+     * Offer this script in the end-user Self Service portal. The caller must
+     * still have the script assigned to their own device; publishing never
+     * widens the assignment.
+     */
+    selfService: boolean("self_service").notNull().default(false),
+    /** Heading used to group the script in the portal. */
+    selfServiceCategory: shortText("self_service_category"),
     createdByAccountId: id("created_by_account_id").references(() => account.id, {
       onDelete: "set null",
     }),
