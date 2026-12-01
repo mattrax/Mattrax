@@ -7,6 +7,7 @@ import {
   CatalogueReleaseSource,
   CatalogueTitle,
 } from "@mattrax/software";
+import { CatalogueUsageSummary } from "./catalogueState.js";
 import { ApplicationPlatform, ApplicationSource } from "./Application.js";
 import { NullableString } from "./Errors.js";
 
@@ -63,6 +64,12 @@ export const CatalogueAddition = Schema.Struct({
   source: ApplicationSource,
   /** Installer version the tenant added, when the catalogue recorded one. */
   version: Schema.optional(NullableString),
+  /** Catalogue target version currently recorded on the application. */
+  targetVersion: Schema.optional(NullableString),
+  /** Devices the application reaches (assignments plus install provenance). */
+  deviceCount: Schema.optional(Schema.Number),
+  /** Devices reporting an installed version older than the target. */
+  behindCount: Schema.optional(Schema.Number),
   createdAt: Schema.String,
   pending: Schema.optional(Schema.Boolean),
 });
@@ -145,6 +152,7 @@ export const CatalogueSearchResponse = Schema.Struct({
   /** When the bundled catalogue data was last checked against vendors. */
   verifiedAt: Schema.String,
   releaseFeed: CatalogueReleaseFeedState,
+  catalogueUsage: CatalogueUsageSummary,
 });
 
 export type CatalogueSearchResponse = typeof CatalogueSearchResponse.Type;

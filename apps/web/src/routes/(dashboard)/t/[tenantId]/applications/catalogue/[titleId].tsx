@@ -831,9 +831,22 @@ export default function SoftwareCatalogueTitlePage() {
                                     <span class="truncate">{addition.name}</span>
                                   </a>
                                 </Show>
-                                <Badge variant="outline" class="shrink-0">
-                                  {label(MDM_LABELS, addition.platform)}
-                                </Badge>
+                                <span class="flex shrink-0 items-center gap-1.5">
+                                  <Show when={(addition.behindCount ?? 0) > 0}>
+                                    <Badge variant="secondary">
+                                      {addition.behindCount} behind
+                                    </Badge>
+                                  </Show>
+                                  <Show when={addition.deviceCount !== undefined}>
+                                    <Badge variant="outline">
+                                      {addition.deviceCount} device
+                                      {addition.deviceCount === 1 ? "" : "s"}
+                                    </Badge>
+                                  </Show>
+                                  <Badge variant="outline">
+                                    {label(MDM_LABELS, addition.platform)}
+                                  </Badge>
+                                </span>
                               </li>
                             )}
                           </For>

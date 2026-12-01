@@ -850,6 +850,93 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     });
   });
 
+
+  it("derives per-device catalogue state on the application and device pages", async () => {
+    const { db, service, headers } = makeContext();
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+    const applicationId = added.applications[0]!.id;
+
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+    db.store.device_application.push({
+      deviceId: "device-1",
+      organizationId,
+      bundleId: "us.zoom.xos",
+      name: "Zoom",
+      version: "1.0.0",
+      shortVersion: "1.0.0",
+      hasUpdateAvailable: true,
+      isManaged: true,
+      lastReportedAt: new Date(),
+    });
+
+    const detail = await runEffect(
+      service.getApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(detail.catalogueTitleId).toBe("zoom-workplace");
+    expect(detail.catalogueSummary).toMatchObject({ total: 1, behind: 1 });
+    expect(detail.catalogueDevices?.[0]).toMatchObject({
+      deviceId: "device-1",
+      installedVersion: "1.0.0",
+      state: "behind",
+      behind: true,
+    });
+
+    const device = await runEffect(
+      service.listDeviceApplications(request(headers), organizationId, "device-1"),
+    );
+    expect(device.catalogue).toMatchObject([
+      { applicationId, titleId: "zoom-workplace", installedVersion: "1.0.0", state: "behind" },
+    ]);
+
+    const search = await runEffect(
+      service.searchSoftwareCatalogue(request(headers), organizationId, { q: "zoom" }),
+    );
+    expect(search.catalogueUsage).toMatchObject({ devicesBehind: 1, titlesBehind: 1 });
+  });
+
+  it("lets a reader see catalogue device state", async () => {
+    const { db, service, headers } = makeContext("member");
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    ).catch(() => undefined);
+
+    // The member cannot add, but with a seeded catalogue application the read
+    // paths still return state.
+    const applicationId = added?.applications[0]?.id ?? "seeded-app";
+    db.store.application.push({
+      id: applicationId,
+      organizationId,
+      name: "Zoom",
+      platform: "apple",
+      source: "manifest",
+      bundleId: "us.zoom.xos",
+      version: "7.2.5",
+      catalogueTitleId: "zoom-workplace",
+      catalogueMethodId: "macos-pkg",
+      catalogueTarget: "macos",
+      catalogueKind: "apple-pkg",
+      availability: "unknown",
+      removeOnUnassign: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+
+    const detail = await runEffect(
+      service.getApplication(request(headers), organizationId, applicationId),
+    );
+    expect(detail.catalogueDevices).toHaveLength(1);
+  });
+
   it("reports an unknown title as missing", async () => {
     const { service, headers } = makeContext();
 

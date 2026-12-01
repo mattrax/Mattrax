@@ -31,6 +31,12 @@ const makeHandler = () => {
           expiredAfterDays: 90,
           origin: "bundled",
         },
+        catalogueUsage: {
+          titlesTracked: 0,
+          titlesBehind: 0,
+          devicesTracked: 0,
+          devicesBehind: 0,
+        },
       }),
   };
 

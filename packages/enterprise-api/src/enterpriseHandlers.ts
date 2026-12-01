@@ -181,6 +181,7 @@ import {
   EnterpriseErrorDiagnostics,
   makeEnterpriseErrorDiagnostics,
   evaluateDeviceQuery,
+  catalogueUsageSummary,
   compareVersionStrings,
   normalizeDeviceCommandStatus,
   DeviceActionName,
@@ -419,9 +420,11 @@ import {
   extendedCommandDeadline,
   generateLocalAdminPassword,
   generateWebhookSecret,
+  groupCatalogueReleaseStates,
   groupHierarchyProblem,
   groupIdsWithAncestors,
   installCommandTargetsApplication,
+  loadCatalogueReleaseStates,
   isApplicationKind,
   issueScepChallenge,
   loadGroupHierarchyEdges,
@@ -8151,7 +8154,32 @@ const createEnterpriseServiceImpl = ({
               ),
             )
             .orderBy(asc(schema.application.name), asc(schema.application.id)),
-        ).pipe(Effect.map((rows) => rows.map(rowCatalogueAddition)));
+        ).pipe(
+          Effect.flatMap((rows) =>
+            Effect.gen(function* () {
+              if (rows.length === 0) return [];
+
+              const states = yield* loadCatalogueReleaseStates(db, {
+                organizationId,
+                applicationIds: rows.map((row) => row.id),
+              });
+              const byApplication = new Map(
+                groupCatalogueReleaseStates(states).map((state) => [state.applicationId, state]),
+              );
+
+              return rows.map((row) => {
+                const state = byApplication.get(row.id);
+
+                return {
+                  ...rowCatalogueAddition(row),
+                  targetVersion: state?.targetVersion ?? row.version,
+                  deviceCount: state?.counts.total ?? 0,
+                  behindCount: state?.counts.behind ?? 0,
+                };
+              });
+            }),
+          ),
+        );
 
   /**
    * Insert or update one storefront row. The composite primary key is
@@ -8668,6 +8696,8 @@ const createEnterpriseServiceImpl = ({
     availabilityReason: row.availabilityReason ?? null,
     lastSeenAt: row.lastSeenAt ? iso(row.lastSeenAt) : null,
     removeOnUnassign: row.removeOnUnassign ?? false,
+    catalogueTitleId: row.catalogueTitleId ?? null,
+    catalogueMethodId: row.catalogueMethodId ?? null,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   });
@@ -30235,8 +30265,17 @@ const createEnterpriseServiceImpl = ({
           result.items.map((title) => title.id),
         );
         const releaseFeed = (yield* loadCatalogueReleases({ db })).feed;
+        const catalogueUsage = catalogueUsageSummary(
+          yield* loadCatalogueReleaseStates(db, { organizationId: ctx.organization.id }),
+        );
 
-        return { ...result, additions, verifiedAt: CATALOGUE_VERIFIED_AT, releaseFeed };
+        return {
+          ...result,
+          additions,
+          verifiedAt: CATALOGUE_VERIFIED_AT,
+          releaseFeed,
+          catalogueUsage,
+        };
       }),
     getSoftwareCatalogueTitle: (request, tenantId, titleId: string) =>
       Effect.gen(function* () {
@@ -30662,6 +30701,15 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
+        const catalogue = app.catalogueTitleId
+          ? groupCatalogueReleaseStates(
+              yield* loadCatalogueReleaseStates(db, {
+                organizationId: ctx.organization.id,
+                applicationIds: [app.id],
+              }),
+            )[0]
+          : undefined;
+
         return {
           ...rowApplication(app, groups.length, devices.length, installers.map(rowInstaller)),
           groups,
@@ -30669,6 +30717,9 @@ const createEnterpriseServiceImpl = ({
           userGroups,
           resolvedDevicesCount: resolvedDevices.length,
           storefronts: storefronts.map(rowStorefront),
+          catalogueDevices: catalogue?.devices ?? [],
+          catalogueSummary: catalogue?.counts,
+          catalogueTargetVersion: catalogue?.targetVersion ?? app.version,
         };
       }),
     createApplication: (request, tenantId, payload) =>
@@ -34561,7 +34612,6 @@ const createEnterpriseServiceImpl = ({
           android,
           lockScreen ? { policy: lockScreen } : undefined,
         );
-
         // Presence metadata only — the sealed value never leaves the backend.
         return {
           ...baseDevice,
@@ -34618,12 +34668,18 @@ const createEnterpriseServiceImpl = ({
             ),
           );
 
+        const catalogue = yield* loadCatalogueReleaseStates(db, {
+          organizationId: ctx.organization.id,
+          deviceId: device.id,
+        });
+
         return {
           applications: applications
             .map(rowDeviceApplication)
             .sort((left, right) =>
               (left.name ?? left.bundleId).localeCompare(right.name ?? right.bundleId),
             ),
+          catalogue,
         };
       }),
     getDeviceWindowsSecurity: (request, tenantId, deviceId) =>

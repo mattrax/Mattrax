@@ -220,15 +220,45 @@ new installer to. Those fields also travel through tenant export, backup/restore
 restored tenant keeps its "already added" state. Until #589 lands, adding a
 title is a one-time action and a new vendor release is a new uploaded package or an updated URL.
 
+
+### Per-device state
+
+The device's reported inventory is compared with the installer version the
+catalogue currently targets. The derived state is one of:
+
+- **current** — the reported version matches the target;
+- **behind** — the reported version is older than the target;
+- **updating** — a matching install command is queued or in flight;
+- **failed** — the last matching install command failed, expired or was rejected;
+- **unknown** — no inventory row (or no comparable version) and no failed attempt.
+
+The application page lists assigned/installed devices with their installed version,
+target version, state, and the last attempt time/status/reason. The device page's
+**Catalogue apps** card shows the same state for every catalogue title on that
+device. Catalogue additions show the tracked device count and how many are behind.
+
+Dynamic groups expose this as the **Catalogue version** criterion. Its value is a
+catalogue title id (for example `zoom-workplace`) or the application's bundle id:
+
+| Operator | Matches |
+| --- | --- |
+| `behind` | a device whose installed version is older than the target (including a failed update attempt) |
+| `current` | a device whose installed version matches the target |
+| `unknown` | a device with no usable inventory for that title |
+
+A device with no catalogue state for the referenced title fails every operator,
+so a group cannot silently sweep in unrelated devices. The resolver materialises
+the condition like any other rule; the group preview shows the matching devices.
+
 ## Limits to publish, not hide
 
 - **No uninstall through the catalogue.** The feed records the vendor's uninstall hints, but
   removal is #562. Removing an assignment stops future installs; the application page shows the
   same limitation as a hand-built entry.
 - **No automatic update.** The feed gives the version, URL and digest at add time, and an
-  administrator can re-add a method to advance or roll it back. Mattrax does not yet re-point an
-  existing application automatically, report "behind on a title" or retry an update; that patching
-  workflow is #561.
+  administrator can re-add a method to advance or roll it back. Mattrax reports behind devices and
+  exposes them to dynamic groups, but does not yet re-point an existing application automatically
+  or retry an update; that patching workflow is #561.
 - **Store availability varies by region.** A numeric App Store id is global for one record, but a
   vendor can publish separate records per market. The existing storefront mapping still applies.
 - **Windows needs a ProductCode for MSI.** Several vendors rotate it with the package. The add flow

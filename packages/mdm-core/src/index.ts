@@ -2,6 +2,8 @@ export * from "./applicationAssignments.js";
 
 export * from "./applications.js";
 
+export * from "./catalogueReleaseState.js";
+
 export * from "./certificateProfiles.js";
 
 export * from "./audit.js";

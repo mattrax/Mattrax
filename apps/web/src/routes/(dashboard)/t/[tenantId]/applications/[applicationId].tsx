@@ -54,6 +54,7 @@ import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
+import { routes } from "~/lib/routes";
 
 export const route = {
   preload: (args: RoutePreloadFuncArgs) => {
@@ -1358,8 +1359,78 @@ export default function ApplicationDetailPage() {
                         : "Uploaded files are kept for download; Windows installs from the MSI URL and Android installs from Managed Google Play."}
                     </p>
                   </Show>
+                  <Show when={application().catalogueTitleId}>
+                    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-brand/25 bg-brand/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                      <Badge variant="secondary">Managed by catalogue</Badge>
+                      <span class="font-mono">{application().catalogueTitleId}</span>
+                      <Show when={application().catalogueTargetVersion}>
+                        {" "}
+                        · target {application().catalogueTargetVersion}
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </Panel>
+
+              <Show when={(application().catalogueDevices ?? []).length > 0}>
+                <Panel
+                  title="Catalogue devices"
+                  description="Installed version against the current catalogue target. A behind device is still on an older release."
+                  actions={
+                    <Badge variant="secondary">
+                      {application().catalogueSummary?.behind ?? 0} behind
+                    </Badge>
+                  }
+                  flush
+                >
+                  <ul class="max-h-96 divide-y divide-border overflow-auto">
+                    <For each={application().catalogueDevices}>
+                      {(state) => (
+                        <li class="space-y-1 px-4 py-2.5 text-xs">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <a
+                              class="min-w-0 flex-1 truncate font-medium text-foreground hover:underline"
+                              href={routes.tenant(params.tenantId).device(state.deviceId)}
+                            >
+                              {state.deviceName}
+                            </a>
+                            <Badge variant={state.state === "current" ? "outline" : "secondary"}>
+                              {state.state === "current"
+                                ? "Current"
+                                : state.state === "behind"
+                                  ? "Behind"
+                                  : state.state === "updating"
+                                    ? "Updating"
+                                    : state.state === "failed"
+                                      ? "Failed"
+                                      : "Unknown"}
+                            </Badge>
+                          </div>
+                          <p class="text-muted-foreground">
+                            {state.installedVersion ?? "Not reported"}
+                            {" → "}
+                            {state.targetVersion ?? "No target"}
+                          </p>
+                          <Show when={state.lastAttemptAt}>
+                            <p class="text-muted-foreground">
+                              Last attempt{" "}
+                              <TimeHoverCard
+                                label="Last attempt"
+                                value={state.lastAttemptAt}
+                                class="inline w-auto"
+                              />
+                              <Show when={state.lastAttemptReason}>
+                                {" · "}
+                                {state.lastAttemptReason}
+                              </Show>
+                            </p>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Panel>
+              </Show>
             </div>
 
             <div class="space-y-5">

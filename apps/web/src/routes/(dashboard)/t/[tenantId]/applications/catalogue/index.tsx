@@ -158,6 +158,15 @@ export default function SoftwareCataloguePage() {
                 {catalogue.data?.pages[0]?.releaseFeed?.stale ? " (stale)" : ""}
               </span>
             </Show>
+            <Show when={(catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind ?? 0) > 0}>
+              <span class="text-muted-foreground/40" aria-hidden="true">
+                ·
+              </span>
+              <span class="tabular-nums">
+                {catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind} device
+                {catalogue.data?.pages[0]?.catalogueUsage?.devicesBehind === 1 ? "" : "s"} behind
+              </span>
+            </Show>
           </Show>
         }
         actions={
