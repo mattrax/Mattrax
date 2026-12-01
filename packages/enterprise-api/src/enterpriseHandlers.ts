@@ -618,7 +618,6 @@ import {
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
-  deviceSortDirections,
   normalizeDeviceSearchQuery,
   platformLabel,
   toCsv,
@@ -8347,15 +8346,17 @@ const createEnterpriseServiceImpl = ({
 
   const deviceOrder = (filters: DeviceSearchFilters) => {
     const column = deviceOrderColumn(filters.sort);
-    const directions = deviceSortDirections(filters.direction);
+    const descending = filters.direction === "desc";
 
-    const primary = directions.primary === "desc" ? desc(column) : asc(column);
+    const primary = descending ? desc(column) : asc(column);
 
-    // Match the tiebreaker to the primary direction so an existing
-    // `(organization_id, <column>)` index can satisfy the full sort (InnoDB
-    // appends the primary key ascending, and a backward scan reverses both).
-    // A stable tiebreaker keeps offset pagination deterministic.
-    const tiebreak = directions.tiebreak === "desc" ? desc(schema.device.id) : asc(schema.device.id);
+    // Match the tiebreaker to the primary direction. The name, lastSeenAt and
+    // enrolledAt sorts have an `(organization_id, <column>)` composite, and
+    // InnoDB appends the primary key ascending, so a backward scan yields
+    // `<column> DESC, id DESC`. A stable tiebreaker also keeps offset
+    // pagination deterministic. Status (`(organization_id, status, name)`)
+    // and activation (no index) cannot use this path yet.
+    const tiebreak = descending ? desc(schema.device.id) : asc(schema.device.id);
 
     return [primary, tiebreak];
   };
@@ -30486,7 +30487,10 @@ const createEnterpriseServiceImpl = ({
                 ? a - b
                 : String(a).localeCompare(String(b), undefined, { numeric: true });
 
-            return comparison * direction || left.row.id.localeCompare(right.row.id);
+            return (
+              comparison * direction ||
+              left.row.id.localeCompare(right.row.id) * direction
+            );
           });
           const page = matches.slice(filters.offset, filters.offset + filters.limit);
           const pageIds = page.map((snapshot) => snapshot.row.id);
@@ -30569,8 +30573,8 @@ const createEnterpriseServiceImpl = ({
 
             return (
               (a - b) * direction ||
-              left.name.localeCompare(right.name, undefined, { numeric: true }) ||
-              left.id.localeCompare(right.id)
+              left.name.localeCompare(right.name, undefined, { numeric: true }) * direction ||
+              left.id.localeCompare(right.id) * direction
             );
           });
 
@@ -31668,7 +31672,10 @@ const createEnterpriseServiceImpl = ({
                 ? a - b
                 : String(a).localeCompare(String(b), undefined, { numeric: true });
 
-            return comparison * direction || left.row.id.localeCompare(right.row.id);
+            return (
+              comparison * direction ||
+              left.row.id.localeCompare(right.row.id) * direction
+            );
           });
           rows = matches.slice(0, DEVICE_EXPORT_MAX_ROWS + 1).map((snapshot) => snapshot.row);
         } else {

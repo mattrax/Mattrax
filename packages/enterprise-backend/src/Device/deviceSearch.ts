@@ -1,6 +1,7 @@
 import { Match, Option, Schema } from "effect";
 import type { DeviceProtocol, DeviceStatus } from "@mattrax/enterprise-domain";
 import {
+  DEVICE_SEARCH_MAX_OFFSET,
   EnterpriseBadRequest,
   deviceQueryProblem,
   parseDeviceQueryText,
@@ -28,10 +29,11 @@ export const DEVICE_EXPORT_MAX_ROWS = 10_000;
 /**
  * Hard ceiling for offset paging. Deep offsets make the database walk and
  * discard every skipped row, so a URL cannot ask the list to scan an unbounded
- * slice of a tenant. Keyset paging is not exposed yet; clamping keeps the
- * worst case bounded until it is.
+ * slice of a tenant. Requests beyond it are rejected instead of clamped: the
+ * web table appends offset pages, and a silently clamped page would repeat a
+ * slice forever. Re-exported from the domain contract so the client shares it.
  */
-export const DEVICE_SEARCH_MAX_OFFSET = 10_000;
+export { DEVICE_SEARCH_MAX_OFFSET };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -92,6 +94,17 @@ const integer = (value: number | string | undefined, fallback: number) => {
 
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.min(Math.max(value, minimum), maximum);
+
+const boundedOffset = (value: number | string | undefined) => {
+  const offset = Math.max(integer(value, 0), 0);
+
+  if (offset > DEVICE_SEARCH_MAX_OFFSET)
+    throw new EnterpriseBadRequest({
+      message: `offset must be at most ${DEVICE_SEARCH_MAX_OFFSET}`,
+    });
+
+  return offset;
+};
 
 const optionalText = (value: string | undefined) => {
   const text = value?.trim();
@@ -182,7 +195,7 @@ export const normalizeDeviceSearchQuery = (
     activation: query.activation,
     attributes: attributes && Object.keys(attributes).length ? attributes : undefined,
     limit: clamp(integer(query.limit, DEVICE_SEARCH_DEFAULT_LIMIT), 1, DEVICE_SEARCH_MAX_LIMIT),
-    offset: clamp(integer(query.offset, 0), 0, DEVICE_SEARCH_MAX_OFFSET),
+    offset: boundedOffset(query.offset),
     sort: query.sort ?? "name",
     direction: query.direction ?? "asc",
   };
@@ -224,22 +237,6 @@ export const platformLabel = (proto: DeviceProtocolValue) =>
     Match.when("win", () => "Windows"),
     Match.orElse(() => "Android"),
   );
-
-/**
- * Direction pair for an index-backed device sort.
- *
- * InnoDB appends the primary key to every secondary index, so
- * `(organization_id, last_seen_at)` is physically ordered by
- * `(last_seen_at, id)`. A descending primary sort must therefore ask for
- * `id DESC` as its tiebreaker, otherwise the mixed order
- * (`last_seen_at DESC, id ASC`) cannot use the index backwards and the
- * database filesorts the whole tenant. Ascending sorts keep `id ASC`, which
- * the same index serves forwards.
- */
-export const deviceSortDirections = (direction: SortDirection) => ({
-  primary: direction,
-  tiebreak: direction === "desc" ? "desc" : "asc",
-});
 
 const DEVICE_PROTOCOLS: ReadonlyArray<DeviceProtocolValue> = ["apple", "win", "android"];
 

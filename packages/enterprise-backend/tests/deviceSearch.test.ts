@@ -9,7 +9,6 @@ import {
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
-  deviceSortDirections,
   isDeviceTimestampSearch,
   normalizeDeviceSearchQuery,
   platformLabel,
@@ -48,21 +47,22 @@ describe("normalizeDeviceSearchQuery", () => {
     expect(DEVICE_EXPORT_MAX_ROWS).toBe(10_000);
   });
 
-  it("clamps limit and offset", () => {
+  it("clamps limit and floors offset", () => {
     expect(normalizeDeviceSearchQuery({ limit: 10_000 }, now).limit).toBe(DEVICE_SEARCH_MAX_LIMIT);
     expect(normalizeDeviceSearchQuery({ limit: 0 }, now).limit).toBe(1);
     expect(normalizeDeviceSearchQuery({ limit: -5 }, now).limit).toBe(1);
     expect(normalizeDeviceSearchQuery({ offset: -20 }, now).offset).toBe(0);
     expect(normalizeDeviceSearchQuery({ offset: 4.9 }, now).offset).toBe(4);
-    expect(normalizeDeviceSearchQuery({ offset: 1_000_000 }, now).offset).toBe(
+    expect(normalizeDeviceSearchQuery({ offset: DEVICE_SEARCH_MAX_OFFSET }, now).offset).toBe(
       DEVICE_SEARCH_MAX_OFFSET,
     );
-    expect(normalizeRaw({ offset: "1000000" }, now).offset).toBe(DEVICE_SEARCH_MAX_OFFSET);
   });
 
-  it("uses a same-direction tiebreaker for index-backed sorts", () => {
-    expect(deviceSortDirections("asc")).toEqual({ primary: "asc", tiebreak: "asc" });
-    expect(deviceSortDirections("desc")).toEqual({ primary: "desc", tiebreak: "desc" });
+  it("rejects offsets deeper than the cap instead of clamping them", () => {
+    expect(() => normalizeDeviceSearchQuery({ offset: 1_000_000 }, now)).toThrow(
+      /offset must be at most/,
+    );
+    expect(() => normalizeRaw({ offset: "10001" }, now)).toThrow(/offset must be at most/);
   });
 
   it("coerces query-string numbers", () => {

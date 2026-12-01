@@ -125,6 +125,10 @@ const EntityListQueryFields = {
   /** Shareable conditions encoded by `formatEntityQuery`. */
   query: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.Number),
+  /**
+   * Rows to skip. Values beyond {@link DEVICE_SEARCH_MAX_OFFSET} are rejected
+   * rather than silently clamped, so a paged view cannot repeat a slice.
+   */
   offset: Schema.optional(Schema.Number),
   direction: Schema.optional(SortDirection),
 };
@@ -218,6 +222,16 @@ export const DeviceHealthFilter = Schema.Literals([
 ]);
 
 export type DeviceHealthFilter = typeof DeviceHealthFilter.Type;
+
+/**
+ * Deepest offset the device search accepts.
+ *
+ * The window is bounded because an offset page makes the database walk and
+ * discard every skipped row. It is shared with the web client so the infinite
+ * table and deep links stop here instead of requesting a rejected page. Bulk
+ * selection also walks the same endpoint, so its cap must not exceed this.
+ */
+export const DEVICE_SEARCH_MAX_OFFSET = 10_000;
 
 /**
  * Server-side device list filters. Every field is optional; the backend applies
