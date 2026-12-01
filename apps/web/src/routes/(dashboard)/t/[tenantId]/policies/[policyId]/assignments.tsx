@@ -25,6 +25,7 @@ import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery"
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
+import { settledQueryData } from "~/lib/settled-query-data";
 
 const precedence = [
   "A direct device exclude removes the policy, including group and user assignments.",
@@ -44,7 +45,8 @@ export const route = {
     return preloadPageWithPermissions(args, [
       {
         permission: "policies.read",
-        load: () => queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
+        load: () =>
+          queryClient.ensureQueryData(enterpriseQueries.item(tenantId, "policy", policyId)),
       },
       {
         permission: "policies.read",
@@ -178,7 +180,7 @@ export default function PolicyAssignmentsPage() {
     setMode(setUserGroupModes, userGroupModes(), id, mode);
 
   const assignableUsers = createMemo(() => {
-    const users = (directory.data?.users ?? []).filter((user) => !user.disabled);
+    const users = (settledQueryData(directory)?.users ?? []).filter((user) => !user.disabled);
     const known = new Set(users.map((user) => user.id));
 
     // Keep assigned users visible even when they are no longer in the
@@ -196,7 +198,7 @@ export default function PolicyAssignmentsPage() {
     return [...users, ...stale];
   });
 
-  const assignableUserGroups = createMemo(() => directory.data?.groups ?? []);
+  const assignableUserGroups = createMemo(() => settledQueryData(directory)?.groups ?? []);
 
   const includedCount = () => [...modes().values()].filter((mode) => mode === "include").length;
   const excludedCount = () => [...modes().values()].filter((mode) => mode === "exclude").length;
@@ -227,7 +229,7 @@ export default function PolicyAssignmentsPage() {
 
   const deviceRows = createMemo(() => {
     const term = filter().trim().toLowerCase();
-    const rows = devices.data?.rows ?? [];
+    const rows = settledQueryData(devices)?.rows ?? [];
 
     if (!term) return rows;
 
@@ -313,11 +315,7 @@ export default function PolicyAssignmentsPage() {
             <Panel
               title="Groups"
               description="Assigned from each group's policy list."
-              actions={
-                <Badge variant="secondary">
-                  {value().groups.length}
-                </Badge>
-              }
+              actions={<Badge variant="secondary">{value().groups.length}</Badge>}
             >
               <Show
                 when={value().groups.length > 0}
@@ -353,13 +351,9 @@ export default function PolicyAssignmentsPage() {
               description="Per-device overrides applied before group assignments."
               actions={
                 <div class="flex items-center gap-1.5">
-                  <Badge variant="secondary">
-                    {includedCount()} included
-                  </Badge>
+                  <Badge variant="secondary">{includedCount()} included</Badge>
                   <Show when={excludedCount() > 0}>
-                    <Badge variant="destructive">
-                      {excludedCount()} excluded
-                    </Badge>
+                    <Badge variant="destructive">{excludedCount()} excluded</Badge>
                   </Show>
                 </div>
               }
@@ -379,7 +373,7 @@ export default function PolicyAssignmentsPage() {
                   }
                 >
                   <Show
-                    when={(devices.data?.rows.length ?? 0) > 0}
+                    when={(settledQueryData(devices)?.rows.length ?? 0) > 0}
                     fallback={
                       <Show
                         when={devices.isError}
@@ -476,13 +470,9 @@ export default function PolicyAssignmentsPage() {
               description="A user policy follows that user to every linked device. Link users to devices from a device's page."
               actions={
                 <div class="flex items-center gap-1.5">
-                  <Badge variant="secondary">
-                    {includedUserCount()} included
-                  </Badge>
+                  <Badge variant="secondary">{includedUserCount()} included</Badge>
                   <Show when={excludedUserCount() > 0}>
-                    <Badge variant="destructive">
-                      {excludedUserCount()} excluded
-                    </Badge>
+                    <Badge variant="destructive">{excludedUserCount()} excluded</Badge>
                   </Show>
                 </div>
               }
@@ -506,7 +496,7 @@ export default function PolicyAssignmentsPage() {
                   </p>
                 </Show>
                 <Show
-                  when={directory.data}
+                  when={settledQueryData(directory)}
                   fallback={
                     <Show
                       when={directoryOpen()}
@@ -589,14 +579,10 @@ export default function PolicyAssignmentsPage() {
             <Panel
               title="Directory groups"
               description="Policies assigned to an Entra or SCIM group apply to every linked user in it."
-              actions={
-                <Badge variant="secondary">
-                  {userGroupModes().size}
-                </Badge>
-              }
+              actions={<Badge variant="secondary">{userGroupModes().size}</Badge>}
             >
               <Show
-                when={directory.data}
+                when={settledQueryData(directory)}
                 fallback={
                   <Show
                     when={directoryOpen()}

@@ -27,38 +27,28 @@ test.describe("landing auth state", () => {
   test.setTimeout(120_000);
 
   test("session-gated CTAs and signed-in/signed-out CTAs", async ({ page }) => {
-    // Original case: "keeps the mobile menu neutral while the session is
-    // pending".
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
+    // An anonymous visitor has no session cookie, so the public-page fast path
+    // settles signed out locally instead of paying a /getSession round trip
+    // (#714). Registration is the only correct destination, immediately.
+    let anonymousSessionRequests = 0;
     await page.route("**/api/v1/getSession", async (route) => {
-      await gate;
+      anonymousSessionRequests += 1;
       await route.continue();
     });
 
     try {
+      await page.context().clearCookies();
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(landingUrl(), { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.documentElement.dataset.hydrated === "true");
+      await gotoHydrated(page, landingUrl());
 
       await page.getByRole("button", { name: "Open navigation menu" }).click();
       const menu = page.locator("#landing-site-menu");
       await expect(menu).toBeVisible();
 
-      // No wrong destination is offered before the session is known.
-      await expect(menu.getByRole("link", { name: "Create an account", exact: true })).toHaveCount(
-        0,
-      );
-      await expect(menu.getByRole("link", { name: "Open dashboard", exact: true })).toHaveCount(0);
-      await expect(menu.getByRole("link", { name: "Start free", exact: true })).toHaveCount(0);
-
-      release();
       await expect(menu.getByRole("link", { name: "Start free", exact: true })).toBeVisible();
+      await expect(menu.getByRole("link", { name: "Open dashboard", exact: true })).toHaveCount(0);
+      expect(anonymousSessionRequests).toBe(0);
     } finally {
-      release();
       await page.unroute("**/api/v1/getSession");
     }
 
@@ -70,17 +60,20 @@ test.describe("landing auth state", () => {
     await expect(page.getByRole("link", { name: "Open dashboard", exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Sign up", exact: true })).toHaveCount(0);
 
-    // Original case: "shows no clickable primary CTA while a signed-in session
-    // is pending".
+    // A signed-in visitor still asks the API before offering either
+    // destination: the presence shadow only exists to say a session is worth
+    // resolving, and no wrong link may appear while that is in flight.
     await page.setViewportSize({ width: 1440, height: 900 });
     await register(page);
 
+    let signedInRequests = 0;
     let signedInRelease!: () => void;
     const signedInGate = new Promise<void>((resolve) => {
       signedInRelease = resolve;
     });
 
     await page.route("**/api/v1/getSession", async (route) => {
+      signedInRequests += 1;
       await signedInGate;
       await route.continue();
     });
@@ -97,6 +90,7 @@ test.describe("landing auth state", () => {
       await expect(
         page.getByRole("link", { name: "Open dashboard", exact: true }).first(),
       ).toBeVisible();
+      expect(signedInRequests).toBeGreaterThan(0);
     } finally {
       signedInRelease();
       await page.unroute("**/api/v1/getSession");
@@ -123,6 +117,36 @@ test.describe("landing auth state", () => {
     await expect(
       page.getByRole("link", { name: "Open dashboard", exact: true }).first(),
     ).toBeVisible();
+  });
+
+  test("a session without the presence shadow still resolves signed in", async ({ page }) => {
+    await register(page);
+
+    // Drop only the JS-readable shadow, as a browser that signed in before the
+    // shadow existed would. The HttpOnly session cookie is untouched.
+    const cookies = await page.context().cookies();
+    await page.context().clearCookies();
+    await page
+      .context()
+      .addCookies(cookies.filter((cookie) => cookie.name !== "mattrax_session_presence"));
+
+    await gotoHydrated(page, landingUrl());
+
+    await expect(
+      page.getByRole("link", { name: "Open dashboard", exact: true }).first(),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Start free", exact: true })).toHaveCount(0);
+
+    // The server reseeded the shadow from the session cookie, so the next
+    // document load can take the cheap path without risking a false sign-out.
+    await expect
+      .poll(
+        async () =>
+          (await page.context().cookies()).find(
+            (cookie) => cookie.name === "mattrax_session_presence",
+          )?.value,
+      )
+      .toMatch(/^v1\./);
   });
 });
 

@@ -14,8 +14,10 @@ import { setSupportConfig } from "~/lib/support-config-store";
 import { setDeploymentConfig } from "~/lib/deployment-config-store";
 import { DEPLOYMENT_ID } from "~/lib/deployment";
 import {
+  SESSION_COOKIE,
   expireSsrToken,
   preloadSession,
+  readCookie,
   redactBootstrapResponse,
   ssrClearCookie,
   ssrRevisionClearCookie,
@@ -265,8 +267,19 @@ const middleware: StartMiddleware = async (event, next) => {
   const presence = getPreloadedSession(event.request);
   const secure = new URL(event.request.url).protocol === "https:";
 
+  // Cacheable public pages skip the session preload, so `presence` is
+  // undefined there even when the browser holds a real session. Seed the
+  // JS-readable shadow from the session cookie itself: otherwise the client's
+  // public-page fast path would settle a signed-in visitor as anonymous. The
+  // response then carries a Set-Cookie and is never shared from the edge cache.
+  const sessionCookiePresent =
+    presence === undefined &&
+    publicPage &&
+    readCookie(event.request.headers.get("cookie"), SESSION_COOKIE) !== undefined;
+
   if (
     presence === undefined &&
+    !sessionCookiePresent &&
     registrationNonce === undefined &&
     outcome.setSsrCookie === undefined &&
     outcome.setSsrRevisionCookie === undefined &&
@@ -297,6 +310,11 @@ const middleware: StartMiddleware = async (event, next) => {
         presence === null ? null : Date.now() + SESSION_PRESENCE_MAX_AGE_SECONDS * 1000,
         secure,
       ),
+    );
+  else if (sessionCookiePresent)
+    headers.append(
+      "set-cookie",
+      sessionPresenceSetCookie(Date.now() + SESSION_PRESENCE_MAX_AGE_SECONDS * 1000, secure),
     );
 
   return new Response(afterProfileUpdate.body, {

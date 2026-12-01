@@ -185,7 +185,7 @@ const installerDraftsChanged = (
   );
 
 const installerDraftPayload = (installer: InstallerDraft) => ({
-  id: installer.id ? InstallerId.fromParam(installer.id) : undefined,
+  ...(installer.id ? { id: InstallerId.fromParam(installer.id) } : {}),
   platform: installer.platform,
   source: installer.source,
   bundleId: installer.bundleId || null,

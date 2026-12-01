@@ -51,7 +51,7 @@ test.describe("device enrollment", () => {
     await expect(page.getByText("This enrollment link is no longer valid.")).toBeVisible();
     await expect(page.getByRole("alert")).toContainText(/ask your administrator for a new link/i);
     await expect(
-      page.getByRole("alert").getByRole("link", { name: /contact administrator/i }),
+      page.getByRole("alert").getByRole("link", { name: /contact your admin/i }),
     ).toHaveAttribute("href", /^mailto:/);
     await expect(page.getByRole("main")).not.toHaveAttribute("style", /color-scheme/i);
 
@@ -74,7 +74,9 @@ test.describe("device enrollment", () => {
       await expect(page.locator(`[data-slot="card-title"]`).first()).toContainText(/enroll in/i);
       await expect(page.getByText("Enroll Tenant", { exact: false }).first()).toBeVisible();
 
-      // Every platform is explained; Windows is available even before APNs is set up.
+      // The manual picker is collapsed by default; every platform is still
+      // explained once it is opened, and Windows is available even before APNs.
+      await page.getByText("Setting up a different device?", { exact: true }).click();
       for (const platform of ["Apple", "Windows", "Android"]) {
         await expect(page.getByRole("tab", { name: new RegExp(`^${platform}$`) })).toBeVisible();
       }
@@ -104,12 +106,13 @@ test.describe("device enrollment", () => {
       const enrollment = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/enrollment`);
 
       await gotoHydrated(page, `/enroll/${enrollment.id}`);
+      await page.getByText("Setting up a different device?", { exact: true }).click();
       await page.getByRole("tab", { name: /^Windows$/ }).click();
       const windowsPanel = page.getByRole("tabpanel", { name: "Windows" });
       await expect(windowsPanel.getByText("Windows enrollment is unavailable")).toBeVisible();
       await expect(
         windowsPanel.getByText(
-          "Windows enrollment is turned off, or this organization has reached its device limit. Ask your administrator to check, then reload this page.",
+          "Windows enrollment is turned off, or this organization has reached its device limit. Contact your admin to check, then reload this page.",
         ),
       ).toBeVisible();
       await expect(page.getByRole("button", { name: "Copy Windows discovery URL" })).toHaveCount(0);
@@ -167,7 +170,9 @@ test.describe("device enrollment", () => {
         await noJs.getByLabel("Enrollment password").fill("secret-code");
         await noJs.getByLabel("Enrollment password").press("Enter");
         await expect(noJs).toHaveURL(new RegExp(`/enroll/${enrollment.id}\\?code=secret-code$`));
-        await expect(noJs.getByRole("tab", { name: /^Apple$/ })).toBeVisible();
+        await expect(
+          noJs.getByText("Setting up a different device?", { exact: true }),
+        ).toBeVisible();
 
         await noJs.goto(`/enroll/${enrollment.id}?code=wrong`);
         await expect(noJs.getByRole("alert")).toContainText(/invalid/i);
@@ -188,7 +193,7 @@ test.describe("device enrollment", () => {
       await expect(page.getByRole("alert")).toContainText(/ask your administrator for a new link/i);
       await expect(page.getByRole("alert")).toContainText(/reset or replaced/i);
       await expect(
-        page.getByRole("alert").getByRole("link", { name: /contact administrator/i }),
+        page.getByRole("alert").getByRole("link", { name: /contact your admin/i }),
       ).toHaveAttribute("href", /^mailto:/);
       await expect(page.getByRole("link", { name: /reload page/i })).toHaveCount(0);
     }
@@ -266,10 +271,11 @@ test.describe("device enrollment", () => {
       await page.getByRole("button", { name: "Continue to enrollment" }).click();
 
       await expect(page.getByText("Device details saved")).toBeVisible();
-      const platformHeading = page.getByRole("heading", { name: "What are you setting up?" });
+      const platformHeading = page.getByRole("heading", { name: "Set up this device" });
       await expect(platformHeading).toBeVisible();
       // The form is replaced in place, so focus must land on the new step.
       await expect(platformHeading).toBeFocused();
+      await page.getByText("Setting up a different device?", { exact: true }).click();
       for (const platform of ["Apple", "Windows", "Android"]) {
         const tab = page.getByRole("tab", { name: platform, exact: true });
         const box = await tab.boundingBox();
@@ -343,6 +349,7 @@ test.describe("device enrollment", () => {
     });
 
     await gotoHydrated(page, `/enroll/${enrollment.id}`);
+    await page.getByText("Setting up a different device?", { exact: true }).click();
     await page.getByRole("tab", { name: /^Windows$/ }).click();
     await expect(page.locator("#windows-discovery-url")).toHaveText(
       /\/mdm\/windows\/discovery\?tenant=mttxw1\./,
@@ -445,12 +452,14 @@ test.describe("enrollment platform preselection", () => {
 
     await gotoHydrated(page, `/enroll/${enrollment.id}`);
 
+    // The matching platform's instructions are open without expanding the picker.
+    await expect(page.locator("#windows-discovery-url")).toBeVisible();
+    await page.getByText("Setting up a different device?", { exact: true }).click();
     await expect(page.getByRole("tablist")).toHaveAttribute("data-enrollment-platform", "windows");
     await expect(page.getByRole("tab", { name: /^Windows$/ })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    await expect(page.locator("#windows-discovery-url")).toBeVisible();
     // The other tabs remain reachable; preselecting is not hiding them.
     await expect(page.getByRole("tab", { name: /^Apple$/ })).toBeVisible();
     await expect(page.getByRole("tab", { name: /^Android$/ })).toBeVisible();

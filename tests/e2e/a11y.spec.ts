@@ -19,6 +19,14 @@ const summarize = (violations: Awaited<ReturnType<AxeBuilder["analyze"]>>["viola
     )
     .join("\n\n");
 
+/**
+ * The manual platform picker is collapsed by default (#927), so a test that
+ * exercises or audits the tab list has to open the disclosure first.
+ */
+async function openPlatformPicker(page: Page) {
+  await page.getByText("Setting up a different device?", { exact: true }).click();
+}
+
 async function expectNoViolations(page: Page, label: string) {
   const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
 
@@ -45,8 +53,11 @@ test.describe("accessibility audit", () => {
     const enrollment = await api<{ id: string }>(page, `/api/v1/tenants/${tenant.id}/enrollment`);
 
     await gotoHydrated(page, `/enroll/${enrollment.id}`);
+    // Audit the default (collapsed picker) state as well as the expanded one.
+    await expectNoViolations(page, `/enroll/${enrollment.id} (default)`);
+    await openPlatformPicker(page);
     await expect(page.getByRole("tablist", { name: /enrollment platform/i })).toBeVisible();
-    await expectNoViolations(page, `/enroll/${enrollment.id}`);
+    await expectNoViolations(page, `/enroll/${enrollment.id} (platform picker)`);
   });
 });
 
@@ -77,6 +88,7 @@ test.describe("enrollment semantics", () => {
     await password.fill("secret-code");
     await page.getByRole("button", { name: /^continue$/i }).click();
 
+    await openPlatformPicker(page);
     const tablist = page.getByRole("tablist", { name: /enrollment platform/i });
     await expect(tablist).toBeVisible();
 
