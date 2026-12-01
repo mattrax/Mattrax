@@ -9,13 +9,13 @@ import type { Effect } from "effect";
  * lives in one shared pipeline so every provider has the same lease/leaver
  * semantics. Everything provider-specific stays in its own package.
  */
-export type DirectoryProviderId = "entra" | "google";
+export type DirectoryProviderId = "entra" | "google" | "asm";
 
 /** The `user.source` value a provider writes. */
-export type DirectoryProviderUserSource = "entra" | "google";
+export type DirectoryProviderUserSource = "entra" | "google" | "asm";
 
 /** The `user_group.source` value a provider writes. */
-export type DirectoryProviderGroupSource = "graph" | "google";
+export type DirectoryProviderGroupSource = "graph" | "google" | "asm";
 
 export type DirectoryProviderCapabilities = {
   readonly users: boolean;

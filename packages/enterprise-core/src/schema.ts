@@ -145,7 +145,10 @@ export const user = mysqlTable(
     email: varchar("email", { length: 320 }).notNull(),
     /** Provider object id (Graph id or SCIM external id), when known. */
     externalId: shortText("external_id"),
-    source: varchar("source", { length: 16, enum: ["manual", "entra", "scim", "google"] })
+    source: varchar("source", {
+      length: 16,
+      enum: ["manual", "entra", "scim", "google", "asm"],
+    })
       .notNull()
       .default("manual"),
     disabled: boolean("disabled").notNull().default(false),
@@ -1653,7 +1656,10 @@ export const userGroup = mysqlTable(
     name: shortText("name").notNull(),
     externalId: shortText("external_id"),
     description: text("description"),
-    source: varchar("source", { length: 16, enum: ["scim", "graph", "manual", "google"] })
+    source: varchar("source", {
+      length: 16,
+      enum: ["scim", "graph", "manual", "google", "asm"],
+    })
       .notNull()
       .default("manual"),
     createdAt: timestamp("created_at").notNull(),
@@ -3966,6 +3972,130 @@ export const abmDevice = mysqlTable(
 );
 
 /**
+ * Apple School Manager (ASM) credential, roster sync and education settings.
+ *
+ * ASM uses two independent Apple grants:
+ *
+ * - an API account (the same OAuth client assertion as ABM, with the
+ *   `school.api` scope) for devices, MDM server assignment and ADE; and
+ * - an OAuth grant for the Roster API, which is the only Apple interface that
+ *   exposes users, classes and rosters.
+ *
+ * They are stored as separate sealed blobs because a tenant can configure one
+ * without the other, and because rotating one must not invalidate the other.
+ * Plaintext credentials never reach the database or an API response.
+ */
+export const appleSchoolManager = mysqlTable(
+  "apple_school_manager",
+  {
+    organizationId: id("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Sealed ASM API account JSON (Client/Key/Team id + private key). */
+    encryptedApiCredential: text("encrypted_api_credential"),
+    /** Client-assertion credential expiry when Apple supplied one. */
+    apiCredentialExpiresAt: timestamp("api_credential_expires_at"),
+    appleOrgId: shortText("apple_org_id"),
+    appleOrgName: shortText("apple_org_name"),
+    /** ASM device management service used for automatic assignment. */
+    mdmServerId: shortText("mdm_server_id"),
+    /** Stable ADE enrollment profile UUID tracked for this tenant. */
+    profileUuid: shortText("profile_uuid"),
+    /** Device/API credential health. Roster health is tracked separately. */
+    status: varchar("status", {
+      length: 16,
+      enum: ["unconfigured", "active", "error"],
+    })
+      .notNull()
+      .default("unconfigured"),
+    lastSyncedAt: timestamp("last_synced_at"),
+    lastError: text("last_error"),
+
+    /** Sealed Roster API OAuth grant (client id/secret + refresh token). */
+    encryptedRosterCredential: text("encrypted_roster_credential"),
+    /** When the cached Roster API access token expires. */
+    rosterAccessTokenExpiresAt: timestamp("roster_access_token_expires_at"),
+    rosterOrgId: shortText("roster_org_id"),
+    rosterOrgName: shortText("roster_org_name"),
+    rosterStatus: varchar("roster_status", {
+      length: 16,
+      enum: ["unconfigured", "active", "error"],
+    })
+      .notNull()
+      .default("unconfigured"),
+    rosterLastSyncedAt: timestamp("roster_last_synced_at"),
+    rosterLastAttemptedAt: timestamp("roster_last_attempted_at"),
+    rosterLastError: text("roster_last_error"),
+    /** `{ users, classes }` from the last successful roster run. */
+    rosterLastCounts: json("roster_last_counts").$type<{ users: number; classes: number }>(),
+
+    /**
+     * Per-tenant education flag. Shared iPad settings are only shown and
+     * applied when an administrator explicitly enables education features.
+     */
+    educationEnabled: boolean("education_enabled").notNull().default(false),
+    /**
+     * Validated Shared iPad settings. `null` means the tenant keeps Apple's
+     * defaults. Delivery is through the settings command, not a profile.
+     */
+    sharedIpadSettings: json("shared_ipad_settings").$type<{
+      maximumUsers: number | null;
+      temporarySessionOnly: boolean;
+      temporarySessionTimeoutSeconds: number | null;
+      guestSessionAllowed: boolean;
+      allowIcloud: boolean;
+    }>(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  // One ASM configuration per tenant: `organization_id` is the primary key.
+);
+
+/**
+ * A device known to Apple School Manager before it enrolls. Mirrors
+ * `abm_device` but keeps the ASM inventory distinguishable, so a tenant can
+ * connect both Apple organizations without one sync removing the other's
+ * rows.
+ */
+export const asmDevice = mysqlTable(
+  "asm_device",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    serial: shortText("serial").notNull(),
+    /** Apple `orgDevices` resource id (usually the serial number). */
+    asmDeviceId: shortText("asm_device_id"),
+    model: shortText("model"),
+    deviceFamily: shortText("device_family"),
+    os: shortText("os"),
+    profileStatus: varchar("profile_status", {
+      length: 16,
+      enum: ["unassigned", "assigned", "removed", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    assignedProfileUuid: shortText("assigned_profile_uuid"),
+    enrollmentState: varchar("enrollment_state", {
+      length: 16,
+      enum: ["ASSIGNED", "UNASSIGNED", "REMOVED"],
+    })
+      .notNull()
+      .default("UNASSIGNED"),
+    assignedServerId: shortText("assigned_server_id"),
+    deviceId: id("device_id").references(() => device.id, { onDelete: "set null" }),
+    lastSeenAt: timestamp("last_seen_at"),
+    raw: json("raw"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.serial] }),
+    index("asm_device_device_idx").on(table.deviceId),
+  ],
+);
+
+/**
  * A tenant-scoped Windows Autopilot deployment profile. The Graph profile is
  * the source of truth; this row mirrors the settings and assignment so the
  * dashboard can list profiles without a Graph round-trip on every load.
@@ -5726,6 +5856,8 @@ export const relations = defineRelations(
     applePushKey,
     appleBusinessManager,
     abmDevice,
+    appleSchoolManager,
+    asmDevice,
     autopilotProfile,
     autopilotDevice,
     vppToken,
@@ -5819,6 +5951,14 @@ export const relations = defineRelations(
       abmDevices: r.many.abmDevice({
         from: r.organization.id,
         to: r.abmDevice.organizationId,
+      }),
+      appleSchoolManager: r.one.appleSchoolManager({
+        from: r.organization.id,
+        to: r.appleSchoolManager.organizationId,
+      }),
+      asmDevices: r.many.asmDevice({
+        from: r.organization.id,
+        to: r.asmDevice.organizationId,
       }),
       vppToken: r.one.vppToken({
         from: r.organization.id,
@@ -6101,6 +6241,19 @@ export const relations = defineRelations(
         to: r.organization.id,
       }),
       device: r.one.device({ from: r.abmDevice.deviceId, to: r.device.id }),
+    },
+    appleSchoolManager: {
+      organization: r.one.organization({
+        from: r.appleSchoolManager.organizationId,
+        to: r.organization.id,
+      }),
+    },
+    asmDevice: {
+      organization: r.one.organization({
+        from: r.asmDevice.organizationId,
+        to: r.organization.id,
+      }),
+      device: r.one.device({ from: r.asmDevice.deviceId, to: r.device.id }),
     },
     autopilotProfile: {
       organization: r.one.organization({
