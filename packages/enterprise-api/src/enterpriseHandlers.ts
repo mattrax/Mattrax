@@ -29512,6 +29512,31 @@ const createEnterpriseServiceImpl = ({
         const userIds = [...new Set(body.userIds)];
         yield* assertTenantUsers(ctx.organization.id, userIds);
 
+        if (userIds.length > 0) {
+          const users = yield* queryEffect(
+            db
+              .select({ id: schema.user.id, disabled: schema.user.disabled })
+              .from(schema.user)
+              .where(
+                and(
+                  eq(schema.user.organizationId, ctx.organization.id),
+                  inArray(schema.user.id, userIds),
+                ),
+              ),
+          );
+
+          // A disabled directory person is a leaver: the resolver refuses to
+          // deliver their user policy, so linking one would create a silent,
+          // invisible assignment. Reject it and let the operator resolve the
+          // directory state first.
+          if (users.some((user) => user.disabled))
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: "A disabled directory user cannot be linked to a device.",
+              }),
+            );
+        }
+
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
             yield* tx

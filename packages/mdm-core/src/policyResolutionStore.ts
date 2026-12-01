@@ -310,5 +310,142 @@ export const resolveEffectivePolicyForUser = (
   userId: string,
 ): Effect.Effect<EffectivePolicy, unknown> =>
   loadPolicyResolutionInput(db, device).pipe(
-    Effect.map((input) => resolveEffectivePolicy({ ...input, channel: "user", forUserId: userId })),
+    Effect.flatMap((input) =>
+      Effect.gen(function* () {
+        const empty = (): EffectivePolicy => ({
+          deviceId: device.id,
+          channel: "user",
+          userId,
+          configurations: [],
+          policies: [],
+          overridden: [],
+          exclusions: [],
+        });
+
+        // A bound Apple user channel is proof the person is using the device,
+        // even when no administrator linked them through `device_user`. The
+        // scope view already treats the bound channel as the link, so delivery
+        // must too or the two disagree.
+        if ((input.users ?? []).some((user) => user.id === userId))
+          return resolveEffectivePolicy({ ...input, channel: "user", forUserId: userId });
+
+        const [user] = yield* db
+          .select({ id: s.user.id, name: s.user.name, email: s.user.email })
+          .from(s.user)
+          .where(
+            and(
+              eq(s.user.id, userId),
+              eq(s.user.organizationId, device.organizationId),
+              eq(s.user.disabled, false),
+            ),
+          )
+          .limit(1);
+
+        // An unbound channel, a user from another tenant, or a directory
+        // leaver receives no user policy. Returning an empty set (rather than
+        // the device/group user-scoped defaults) makes the check-in clear
+        // anything the channel previously installed.
+        if (!user) return empty();
+
+        const members = yield* db
+          .select({ groupId: s.userGroupMember.groupId, userId: s.userGroupMember.userId })
+          .from(s.userGroupMember)
+          .where(eq(s.userGroupMember.userId, userId));
+        const groupIds = [...new Set(members.map((row) => row.groupId))];
+
+        const groups = groupIds.length
+          ? yield* db
+              .select({ id: s.userGroup.id, name: s.userGroup.name })
+              .from(s.userGroup)
+              .where(
+                and(
+                  eq(s.userGroup.organizationId, device.organizationId),
+                  inArray(s.userGroup.id, groupIds),
+                ),
+              )
+          : [];
+        const assignments = yield* db
+          .select()
+          .from(s.userPolicy)
+          .where(
+            and(
+              eq(s.userPolicy.organizationId, device.organizationId),
+              eq(s.userPolicy.userId, userId),
+            ),
+          );
+        const groupAssignments = groupIds.length
+          ? yield* db
+              .select()
+              .from(s.userGroupPolicy)
+              .where(
+                and(
+                  eq(s.userGroupPolicy.organizationId, device.organizationId),
+                  inArray(s.userGroupPolicy.groupId, groupIds),
+                ),
+              )
+          : [];
+
+        // The base loader only reads policies reachable from `device_user`.
+        // This user was not in that set, so load the settings their own
+        // assignments reference; otherwise the resolver drops them for lack
+        // of a policy row.
+        const knownPolicyIds = new Set(input.policies.map((policy) => policy.id));
+        const extraPolicyIds = [
+          ...new Set(
+            [...assignments, ...groupAssignments].flatMap((row) =>
+              knownPolicyIds.has(row.policyId) ? [] : [row.policyId],
+            ),
+          ),
+        ];
+        const extraPolicies = extraPolicyIds.length
+          ? yield* db
+              .select()
+              .from(s.policy)
+              .where(
+                and(
+                  eq(s.policy.organizationId, device.organizationId),
+                  inArray(s.policy.id, extraPolicyIds),
+                ),
+              )
+          : [];
+        const extraConfigurationRows = extraPolicyIds.length
+          ? yield* db
+              .select()
+              .from(s.configuration)
+              .where(inArray(s.configuration.policyId, extraPolicyIds))
+          : [];
+        const extraConfigurations = extraConfigurationRows.flatMap((row) => {
+          const data = Schema.decodeUnknownOption(Schema.Json)(row.data);
+
+          return Option.isSome(data) ? [{ ...row, data: data.value }] : [];
+        });
+
+        return resolveEffectivePolicy({
+          ...input,
+          channel: "user",
+          forUserId: userId,
+          policies: [...input.policies, ...extraPolicies],
+          configurations: [...input.configurations, ...extraConfigurations],
+          users: [...(input.users ?? []), user],
+          userGroups: [...(input.userGroups ?? []), ...groups],
+          userGroupMembers: [...(input.userGroupMembers ?? []), ...members],
+          userAssignments: [
+            ...(input.userAssignments ?? []),
+            ...assignments.map((row) => ({
+              userId: row.userId,
+              policyId: row.policyId,
+              mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+            })),
+          ],
+          userGroupAssignments: [
+            ...(input.userGroupAssignments ?? []),
+            ...groupAssignments.map((row) => ({
+              groupId: row.groupId,
+              policyId: row.policyId,
+              mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+            })),
+          ],
+        });
+      }),
+    ),
   );

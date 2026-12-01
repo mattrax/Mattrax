@@ -343,3 +343,55 @@ describe("user-scoped Apple policy delivery", () => {
     expect(foreign).toBeNull();
   });
 });
+
+describe("user channel identity", () => {
+  it("applies a directory user's policy without a device_user link", async () => {
+    const { db, backend } = setup({ bound: true });
+
+    db.store[tableName(schema.policy)].push({
+      id: "policy-2",
+      organizationId: "org-1",
+      name: "Person settings",
+      notes: null,
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+      __table: tableName(schema.policy),
+    });
+    const personKind = "mttx.apple.declaration.personsettings";
+    db.store[tableName(schema.configuration)].push({
+      policyId: "policy-2",
+      kind: personKind,
+      scope: "user",
+      data: { kind: "com.apple.configuration.app.settings", configuration: {} },
+      hash: "hash-person",
+      __table: tableName(schema.configuration),
+    });
+    const userPolicies = (db.store[tableName(schema.userPolicy)] ??= []);
+    userPolicies.push({
+      organizationId: "org-1",
+      userId: "dir-1",
+      policyId: "policy-2",
+      mode: "include",
+      createdAt: now,
+      __table: tableName(schema.userPolicy),
+    });
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations.map((item) => item.identifier)).toContain(
+      configurationDeclarationIdentifier("policy-2", "mttx.apple.declaration.personsettings"),
+    );
+  });
+
+  it("serves nothing to a channel bound to a disabled directory person", async () => {
+    const { db, backend } = setup({ bound: true });
+
+    db.store[tableName(schema.user)][0]!.disabled = true;
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations).toEqual([]);
+    expect(items.activations).toEqual([]);
+  });
+});

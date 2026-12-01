@@ -9546,6 +9546,37 @@ describe("tenant ownership error mapping", () => {
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
   });
 
+  it("refuses to link a disabled directory user to a device", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push({
+      id: "user-disabled",
+      organizationId: first.id,
+      name: "Former Person",
+      email: "former@example.com",
+      externalId: null,
+      source: "manual",
+      disabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["user-disabled"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A disabled directory user cannot be linked to a device.",
+    });
+    expect(db.store.device_user ?? []).toEqual([]);
+  });
+
   it("answers a foreign directory group id with 400 BadRequest", async () => {
     const { service, headers, first } = await setup();
     const error = await errorOf(
