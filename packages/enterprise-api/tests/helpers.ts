@@ -18,6 +18,7 @@ import type { ApnsIdentityClient, BillingOperations } from "@mattrax/enterprise-
 import type { EmailTransport } from "@mattrax/email";
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
+import type { BackgroundDeliveryService } from "@mattrax/mdm-core";
 import type {
   ApplicationStoreService,
   EnterpriseAuth,
@@ -70,6 +71,7 @@ export type FlatEnterpriseTestConfig = {
   readonly appleApi?: AppleApiConfig;
   readonly applicationStore?: ApplicationStoreService["Service"];
   readonly appleProfileSigning?: AppleProfileSigningConfig;
+  readonly backgroundDelivery?: BackgroundDeliveryService;
   readonly enrollmentProfileTtlSeconds?: number;
   readonly cloudAppleVendorCert?: string;
   readonly cloudAppleVendorKey?: string;
@@ -121,6 +123,7 @@ export const makeTestEnterpriseConfig = (
     cloudAppleVendorCert: input.cloudAppleVendorCert,
     cloudAppleVendorKey: input.cloudAppleVendorKey,
     apnsIdentity: input.apnsIdentity,
+    backgroundDelivery: input.backgroundDelivery,
   },
   windows: {
     federated: input.windowsFederated,

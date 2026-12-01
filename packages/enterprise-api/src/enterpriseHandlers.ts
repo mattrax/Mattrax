@@ -4347,6 +4347,40 @@ const createEnterpriseServiceImpl = ({
       ),
     );
 
+  /**
+   * Run best-effort work without holding the response open.
+   *
+   * A cached host supplies a process-lifetime queue, so a mutation returns
+   * after the local commit and the queue drains the provider call. Without a
+   * queue (tests, or a Worker that rebuilds its graph per request) the work is
+   * detached on the current runtime; every caller already swallows its own
+   * failures, so this cannot delay or fail the mutation. Durable convergence
+   * comes from the nightly billing sweep and the queued audit entry.
+   */
+  const runInBackground = (name: string, organizationId: string, work: Effect.Effect<void>) =>
+    Effect.gen(function* () {
+      if (backgroundDelivery) {
+        const accepted = yield* backgroundDelivery.enqueue(name, work, { organizationId });
+
+        if (accepted) return;
+      }
+
+      yield* Effect.forkDetach(work);
+    });
+
+  /**
+   * A seat snapshot is idempotent (it reports current counts), so it is safe
+   * to report it after the local device write has been committed and the
+   * response has been sent. A billing outage no longer adds its deadline to
+   * delete or unenroll latency; the nightly sweep retries the same snapshot.
+   */
+  const reportSeatsInBackground = (organizationId: string, accountId: string) =>
+    runInBackground(
+      "billing.usage-report",
+      organizationId,
+      reportSeats(organizationId, accountId),
+    );
+
   const listTenantInfo = (userId: string) =>
     Effect.gen(function* () {
       // The tenant switcher loads this on every shell boot. A custom role used
@@ -20368,7 +20402,7 @@ const createEnterpriseServiceImpl = ({
           destroyedSecretKinds,
         });
         // Deleting devices frees seats on the per-device plan.
-        yield* reportSeats(ctx.organization.id, ctx.account.id);
+        yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
         return ok;
       }),
@@ -23963,7 +23997,7 @@ const createEnterpriseServiceImpl = ({
               revokedCertificates: revoked,
               platform: "android",
             });
-            yield* reportSeats(ctx.organization.id, ctx.account.id);
+            yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
             return ok;
           });
@@ -24041,7 +24075,7 @@ const createEnterpriseServiceImpl = ({
         });
         // A device on its way out no longer costs a seat; the nightly sweep
         // catches devices that stop reporting without an explicit unenrol.
-        yield* reportSeats(ctx.organization.id, ctx.account.id);
+        yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
 
         return ok;
       }),

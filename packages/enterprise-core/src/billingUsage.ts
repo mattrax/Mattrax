@@ -49,13 +49,28 @@ export const billingUsageForOrganization = (
   accountId: string,
 ) =>
   Effect.gen(function* () {
-    const [devices] = yield* db
-      .select({ value: count() })
-      .from(device)
-      .where(eq(device.organizationId, organizationId));
+    // The three counts are independent: run them in one wave so a usage report
+    // costs one round trip instead of three dependent ones.
+    // Drizzle's Effect driver returns Effects while the test store exposes
+    // builders as iterables; a generator supports both shapes.
+    const queryEffect = <A, E, R>(query: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        return yield* query;
+      });
 
-    const billable = yield* billableDeviceCount(db, organizationId);
-    const owned = yield* ownedTenantIds(db, accountId);
+    const [[devices], billable, owned] = yield* Effect.all(
+      [
+        queryEffect(
+          db
+            .select({ value: count() })
+            .from(device)
+            .where(eq(device.organizationId, organizationId)),
+        ),
+        billableDeviceCount(db, organizationId),
+        ownedTenantIds(db, accountId),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     return {
       deviceCount: billable,
