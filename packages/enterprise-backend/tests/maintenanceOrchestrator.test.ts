@@ -198,6 +198,7 @@ describe("maintenance orchestrator", () => {
       "credential-issuance",
       "credential-alerts",
       "dashboard-reports",
+      "software-licence-alerts",
       "email-outbox",
       "webhooks",
       "group-membership",

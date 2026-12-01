@@ -104,6 +104,26 @@ dashboard generates it from the report in the browser; `GET
 /api/v1/tenants/:tenantId/software-compliance/export` exposes the same CSV for API
 clients only.
 
+## Alerts
+
+The daily maintenance run compares the report with the tenant's licences and
+records a system audit event for each new issue:
+
+- `software_licence.over_allocated` when installed devices exceed seats;
+- `software_licence.unused` when a title with seats has had no reported use
+  for the configured window (90 days by default).
+
+Each new event also dispatches the matching webhook
+(`software.licence_over_allocated` or `software.licence_unused`) with the
+licence id, seats, installed devices and last-used day. A title that is both
+over-allocated and unused produces one over-allocation alert rather than two.
+
+The audit log is the dedupe store: the same licence and kind is not repeated
+inside a seven-day cooldown. A licence on a platform with no usage sampler, or
+in a tenant where usage is disabled, is never called unused. The licences page
+shows the same totals in a banner so an administrator who opens the page sees
+the issue without waiting for a webhook.
+
 ## Permissions and retention
 
 - Reading the report requires `applications.read`.

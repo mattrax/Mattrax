@@ -240,6 +240,8 @@ Webhooks stream selected events to your HTTPS endpoint.
 | `device.compliance_changed`  | Derived health level changes                            |
 | `policy.deployment_failed`   | A policy applied but at least one APNs wake-up failed   |
 | `enrollment.attempt_failed`  | A public enrollment attempt failed                      |
+| `software.licence_over_allocated` | Installed devices exceed a licence's seats        |
+| `software.licence_unused`    | A licensed title has no reported use for the window     |
 | `webhook.test`               | Sent by the test button                                 |
 
 An empty event filter subscribes to all events, including future ones.

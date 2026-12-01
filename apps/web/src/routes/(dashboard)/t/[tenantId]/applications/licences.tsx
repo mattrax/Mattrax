@@ -8,7 +8,10 @@ import type {
   LicensedSoftwareInput,
   LicensedSoftwarePlatform,
 } from "@mattrax/enterprise-domain/client";
-import { softwareComplianceCsv } from "@mattrax/enterprise-domain/client";
+import {
+  softwareComplianceCsv,
+  softwareComplianceSummaryText,
+} from "@mattrax/enterprise-domain/client";
 import {
   EmptyState,
   ErrorText,
@@ -235,6 +238,21 @@ export default function SoftwareLicencesPage() {
       <Show when={report.data}>
         {(data) => (
           <>
+            <Show when={data().totals.overAllocated + data().totals.unused > 0}>
+              <div
+                role="status"
+                class="rounded-lg border border-warning/25 bg-warning/[0.07] px-4 py-3"
+              >
+                <p class="text-sm font-medium text-warning-foreground">
+                  {softwareComplianceSummaryText(data())}
+                </p>
+                <p class="mt-0.5 text-xs text-muted-foreground">
+                  A daily sweep records an audit event and sends webhooks for new issues, with a
+                  cooldown so the same title is not repeated every day.
+                </p>
+              </div>
+            </Show>
+
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Panel title="Titles" description="Licence records in this tenant">
                 <p class="p-4 text-2xl font-semibold tabular-nums">{data().totals.licences}</p>

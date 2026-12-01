@@ -15,6 +15,7 @@ import { runCommandSweep } from "./commands.ts";
 import { runFleetMigrationSweep } from "./fleetMigrations.ts";
 import { runArchiveRetentionSweep } from "./archiveRetention.ts";
 import { runDashboardReportSweep } from "./dashboardReports.ts";
+import { runSoftwareComplianceAlertSweep } from "./softwareCompliance.ts";
 import { runEmailOutboxSweep } from "./emailOutbox.ts";
 import { runBillingUsageSweep } from "./billing.ts";
 import type { MaintenanceSweepDefinition } from "./types.ts";
@@ -36,6 +37,7 @@ export * from "./commands.ts";
 export * from "./fleetMigrations.ts";
 export * from "./archiveRetention.ts";
 export * from "./dashboardReports.ts";
+export * from "./softwareCompliance.ts";
 export * from "./emailOutbox.ts";
 export * from "./billing.ts";
 
@@ -92,6 +94,10 @@ export const ALL_MAINTENANCE_SWEEPS = Object.freeze([
   },
   { name: "credential-alerts", run: (options) => runCredentialAlertSweep(options) },
   { name: "dashboard-reports", run: (options) => runDashboardReportSweep(options) },
+  {
+    name: "software-licence-alerts",
+    run: (options) => runSoftwareComplianceAlertSweep(options),
+  },
   { name: "email-outbox", run: (options) => runEmailOutboxSweep(options) },
   { name: "webhooks", run: (options) => runWebhookSweep(options) },
   { name: "group-membership", run: (options) => runGroupMembershipSweep(options) },
