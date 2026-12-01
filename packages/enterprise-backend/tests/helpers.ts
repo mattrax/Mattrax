@@ -265,6 +265,23 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
     return values.includes(rowValue(row, inList[1], inList[2]));
   }
 
+  // Column-to-column comparison, as a join's ON clause renders it.
+  const columnComparison = sql.match(
+    /^(?:"([^"]+)"\.)?"([^"]+)"\s*(=|<>|!=)\s*(?:"([^"]+)"\.)?"([^"]+)"$/i,
+  );
+
+  if (columnComparison) {
+    const left = rowValue(row, columnComparison[1], columnComparison[2]);
+    const right = rowValue(row, columnComparison[4], columnComparison[5]);
+
+    // SQL comparisons against NULL are never true.
+    if (left == null || right == null) return false;
+
+    const equal = compareComparable(comparable(left), comparable(right)) === 0;
+
+    return columnComparison[3] === "=" ? equal : !equal;
+  }
+
   const comparison = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s*(<=|>=|<|>|=|like)\s*\$(\d+)$/i);
 
   // Unknown leaf (e.g. a generated literal): do not exclude the row.
@@ -372,15 +389,11 @@ const project = (fields: any, row: Row) => {
 
       if (nested) {
         const prefix = `${nested}.`;
+        const entries = Object.entries(row)
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, value]) => [name.slice(prefix.length), value]);
 
-        return [
-          key,
-          Object.fromEntries(
-            Object.entries(row)
-              .filter(([name]) => name.startsWith(prefix))
-              .map(([name, value]) => [name.slice(prefix.length), value]),
-          ),
-        ];
+        return [key, entries.length === 0 ? undefined : Object.fromEntries(entries)];
       }
 
       if (field?.table) {
@@ -417,6 +430,8 @@ class SelectBuilder {
   private readonly fields?: any;
   private table = "";
   private joined?: string;
+  private joinCondition?: any;
+  private joinKind: "inner" | "left" = "inner";
   private condition: any;
   private limitCount?: number;
   private offsetCount?: number;
@@ -433,8 +448,18 @@ class SelectBuilder {
     return this;
   }
 
-  innerJoin(table: any) {
+  innerJoin(table: any, condition?: any) {
     this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "inner";
+
+    return this;
+  }
+
+  leftJoin(table: any, condition?: any) {
+    this.joined = tableName(table);
+    this.joinCondition = condition;
+    this.joinKind = "left";
 
     return this;
   }
@@ -541,16 +566,27 @@ class SelectBuilder {
     const rows: Row[] = [];
 
     for (const a of left) {
+      let matched = false;
+
       for (const b of right) {
-        if (this.table === "member" && this.joined === "organization" && a.organizationId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        const joined = { ...prefix(this.table, a), ...prefix(this.joined!, b) };
+        // Callers that predate explicit ON clauses rely on the fixed
+        // membership/account links this fake was built around.
+        const legacyMatch =
+          this.joinCondition === undefined &&
+          ((this.table === "member" &&
+            this.joined === "organization" &&
+            a.organizationId === b.id) ||
+            (this.table === "member" && this.joined === "account" && a.accountId === b.id) ||
+            (this.table === "account" && this.joined === "member" && b.accountId === a.id));
 
-        if (this.table === "member" && this.joined === "account" && a.accountId === b.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
-
-        if (this.table === "account" && this.joined === "member" && b.accountId === a.id)
-          rows.push({ ...prefix(this.table, a), ...prefix(this.joined, b) });
+        if (this.joinCondition === undefined ? legacyMatch : matches(this.joinCondition, joined)) {
+          rows.push(joined);
+          matched = true;
+        }
       }
+
+      if (!matched && this.joinKind === "left") rows.push(prefix(this.table, a));
     }
 
     return rows;

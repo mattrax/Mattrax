@@ -8,7 +8,7 @@
  * keeps one set of delete/insert bounds for the whole fleet.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   DEVICE_COMMAND_RECONCILED_RESULT_STATUS,
@@ -138,6 +138,125 @@ export const recordApplicationInstall = (
       yield* db
         .insert(applicationInstall)
         .values({ id: crypto.randomUUID(), createdAt: input.at, ...values });
+  });
+/**
+ * Record install provenance for a fan-out in bounded statements.
+ *
+ * Existing `(device, application)` rows are read once and updated in groups
+ * sharing the same delivered artefact; everything else is inserted in chunks.
+ * A repeated device/application input keeps the last value, matching the
+ * sequential writer.
+ */
+export const recordApplicationInstalls = (
+  db: EnterpriseDb,
+  inputs: ReadonlyArray<{
+    readonly organizationId: string;
+    readonly deviceId: string;
+    readonly applicationId: string;
+    readonly installerId?: string | null;
+    readonly platform: "apple" | "win" | "android";
+    readonly bundleId: string;
+    readonly at: Date;
+  }>,
+): Effect.Effect<void, unknown> =>
+  Effect.gen(function* () {
+    if (inputs.length === 0) return;
+
+    const byDeviceApplication = new Map<string, (typeof inputs)[number]>();
+
+    for (const input of inputs)
+      byDeviceApplication.set(input.deviceId + ":" + input.applicationId, input);
+
+    const values = [...byDeviceApplication.values()];
+    const organizationIds = [...new Set(values.map((input) => input.organizationId))];
+    const deviceIds = [...new Set(values.map((input) => input.deviceId))];
+    const applicationIds = [...new Set(values.map((input) => input.applicationId))];
+
+    const existing = yield* db
+      .select({
+        id: applicationInstall.id,
+        deviceId: applicationInstall.deviceId,
+        applicationId: applicationInstall.applicationId,
+      })
+      .from(applicationInstall)
+      .where(
+        and(
+          inArray(applicationInstall.organizationId, organizationIds),
+          inArray(applicationInstall.deviceId, deviceIds),
+          inArray(applicationInstall.applicationId, applicationIds),
+        ),
+      );
+    const existingByKey = new Map(
+      existing.map((row) => [row.deviceId + ":" + row.applicationId, row]),
+    );
+    const insertsBySignature = new Map<
+      string,
+      Array<typeof applicationInstall.$inferInsert>
+    >();
+    const updates = new Map<string, Array<string>>();
+
+    for (const input of values) {
+      const signature = JSON.stringify([
+        input.installerId ?? null,
+        input.platform,
+        input.bundleId,
+        input.at.getTime(),
+      ]);
+      const current = existingByKey.get(input.deviceId + ":" + input.applicationId);
+
+      if (!current) {
+        const batch = insertsBySignature.get(signature) ?? [];
+
+        batch.push({
+          id: crypto.randomUUID(),
+          organizationId: input.organizationId,
+          deviceId: input.deviceId,
+          applicationId: input.applicationId,
+          installerId: input.installerId ?? null,
+          platform: input.platform,
+          bundleId: input.bundleId,
+          createdAt: input.at,
+          updatedAt: input.at,
+        });
+        insertsBySignature.set(signature, batch);
+        continue;
+      }
+
+      const ids = updates.get(signature) ?? [];
+
+      ids.push(current.id);
+      updates.set(signature, ids);
+    }
+
+    const parseSignature = (signature: string) =>
+      JSON.parse(signature) as [string | null, "apple" | "win" | "android", string, number];
+
+    for (const [signature, rows] of insertsBySignature) {
+      const [installerId, platform, bundleId, at] = parseSignature(signature);
+
+      for (let index = 0; index < rows.length; index += WRITE_CHUNK_SIZE)
+        yield* db
+          .insert(applicationInstall)
+          .values(rows.slice(index, index + WRITE_CHUNK_SIZE))
+          .onDuplicateKeyUpdate({
+            set: { installerId, platform, bundleId, updatedAt: new Date(at) },
+          });
+    }
+
+    for (const [signature, ids] of updates) {
+      const [installerId, platform, bundleId, at] = parseSignature(signature);
+
+      for (let index = 0; index < ids.length; index += WRITE_CHUNK_SIZE)
+        yield* db
+          .update(applicationInstall)
+          .set({
+            installerId,
+            platform,
+            bundleId,
+            updatedAt: new Date(at),
+          })
+          .where(inArray(applicationInstall.id, ids.slice(index, index + WRITE_CHUNK_SIZE)));
+    }
   });
 
 /**

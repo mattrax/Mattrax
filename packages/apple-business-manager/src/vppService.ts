@@ -11,9 +11,11 @@ import { VppError } from "./errors.js";
 import type {
   VppAssetPatch,
   VppAssetRecord,
+  VppAssignmentInsert,
   VppAssignmentPatch,
   VppAssignmentRecord,
   VppCataloguePatch,
+  VppDeviceRecord,
   VppStore,
   VppTenantPatch,
   VppTenantRecord,
@@ -535,6 +537,232 @@ export const assignVppLicence = (input: {
     ),
     mapVppError,
   );
+
+
+export type VppAssignBatchResult = {
+  readonly assigned: ReadonlyArray<VppAssignResult>;
+  readonly failed: ReadonlyArray<{
+    readonly deviceId: string;
+    readonly serial: string | null;
+    readonly message: string;
+  }>;
+};
+
+/** Serial numbers per Apple associate request. */
+const VPP_ASSOCIATE_BATCH_SIZE = 100;
+
+const chunk = <T>(values: ReadonlyArray<T>, size: number): T[][] => {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < values.length; index += size)
+    chunks.push(values.slice(index, index + size));
+
+  return chunks;
+};
+
+/**
+ * Consume one licence per device for a fan-out. Tenant, token, asset, devices
+ * and assignments are loaded once, serials are associated in bounded Apple
+ * calls, and the pool counts move once. Per-device failures are returned so
+ * the caller can report them without failing the whole install.
+ */
+export const assignVppLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly deviceIds: ReadonlyArray<string>;
+  readonly adamId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<VppAssignBatchResult, VppError> =>
+  Effect.gen(function* () {
+    const requested = [...new Set(input.deviceIds)];
+    const result: VppAssignBatchResult = { assigned: [], failed: [] };
+
+    if (requested.length === 0) return result;
+
+    const row = yield* input.store.loadTenant(input.organizationId);
+
+    if (!row) return yield* Effect.fail(notConfigured());
+
+    if (!input.authSecret)
+      return yield* Effect.fail(
+        fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
+      );
+
+    const assetId = input.adamId;
+
+    if (!assetId) return yield* Effect.fail(fail("invalid_token", "No VPP asset was selected."));
+
+    const asset = yield* findVppAsset(input.store, input.organizationId, assetId);
+
+    if (!asset)
+      return yield* Effect.fail(fail("not_found", "No VPP licence pool exists for this app."));
+
+    if (!asset.deviceAssignable)
+      return yield* Effect.fail(
+        fail(
+          "conflict",
+          "This VPP asset cannot be assigned to devices (it is user-assignable only).",
+        ),
+      );
+
+    const token = yield* openVppToken(input.authSecret, row.encryptedToken);
+
+    if (token.expiresAt.getTime() <= Date.now())
+      return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
+
+    const devices = yield* input.store.findDevices(input.organizationId, requested);
+    const deviceById = new Map(devices.map((device) => [device.id, device]));
+    const assignments = yield* input.store.listAssignments(input.organizationId, assetId);
+    const assignmentByDevice = new Map(
+      assignments.map((assignment) => [assignment.deviceId, assignment]),
+    );
+    const timestamp = now();
+    const failedMessages = new Map<string, string>();
+    const assignedDevices: Array<{ device: VppDeviceRecord; eventId?: string }> = [];
+    const pending: Array<{ device: VppDeviceRecord; serial: string }> = [];
+    let available = asset.availableLicenses;
+
+    for (const deviceId of requested) {
+      const device = deviceById.get(deviceId);
+
+      if (!device) {
+        result.failed.push({ deviceId, serial: null, message: "Device not found in this tenant." });
+        continue;
+      }
+
+      if (!device.serial) {
+        failedMessages.set(device.id, "The device has no serial number; VPP licences are assigned by serial.");
+        result.failed.push({
+          deviceId: device.id,
+          serial: null,
+          message: "The device has no serial number; VPP licences are assigned by serial.",
+        });
+        continue;
+      }
+
+      const existing = assignmentByDevice.get(device.id);
+
+      if (existing?.state === "assigned") {
+        assignedDevices.push({ device, eventId: existing.eventId ?? undefined });
+        result.assigned.push({
+          deviceId: device.id,
+          serial: device.serial,
+          adamId: assetId,
+          eventId: existing.eventId ?? undefined,
+        });
+        continue;
+      }
+
+      if (available <= 0) {
+        const message = "No VPP licences are available for this app.";
+
+        failedMessages.set(device.id, message);
+        result.failed.push({ deviceId: device.id, serial: device.serial, message });
+        continue;
+      }
+
+      available -= 1;
+      pending.push({ device, serial: device.serial });
+    }
+
+    if (pending.length > 0) {
+      const client = makeVppClient(input.config);
+
+      for (const batch of chunk(pending, VPP_ASSOCIATE_BATCH_SIZE)) {
+        const associated = yield* client
+          .associateAssets(token.contentToken, {
+            adamId: assetId,
+            pricingParam: asset.pricingParam ?? undefined,
+            serialNumbers: batch.map((entry) => entry.serial),
+          })
+          .pipe(Effect.result);
+
+        if (Predicate.isTagged(associated, "Failure")) {
+          const message = describeAppleError(associated.failure.message);
+
+          for (const entry of batch) {
+            failedMessages.set(entry.device.id, message);
+            result.failed.push({ deviceId: entry.device.id, serial: entry.serial, message });
+          }
+
+          continue;
+        }
+
+        for (const entry of batch) {
+          assignedDevices.push({ device: entry.device, eventId: associated.success.eventId });
+          result.assigned.push({
+            deviceId: entry.device.id,
+            serial: entry.serial,
+            adamId: assetId,
+            eventId: associated.success.eventId,
+          });
+        }
+      }
+    }
+
+    const inserts: Array<VppAssignmentInsert> = [];
+    const updates: Array<{ deviceId: string; patch: VppAssignmentPatch }> = [];
+
+    for (const entry of assignedDevices) {
+      const patch: VppAssignmentPatch = {
+        serial: entry.device.serial!,
+        pricingParam: asset.pricingParam,
+        state: "assigned",
+        eventId: entry.eventId ?? null,
+        lastError: null,
+        updatedAt: timestamp,
+      };
+
+      if (assignmentByDevice.has(entry.device.id))
+        updates.push({ deviceId: entry.device.id, patch });
+      else
+        inserts.push({
+          deviceId: entry.device.id,
+          adamId: assetId,
+          createdAt: timestamp,
+          ...patch,
+        });
+    }
+
+    for (const [deviceId, message] of failedMessages) {
+      const device = deviceById.get(deviceId);
+      const patch: VppAssignmentPatch = {
+        serial: device?.serial ?? "",
+        state: "failed",
+        lastError: message,
+        updatedAt: timestamp,
+      };
+
+      if (assignmentByDevice.has(deviceId))
+        updates.push({ deviceId, patch });
+      else
+        inserts.push({ deviceId, adamId: assetId, createdAt: timestamp, ...patch });
+    }
+
+    yield* input.store.insertAssignments(input.organizationId, inserts);
+
+    for (const update of updates)
+      yield* input.store.updateAssignment(
+        input.organizationId,
+        update.deviceId,
+        assetId,
+        update.patch,
+      );
+
+    const consumed = result.assigned.filter(
+      (entry) => assignmentByDevice.get(entry.deviceId)?.state !== "assigned",
+    ).length;
+
+    if (consumed > 0)
+      yield* input.store.updateAsset(input.organizationId, assetId, {
+        availableLicenses: Math.max(0, asset.availableLicenses - consumed),
+        assignedLicenses: asset.assignedLicenses + consumed,
+        updatedAt: timestamp,
+      });
+
+    return result;
+  }).pipe(mapVppError);
 
 export const releaseVppLicence = (input: {
   readonly store: VppStore;

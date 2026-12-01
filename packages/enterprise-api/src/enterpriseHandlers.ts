@@ -328,6 +328,7 @@ import {
   R2_IMMUTABLE_CACHE_CONTROL,
   R2_PRIVATE_CACHE_CONTROL,
   recordApplicationInstall,
+  recordApplicationInstalls,
   reconcileRestrictedSoftwareForOrganization,
   recordRestrictedSoftwareEnforcement,
   resolveRestrictedSoftwareForDevice,
@@ -835,6 +836,7 @@ const {
   findVppAsset,
   findVppAssetByStoreId,
   assignVppLicence,
+  assignVppLicences,
   releaseVppLicence,
   withAppleBusinessManager,
 } = appleBusinessManager;
@@ -4964,6 +4966,301 @@ const createEnterpriseServiceImpl = ({
       yield* db.insert(schema.deviceCommand).values(insertValues);
 
       return { id, payload: input.payload, deduplicated: false };
+    });
+
+
+  /**
+   * Queue the same lifecycle rules for many devices with one read, bounded
+   * writes and one winner read-back. Installs use this so a thousand-device
+   * fan-out is a handful of statements instead of three per device.
+   */
+  const queueDeviceCommands = (
+    inputs: ReadonlyArray<{
+      readonly organizationId: string;
+      readonly deviceId: string;
+      readonly requestType: string;
+      readonly payload: CommandPayload;
+      readonly at: Date;
+      readonly userId?: string;
+      readonly protectIds?: ReadonlyArray<string>;
+    }>,
+  ): Effect.Effect<
+    ReadonlyArray<{ readonly id: string; readonly payload: CommandPayload; readonly deduplicated: boolean }>,
+    unknown,
+    never
+  > =>
+    Effect.gen(function* () {
+      if (inputs.length === 0) return [];
+
+      // User-channel commands stay on the single-device path; installs are
+      // device-channel only.
+      if (inputs.some((input) => input.userId))
+        return yield* Effect.forEach(inputs, (input) => queueDeviceCommand(input));
+
+      const at = inputs[0]!.at;
+      const organizationId = inputs[0]!.organizationId;
+      const deviceIds = [...new Set(inputs.map((input) => input.deviceId))];
+      const active = yield* db
+        .select()
+        .from(schema.deviceCommand)
+        .where(
+          and(
+            eq(schema.deviceCommand.organizationId, organizationId),
+            inArray(schema.deviceCommand.deviceId, deviceIds),
+            isNull(schema.deviceCommand.userId),
+            inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+          ),
+        );
+      const activeByDevice = new Map<string, Array<(typeof active)[number]>>();
+
+      for (const row of active) {
+        const rows = activeByDevice.get(row.deviceId) ?? [];
+
+        rows.push(row);
+        activeByDevice.set(row.deviceId, rows);
+      }
+
+      const expired = active.filter(
+        (row) => commandStatusIsActive(row.status) && commandIsExpired(row, at),
+      );
+
+      if (expired.length > 0)
+        yield* db
+          .update(schema.deviceCommand)
+          .set({
+            status: "expired",
+            dedupeKey: null,
+            resultStatus: RECONCILED_RESULT_STATUS,
+            resultDetail: COMMAND_EXPIRED_DETAIL,
+            updatedAt: at,
+          })
+          .where(
+            and(
+              eq(schema.deviceCommand.organizationId, organizationId),
+              inArray(
+                schema.deviceCommand.id,
+                expired.map((row) => row.id),
+              ),
+            ),
+          );
+
+      const expiredIds = new Set(expired.map((row) => row.id));
+      const plans = inputs.map((input) => ({
+        input,
+        plan: planCommandQueueing(
+          (activeByDevice.get(input.deviceId) ?? [])
+            .filter((row) => !expiredIds.has(row.id))
+            .map((row) => ({
+              id: row.id,
+              requestType: row.requestType,
+              payload: row.payload,
+              status: row.status,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+              expiresAt: row.expiresAt,
+            })),
+          { requestType: input.requestType, payload: input.payload, now: at },
+          new Set(input.protectIds ?? []),
+        ),
+      }));
+      const results = new Map<number, { id: string; payload: CommandPayload; deduplicated: boolean }>();
+
+      // Duplicates extend their delivery window; identical request types share
+      // one update because the deadline derives from the same clock.
+      const extensions = new Map<number, Array<string>>();
+
+      for (const [index, entry] of plans.entries()) {
+        const duplicate = entry.plan.duplicate;
+
+        if (!duplicate) continue;
+
+        results.set(index, {
+          id: duplicate.id,
+          payload: duplicate.payload ?? null,
+          deduplicated: true,
+        });
+
+        const extended = extendedCommandDeadline(duplicate, entry.input.requestType, at);
+
+        if (extended === null) continue;
+
+        const ids = extensions.get(extended.getTime()) ?? [];
+
+        ids.push(duplicate.id);
+        extensions.set(extended.getTime(), ids);
+      }
+
+      for (const [time, ids] of extensions)
+        yield* db
+          .update(schema.deviceCommand)
+          .set({ expiresAt: new Date(time) })
+          .where(
+            and(
+              eq(schema.deviceCommand.organizationId, organizationId),
+              inArray(schema.deviceCommand.id, ids),
+            ),
+          );
+
+      const supersededByRequestType = new Map<string, Array<string>>();
+
+      for (const entry of plans)
+        if (entry.plan.supersedeIds.length > 0) {
+          const ids = supersededByRequestType.get(entry.input.requestType) ?? [];
+
+          ids.push(...entry.plan.supersedeIds);
+          supersededByRequestType.set(entry.input.requestType, ids);
+        }
+
+      for (const [requestType, ids] of supersededByRequestType)
+        yield* db
+          .update(schema.deviceCommand)
+          .set({
+            status: "superseded",
+            dedupeKey: null,
+            resultStatus: RECONCILED_RESULT_STATUS,
+            resultDetail: "Superseded by " + requestType + ".",
+            updatedAt: at,
+          })
+          .where(
+            and(
+              eq(schema.deviceCommand.organizationId, organizationId),
+              inArray(schema.deviceCommand.id, ids),
+            ),
+          );
+
+      const dedupeKeys = new Map<string, string>();
+
+      for (const [index, entry] of plans.entries()) {
+        if (results.has(index)) continue;
+
+        const cacheKey = entry.input.requestType + JSON.stringify(entry.input.payload);
+
+        if (!dedupeKeys.has(cacheKey))
+          dedupeKeys.set(
+            cacheKey,
+            yield* commandDedupeKeyEffect(entry.input.requestType, entry.input.payload),
+          );
+      }
+
+      const rows = plans.flatMap((entry, index) => {
+        if (results.has(index)) return [];
+
+        const id = crypto.randomUUID();
+
+        return [
+          {
+            id,
+            index,
+            organizationId,
+            deviceId: entry.input.deviceId,
+            requestType: entry.input.requestType,
+            payload: entry.input.payload,
+            userId: null,
+            status: "queued" as const,
+            dedupeKey: dedupeKeys.get(
+              entry.input.requestType + JSON.stringify(entry.input.payload),
+            )!,
+            expiresAt: deviceCommandExpiresAt(entry.input.requestType, at),
+            resultStatus: null,
+            resultDetail: null,
+            createdAt: at,
+            updatedAt: at,
+          },
+        ];
+      });
+
+      for (const batch of chunkValues(rows, 200))
+        yield* db
+          .insert(schema.deviceCommand)
+          .values(batch.map(({ index: _index, ...row }) => row))
+          .onDuplicateKeyUpdate({ set: { requestType: batch[0]!.requestType } });
+
+      if (rows.length === 0)
+        return inputs.map(
+          (_, index) =>
+            results.get(index) ?? { id: "", payload: null, deduplicated: false },
+        );
+
+      const winners = yield* db
+        .select({
+          id: schema.deviceCommand.id,
+          deviceId: schema.deviceCommand.deviceId,
+          status: schema.deviceCommand.status,
+          payload: schema.deviceCommand.payload,
+          dedupeKey: schema.deviceCommand.dedupeKey,
+        })
+        .from(schema.deviceCommand)
+        .where(
+          and(
+            eq(schema.deviceCommand.organizationId, organizationId),
+            inArray(schema.deviceCommand.deviceId, deviceIds),
+            inArray(schema.deviceCommand.dedupeKey, [...dedupeKeys.values()]),
+          ),
+        )
+        .orderBy(asc(schema.deviceCommand.createdAt));
+      const winnerByKey = new Map<string, (typeof winners)[number]>();
+      const rowByIndex = new Map(rows.map((row) => [row.index, row]));
+
+      for (const winner of winners) {
+        const key = winner.deviceId + ":" + winner.dedupeKey;
+
+        if (!winnerByKey.has(key)) winnerByKey.set(key, winner);
+      }
+
+      for (const [index, entry] of plans.entries()) {
+        if (results.has(index)) continue;
+
+        const row = rowByIndex.get(index);
+
+        if (!row) continue;
+
+        const winner = winnerByKey.get(entry.input.deviceId + ":" + row.dedupeKey);
+
+        if (winner && commandStatusIsActive(winner.status)) {
+          results.set(index, {
+            id: winner.id,
+            payload: winner.payload,
+            deduplicated: winner.id !== row.id,
+          });
+          continue;
+        }
+
+        if (winner) {
+          // A terminal row can only still hold the key on legacy data. Release
+          // it and queue the work again.
+          yield* db
+            .update(schema.deviceCommand)
+            .set({ dedupeKey: null })
+            .where(
+              and(
+                eq(schema.deviceCommand.deviceId, entry.input.deviceId),
+                eq(schema.deviceCommand.id, winner.id),
+              ),
+            );
+          yield* db.insert(schema.deviceCommand).values({
+            id: row.id,
+            organizationId: row.organizationId,
+            deviceId: row.deviceId,
+            requestType: row.requestType,
+            payload: row.payload,
+            userId: row.userId,
+            status: row.status,
+            dedupeKey: row.dedupeKey,
+            expiresAt: row.expiresAt,
+            resultStatus: row.resultStatus,
+            resultDetail: row.resultDetail,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          });
+        }
+
+        results.set(index, { id: row.id, payload: row.payload, deduplicated: false });
+      }
+
+      return inputs.map(
+        (_, index) =>
+          results.get(index) ?? { id: "", payload: null, deduplicated: false },
+      );
     });
 
   /**
@@ -20147,30 +20444,28 @@ const createEnterpriseServiceImpl = ({
         );
 
         const skipped = devices.length - appleDevices.length;
-        let assigned = 0;
-        let failed = 0;
-        const queuedDevices: Array<EnterpriseDevice> = [];
-
-        for (const device of appleDevices) {
-          const outcome = yield* mapVppFailure(
-            assignVppLicence({
-              store: vppStore,
-              organizationId: ctx.organization.id,
-              deviceId: device.id,
-              adamId,
-              authSecret,
-              config: appleApi ? appleApi : undefined,
-            }),
-          ).pipe(Effect.result);
-
-          if (Predicate.isTagged(outcome, "Failure")) {
-            failed++;
-            continue;
-          }
-
-          assigned++;
-          queuedDevices.push(device);
-        }
+        const licenceOutcome = yield* mapVppFailure(
+          assignVppLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            deviceIds: appleDevices.map((device) => device.id),
+            adamId,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        ).pipe(Effect.result);
+        // A tenant-wide failure (no token, missing pool) fails every target,
+        // matching the per-device loop it replaces; queueable rows still return
+        // their own status.
+        const assignedIds =
+          Predicate.isTagged(licenceOutcome, "Success")
+            ? new Set(licenceOutcome.success.assigned.map((entry) => entry.deviceId))
+            : new Set<string>();
+        const queuedDevices = appleDevices.filter((device) => assignedIds.has(device.id));
+        const assigned = queuedDevices.length;
+        const failed = Predicate.isTagged(licenceOutcome, "Success")
+          ? licenceOutcome.success.failed.length
+          : appleDevices.length;
 
         if (queuedDevices.length > 0) {
           const at = now();
@@ -20186,28 +20481,31 @@ const createEnterpriseServiceImpl = ({
             )
             .limit(1);
 
-          for (const device of queuedDevices) {
-            yield* queueDeviceCommand({
+          yield* queueDeviceCommands(
+            queuedDevices.map((device) => ({
               organizationId: ctx.organization.id,
               deviceId: device.id,
               requestType: "InstallApplication",
               payload: vppInstallPayload(adamId),
               at,
-            });
+            })),
+          );
 
-            const bundleId = vppApplication?.bundleId ?? asset.bundleId;
+          const bundleId = vppApplication?.bundleId ?? asset.bundleId;
 
-            if (vppApplication && bundleId)
-              yield* recordInstallProvenance({
+          if (vppApplication && bundleId)
+            yield* recordApplicationInstalls(
+              db,
+              queuedDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: vppApplication.id,
                 installerId: null,
-                platform: "apple",
+                platform: "apple" as const,
                 bundleId,
                 at,
-              });
-          }
+              })),
+            );
 
           yield* applePush.pushAppleDevices(
             queuedDevices.map((device) => device.id),
@@ -29542,16 +29840,18 @@ const createEnterpriseServiceImpl = ({
               continue;
             }
 
-            for (const device of groupDevices)
-              yield* recordInstallProvenance({
+            yield* recordApplicationInstalls(
+              db,
+              groupDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: app.id,
                 installerId: installer.id,
-                platform: "android",
+                platform: "android" as const,
                 bundleId: packageName,
                 at,
-              });
+              })),
+            );
 
             queued += sync.success.updated;
             skipped += sync.success.failed;
@@ -29622,25 +29922,27 @@ const createEnterpriseServiceImpl = ({
               sha256: installer.sha256,
             });
 
-            for (const device of groupDevices) {
-              yield* queueDeviceCommand({
+            yield* queueDeviceCommands(
+              groupDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 requestType: "InstallApplication",
                 payload,
                 at,
-              });
-
-              yield* recordInstallProvenance({
+              })),
+            );
+            yield* recordApplicationInstalls(
+              db,
+              groupDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: app.id,
                 installerId: installer.id,
-                platform: "win",
+                platform: "win" as const,
                 bundleId: productId,
                 at,
-              });
-            }
+              })),
+            );
 
             queued += groupDevices.length;
             continue;
@@ -29722,6 +30024,12 @@ const createEnterpriseServiceImpl = ({
 
             const identifier = catalogueApplicationAssetIdentifier(installer.id);
 
+            const commands: Array<{
+              deviceId: string;
+              requestType: string;
+              payload: CommandPayload;
+            }> = [];
+
             for (const device of targets) {
               const token = yield* Effect.tryPromise(() =>
                 signAppleAssetToken(authSecret ?? "", {
@@ -29739,8 +30047,7 @@ const createEnterpriseServiceImpl = ({
                   identifier,
                 )}${tokenQuery}`;
 
-                yield* queueDeviceCommand({
-                  organizationId: ctx.organization.id,
+                commands.push({
                   deviceId: device.id,
                   requestType: "InstallEnterpriseApplication",
                   payload: buildInstallEnterpriseApplicationPayload({
@@ -29753,17 +30060,6 @@ const createEnterpriseServiceImpl = ({
                     }),
                     managementFlags: 1,
                   }),
-                  at,
-                });
-
-                yield* recordInstallProvenance({
-                  organizationId: ctx.organization.id,
-                  deviceId: device.id,
-                  applicationId: app.id,
-                  installerId: installer.id,
-                  platform: "apple",
-                  bundleId,
-                  at,
                 });
 
                 continue;
@@ -29776,27 +30072,35 @@ const createEnterpriseServiceImpl = ({
                 identifier,
               )}${tokenQuery}`;
 
-              yield* queueDeviceCommand({
-                organizationId: ctx.organization.id,
+              commands.push({
                 deviceId: device.id,
                 requestType: "InstallApplication",
                 payload: buildInstallApplicationPayload({
                   manifestUrl,
                   managementFlags: 1,
                 }),
-                at,
               });
+            }
 
-              yield* recordInstallProvenance({
+            yield* queueDeviceCommands(
+              commands.map((command) => ({
+                organizationId: ctx.organization.id,
+                ...command,
+                at,
+              })),
+            );
+            yield* recordApplicationInstalls(
+              db,
+              targets.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: app.id,
                 installerId: installer.id,
-                platform: "apple",
+                platform: "apple" as const,
                 bundleId,
                 at,
-              });
-            }
+              })),
+            );
 
             yield* applePush.pushAppleDevices(
               targets.map((device) => device.id),
@@ -29855,34 +30159,38 @@ const createEnterpriseServiceImpl = ({
               continue;
             }
 
-            for (const device of targets) {
-              yield* queueDeviceCommand({
+            const vendorPayload = buildInstallEnterpriseApplicationPayload({
+              manifest: buildAppleManifest({
+                url: vendorPkgUrl,
+                sha256: installer.sha256 ?? undefined,
+                bundleId,
+                version: installer.version?.trim() || "0",
+                title: app.name,
+              }),
+              managementFlags: 1,
+            });
+
+            yield* queueDeviceCommands(
+              targets.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 requestType: "InstallEnterpriseApplication",
-                payload: buildInstallEnterpriseApplicationPayload({
-                  manifest: buildAppleManifest({
-                    url: vendorPkgUrl,
-                    sha256: installer.sha256 ?? undefined,
-                    bundleId,
-                    version: installer.version?.trim() || "0",
-                    title: app.name,
-                  }),
-                  managementFlags: 1,
-                }),
+                payload: vendorPayload,
                 at,
-              });
-
-              yield* recordInstallProvenance({
+              })),
+            );
+            yield* recordApplicationInstalls(
+              db,
+              targets.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: app.id,
                 installerId: installer.id,
-                platform: "apple",
+                platform: "apple" as const,
                 bundleId,
                 at,
-              });
-            }
+              })),
+            );
 
             yield* applePush.pushAppleDevices(
               targets.map((device) => device.id),
@@ -29952,51 +30260,47 @@ const createEnterpriseServiceImpl = ({
                 continue;
               }
 
-              const queuedDevices: Array<(typeof storeDevices)[number]> = [];
+              const licences = yield* mapVppFailure(
+                assignVppLicences({
+                  store: vppStore,
+                  organizationId: ctx.organization.id,
+                  deviceIds: storeDevices.map((device) => device.id),
+                  adamId: storeId,
+                  authSecret,
+                  config: appleApi ? appleApi : undefined,
+                }),
+              );
+              const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
+              const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
 
-              for (const device of storeDevices) {
-                const outcome = yield* mapVppFailure(
-                  assignVppLicence({
-                    store: vppStore,
-                    organizationId: ctx.organization.id,
-                    deviceId: device.id,
-                    adamId: storeId,
-                    authSecret,
-                    config: appleApi ? appleApi : undefined,
-                  }),
-                ).pipe(Effect.result);
-
-                if (Predicate.isTagged(outcome, "Failure")) {
-                  skipped++;
-                  continue;
-                }
-
-                queuedDevices.push(device);
-              }
+              skipped += licences.failed.length;
 
               const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
 
               if (queuedDevices.length > 0) {
-                for (const device of queuedDevices) {
-                  yield* queueDeviceCommand({
+                yield* queueDeviceCommands(
+                  queuedDevices.map((device) => ({
                     organizationId: ctx.organization.id,
                     deviceId: device.id,
                     requestType: "InstallApplication",
                     payload: vppInstallPayload(storeId),
                     at,
-                  });
+                  })),
+                );
 
-                  if (storeBundleId)
-                    yield* recordInstallProvenance({
+                if (storeBundleId)
+                  yield* recordApplicationInstalls(
+                    db,
+                    queuedDevices.map((device) => ({
                       organizationId: ctx.organization.id,
                       deviceId: device.id,
                       applicationId: app.id,
                       installerId: installer.id,
-                      platform: "apple",
+                      platform: "apple" as const,
                       bundleId: storeBundleId,
                       at,
-                    });
-                }
+                    })),
+                  );
 
                 yield* applePush.pushAppleDevices(
                   queuedDevices.map((device) => device.id),
@@ -30018,26 +30322,29 @@ const createEnterpriseServiceImpl = ({
             };
             const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
 
-            for (const device of storeDevices) {
-              yield* queueDeviceCommand({
+            yield* queueDeviceCommands(
+              storeDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 requestType: "InstallApplication",
                 payload,
                 at,
-              });
+              })),
+            );
 
-              if (storeBundleId)
-                yield* recordInstallProvenance({
+            if (storeBundleId)
+              yield* recordApplicationInstalls(
+                db,
+                storeDevices.map((device) => ({
                   organizationId: ctx.organization.id,
                   deviceId: device.id,
                   applicationId: app.id,
                   installerId: installer.id,
-                  platform: "apple",
+                  platform: "apple" as const,
                   bundleId: storeBundleId,
                   at,
-                });
-            }
+                })),
+              );
 
             queued += storeDevices.length;
             continue;
@@ -30059,26 +30366,29 @@ const createEnterpriseServiceImpl = ({
           };
           const manifestBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
 
-          for (const device of groupDevices) {
-            yield* queueDeviceCommand({
+          yield* queueDeviceCommands(
+            groupDevices.map((device) => ({
               organizationId: ctx.organization.id,
               deviceId: device.id,
               requestType: "InstallApplication",
               payload,
               at,
-            });
+            })),
+          );
 
-            if (manifestBundleId)
-              yield* recordInstallProvenance({
+          if (manifestBundleId)
+            yield* recordApplicationInstalls(
+              db,
+              groupDevices.map((device) => ({
                 organizationId: ctx.organization.id,
                 deviceId: device.id,
                 applicationId: app.id,
                 installerId: installer.id,
-                platform: "apple",
+                platform: "apple" as const,
                 bundleId: manifestBundleId,
                 at,
-              });
-          }
+              })),
+            );
 
           queued += groupDevices.length;
         }
