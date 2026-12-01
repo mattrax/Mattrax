@@ -112,7 +112,16 @@ import {
   BackgroundDeliveryKeepAlive,
   ScepRepositoryLive,
 } from "@mattrax/mdm-core";
-import type { BackgroundDeliveryService, WebhookAddressLookup } from "@mattrax/mdm-core";
+import {
+  WebhookDestinationCache,
+  defaultWebhookDestinationCache,
+  makeWebhookDestinationPolicy,
+} from "@mattrax/mdm-core";
+import type {
+  BackgroundDeliveryService,
+  WebhookAddressLookup,
+  WebhookDestinationPolicyService,
+} from "@mattrax/mdm-core";
 import { WindowsCheckinPortFromManagementBackend } from "@mattrax/management-backend/windowsCheckinPort";
 import { managementWebhookOpenApi } from "@mattrax/management-backend-http";
 import {
@@ -1003,11 +1012,8 @@ const makeAppLayer = (
    * Node process supplies direct per-tenant HTTP/2 delivery.
    */
   apns: ApnsService.Service,
-  /**
-   * Host resolver for webhook destinations. Absent on a Worker, which falls
-   * back to DNS-over-HTTPS because it has no resolver API.
-   */
-  webhookAddressLookup?: WebhookAddressLookup,
+  /** Resolved-address policy shared by API, MDM and maintenance webhooks. */
+  webhookDestination: WebhookDestinationPolicyService,
   /** Self-hosted Ed25519 identity; absent on hosted Cloud. */
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
@@ -1138,6 +1144,7 @@ const makeAppLayer = (
   const managementBackendLayer = ManagementBackendEnterpriseLive.layer(env.ORIGIN, {
     apns,
     authSecret: env.AUTH_SECRET,
+    webhookDestination,
     // Only a cached host graph injects a queue. Workers rebuild per request,
     // and queue workers inherit this graph's request-bound I/O, so a queue
     // cannot be shared across invocations ("AsyncLocalStorage bound function").
@@ -1281,7 +1288,7 @@ const makeAppLayer = (
       googleWorkspace: googleCredentials,
     },
     operations: {
-      webhookAddressLookup,
+      webhookDestination,
     },
   }).pipe(
     Layer.provide(billing ? BillingServiceLive(billing) : Layer.empty),
@@ -1557,7 +1564,7 @@ const getAppHandler = (
   httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
   backgroundDelivery: BackgroundDeliveryService | undefined,
   apns: ApnsService.Service,
-  webhookAddressLookup?: WebhookAddressLookup,
+  webhookDestination: WebhookDestinationPolicyService,
   deploymentIdentity?: DeploymentIdentityRuntime,
 ) => {
   return HttpRouter.toWebHandler(
@@ -1567,7 +1574,7 @@ const getAppHandler = (
       httpClientLayer,
       backgroundDelivery,
       apns,
-      webhookAddressLookup,
+      webhookDestination,
       deploymentIdentity,
     ),
   );
@@ -1726,6 +1733,19 @@ export const createApiRuntime = (
   // request client from context, so it is safe to share across requests.
   const apns = resolveHostApns(options.apns, makeHostedApns);
 
+  /**
+   * One resolved-address policy for every webhook path: API create/test,
+   * queued MDM delivery and scheduled maintenance retries. A host-supplied
+   * resolver gets its own cache; the default Worker path shares the process
+   * DoH cache.
+   */
+  const webhookDestination = makeWebhookDestinationPolicy({
+    lookup: options.webhookAddressLookup,
+    cache: options.webhookAddressLookup
+      ? new WebhookDestinationCache()
+      : defaultWebhookDestinationCache,
+  });
+
   // A Node process serves many requests from one runtime, so rebuilding the
   // service graph per request would create a new MySQL pool every time. The
   // Cloudflare entry keeps the per-request build: Workers forbid reusing I/O
@@ -1843,7 +1863,7 @@ export const createApiRuntime = (
         httpClientLayer,
         delivery,
         apns,
-        options.webhookAddressLookup,
+        webhookDestination,
         deploymentIdentity,
       );
 
@@ -1856,7 +1876,7 @@ export const createApiRuntime = (
         httpClientLayer,
         delivery,
         apns,
-        options.webhookAddressLookup,
+        webhookDestination,
         deploymentIdentity,
       );
       handlers.set(env, handler);
@@ -2291,6 +2311,7 @@ export const createApiRuntime = (
             // Outbound webhook retries need the same secret used to seal endpoint
             // secrets; retention/pruning runs regardless.
             webhookAuthSecret: apiEnv.AUTH_SECRET,
+            webhookDestination,
             authSecret: apiEnv.AUTH_SECRET,
             notifyCredentialExpiry,
             // Review the public origin certificate as part of the daily run too;

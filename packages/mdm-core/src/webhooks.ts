@@ -968,6 +968,7 @@ export const retryFailedWebhookDeliveries = (
             endpoint,
             payload: payload.value,
             authSecret: options.authSecret!,
+            destination: options.destination,
           });
 
           const attempt = row.attempt + 1;

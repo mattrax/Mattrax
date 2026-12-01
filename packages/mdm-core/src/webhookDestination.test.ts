@@ -12,7 +12,7 @@ import type {
   WebhookDnsRecord,
   WebhookDestinationCheck,
 } from "./webhookDestination.js";
-import { parseIpv6Hextets } from "@mattrax/enterprise-domain";
+import { parseIpv6Hextets, webhookAddressProblem } from "@mattrax/enterprise-domain";
 
 /** Fails if the destination check unexpectedly performs a network request. */
 const noNetwork = Layer.succeed(
@@ -77,6 +77,19 @@ describe("webhook address classification", () => {
     expect(parseIpv6Hextets("1:2:3:4:5:6:7:8:9")).toBeNull();
     expect(parseIpv6Hextets("gggg::1")).toBeNull();
     expect(parseIpv6Hextets("fe80::1%eth0")).toBeNull();
+  });
+
+  it("classifies IPv4-translated and documentation ranges", () => {
+    expect(webhookAddressProblem("::ffff:0:127.0.0.1")).toBe(
+      "Webhook URLs must not target a private address",
+    );
+    expect(webhookAddressProblem("::ffff:0:10.0.0.1")).toBe(
+      "Webhook URLs must not target a private address",
+    );
+    expect(webhookAddressProblem("::ffff:0:8.8.8.8")).toBeNull();
+    expect(webhookAddressProblem("2001:db8::1")).toBe(
+      "Webhook URLs must not target a private address",
+    );
   });
 });
 
@@ -186,6 +199,8 @@ describe("webhook resolved-address policy", () => {
     expectBlocked(await check(policy, "https://127.0.0.1/hook"));
     expectBlocked(await check(policy, "https://[::1]/hook"));
     expectBlocked(await check(policy, "https://[::ffff:7f00:1]/hook"));
+    expectBlocked(await check(policy, "https://[::ffff:0:10.0.0.1]/hook"));
+    expectBlocked(await check(policy, "https://[2001:db8::1]/hook"));
     // WHATWG normalises alternate IPv4 spellings before we see the hostname.
     expectBlocked(await check(policy, "https://2130706433/hook"));
     expectBlocked(await check(policy, "https://0x7f000001/hook"));
@@ -260,8 +275,10 @@ type DohBody = {
 };
 
 describe("webhook DNS-over-HTTPS lookup", () => {
+  const accepts: Array<string | undefined> = [];
   const jsonClient = (answers: Record<string, DohBody>) =>
     HttpClient.make((request) => {
+      accepts.push(request.headers.accept);
       const url = new URL(request.url);
       const key = `${url.searchParams.get("name")}:${url.searchParams.get("type")}`;
       const body = answers[key] ?? { Status: 0 };
@@ -293,6 +310,7 @@ describe("webhook DNS-over-HTTPS lookup", () => {
       },
     });
 
+    accepts.length = 0;
     const result = await runWith(
       Effect.gen(function* () {
         const lookup = makeDohWebhookAddressLookup();
@@ -304,6 +322,9 @@ describe("webhook DNS-over-HTTPS lookup", () => {
     );
 
     expect(result).toEqual({ ok: true });
+    // Cloudflare's JSON DoH endpoint returns HTTP 400 for application/json.
+    expect(accepts.length).toBeGreaterThan(0);
+    expect(accepts.every((accept) => accept === "application/dns-json")).toBe(true);
   });
 
   it("treats a non-success DNS status as a failure", async () => {

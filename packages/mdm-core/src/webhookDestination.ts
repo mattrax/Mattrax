@@ -359,7 +359,11 @@ export const makeDohWebhookAddressLookup = (
           url.searchParams.set("type", type);
 
           const response = yield* client.execute(
-            HttpClientRequest.get(url.toString()).pipe(HttpClientRequest.acceptJson),
+            HttpClientRequest.get(url.toString()).pipe(
+              // Cloudflare's DoH JSON endpoint rejects `Accept: application/json`
+              // with HTTP 400; this media type is the protocol requirement.
+              HttpClientRequest.setHeader("accept", "application/dns-json"),
+            ),
           );
 
           if (response.status < 200 || response.status >= 300)

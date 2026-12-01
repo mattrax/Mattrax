@@ -286,6 +286,8 @@ describe("webhook URL guard", () => {
     "https://169.254.169.254/latest/meta-data",
     "https://[::1]/hooks",
     "https://[::ffff:7f00:1]/hooks",
+    "https://[::ffff:0:10.0.0.1]/hooks",
+    "https://[2001:db8::1]/hooks",
     "https://[fd00::1]/hooks",
     "https://intranet/hooks",
     "https://user:pass@hooks.example.com/",

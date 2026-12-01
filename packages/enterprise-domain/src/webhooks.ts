@@ -206,8 +206,11 @@ const isBlockedIpv6Hextets = (hextets: ReadonlyArray<number>): boolean => {
 
   if (hextets.every((value) => value === 0)) return true;
 
-  // ::ffff:0:0/96 IPv4-mapped.
+  // ::ffff:a.b.c.d IPv4-mapped.
   if (zeroPrefix(5) && f === 0xffff) return embeddedIpv4Blocked(g, h);
+
+  // ::ffff:0:a.b.c.d IPv4-translated (RFC 2765).
+  if (zeroPrefix(4) && e === 0xffff && f === 0) return embeddedIpv4Blocked(g, h);
 
   // ::/96 IPv4-compatible (deprecated) and ::1 loopback.
   if (zeroPrefix(6)) return embeddedIpv4Blocked(g, h);
@@ -221,9 +224,12 @@ const isBlockedIpv6Hextets = (hextets: ReadonlyArray<number>): boolean => {
   // 100::/64 discard-only.
   if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true;
 
-  // 2001::/23 IETF protocol assignments (Teredo, ORCHID, benchmarking,
-  // documentation). Public allocations start at 2001:200::/23.
+  // 2001::/23 IETF protocol assignments (Teredo, ORCHID, benchmarking).
+  // Public allocations start at 2001:200::/23.
   if (a === 0x2001 && b <= 0x01ff) return true;
+
+  // 2001:db8::/32 documentation.
+  if (a === 0x2001 && b === 0x0db8) return true;
 
   // 2002::/16 6to4 embeds an IPv4 address this guard cannot pin.
   if (a === 0x2002) return true;
