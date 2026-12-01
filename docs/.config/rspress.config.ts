@@ -150,6 +150,7 @@ export default defineConfig({
             { text: "Groups", link: "/manage/groups" },
             { text: "Policies", link: "/manage/policies" },
             { text: "Applications", link: "/manage/applications" },
+            { text: "Patch management", link: "/manage/patch-management" },
             { text: "Software catalogue", link: "/manage/software-catalogue" },
             { text: "Scripts", link: "/manage/scripts" },
             { text: "Restricted software", link: "/manage/restricted-software" },
