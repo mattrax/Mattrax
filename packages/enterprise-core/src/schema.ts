@@ -4162,6 +4162,10 @@ export const dashboard = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
+    /** One of the built-in icon names, or null when the dashboard has no icon. */
+    icon: varchar("icon", { length: 16 }),
+    /** A custom image URL or data URL; custom artwork wins over `icon`. */
+    iconUrl: text("icon_url"),
     /** Exactly one dashboard per tenant is rendered at `/t/:id`. */
     isDefault: boolean("is_default").notNull().default(false),
     createdByAccountId: id("created_by_account_id").references(() => account.id, {

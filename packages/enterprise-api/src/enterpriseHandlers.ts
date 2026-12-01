@@ -146,6 +146,7 @@ import {
   DEVICE_SECURITY_INFO_STALE_AFTER_DAYS,
   defaultOverviewWidgets,
   dashboardQueryForWidget,
+  dashboardIconProblem,
   DashboardWidgetConfig,
   DirectorySyncCounts,
   DASHBOARD_REPORTS_PER_DASHBOARD,
@@ -9861,7 +9862,7 @@ const createEnterpriseServiceImpl = ({
   const dashboardSummaryRow = (
     row: Pick<
       typeof schema.dashboard.$inferSelect,
-      "id" | "name" | "description" | "isDefault" | "createdAt" | "updatedAt"
+      "id" | "name" | "description" | "icon" | "iconUrl" | "isDefault" | "createdAt" | "updatedAt"
     >,
     widgetCount: number,
     previewWidgets: ReadonlyArray<Effect.Success<ReturnType<typeof dashboardWidgetRow>>> = [],
@@ -9870,6 +9871,8 @@ const createEnterpriseServiceImpl = ({
     id: row.id,
     name: row.name,
     description: row.description,
+    icon: (row.icon ?? null) as "devices" | "it" | "school" | "business" | null,
+    iconUrl: row.iconUrl ?? null,
     isDefault: row.isDefault,
     widgetCount,
     previewWidgets,
@@ -32659,13 +32662,24 @@ const createEnterpriseServiceImpl = ({
     createDashboard: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
-        const body: { name?: string; description?: string | null; template?: string } = payload;
+        const body: {
+          name?: string;
+          description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
+          template?: string;
+        } = payload;
         const name = body.name?.trim();
 
         if (!name)
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         const existing = yield* db
           .select({ id: schema.dashboard.id })
@@ -32680,6 +32694,8 @@ const createEnterpriseServiceImpl = ({
           organizationId: ctx.organization.id,
           name: name.slice(0, 120),
           description: body.description?.trim().slice(0, 2000) || null,
+          icon: body.iconUrl?.trim() ? null : (body.icon ?? null),
+          iconUrl: body.iconUrl?.trim() || null,
           isDefault: existing.length === 0,
           createdByAccountId: ctx.account.id,
           createdAt: timestamp,
@@ -32737,6 +32753,8 @@ const createEnterpriseServiceImpl = ({
         const body: {
           name?: string;
           description?: string | null;
+          icon?: "devices" | "it" | "school" | "business" | null;
+          iconUrl?: string | null;
           isDefault?: boolean;
         } = payload;
 
@@ -32744,6 +32762,11 @@ const createEnterpriseServiceImpl = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Dashboard name is required" }),
           );
+
+        const iconProblem = dashboardIconProblem(body.iconUrl);
+
+        if (iconProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: iconProblem }));
 
         if (body.isDefault === true) {
           yield* db
@@ -32765,6 +32788,11 @@ const createEnterpriseServiceImpl = ({
               body.description !== undefined
                 ? body.description?.trim().slice(0, 2000) || null
                 : undefined,
+            // A custom image replaces the preset; clearing it leaves the
+            // dashboard on its default artwork rather than a stale icon.
+            icon:
+              body.iconUrl !== undefined ? null : body.icon !== undefined ? body.icon : undefined,
+            iconUrl: body.iconUrl !== undefined ? body.iconUrl?.trim() || null : undefined,
             isDefault: body.isDefault === true ? true : undefined,
             updatedAt: now(),
           })
@@ -33059,6 +33087,8 @@ const createEnterpriseServiceImpl = ({
             id: schema.dashboard.id,
             name: schema.dashboard.name,
             description: schema.dashboard.description,
+            icon: schema.dashboard.icon,
+            iconUrl: schema.dashboard.iconUrl,
             isDefault: schema.dashboard.isDefault,
             createdAt: schema.dashboard.createdAt,
             updatedAt: schema.dashboard.updatedAt,
