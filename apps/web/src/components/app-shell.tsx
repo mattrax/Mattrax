@@ -301,26 +301,44 @@ function TenantSwitcher(props: {
   );
 }
 
-function SearchButton() {
+function SearchButton(props: { compact?: boolean }) {
   const open = () => window.dispatchEvent(new Event("mattrax:open-command-palette"));
 
   return (
-    <Button
-      type="button"
-      variant="outline"
-      onClick={open}
-      aria-keyshortcuts="Meta+K Control+K"
-      class="group flex h-7 w-49 items-center justify-start text-muted-foreground hover:text-foreground"
-    >
-      <SearchIcon class="size-3.5 shrink-0" aria-hidden="true" />
-      <span class="sr-only">Search</span>
-      <span class="hidden text-xs sm:inline" aria-hidden="true">
-        Search
-      </span>
-      <Kbd class="ml-auto hidden sm:inline-flex" aria-hidden="true">
-        ⌘K
-      </Kbd>
-    </Button>
+    <>
+      <Show when={props.compact}>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          onClick={open}
+          aria-label="Search"
+          aria-keyshortcuts="Meta+K Control+K"
+          class="sm:hidden"
+        >
+          <SearchIcon class="size-3.5" aria-hidden="true" />
+        </Button>
+      </Show>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={open}
+        aria-keyshortcuts="Meta+K Control+K"
+        class={cn(
+          "group flex h-7 w-49 items-center justify-start text-muted-foreground hover:text-foreground",
+          props.compact && "hidden sm:inline-flex",
+        )}
+      >
+        <SearchIcon class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="sr-only">Search</span>
+        <span class="hidden text-xs sm:inline" aria-hidden="true">
+          Search
+        </span>
+        <Kbd class="ml-auto hidden sm:inline-flex" aria-hidden="true">
+          ⌘K
+        </Kbd>
+      </Button>
+    </>
   );
 }
 
@@ -1242,7 +1260,7 @@ export function AppShell(props: {
                 />
               </div>
               <div class="ml-auto flex shrink-0 items-center gap-1 sm:ml-0">
-                <SearchButton />
+                <SearchButton compact />
                 <HelpMenu />
                 <span
                   class="mx-0.5 hidden h-4 w-px bg-border sm:block lg:hidden"
