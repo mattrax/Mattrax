@@ -488,34 +488,88 @@ export const deleteRestrictedSoftware = (
     return { deleted: true };
   });
 
-const targetExists = (
+type AssignmentTarget = {
+  readonly targetType: "device" | "group";
+  readonly targetId: string;
+};
+
+/**
+ * Identity of one submitted target.
+ *
+ * Mode is part of the key so `{ mode: "include" }` and `{ mode: "exclude" }`
+ * for the same device stay distinct, matching the last-write-wins behaviour of
+ * the desired-assignment map. Repeats of the exact same target collapse.
+ */
+const assignmentTargetKey = (target: AssignmentTarget) =>
+  `${target.targetType}:${target.targetId}:${target.mode ?? "include"}`;
+
+/**
+ * Collapse repeated targets before any database work. A body is limited by the
+ * request schema, but the service is also called directly, so the same bound
+ * is enforced here and duplicates never turn into repeated lookups.
+ */
+const uniqueAssignmentTargets = (
+  targets: ReadonlyArray<AssignmentTarget>,
+): ReadonlyArray<AssignmentTarget> => {
+  const unique = new Map<string, AssignmentTarget>();
+
+  for (const target of targets) {
+    const key = assignmentTargetKey(target);
+
+    if (!unique.has(key)) unique.set(key, target);
+  }
+
+  return [...unique.values()];
+};
+
+/** First target that does not exist in the tenant, using two queries per type. */
+const missingAssignmentTarget = (
   db: EnterpriseDb,
   organizationId: string,
-  target: { readonly targetType: "device" | "group"; readonly targetId: string },
-): Effect.Effect<boolean, unknown> =>
+  targets: ReadonlyArray<AssignmentTarget>,
+): Effect.Effect<AssignmentTarget | undefined, unknown> =>
   Effect.gen(function* () {
-    if (target.targetType === "device") {
-      const [row] = yield* db
-        .select({ id: s.device.id })
-        .from(s.device)
-        .where(and(eq(s.device.organizationId, organizationId), eq(s.device.id, target.targetId)))
-        .limit(1);
+    if (targets.length === 0) return undefined;
 
-      return Boolean(row);
-    }
+    const deviceIds = [
+      ...new Set(
+        targets.filter((target) => target.targetType === "device").map((target) => target.targetId),
+      ),
+    ];
+    const groupIds = [
+      ...new Set(
+        targets.filter((target) => target.targetType === "group").map((target) => target.targetId),
+      ),
+    ];
 
-    const [row] = yield* db
-      .select({ id: s.enterpriseGroup.id })
-      .from(s.enterpriseGroup)
-      .where(
-        and(
-          eq(s.enterpriseGroup.organizationId, organizationId),
-          eq(s.enterpriseGroup.id, target.targetId),
-        ),
-      )
-      .limit(1);
+    const devices =
+      deviceIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.device.id })
+            .from(s.device)
+            .where(
+              and(eq(s.device.organizationId, organizationId), inArray(s.device.id, deviceIds)),
+            );
+    const groups =
+      groupIds.length === 0
+        ? []
+        : yield* db
+            .select({ id: s.enterpriseGroup.id })
+            .from(s.enterpriseGroup)
+            .where(
+              and(
+                eq(s.enterpriseGroup.organizationId, organizationId),
+                inArray(s.enterpriseGroup.id, groupIds),
+              ),
+            );
 
-    return Boolean(row);
+    const found = {
+      device: new Set(devices.map((row) => row.id)),
+      group: new Set(groups.map((row) => row.id)),
+    };
+
+    return targets.find((target) => !found[target.targetType].has(target.targetId));
   });
 
 export const patchRestrictedSoftwareAssignments = (
@@ -529,18 +583,32 @@ export const patchRestrictedSoftwareAssignments = (
   unknown
 > =>
   Effect.gen(function* () {
+    const assign = uniqueAssignmentTargets(input.assign ?? []);
+    const unassign = uniqueAssignmentTargets(input.unassign ?? []);
+    const limit = RESTRICTED_SOFTWARE_LIMITS.maxAssignmentsPerRule;
+
+    // Resolve the rule first: an oversized body for a rule that does not exist
+    // should report the rule, not its size. One row read is not fan-out.
     const rule = yield* loadRule(db, organizationId, ruleId);
 
     if (!rule) return { notFound: true as const };
 
-    const assign = input.assign ?? [];
-    const unassign = input.unassign ?? [];
+    // Reject an impossible payload before the per-target existence queries.
+    if (assign.length > limit || unassign.length > limit)
+      return {
+        problem: `A rule can be scoped to at most ${limit} device or group targets.`,
+      };
 
-    for (const target of [...assign, ...unassign])
-      if (!(yield* targetExists(db, organizationId, target)))
-        return {
-          problem: `${target.targetType === "device" ? "Device" : "Group"} ${target.targetId} was not found in this tenant.`,
-        };
+    const missing = yield* missingAssignmentTarget(
+      db,
+      organizationId,
+      uniqueAssignmentTargets([...assign, ...unassign]),
+    );
+
+    if (missing)
+      return {
+        problem: `${missing.targetType === "device" ? "Device" : "Group"} ${missing.targetId} was not found in this tenant.`,
+      };
 
     const current = yield* db
       .select()
