@@ -14521,10 +14521,10 @@ const createEnterpriseServiceImpl = ({
           );
 
         if (revoked.affectedRows !== 1) {
-          // DELETE is idempotent: a retry of a revocation that already
-          // committed succeeds without a second audit row. Only a token that
-          // is genuinely absent (or belongs to another tenant) is a 404, so the
-          // two cases stay indistinguishable to a caller probing ids.
+          // DELETE is idempotent: a token this tenant has already revoked
+          // returns ok without a second audit row. Only a genuinely absent or
+          // foreign-tenant id is a 404, and those two cases remain
+          // indistinguishable from each other.
           const [existing] = yield* db
             .select({ id: schema.scimToken.id })
             .from(schema.scimToken)
