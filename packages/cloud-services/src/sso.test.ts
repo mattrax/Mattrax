@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
-import { AzureOidc } from "@mattrax/azure-oidc";
+import { OAuthError } from "effect/oauth";
+import { AzureOidc } from "./azureOidc.js";
 import { Db, schema } from "@mattrax/enterprise-core";
 import { appleRemotemanagementRedirect } from "./appleByod.js";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
@@ -201,36 +202,56 @@ const identity = (overrides: Row = {}) => ({
   ...overrides,
 });
 
+const TRANSACTION_STATE = "state-1";
+
+const oidcTransaction = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
+  issuer: "https://login.microsoftonline.com/entra-tenant/v2.0",
+  clientId: "client-id",
+  state: "state-1",
+  codeVerifier: "verifier-1",
+  redirectUri: `${origin}/api/v1/sso/azure/callback`,
+  requestedAt: NOW,
+  nonce: "nonce-1",
+  ...overrides,
+});
+
+const oidcClaims = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
+  iss: "https://login.microsoftonline.com/entra-tenant/v2.0",
+  aud: "client-id",
+  sub: "subject",
+  oid: "entra-object",
+  email: "owner@example.com",
+  nonce: "nonce-1",
+  name: "Owner",
+  exp: Math.floor(FUTURE / 1000),
+  iat: Math.floor(NOW / 1000),
+  ...overrides,
+});
+
 type OidcOverrides = {
-  readonly discovery?: () => Effect.Effect<unknown, unknown>;
-  readonly validateJwt?: () => Effect.Effect<unknown, unknown>;
+  readonly authorize?: () => Effect.Effect<unknown, unknown>;
+  readonly callback?: () => Effect.Effect<unknown, unknown>;
 };
 
-// SAFETY: the double implements only the two AzureOidc reads the callback
-// makes; the service's remaining members are never called on these paths.
-const oidc = (overrides: OidcOverrides = {}) =>
-  ({
-    discovery: () =>
-      Effect.succeed({
-        issuer: "https://login.microsoftonline.com/entra-tenant/v2.0",
-        jwks_uri: "https://login.microsoftonline.com/entra-tenant/discovery/v2.0/keys",
-        token_endpoint: "https://login.microsoftonline.com/entra-tenant/oauth2/v2.0/token",
-      }),
-    validateJwt: () =>
-      Effect.succeed({
-        iss: "https://login.microsoftonline.com/entra-tenant/v2.0",
-        aud: "client-id",
-        sub: "subject",
-        oid: "entra-object",
-        email: "owner@example.com",
-        nonce: "nonce-1",
-        name: "Owner",
-        exp: Math.floor(FUTURE / 1000),
-        iat: Math.floor(NOW / 1000),
-      }),
-    jwks: () => Effect.die("not used"),
-    ...overrides,
-  }) as never;
+// SAFETY: the double implements only the two client reads the flows make; the
+// remaining client members are never called on these paths.
+const oidc = (overrides: OidcOverrides = {}) => ({
+  run: (
+    _tenantId: string,
+    _options: unknown,
+    f: (client: unknown) => Effect.Effect<unknown, unknown>,
+  ) =>
+    f({
+      authorize:
+        overrides.authorize ??
+        (() =>
+          Effect.succeed({
+            url: new URL("https://login.microsoftonline.com/entra-tenant/oauth2/v2.0/authorize"),
+            transaction: oidcTransaction(),
+          })),
+      callback: overrides.callback ?? (() => Effect.succeed({ claims: oidcClaims() })),
+    }),
+});
 
 const stateToken = (overrides: Row = {}) =>
   Effect.runPromise(
@@ -241,7 +262,7 @@ const stateToken = (overrides: Row = {}) =>
       email: "sso-state",
       exp: FUTURE,
       purpose: "sso-state",
-      nonce: "nonce-1",
+      transaction: oidcTransaction(),
       ...overrides,
     }),
   );
@@ -328,9 +349,11 @@ const expectFailure = (
 };
 
 const signedState = async (overrides: Row = {}) => {
-  const state = await stateToken(overrides);
+  const token = await stateToken(overrides);
+  const transaction =
+    (overrides.transaction as { state?: string } | undefined) ?? oidcTransaction();
 
-  return { state, cookie: cookie(state) };
+  return { state: transaction.state ?? TRANSACTION_STATE, token, cookie: cookie(token) };
 };
 
 describe("Entra SSO callback failures", () => {
@@ -378,16 +401,16 @@ describe("Entra SSO callback failures", () => {
   });
 
   it("rejects a foreign signed BYOD state without clearing the victim BYOD cookie", async () => {
-    const state = await stateToken({
+    const victimState = await stateToken({
       purpose: "apple-byod-sso-state",
       tenantId,
       challengeId: "challenge-1",
     });
-    const victimCookie = `__Host-byod_sso_state=${encodeURIComponent("victim-state")}`;
+    const victimCookie = `__Host-byod_sso_state=${encodeURIComponent(victimState)}`;
 
     const response = await serve({
       db: makeDb(),
-      request: callbackRequest(`state=${state}`, victimCookie),
+      request: callbackRequest("state=foreign-state", victimCookie),
       routeOptions: { ...options, origin: "https://verified.example" },
     });
 
@@ -403,7 +426,7 @@ describe("Entra SSO callback failures", () => {
       request: callbackRequest(`code=code&state=${forged}`, cookie(forged)),
     });
 
-    expectFailure(response, "state_mismatch", [forged]);
+    expectFailure(response, "state_mismatch", [forged], { clearsCookie: false });
   });
 
   it("redirects an expired state", async () => {
@@ -438,7 +461,17 @@ describe("Entra SSO callback failures", () => {
     const response = await serve({
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
-      oidc: oidc({ discovery: () => Effect.fail(new Error("graph offline")) }),
+      oidc: oidc({
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.RequestFailed({
+                endpoint: "discovery",
+                description: "offline",
+              }),
+            }),
+          ),
+      }),
     });
 
     expectFailure(response, "idp_unavailable", ["graph offline"]);
@@ -451,11 +484,15 @@ describe("Entra SSO callback failures", () => {
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
       oidc: oidc({
-        discovery: () =>
-          Effect.succeed({
-            issuer: "issuer",
-            jwks_uri: "jwks",
-          }),
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.RequestFailed({
+                endpoint: "discovery",
+                description: "no token endpoint",
+              }),
+            }),
+          ),
       }),
     });
 
@@ -468,11 +505,19 @@ describe("Entra SSO callback failures", () => {
     const response = await serve({
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
-      fetch: async () =>
-        Response.json(
-          { error: "invalid_grant", error_description: "token exchange secret-detail" },
-          { status: 400 },
-        ),
+      oidc: oidc({
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.ErrorResponse({
+                endpoint: "token",
+                code: "invalid_grant",
+                description: "token exchange secret-detail",
+                status: 400,
+              }),
+            }),
+          ),
+      }),
     });
 
     expectFailure(response, "idp_rejected", ["invalid_grant", "secret-detail", "token exchange"]);
@@ -484,7 +529,16 @@ describe("Entra SSO callback failures", () => {
     const response = await serve({
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
-      fetch: async () => Response.json({ access_token: "secret-token" }),
+      oidc: oidc({
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.VerificationFailed({
+                description: "The token response has no ID token",
+              }),
+            }),
+          ),
+      }),
     });
 
     expectFailure(response, "idp_rejected", ["secret-token", "access_token"]);
@@ -496,7 +550,16 @@ describe("Entra SSO callback failures", () => {
     const response = await serve({
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
-      oidc: oidc({ validateJwt: () => Effect.fail(new Error("signature failure")) }),
+      oidc: oidc({
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.VerificationFailed({
+                description: "signature failure",
+              }),
+            }),
+          ),
+      }),
     });
 
     expectFailure(response, "idp_rejected", ["signature failure", "id-token-value"]);
@@ -509,18 +572,14 @@ describe("Entra SSO callback failures", () => {
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
       oidc: oidc({
-        validateJwt: () =>
-          Effect.succeed({
-            iss: "issuer",
-            aud: "client-id",
-            sub: "subject",
-            oid: "entra-object",
-            email: "owner@example.com",
-            nonce: "other-nonce",
-            name: "Owner",
-            exp: Math.floor(FUTURE / 1000),
-            iat: Math.floor(NOW / 1000),
-          }),
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.VerificationFailed({
+                description: "The ID token nonce does not match",
+              }),
+            }),
+          ),
       }),
     });
 
@@ -534,16 +593,9 @@ describe("Entra SSO callback failures", () => {
       db: makeDb({ ssoConfig: [config()] }),
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
       oidc: oidc({
-        validateJwt: () =>
+        callback: () =>
           Effect.succeed({
-            iss: "issuer",
-            aud: "client-id",
-            sub: "subject",
-            oid: "entra-object",
-            nonce: "nonce-1",
-            name: "Owner",
-            exp: Math.floor(FUTURE / 1000),
-            iat: Math.floor(NOW / 1000),
+            claims: oidcClaims({ email: undefined }),
           }),
       }),
     });
@@ -667,9 +719,17 @@ describe("Entra SSO callback failures", () => {
     const response = await serve({
       db,
       request: callbackRequest(`code=code&state=${state}`, stateCookie),
-      fetch: async () => {
-        throw new Error("socket secret-detail");
-      },
+      oidc: oidc({
+        callback: () =>
+          Effect.fail(
+            new OAuthError.OAuthError({
+              reason: new OAuthError.RequestFailed({
+                endpoint: "token",
+                description: "socket secret-detail",
+              }),
+            }),
+          ),
+      }),
     });
 
     expectFailure(response, "idp_unavailable", ["socket secret-detail"]);
@@ -705,7 +765,7 @@ describe("No-code Apple BYOD callback", () => {
         exp: FUTURE,
         purpose: "apple-byod-sso-state",
         tenantId,
-        nonce: "nonce-1",
+        transaction: oidcTransaction(),
         challengeId: "challenge-1",
         ...overrides,
       }),
@@ -773,15 +833,17 @@ describe("No-code Apple BYOD callback", () => {
   });
 
   it("leaves the victim cookies intact so the victim flow still completes", async () => {
-    const attackerState = await byodState({ nonce: "attacker-nonce" });
     const victimState = await byodState();
-    const dashboardState = await stateToken({ nonce: "dashboard-nonce" });
+    const dashboardState = await stateToken({
+      nonce: "dashboard-nonce",
+      transaction: oidcTransaction({ state: "dashboard-state" }),
+    });
     const victimCookies = `${byodCookie(victimState)}; ${cookie(dashboardState)}`;
     const db = makeDb(byodRows());
 
     const attack = await serve({
       db,
-      request: callbackRequest(`state=${attackerState}`, victimCookies),
+      request: callbackRequest("state=attacker-state", victimCookies),
       routeOptions: byodOptions,
     });
 
@@ -796,9 +858,9 @@ describe("No-code Apple BYOD callback", () => {
 
     const completed = await serve({
       db,
-      request: callbackRequest(`code=code&state=${victimState}`, victimCookies),
+      request: callbackRequest(`code=code&state=${TRANSACTION_STATE}`, victimCookies),
       routeOptions: byodOptions,
-      oidc: oidc({ validateJwt: () => Effect.succeed(oidcClaims()) }),
+      oidc: oidc({ callback: () => Effect.succeed({ claims: oidcClaims() }) }),
     });
 
     expect(completed.status).toBe(308);
@@ -819,7 +881,10 @@ describe("No-code Apple BYOD callback", () => {
 
   it("refuses enrollment when the credential cannot be stored", async () => {
     const state = await byodState();
-    const dashboardState = await stateToken({ nonce: "dashboard-nonce" });
+    const dashboardState = await stateToken({
+      nonce: "dashboard-nonce",
+      transaction: oidcTransaction({ state: "dashboard-state" }),
+    });
     const db = makeDb(byodRows());
     const originalInsert = db.insert;
 
@@ -833,11 +898,11 @@ describe("No-code Apple BYOD callback", () => {
       const response = await serve({
         db,
         request: callbackRequest(
-          `code=code&state=${state}`,
+          `code=code&state=${TRANSACTION_STATE}`,
           `${byodCookie(state)}; ${cookie(dashboardState)}`,
         ),
         routeOptions: byodOptions,
-        oidc: oidc({ validateJwt: () => Effect.succeed(oidcClaims()) }),
+        oidc: oidc({ callback: () => Effect.succeed({ claims: oidcClaims() }) }),
       });
 
       // The device must not receive an access token when the account's
@@ -859,7 +924,7 @@ describe("No-code Apple BYOD callback", () => {
     const state = await byodState({ exp: NOW - 1 });
     const response = await serve({
       db: makeDb(),
-      request: callbackRequest(`state=${state}`, byodCookie(state)),
+      request: callbackRequest(`state=${TRANSACTION_STATE}`, byodCookie(state)),
       routeOptions: byodOptions,
     });
 
@@ -875,7 +940,7 @@ describe("No-code Apple BYOD callback", () => {
     const response = await serve({
       db: makeDb(),
       request: callbackRequest(
-        `state=${state}`,
+        `state=${TRANSACTION_STATE}`,
         `${byodCookie(state)}; ${cookie("dashboard-state")}`,
       ),
       routeOptions: byodOptions,
@@ -1058,12 +1123,14 @@ describe("Entra SSO callback success and replay", () => {
     // Tab A is mid sign-in and owns the cookie. Tab B's callback presents its
     // own signed state, which does not match the cookie. Rejecting B must not
     // expire A's state.
-    const { state: tabA } = await signedState();
-    const { state: tabB } = await signedState({ nonce: "nonce-2" });
+    const { state: tabA, cookie: tabACookie } = await signedState();
+    const { state: tabB } = await signedState({
+      transaction: oidcTransaction({ state: "state-2", nonce: "nonce-2" }),
+    });
 
     const response = await serve({
       db,
-      request: callbackRequest(`code=code&state=${tabB}`, cookie(tabA)),
+      request: callbackRequest(`code=code&state=${tabB}`, tabACookie),
     });
 
     expectFailure(response, "state_mismatch", [tabA, tabB], { clearsCookie: false });
@@ -1072,7 +1139,7 @@ describe("Entra SSO callback success and replay", () => {
 
     const completed = await serve({
       db,
-      request: callbackRequest(`code=code&state=${tabA}`, cookie(tabA)),
+      request: callbackRequest(`code=code&state=${tabA}`, tabACookie),
     });
 
     expect(completed.status).toBe(302);

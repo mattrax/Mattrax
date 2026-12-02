@@ -1,13 +1,18 @@
 import { Effect, Layer, Schema } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
-import { AzureOidc } from "@mattrax/azure-oidc";
 import { Db } from "@mattrax/enterprise-core";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 import type { SsoFailureCode } from "@mattrax/enterprise-domain";
 import { loginAttemptClient, recordLoginAttempt } from "@mattrax/enterprise-backend";
 import type { LoginAttemptFailure } from "@mattrax/enterprise-backend";
-import { ensureCredential, exchangeSsoCode, resolveSsoAccount } from "./ssoIdentity.js";
+import {
+  ensureCredential,
+  identityFromIdToken,
+  resolveSsoAccount,
+  ssoFailureFromOAuthError,
+} from "./ssoIdentity.js";
+import { withAzureOidcClient } from "./azureOidc.js";
 import {
   APPLE_BYOD_STATE_PURPOSE,
   BYOD_STATE_COOKIE,
@@ -133,36 +138,35 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           available: true,
           organization: organizationName ? { name: organizationName } : null,
         });
-      const nonce = crypto.randomUUID();
+      const started = yield* withAzureOidcClient(
+        config.azureTenantId,
+        { clientId: options.clientId!, clientSecret: options.clientSecret! },
+        (client) =>
+          client.authorize({
+            redirectUri: redirectUri(options.origin),
+            scopes: ["profile", "email"],
+            parameters: [
+              ...(email ? [["login_hint", email] as const] : []),
+              ...(emailDomain ? [["domain_hint", emailDomain] as const] : []),
+            ],
+          }),
+      );
 
+      // Keep the whole transaction in the signed state. It contains the PKCE
+      // verifier and nonce, and the callback rejects it if another client or
+      // issuer produced it.
       const state = yield* signToken(options.authSecret!, {
         sub: tenantId,
         email: "sso-state",
         exp: Date.now() + 10 * 60 * 1000,
         purpose: "sso-state",
-        nonce,
+        transaction: started.transaction,
         returnTo,
       });
 
-      const authorize = new URL(
-        `https://login.microsoftonline.com/${encodeURIComponent(config.azureTenantId)}/oauth2/v2.0/authorize`,
-      );
-
-      authorize.searchParams.set("client_id", options.clientId!);
-      authorize.searchParams.set("response_type", "code");
-      authorize.searchParams.set("response_mode", "query");
-      authorize.searchParams.set("redirect_uri", redirectUri(options.origin));
-      authorize.searchParams.set("scope", "openid profile email");
-      authorize.searchParams.set("state", state);
-      authorize.searchParams.set("nonce", nonce);
-
-      if (email) authorize.searchParams.set("login_hint", email);
-
-      if (emailDomain) authorize.searchParams.set("domain_hint", emailDomain);
-
       return json(
         {
-          url: authorize.toString(),
+          url: started.url.toString(),
           organization: organizationName ? { name: organizationName } : null,
         },
         200,
@@ -183,7 +187,6 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
       if (!configured) return completionFailure(options.origin, "sso_unavailable");
       const url = new URL(request.url, "http://localhost");
       const code = url.searchParams.get("code");
-      const state = url.searchParams.get("state");
       const db = yield* Db;
 
       /**
@@ -219,9 +222,7 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
 
           if (input.accountId == null) return response;
 
-          const client = loginAttemptClient(
-            request.headers,
-          );
+          const client = loginAttemptClient(request.headers);
 
           yield* recordLoginAttempt(db, {
             accountId: input.accountId,
@@ -236,45 +237,69 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           return response;
         });
 
+      const verifyStateCookie = <Purpose extends "sso-state" | typeof APPLE_BYOD_STATE_PURPOSE>(
+        token: string | undefined,
+        purpose: Purpose,
+      ) =>
+        token === undefined
+          ? Effect.succeed(undefined)
+          : verifyToken(options.authSecret!, token, purpose).pipe(
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            );
+
       // Entra answers a denied consent or a failed policy with `error` instead
       // of a code. Log the provider codes, never their description.
       const providerError = url.searchParams.get("error");
+      const queryState = url.searchParams.get("state");
+
+      // The transaction (including the PKCE verifier) stays in the HttpOnly
+      // cookie. The IdP only sees its opaque `state`, so the verifier is never
+      // sent to the provider or exposed in a URL.
+      const dashboardState = yield* verifyStateCookie(
+        request.cookies["__Host-sso_state"],
+        "sso-state",
+      );
+      const byodState = yield* verifyStateCookie(
+        request.cookies[BYOD_STATE_COOKIE],
+        APPLE_BYOD_STATE_PURPOSE,
+      );
+
+      const dashboardOwner =
+        dashboardState !== undefined &&
+        queryState !== null &&
+        dashboardState.transaction.state === queryState
+          ? dashboardState
+          : undefined;
+      const byodOwner =
+        byodState !== undefined && queryState !== null && byodState.transaction.state === queryState
+          ? byodState
+          : undefined;
+      const payload = dashboardOwner ?? byodOwner;
       // The cookie identifies the browser flow that started this sign-in. Only
       // a callback presenting that same state may expire it; otherwise a second
       // tab would wipe the state the first tab still needs.
-      const stateMatches = Boolean(
-        state &&
-          (request.cookies["__Host-sso_state"] === state ||
-            request.cookies[BYOD_STATE_COOKIE] === state),
-      );
+      const stateMatches = payload !== undefined;
 
       if (providerError)
         yield* Effect.logWarning(
           `Azure SSO provider returned an error: ${JSON.stringify(providerError.slice(0, 100))}`,
         );
 
-      if (!code || !state) {
-        // A cancelled BYOD web view returns no code but still carries the
-        // signed state. Detect that purpose so the failure stays in Apple's
-        // authentication session instead of redirecting to the dashboard.
-        if (!code && state) {
-          const possible = yield* verifyToken(
-            options.authSecret!,
-            state,
-            "apple-byod-sso-state",
-          ).pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-          if (possible)
-            return appleByodFailure(
-              providerError
-                ? "idp_rejected"
-                : possible.exp <= Date.now()
-                  ? "state_expired"
-                  : "invalid_request",
-              400,
-              stateMatches,
-            );
-        }
+      if (!code || !queryState) {
+        // A cancelled BYOD web view returns no code. Keep the failure in
+        // Apple's authentication session instead of redirecting to the
+        // dashboard, even when the presented state is not the one this cookie
+        // owns.
+        if (!code && byodState !== undefined)
+          return appleByodFailure(
+            providerError
+              ? "idp_rejected"
+              : byodState.exp <= Date.now()
+                ? "state_expired"
+                : "invalid_request",
+            400,
+            stateMatches,
+          );
 
         return yield* reject({
           code: providerError ? "idp_rejected" : "invalid_request",
@@ -283,31 +308,12 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         });
       }
 
-      if (!stateMatches)
+      if (payload === undefined)
         return yield* reject({
           code: "state_mismatch",
           reason: "sso_rejected",
           clearState: false,
         });
-
-      const verified = yield* verifyToken(options.authSecret!, state, [
-        "apple-byod-sso-state",
-        "sso-state",
-      ] as const).pipe(
-        Effect.map((payload) => ({ ok: true as const, payload })),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Azure SSO state verification failed", cause).pipe(
-            Effect.as({ ok: false as const }),
-          ),
-        ),
-      );
-
-      if (!verified.ok)
-        return yield* reject({
-          code: "state_mismatch",
-          reason: "sso_rejected",
-        });
-      const payload = verified.payload;
 
       // Apple account-driven enrollment shares this callback so deployments do
       // not need a second Entra redirect URI. The signed state names the BYOD
@@ -315,14 +321,11 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
       if (payload.purpose === APPLE_BYOD_STATE_PURPOSE) {
         if (payload.exp <= Date.now()) return appleByodFailure("state_expired");
 
-        const oidc = yield* AzureOidc;
-
         return yield* handleAppleByodSsoCallback({
           request,
           code,
           payload,
           db,
-          oidc,
           options,
         });
       }
@@ -347,28 +350,41 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           returnTo,
         });
 
-      const oidc = yield* AzureOidc;
-      const exchanged = yield* exchangeSsoCode({
-        code,
-        azureTenantId: config.azureTenantId,
-        clientId: options.clientId!,
-        clientSecret: options.clientSecret!,
-        redirectUri: redirectUri(options.origin),
-        nonce: payload.nonce,
-        oidc,
-      });
+      const tried = yield* withAzureOidcClient(
+        config.azureTenantId,
+        { clientId: options.clientId!, clientSecret: options.clientSecret! },
+        (client) => client.callback(payload.transaction, request.url),
+      ).pipe(
+        Effect.map((tokens) => ({ ok: true as const, tokens })),
+        Effect.catchTag("OAuthError", (error) =>
+          Effect.logWarning("Azure SSO token exchange failed", {
+            reason: error.reason._tag,
+            ...(error.reason._tag === "RequestFailed" ? { endpoint: error.reason.endpoint } : {}),
+          }).pipe(Effect.as({ ok: false as const, failure: ssoFailureFromOAuthError(error) })),
+        ),
+      );
 
-      if (!exchanged.ok)
+      if (!tried.ok)
         return yield* reject({
-          code: exchanged.failure.code,
-          reason: exchanged.failure.reason,
-          accountId: exchanged.failure.accountId,
-          email: exchanged.failure.email,
+          code: tried.failure.code,
+          reason: tried.failure.reason,
+          accountId: tried.failure.accountId,
+          email: tried.failure.email,
           returnTo,
         });
 
-      const email = exchanged.email;
-      const objectId = exchanged.objectId;
+      const identity = identityFromIdToken(tried.tokens.claims);
+
+      if (!identity.ok)
+        return yield* reject({
+          code: identity.failure.code,
+          reason: identity.failure.reason,
+          accountId: identity.failure.accountId,
+          email: identity.failure.email,
+          returnTo,
+        });
+
+      const { email, objectId, name } = identity.identity;
 
       const resolved = yield* resolveSsoAccount({
         db,
@@ -376,7 +392,7 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         autoProvision: config.autoProvision,
         email,
         objectId,
-        name: exchanged.name,
+        name,
       });
 
       if (!resolved.ok)
