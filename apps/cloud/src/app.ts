@@ -233,9 +233,9 @@ import {
   databaseConfigFromFields,
   mysqlClientOptions,
   servicesUrls,
+  AzureOidcLive,
 } from "@mattrax/cloud-services";
 import type { AnalyticsProperties, RateLimitStore, SendEmail } from "@mattrax/cloud-services";
-import { AzureOidcLive } from "@mattrax/azure-oidc";
 import { AzureGraphLive } from "@mattrax/azure-graph";
 import { AzureGraph } from "@mattrax/azure-graph";
 import { AppleMdmTrust, MdmError, parseSubjectDn } from "@mattrax/dm-apple";

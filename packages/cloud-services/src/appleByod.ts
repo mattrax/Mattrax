@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import type { HttpServerRequest } from "effect/http";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { and, eq, gt, isNull } from "drizzle-orm";
@@ -7,8 +8,13 @@ import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { signToken } from "@mattrax/enterprise-tokens";
 import type { TokenPayloadFor } from "@mattrax/enterprise-tokens";
 import { loginAttemptClient, recordLoginAttempt } from "@mattrax/enterprise-backend";
-import { ensureCredential, exchangeSsoCode, resolveSsoAccount } from "./ssoIdentity.js";
-import type { SsoOidc } from "./ssoIdentity.js";
+import {
+  ensureCredential,
+  identityFromIdToken,
+  resolveSsoAccount,
+  ssoFailureFromOAuthError,
+} from "./ssoIdentity.js";
+import { AzureOidc, withAzureOidcClient } from "./azureOidc.js";
 
 /**
  * Browser half of Apple account-driven User Enrollment (BYOD).
@@ -43,22 +49,19 @@ const failureCopy = {
     "This enrollment link is incomplete. Return to Settings on your device and start again.",
   state_mismatch:
     "This sign-in did not start in this browser. Return to Settings on your device and start again.",
-  state_expired:
-    "This sign-in took too long. Return to Settings on your device and start again.",
+  state_expired: "This sign-in took too long. Return to Settings on your device and start again.",
   challenge_used:
     "This enrollment request has already been used. Return to Settings on your device and start again.",
   challenge_expired:
     "This enrollment request expired. Return to Settings on your device and start again.",
-  sso_disabled:
-    "Single sign-on is not enabled for this organisation. Contact your administrator.",
+  sso_disabled: "Single sign-on is not enabled for this organisation. Contact your administrator.",
   enrollment_disabled:
     "Account-driven enrollment is not enabled for this organisation. Contact your administrator.",
   enrollment_not_released:
     "Account-driven enrollment has not completed real-device validation for this organisation yet.",
   sso_unavailable:
     "Single sign-on is not configured for this deployment. Contact your administrator.",
-  idp_unavailable:
-    "The identity provider could not be reached. Try again in a moment.",
+  idp_unavailable: "The identity provider could not be reached. Try again in a moment.",
   idp_rejected: "The identity provider rejected this sign-in.",
   unknown_account: "No Mattrax account matches the signed-in person.",
   account_disabled: "That Mattrax account is disabled. Contact your administrator.",
@@ -146,7 +149,11 @@ const parseUserIdentifier = (value: string | null | undefined) => {
   const domain = identifier.slice(at + 1).replace(/\.$/, "");
 
   if (!/^[^\s@]+$/.test(local)) return undefined;
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain))
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      domain,
+    )
+  )
     return undefined;
 
   return { identifier, domain };
@@ -248,40 +255,34 @@ export const appleByodAuthorize = (
 
     if (!sso?.enabled || !sso.azureTenantId) return failure("sso_disabled");
 
-    const nonce = crypto.randomUUID();
+    const started = yield* withAzureOidcClient(
+      sso.azureTenantId,
+      { clientId: options.clientId!, clientSecret: options.clientSecret! },
+      (client) =>
+        client.authorize({
+          redirectUri: options.origin + "/api/v1/sso/azure/callback",
+          scopes: ["profile", "email"],
+          parameters: [
+            ["login_hint", parsed.identifier],
+            ["domain_hint", parsed.domain],
+          ],
+        }),
+    );
+
     const state = yield* signToken(options.authSecret!, {
       sub: enrollment.organizationId,
       email: parsed.identifier,
       exp: now + BYOD_STATE_TTL_MILLIS,
       purpose: APPLE_BYOD_STATE_PURPOSE,
       tenantId: enrollment.organizationId,
-      nonce,
+      transaction: started.transaction,
       challengeId: enrollment.id,
     });
-
-    const authorize = new URL(
-      "https://login.microsoftonline.com/" +
-        encodeURIComponent(sso.azureTenantId) +
-        "/oauth2/v2.0/authorize",
-    );
-
-    authorize.searchParams.set("client_id", options.clientId!);
-    authorize.searchParams.set("response_type", "code");
-    authorize.searchParams.set("response_mode", "query");
-    authorize.searchParams.set(
-      "redirect_uri",
-      options.origin + "/api/v1/sso/azure/callback",
-    );
-    authorize.searchParams.set("scope", "openid profile email");
-    authorize.searchParams.set("state", state);
-    authorize.searchParams.set("nonce", nonce);
-    authorize.searchParams.set("login_hint", parsed.identifier);
-    authorize.searchParams.set("domain_hint", parsed.domain);
 
     return HttpServerResponse.empty({
       status: 302,
       headers: {
-        location: authorize.toString(),
+        location: started.url.toString(),
         ...noStore,
         "set-cookie":
           BYOD_STATE_COOKIE +
@@ -311,9 +312,12 @@ export const handleAppleByodSsoCallback = (input: {
   readonly code: string;
   readonly payload: TokenPayloadFor<"apple-byod-sso-state">;
   readonly db: EnterpriseDb;
-  readonly oidc: SsoOidc;
   readonly options: ByodOptions;
-}): Effect.Effect<HttpServerResponse.HttpServerResponse, never, never> =>
+}): Effect.Effect<
+  HttpServerResponse.HttpServerResponse,
+  never,
+  HttpClient.HttpClient | AzureOidc
+> =>
   Effect.gen(function* () {
     const organizationId = input.payload.tenantId;
     const challengeId = input.payload.challengeId;
@@ -348,20 +352,32 @@ export const handleAppleByodSsoCallback = (input: {
 
     if (!sso?.enabled || !sso.azureTenantId) return failure("sso_disabled");
 
-    const exchanged = yield* exchangeSsoCode({
-      code: input.code,
-      azureTenantId: sso.azureTenantId,
-      clientId: input.options.clientId!,
-      clientSecret: input.options.clientSecret!,
-      redirectUri: input.options.origin + "/api/v1/sso/azure/callback",
-      nonce: input.payload.nonce,
-      oidc: input.oidc,
-    });
+    const tried = yield* withAzureOidcClient(
+      sso.azureTenantId,
+      { clientId: input.options.clientId!, clientSecret: input.options.clientSecret! },
+      (client) => client.callback(input.payload.transaction, input.request.url),
+    ).pipe(
+      Effect.map((tokens) => ({ ok: true as const, tokens })),
+      Effect.catchTag("OAuthError", (error) =>
+        Effect.logWarning("Apple BYOD token exchange failed", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as({ ok: false as const, failure: ssoFailureFromOAuthError(error) })),
+      ),
+    );
 
-    if (!exchanged.ok) {
-      yield* recordFailure(input, exchanged.failure.accountId ?? null, exchanged.failure.email);
-      return failure(exchanged.failure.code);
+    if (!tried.ok) {
+      yield* recordFailure(input, tried.failure.accountId ?? null, tried.failure.email);
+      return failure(tried.failure.code);
     }
+
+    const identity = identityFromIdToken(tried.tokens.claims);
+
+    if (!identity.ok) {
+      yield* recordFailure(input, identity.failure.accountId ?? null, identity.failure.email);
+      return failure(identity.failure.code);
+    }
+
+    const exchanged = identity.identity;
 
     // For a federated Managed Apple Account the IdP address and the Apple
     // account are the same. Anything else needs a mapping this feature does
@@ -387,11 +403,7 @@ export const handleAppleByodSsoCallback = (input: {
     });
 
     if (!resolved.ok) {
-      yield* recordFailure(
-        input,
-        resolved.failure.accountId ?? null,
-        resolved.failure.email,
-      );
+      yield* recordFailure(input, resolved.failure.accountId ?? null, resolved.failure.email);
       return failure(resolved.failure.code, 403);
     }
 
@@ -477,9 +489,7 @@ const recordFailure = (
 ) =>
   Effect.gen(function* () {
     if (accountId == null) return;
-    const client = loginAttemptClient(
-      input.request.headers,
-    );
+    const client = loginAttemptClient(input.request.headers);
 
     yield* recordLoginAttempt(input.db, {
       accountId,
@@ -501,9 +511,7 @@ const recordSuccess = (
   email: string,
 ) =>
   Effect.gen(function* () {
-    const client = loginAttemptClient(
-      input.request.headers,
-    );
+    const client = loginAttemptClient(input.request.headers);
 
     yield* recordLoginAttempt(input.db, {
       accountId,

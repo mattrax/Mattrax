@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { OAuth } from "effect/oauth";
 
 export class TokenError extends Schema.TaggedError<TokenError>()("TokenError", {
   message: Schema.String,
@@ -84,12 +85,14 @@ export const TokenSchemas = {
     jti: Schema.String,
   }),
   "sso-state": tokenSchema("sso-state", {
-    nonce: Schema.String,
+    // The OAuth transaction carries the PKCE verifier, state and nonce. The
+    // signed token is the only copy the browser holds between redirects.
+    transaction: OAuth.Transaction,
     returnTo: Schema.optional(Schema.String),
   }),
   "apple-byod-sso-state": tokenSchema("apple-byod-sso-state", {
     tenantId: Schema.String,
-    nonce: Schema.String,
+    transaction: OAuth.Transaction,
     challengeId: Schema.String,
   }),
   "ade-profile": tokenSchema("ade-profile", {

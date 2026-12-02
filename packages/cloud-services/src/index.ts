@@ -2,6 +2,8 @@ export * from "./analytics.js";
 
 export * from "./android.js";
 
+export * from "./azureOidc.js";
+
 export * from "./credentialEmail.js";
 
 export * from "./crons.js";
