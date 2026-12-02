@@ -22396,62 +22396,64 @@ const createEnterpriseServiceImpl = ({
           );
 
         // Short-lived token, consumed once. The hash is enough to compare; the
-        // token itself is never stored.
+        // token itself is never stored. The claim is a conditional write inside
+        // one transaction, so two concurrent fetches cannot both win.
         const tokenHash = yield* sha256Hex(
           bytesToArrayBuffer(new TextEncoder().encode(token)),
         );
-        const [existing] = yield* db
-          .select()
-          .from(schema.appleWatchProfileUse)
-          .where(eq(schema.appleWatchProfileUse.deviceId, device.id))
-          .limit(1);
+        const claimed = yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            const at = now();
+            const [existing] = yield* tx
+              .select()
+              .from(schema.appleWatchProfileUse)
+              .where(eq(schema.appleWatchProfileUse.deviceId, device.id))
+              .limit(1);
 
-        if (existing?.tokenHash === tokenHash && existing.consumedAt !== null)
+            if (!existing)
+              yield* tx
+                .insert(schema.appleWatchProfileUse)
+                .ignore()
+                .values({
+                  deviceId: device.id,
+                  tokenHash,
+                  consumedAt: null,
+                  createdAt: at,
+                  updatedAt: at,
+                });
+
+            const result =
+              existing && existing.tokenHash !== tokenHash
+                ? yield* tx
+                    .update(schema.appleWatchProfileUse)
+                    .set({ tokenHash, consumedAt: at, updatedAt: at })
+                    .where(
+                      and(
+                        eq(schema.appleWatchProfileUse.deviceId, device.id),
+                        ne(schema.appleWatchProfileUse.tokenHash, tokenHash),
+                      ),
+                    )
+                : yield* tx
+                    .update(schema.appleWatchProfileUse)
+                    .set({ consumedAt: at, updatedAt: at })
+                    .where(
+                      and(
+                        eq(schema.appleWatchProfileUse.deviceId, device.id),
+                        eq(schema.appleWatchProfileUse.tokenHash, tokenHash),
+                        isNull(schema.appleWatchProfileUse.consumedAt),
+                      ),
+                    );
+
+            return Number(result.affectedRows) > 0;
+          }),
+        );
+
+        if (!claimed)
           return yield* Effect.fail(
             new EnterpriseForbidden({
               message: "This Apple Watch enrollment link has already been used.",
             }),
           );
-
-        const at = now();
-
-        if (existing)
-          yield* db
-            .update(schema.appleWatchProfileUse)
-            .set({ tokenHash, consumedAt: at, updatedAt: at })
-            .where(eq(schema.appleWatchProfileUse.deviceId, device.id));
-        else
-          yield* db
-            .insert(schema.appleWatchProfileUse)
-            .ignore()
-            .values({
-              deviceId: device.id,
-              tokenHash,
-              consumedAt: at,
-              createdAt: at,
-              updatedAt: at,
-            });
-
-        // INSERT IGNORE lost a concurrent first-use race; the winner consumed
-        // this same hash, so treat it as a replay.
-        if (!existing) {
-          const [winner] = yield* db
-            .select()
-            .from(schema.appleWatchProfileUse)
-            .where(eq(schema.appleWatchProfileUse.deviceId, device.id))
-            .limit(1);
-
-          if (
-            winner?.tokenHash === tokenHash &&
-            winner.consumedAt !== null &&
-            winner.consumedAt.getTime() !== at.getTime()
-          )
-            return yield* Effect.fail(
-              new EnterpriseForbidden({
-                message: "This Apple Watch enrollment link has already been used.",
-              }),
-            );
-        }
 
         const branding = resolveTenantBranding(organization);
 
@@ -24669,8 +24671,6 @@ const createEnterpriseServiceImpl = ({
           scopeGroupIdsByUser.set(member.userId, groups);
         }
 
-        // An explicit direct selection clears any previous group scope.
-        for (const userId of directUserIds) scopeGroupIdsByUser.set(userId, []);
 
         if (userIds.length === 0)
           return {
@@ -24705,6 +24705,7 @@ const createEnterpriseServiceImpl = ({
             organizationId: ctx.organization.id,
             userIds: activeUsers.map((user) => user.id),
             scopeGroupIdsByUser,
+            directUserIds,
             adamId,
             authSecret,
             config: appleApi ? appleApi : undefined,

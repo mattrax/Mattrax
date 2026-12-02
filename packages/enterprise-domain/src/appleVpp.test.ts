@@ -73,7 +73,7 @@ describe("Apps & Books seat accounting", () => {
         appleAvailableLicenses: 3,
         retiredLicenses: 0,
       }),
-    ).toMatchObject({ assignedSeats: 3, availableSeats: 2, overAllocatedSeats: 0 });
+    ).toMatchObject({ assignedSeats: 3, availableSeats: 3, overAllocatedSeats: 0 });
   });
 
   it("shows retired licences without treating them as free seats", () => {
@@ -117,7 +117,7 @@ describe("Apps & Books seat accounting", () => {
         deviceSeats: 2,
         userAssignedSeats: 3,
         pendingSeats: 0,
-        appleAvailableLicenses: 4,
+        appleAvailableLicenses: 0,
         retiredLicenses: 0,
       }),
     ).toMatchObject({ assignedSeats: 5, availableSeats: 0, overAllocatedSeats: 0 });

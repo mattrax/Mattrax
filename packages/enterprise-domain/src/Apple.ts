@@ -203,19 +203,15 @@ export const vppSeatCounts = (input: {
   const localSettled =
     Math.max(0, input.deviceSeats) + Math.max(0, input.userAssignedSeats);
   const assignedSeats = Math.max(settledSeats, localSettled) + Math.max(0, input.pendingSeats);
-  const appleAvailableAfterPending = Math.max(
-    0,
-    input.appleAvailableLicenses - Math.max(0, input.pendingSeats),
-  );
-  const reservationAwareAvailable = unlimited
-    ? VPP_UNLIMITED_LICENCES
-    : Math.max(0, input.totalLicenses - assignedSeats);
 
   return {
     assignedSeats,
+    // The stored pool is the single source of truth: reservations decrement it
+    // and releases increment it. Apple's sync writes the raw count, so do not
+    // subtract pending a second time here.
     availableSeats: unlimited
       ? VPP_UNLIMITED_LICENCES
-      : Math.min(reservationAwareAvailable, appleAvailableAfterPending),
+      : Math.max(0, input.appleAvailableLicenses),
     overAllocatedSeats: unlimited ? 0 : Math.max(0, assignedSeats - input.totalLicenses),
     unlimited,
     retiredLicenses: Math.max(0, input.retiredLicenses),

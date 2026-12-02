@@ -35,10 +35,11 @@ export const APPLE_ASSET_TOKEN_REFRESH_SECONDS = 30 * 60;
  * How often the watch enrollment profile URL rotates.
  *
  * The URL is a pairing credential, not a long-lived profile subscription: it
- * is single-use and short-lived. The declaration's ServerToken changes with
- * this bucket, so a checking-in iPhone refreshes the link before it expires.
+ * is single-use and valid for the 24–48 hour window that covers an iPhone's
+ * normal check-in interval. The declaration's ServerToken changes with this
+ * bucket, so the next check-in rotates an expired link.
  */
-export const APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS = 10 * 60;
+export const APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS = 24 * 60 * 60;
 
 const fromBase64Url = (value: string): string | null => {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) return null;

@@ -2262,7 +2262,7 @@ describe("Apps and Books inventory batching", () => {
     expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
   });
 
-  it("keeps a pending reservation out of Apple's available count during sync", async () => {
+  it("stores Apple's raw availability when a pending reservation already consumed it", async () => {
     const { store, state } = makeFakeVppStore();
     const { fetchImpl } = makeFetch({
       assets: [
@@ -2311,7 +2311,7 @@ describe("Apps and Books inventory batching", () => {
       syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
     );
 
-    expect(state.assets[0]).toMatchObject({ availableLicenses: 4, assignedLicenses: 0 });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
   });
 
   it("unions group scopes so assigning B after A does not forget A", async () => {
@@ -2380,6 +2380,73 @@ describe("Apps and Books inventory batching", () => {
       state: "assigned",
       scopeGroupIds: ["group-a", "group-b"],
     });
+  });
+
+  it("clears group scope when the person is assigned directly", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 1,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-a"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+    expect(state.userAssignments[0]?.scopeGroupIds).toEqual(["group-a"]);
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        directUserIds: new Set(["user-1"]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(state.userAssignments[0]?.scopeGroupIds).toBeNull();
   });
 
   it("keeps the seat after leaving B when the person still has A", async () => {

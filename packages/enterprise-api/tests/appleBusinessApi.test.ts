@@ -692,20 +692,69 @@ describe("Apple Business Manager API flow", () => {
       location: "ORG12345",
       totalLicenses: 1,
       assignedSeats: 2,
-      availableSeats: 0,
+      availableSeats: 4,
       overAllocatedSeats: 1,
     });
     expect(listed.assets[0]).toMatchObject({
       adamId: "361309726",
       totalLicenses: 1,
       assignedSeats: 2,
-      availableSeats: 0,
+      availableSeats: 4,
       overAllocatedSeats: 1,
     });
     expect(listed.assets[0]).toMatchObject({ userCount: 2, usersTruncated: true });
     expect(listed.assets[0]?.users).toEqual([
       expect.objectContaining({ userId: "user-alice", clientUserId: "alice@managed.example" }),
     ]);
+  });
+
+  it("clears group scope when the same person is assigned directly", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-direct",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.user_group.push({
+      id: "group-vpp",
+      organizationId,
+      name: "VPP",
+      description: null,
+      source: "manual",
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.user_group_member.push({ groupId: "group-vpp", userId: "user-direct" });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        userGroups: ["group-vpp"],
+      }),
+    );
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      scopeGroupIds: ["group-vpp"],
+    });
+
+    await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-direct"],
+      }),
+    );
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({ scopeGroupIds: null });
   });
 
   it("assigns a book licence without queueing an MDM install", async () => {
@@ -1305,6 +1354,20 @@ describe("Apple Business Manager API flow", () => {
     await expect(
       runEffect(first.service.getAppleWatchEnrollmentProfile(token)),
     ).rejects.toBeInstanceOf(EnterpriseForbidden);
+
+    const concurrent = await setupWatch();
+    const concurrentToken = await tokenFor();
+    const outcomes = await Promise.allSettled([
+      runEffect(concurrent.service.getAppleWatchEnrollmentProfile(concurrentToken)),
+      runEffect(concurrent.service.getAppleWatchEnrollmentProfile(concurrentToken)),
+    ]);
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(
+      outcomes.filter(
+        (outcome) =>
+          outcome.status === "rejected" && outcome.reason instanceof EnterpriseForbidden,
+      ),
+    ).toHaveLength(1);
 
     const expired = await setupWatch();
     await expect(

@@ -247,14 +247,6 @@ export const syncVppAssets = (input: {
     );
 
     const local = yield* input.store.listAssets(input.organizationId);
-    // A pending user association has already reserved locally but Apple's
-    // inventory predates the event. Subtract those reservations while writing
-    // the remote counts, otherwise every sync hands the same seat out twice.
-    const pendingSeats = new Map<string, number>();
-
-    for (const assignment of yield* input.store.listPendingUserAssignments(input.organizationId))
-      pendingSeats.set(assignment.adamId, (pendingSeats.get(assignment.adamId) ?? 0) + 1);
-
     const localByAdamId = new Map(local.map((asset) => [asset.adamId, asset]));
     const remoteIds = new Set(remote.map((asset) => asset.adamId));
 
@@ -320,10 +312,11 @@ export const syncVppAssets = (input: {
         name,
         bundleId,
         totalLicenses: asset.totalCount,
-        availableLicenses: Math.max(
-          0,
-          asset.availableCount - (pendingSeats.get(asset.adamId) ?? 0),
-        ),
+        // Apple's count already reflects an accepted association, including
+        // one whose event is still pending. The local reservation also
+        // decremented this pool, so subtracting pending here would spend the
+        // seat twice.
+        availableLicenses: asset.availableCount,
         assignedLicenses: asset.assignedCount,
         retiredLicenses: asset.retiredCount,
         pricingParam: asset.pricingParam ?? null,
