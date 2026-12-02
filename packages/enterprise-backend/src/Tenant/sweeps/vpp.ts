@@ -1,5 +1,7 @@
 import { Effect } from "effect";
+import type { HttpClient } from "effect/http";
 import { Db } from "@mattrax/enterprise-core";
+import { SYSTEM_AUDIT_ACTIONS, writeSystemAudit } from "@mattrax/mdm-core";
 import { makeVppStore } from "../../Apple/vppStore.ts";
 
 /** Lazy Apps and Books client, injectable so a failed chunk can be exercised. */
@@ -46,7 +48,7 @@ const describeFailure = (cause: unknown): string =>
  */
 export const runVppSyncSweep = (
   options: VppSyncSweepOptions = {},
-): Effect.Effect<VppSyncSweepResult, unknown, Db> =>
+): Effect.Effect<VppSyncSweepResult, unknown, Db | HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const db = yield* Db;
     const now = options.now ?? new Date();
@@ -80,6 +82,30 @@ export const runVppSyncSweep = (
 
       result.vppSynced = vpp.synced;
       result.vppFailed = vpp.failed;
+
+      // The service owns the Apple call and counters; the host writes the
+      // audit row because only it has the tenant audit store. Each released
+      // seat is recorded once, with the reason the sweep reclaimed it.
+      for (const seat of vpp.releasedUserSeats)
+        yield* writeSystemAudit(db, {
+          organizationId: seat.organizationId,
+          action: SYSTEM_AUDIT_ACTIONS.vppUserLicenceReleased,
+          targetType: "directoryUser",
+          targetId: seat.userId,
+          metadata: {
+            adamId: seat.adamId,
+            clientUserId: seat.clientUserId,
+            reason: seat.reason,
+          },
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Apps and Books seat release audit failed", {
+              organizationId: seat.organizationId,
+              userId: seat.userId,
+              cause: describeFailure(error),
+            }),
+          ),
+        );
     }
 
     return result;

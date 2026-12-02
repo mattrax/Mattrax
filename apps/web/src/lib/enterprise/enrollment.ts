@@ -1,6 +1,27 @@
 import type { RouteParam, EndpointPromise } from "./transport";
 import { required, endpoint } from "./transport";
-import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppAssignUsersResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppReleaseUsersResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
+import type {
+  AndroidEnterpriseInfo,
+  AndroidProvisioningMode,
+  AndroidSignupResponse,
+  AndroidSyncResponse,
+  AbmAssignDeviceResponse,
+  AbmDeviceInfo,
+  AbmDevicesResponse,
+  AbmProfileUrlResponse,
+  AppleBusinessManagerInfo,
+  AppleBusinessManagerSyncResponse,
+  TenantEnrollmentInfo,
+  TenantScepCaInfo,
+  VppAssetsResponse,
+  VppAssignUsersResponse,
+  VppFleetResponse,
+  VppInfo,
+  VppInstallResponse,
+  VppReleaseResponse,
+  VppReleaseUsersResponse,
+  VppSyncResponse,
+} from "@mattrax/enterprise-domain/client";
 
 /** MDM enrollment, APNs, ABM, VPP, Android Enterprise and SCEP. */
 export const createEnrollmentClient = () => ({
@@ -91,6 +112,8 @@ export const createEnrollmentClient = () => ({
     endpoint((api) => api.syncVpp({ params: { tenantId: required(tenantId, "tenantId") } })),
   listVppAssets: (tenantId: RouteParam): EndpointPromise<VppAssetsResponse, unknown> =>
     endpoint((api) => api.listVppAssets({ params: { tenantId: required(tenantId, "tenantId") } })),
+  listVppFleet: (tenantId: RouteParam): EndpointPromise<VppFleetResponse, unknown> =>
+    endpoint((api) => api.listVppFleet({ params: { tenantId: required(tenantId, "tenantId") } })),
   listVppAssignments: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.listVppAssignments({ params: { tenantId: required(tenantId, "tenantId") } }),

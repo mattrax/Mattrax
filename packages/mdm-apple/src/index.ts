@@ -44,6 +44,7 @@ import type { ApnsService } from "@mattrax/apns";
 import { PlistValue } from "@mattrax/plist";
 import {
   appleOsFamily,
+  compareOsVersion,
   buildInstallApplicationPayload,
   buildInstallEnterpriseApplicationPayload,
   buildAppleManifest,
@@ -64,6 +65,8 @@ import {
   verifyAppleAssetTokenEffect,
   signAppleWatchPairingTokenEffect,
   appleWatchPairingTokenExpiresAt,
+  signAppleWatchProfileToken,
+  appleWatchProfileTokenExpiresAt,
 } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
@@ -221,6 +224,11 @@ const DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN = "660CF896-1647-4FAD-B8A8-7A21
 const DEVICE_INFORMATION_CONFIGURATION_ID = "13DE3EE0-D5A8-46E9-B967-27E56A4D918F";
 
 const MANAGEMENT_DECLARATION_ID = "F8C4C3A1-2B6E-4D7F-A9E5-3C8B7D9E2F4A";
+
+/** Stable identifiers for the automatic Apple Watch enrollment configuration. */
+const WATCH_ENROLLMENT_ACTIVATION_ID = "A6F4B0D8-3C2E-4F1A-9B7D-5E8C0A2F4B61";
+
+const WATCH_ENROLLMENT_CONFIGURATION_ID = "B7E5C1A9-4D3F-4A2B-8C6E-1F9D0B3A7C52";
 
 const MANAGEMENT_DECLARATION_SERVER_TOKEN = "CFC79DC6-B2A3-434D-8F2A-E03E11197A67";
 
@@ -744,6 +752,78 @@ const deviceTokenFor = (deviceId: string) =>
     return apple?.deviceToken ?? deviceId;
   }).pipe(Effect.mapError(internal));
 
+type WatchEnrollmentDeclaration = {
+  readonly identifier: string;
+  readonly serverToken: string;
+  readonly enrollmentProfileUrl: string;
+};
+
+/**
+ * The `com.apple.configuration.watch.enrollment` payload for a paired iPhone.
+ *
+ * Apple requires iOS 17+, a supervised (device-channel) iPhone, and a profile
+ * URL the watch can fetch without the phone's MDM identity. The same ABM +
+ * default-off tenant flag that advertises `com.apple.mdm.token` gates this
+ * declaration, so disabling either removes it from the next sync.
+ */
+const watchEnrollmentDeclarationForDevice = (
+  device: DeviceRow,
+  context: Pick<DeclarationContext, "origin" | "authSecret">,
+): Effect.Effect<WatchEnrollmentDeclaration | null, unknown, Db> =>
+  Effect.gen(function* () {
+    if (device.proto !== "apple" || !/^iPhone/i.test(device.model?.trim() ?? "")) return null;
+
+    if (appleOsFamily(device.osEdition) !== "iOS") return null;
+
+    if (device.osVersion && compareOsVersion(device.osVersion, "17.0") < 0) return null;
+
+    const db = yield* Db;
+
+    const [organizationRows, abmRows, appleRows] = yield* Effect.all(
+      [
+        db
+          .select()
+          .from(s.organization)
+          .where(eq(s.organization.id, device.organizationId))
+          .limit(1),
+        db
+          .select()
+          .from(s.appleBusinessManager)
+          .where(eq(s.appleBusinessManager.organizationId, device.organizationId))
+          .limit(1),
+        db.select().from(s.deviceApple).where(eq(s.deviceApple.deviceId, device.id)).limit(1),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    // Device-channel Apple enrollment is supervised; BYOD is not, and Apple
+    // rejects the declaration on a User Enrollment phone.
+    if (
+      organizationRows[0]?.appleWatchEnrollmentEnabled !== true ||
+      abmRows.length === 0 ||
+      appleRows[0]?.enrollmentMode !== "device"
+    )
+      return null;
+
+    if (!context.authSecret) return null;
+
+    const expiresAt = appleWatchProfileTokenExpiresAt();
+    const token = yield* Effect.tryPromise({
+      try: () =>
+        signAppleWatchProfileToken(context.authSecret!, { deviceId: device.id, expiresAt }),
+      catch: internal,
+    });
+
+    const enrollmentProfileUrl = `${context.origin.replace(/\/+$/, "")}/api/v1/watch/enrollment-profile/${encodeURIComponent(token)}`;
+    const serverToken = yield* hashTokenEffect([enrollmentProfileUrl]);
+
+    return {
+      identifier: WATCH_ENROLLMENT_CONFIGURATION_ID,
+      serverToken,
+      enrollmentProfileUrl,
+    };
+  });
+
 const declarationItemsForDevice = (
   device: DeviceRow,
   deviceToken: string,
@@ -770,6 +850,17 @@ const declarationItemsForDevice = (
         serverToken: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN,
       },
     ];
+    const watchEnrollment =
+      mode === "ddm" ? yield* watchEnrollmentDeclarationForDevice(device, context) : null;
+
+    if (watchEnrollment)
+      activations.push({
+        identifier: WATCH_ENROLLMENT_ACTIVATION_ID,
+        serverToken: yield* hashTokenEffect([
+          watchEnrollment.identifier,
+          watchEnrollment.serverToken,
+        ]),
+      });
 
     for (const [groupId, configurations] of groups) {
       activations.push({
@@ -796,6 +887,14 @@ const declarationItemsForDevice = (
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
         serverToken: deviceInformationServerToken,
       },
+      ...(watchEnrollment
+        ? [
+            {
+              identifier: watchEnrollment.identifier,
+              serverToken: watchEnrollment.serverToken,
+            },
+          ]
+        : []),
       ...(yield* Effect.forEach(
         [...uniqueConfigurations],
         ([identifier, row]) =>
@@ -7544,6 +7643,37 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             };
 
             const mode = yield* deliveryModeForDevice(device.id).pipe(Effect.mapError(internal));
+            const watchEnrollment =
+              mode === "ddm"
+                ? yield* watchEnrollmentDeclarationForDevice(device, context).pipe(
+                    Effect.mapError(internal),
+                  )
+                : null;
+
+            if (type === "activation" && identifier === WATCH_ENROLLMENT_ACTIVATION_ID) {
+              if (!watchEnrollment) return null;
+
+              return {
+                Type: "com.apple.activation.simple",
+                Identifier: WATCH_ENROLLMENT_ACTIVATION_ID,
+                ServerToken: yield* hashTokenEffect([
+                  watchEnrollment.identifier,
+                  watchEnrollment.serverToken,
+                ]),
+                Payload: { StandardConfigurations: [watchEnrollment.identifier] },
+              };
+            }
+
+            if (type === "configuration" && identifier === WATCH_ENROLLMENT_CONFIGURATION_ID) {
+              if (!watchEnrollment) return null;
+
+              return {
+                Type: "com.apple.configuration.watch.enrollment",
+                Identifier: WATCH_ENROLLMENT_CONFIGURATION_ID,
+                ServerToken: watchEnrollment.serverToken,
+                Payload: { EnrollmentProfileURL: watchEnrollment.enrollmentProfileUrl },
+              };
+            }
 
             if (type === "activation" && identifier === DEVICE_INFORMATION_ACTIVATION_ID) {
               return {

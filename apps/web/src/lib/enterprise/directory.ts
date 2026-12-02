@@ -26,6 +26,17 @@ export const createDirectoryClient = () => ({
         },
       }),
     ),
+  /** Set or clear the Apple Account used for Apps & Books user assignment. */
+  patchUserAppleAccount: (tenantId: RouteParam, userId: RouteParam, appleAccount: string | null) =>
+    userEndpoint((api) =>
+      api.patchUserAppleAccount({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          userId: required(userId, "userId"),
+        },
+        payload: { appleAccount },
+      }),
+    ),
   /** Directory people that likely duplicate this one. */
   listUserMergeCandidates: (tenantId: RouteParam, userId: RouteParam) =>
     userEndpoint((api) =>

@@ -275,7 +275,7 @@ const groupBucketOrder = (groupBy: string | undefined): ReadonlyArray<string> | 
     case "health":
       return ["Healthy", "Attention", "Missing", "Critical", "Unknown"];
     case "platform":
-      return ["Apple", "Windows", "Android", "Unknown"];
+      return ["Apple", "Apple Watch", "Windows", "Android", "Unknown"];
     case "status":
       return ["Active", "Disabled"];
     case "source":

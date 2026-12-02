@@ -552,9 +552,7 @@ describe("Apple Business Manager API flow", () => {
       deviceId: "device-1",
     });
 
-    const listed = await runEffect(
-      service.listVppAssignments(request(headers), organizationId),
-    );
+    const listed = await runEffect(service.listVppAssignments(request(headers), organizationId));
     expect(listed.userAssignments).toEqual([
       expect.objectContaining({
         userId: "user-directory-1",
@@ -573,6 +571,136 @@ describe("Apple Business Manager API flow", () => {
     expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
     expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "revoked" });
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+  it("stores an explicit Apple Account on the directory person with validation", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-alice",
+      organizationId,
+      name: "Alice",
+      email: "alice@directory.example",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const saved = await runEffect(
+      service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+        appleAccount: "alice@managed.example",
+      }),
+    );
+
+    expect(saved).toEqual({ status: "ok", appleAccount: "alice@managed.example" });
+    expect(db.store.user.find((row: { id: string }) => row.id === "user-alice")).toMatchObject({
+      appleAccount: "alice@managed.example",
+    });
+
+    const cleared = await runEffect(
+      service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+        appleAccount: null,
+      }),
+    );
+    expect(cleared.appleAccount).toBeNull();
+
+    await expect(
+      runEffect(
+        service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+          appleAccount: "not-an-address",
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("reports fleet seats, holders and over-allocation for Apps and Books", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push(
+      {
+        id: "user-alice",
+        organizationId,
+        name: "Alice",
+        email: "alice@directory.example",
+        appleAccount: "alice@managed.example",
+        source: "manual",
+        disabled: false,
+        externalId: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+      {
+        id: "user-bob",
+        organizationId,
+        name: "Bob",
+        email: "bob@directory.example",
+        appleAccount: null,
+        source: "manual",
+        disabled: false,
+        externalId: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+    );
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-alice"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ assigned: 1 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      userId: "user-alice",
+      clientUserId: "alice@managed.example",
+    });
+
+    // A second active holder in a one-seat pool is exactly the over-allocation
+    // the fleet view must surface rather than clamping availability to zero.
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: "user-bob",
+      adamId: "361309726",
+      clientUserId: "bob@directory.example",
+      pricingParam: "STDQ",
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.vpp_asset[0]!.totalLicenses = 1;
+    db.store.vpp_asset[0]!.assignedLicenses = 2;
+
+    const listed = await runEffect(service.listVppFleet(request(headers), organizationId));
+
+    expect(listed).toMatchObject({
+      location: "ORG12345",
+      totalLicenses: 1,
+      assignedSeats: 2,
+      availableSeats: 0,
+      overAllocatedSeats: 1,
+    });
+    expect(listed.assets[0]).toMatchObject({
+      adamId: "361309726",
+      totalLicenses: 1,
+      assignedSeats: 2,
+      availableSeats: 0,
+      overAllocatedSeats: 1,
+    });
+    expect(listed.assets[0]?.users).toEqual([
+      expect.objectContaining({ userId: "user-alice", clientUserId: "alice@managed.example" }),
+      expect.objectContaining({ userId: "user-bob", clientUserId: "bob@directory.example" }),
+    ]);
   });
 
   it("assigns a book licence without queueing an MDM install", async () => {

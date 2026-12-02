@@ -100,6 +100,27 @@ export const AbmProfileUrlResponse = Schema.Struct({
 
 export type AbmProfileUrlResponse = typeof AbmProfileUrlResponse.Type;
 
+/**
+ * Validate an explicit Apple Account used for Apps & Books user assignment.
+ *
+ * Managed Apple Accounts and personal Apple Accounts registered for volume
+ * purchasing are address-shaped, so the check is deliberately the same loose
+ * email shape the directory accepts. Null/empty clears the override and falls
+ * back to the person's directory email.
+ */
+export const appleAccountProblem = (value: string | null | undefined): string | null => {
+  const account = value?.trim() ?? "";
+
+  if (!account) return null;
+
+  if (account.length > 320) return "An Apple Account cannot be longer than 320 characters.";
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account))
+    return "Enter an Apple Account address, for example name@school.example.";
+
+  return null;
+};
+
 /** Apple Apps and Books (VPP) token/licence state for one tenant. */
 export const VppStatus = Schema.Literals(["unconfigured", "active", "error"]);
 
@@ -158,9 +179,73 @@ export const VppAssetInfo = Schema.Struct({
 
 export type VppAssetInfo = typeof VppAssetInfo.Type;
 
+/**
+ * Seat accounting for one Apps & Books app.
+ *
+ * Apple reports its own assigned count, which can lag the local rows; a tenant
+ * can also hold local assignments that exceed a reduced purchase. The fleet
+ * view therefore uses the larger of the two as "assigned" and exposes the
+ * excess instead of hiding it by clamping availability.
+ */
+export const vppSeatCounts = (input: {
+  readonly totalLicenses: number;
+  readonly reportedAssigned: number;
+  readonly deviceSeats: number;
+  readonly userSeats: number;
+}) => {
+  const localSeats = Math.max(0, input.deviceSeats) + Math.max(0, input.userSeats);
+  const assignedSeats = Math.max(input.reportedAssigned, localSeats);
+
+  return {
+    assignedSeats,
+    availableSeats: Math.max(0, input.totalLicenses - assignedSeats),
+    overAllocatedSeats: Math.max(0, assignedSeats - input.totalLicenses),
+  };
+};
+
 export const VppAssetsResponse = Schema.Struct({ assets: Schema.Array(VppAssetInfo) });
 
 export type VppAssetsResponse = typeof VppAssetsResponse.Type;
+
+/** A user holding an active Apps & Books seat, named in the fleet view. */
+export const VppFleetHolder = Schema.Struct({
+  userId: Schema.String,
+  userName: Schema.optional(NullableString),
+  userEmail: Schema.String,
+  appleAccount: Schema.optional(NullableString),
+  clientUserId: Schema.optional(NullableString),
+  state: Schema.String,
+});
+
+export type VppFleetHolder = typeof VppFleetHolder.Type;
+
+/** One app's seat accounting plus the people holding its user seats. */
+export const VppFleetAsset = Schema.Struct({
+  adamId: Schema.String,
+  name: Schema.String,
+  bundleId: Schema.optional(NullableString),
+  totalLicenses: Schema.Number,
+  assignedSeats: Schema.Number,
+  availableSeats: Schema.Number,
+  overAllocatedSeats: Schema.Number,
+  deviceAssignable: Schema.Boolean,
+  revocable: Schema.Boolean,
+  users: Schema.Array(VppFleetHolder),
+});
+
+export type VppFleetAsset = typeof VppFleetAsset.Type;
+
+export const VppFleetResponse = Schema.Struct({
+  /** Apps & Books location (token organisation name), shared by every asset. */
+  location: Schema.optional(NullableString),
+  totalLicenses: Schema.Number,
+  assignedSeats: Schema.Number,
+  availableSeats: Schema.Number,
+  overAllocatedSeats: Schema.Number,
+  assets: Schema.Array(VppFleetAsset),
+});
+
+export type VppFleetResponse = typeof VppFleetResponse.Type;
 
 export const VppInstallRequest = Schema.Struct({
   /** Device ids (not serials) to install on. */

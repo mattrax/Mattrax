@@ -10,6 +10,7 @@ import {
 const filterState = {
   status: "",
   proto: "",
+  kind: "",
   groupId: "",
   health: "",
   push: "",
@@ -129,9 +130,7 @@ describe("device search preload key", () => {
   });
 
   it("drops empty group and timestamp filters instead of warming a dead key", () => {
-    expect(
-      deviceSearchQueryFromParams({ groupId: "", notSeenSince: "" }),
-    ).toMatchObject({
+    expect(deviceSearchQueryFromParams({ groupId: "", notSeenSince: "" })).toMatchObject({
       groupId: undefined,
       notSeenSince: undefined,
     });

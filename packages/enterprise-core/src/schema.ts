@@ -144,6 +144,13 @@ export const user = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: varchar("name", { length: 255 }).notNull(),
     email: varchar("email", { length: 320 }).notNull(),
+    /**
+     * Apple Account used for Apps and Books user-assigned licences. Null means
+     * fall back to `email`. Stored explicitly because a directory address is
+     * not necessarily the Managed Apple Account or the personal Apple Account
+     * registered for volume purchasing.
+     */
+    appleAccount: varchar("apple_account", { length: 320 }),
     /** Provider object id (Graph id or SCIM external id), when known. */
     externalId: shortText("external_id"),
     source: varchar("source", { length: 16, enum: ["manual", "entra", "scim", "google"] })
@@ -4555,6 +4562,12 @@ export const userVppAssignment = mysqlTable(
       { mode: "stored" },
     ),
     pricingParam: shortText("pricing_param"),
+    /**
+     * Directory user-group ids whose assignment granted this seat. Empty or
+     * null for a direct assignment. The scheduled sweep returns the seat when
+     * the person no longer belongs to any of these groups.
+     */
+    scopeGroupIds: json("scope_group_ids").$type<ReadonlyArray<string>>(),
     state: varchar("state", {
       length: 16,
       enum: ["assigned", "pending", "revoked", "failed"],

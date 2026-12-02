@@ -99,7 +99,6 @@ import { DevicePushHealthResponse } from "../Device.js";
 import { DeviceRecoveryKeyResponse } from "../Device.js";
 import { DeviceRow } from "../Device.js";
 import { DeviceSearchQuery } from "../Search.js";
-import { DeviceSearchResponse } from "../Search.js";
 import { DeviceUsersResponse } from "../Directory.js";
 import { DirectoryResponse } from "../Directory.js";
 import { DownloadPolicyApplicationResponse } from "../Policy.js";
@@ -1187,14 +1186,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       params: TenantParam,
       query: LegacyListQuery,
       success: DeviceListResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("searchDevices", "/v1/tenants/:tenantId/devices/search", {
-      error: EnterpriseTenantValidatedReadErrors,
-      params: TenantParam,
-      query: DeviceSearchQuery,
-      success: DeviceSearchResponse,
     }),
   )
   .add(

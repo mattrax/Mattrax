@@ -380,6 +380,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           email: schema.user.email,
           name: schema.user.name,
           disabled: schema.user.disabled,
+          appleAccount: schema.user.appleAccount,
         })
         .from(schema.user)
         .where(and(eq(schema.user.organizationId, organizationId), eq(schema.user.id, userId)))
@@ -398,6 +399,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           email: schema.user.email,
           name: schema.user.name,
           disabled: schema.user.disabled,
+          appleAccount: schema.user.appleAccount,
         })
         .from(schema.user)
         .where(
@@ -437,6 +439,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           adamId: schema.userVppAssignment.adamId,
           clientUserId: schema.userVppAssignment.clientUserId,
           pricingParam: schema.userVppAssignment.pricingParam,
+          scopeGroupIds: schema.userVppAssignment.scopeGroupIds,
           state: schema.userVppAssignment.state,
           eventId: schema.userVppAssignment.eventId,
           lastError: schema.userVppAssignment.lastError,
@@ -463,6 +466,38 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           and(
             eq(schema.userVppAssignment.organizationId, organizationId),
             eq(schema.userVppAssignment.state, "pending"),
+          ),
+        );
+    }),
+
+  listActiveUserAssignments: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.userVppAssignment)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
+          ),
+        );
+    }),
+
+  listUserGroupMemberships: (organizationId, userIds) =>
+    Effect.gen(function* () {
+      if (userIds.length === 0) return [];
+
+      return yield* db
+        .select({
+          groupId: schema.userGroupMember.groupId,
+          userId: schema.userGroupMember.userId,
+        })
+        .from(schema.userGroupMember)
+        .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+        .where(
+          and(
+            eq(schema.userGroup.organizationId, organizationId),
+            inArray(schema.userGroupMember.userId, [...userIds]),
           ),
         );
     }),
@@ -539,6 +574,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
         adamId: assignment.adamId,
         clientUserId: assignment.clientUserId,
         pricingParam: assignment.pricingParam ?? null,
+        scopeGroupIds: assignment.scopeGroupIds ?? null,
         state: assignment.state ?? "assigned",
         eventId: assignment.eventId ?? null,
         lastError: assignment.lastError ?? null,
@@ -560,6 +596,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           adamId: assignment.adamId,
           clientUserId: assignment.clientUserId,
           pricingParam: assignment.pricingParam ?? null,
+          scopeGroupIds: assignment.scopeGroupIds ?? null,
           state: assignment.state ?? "assigned",
           eventId: assignment.eventId ?? null,
           lastError: assignment.lastError ?? null,

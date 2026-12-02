@@ -9,6 +9,7 @@ import {
   enterpriseApplicationApi,
   enterpriseApprovalApi,
   enterpriseDeviceHandoverApi,
+  enterpriseDeviceViewApi,
   enterpriseAttributeApi,
   enterpriseGroupApi,
   enterpriseIdentityApi,
@@ -23,6 +24,7 @@ import { StepUpRequired } from "./stepUp.js";
 const endpoints = {
   ...enterpriseAccountApi.endpoints,
   ...enterpriseApi.endpoints,
+  ...enterpriseDeviceViewApi.endpoints,
   ...enterpriseApplicationApi.endpoints,
   ...enterpriseDeviceHandoverApi.endpoints,
   ...enterpriseApprovalApi.endpoints,

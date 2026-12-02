@@ -2,11 +2,12 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
   VppAssignUsersRequest,
   VppAssignUsersResponse,
+  VppFleetResponse,
   VppReleaseUsersRequest,
   VppReleaseUsersResponse,
 } from "../Apple.js";
-import { EnterpriseAppleWriteErrors } from "../Errors.js";
-import { TenantAdamIdParam } from "./Params.js";
+import { EnterpriseAppleWriteErrors, EnterpriseTenantReadErrors } from "../Errors.js";
+import { TenantAdamIdParam, TenantParam } from "./Params.js";
 
 /**
  * User-based Apps & Books assignment lives in its own group.
@@ -18,18 +19,33 @@ import { TenantAdamIdParam } from "./Params.js";
  */
 export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
   .add(
-    HttpApiEndpoint.post("assignVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppAssignUsersRequest,
-      success: VppAssignUsersResponse,
+    HttpApiEndpoint.get("listVppFleet", "/v1/tenants/:tenantId/vpp/fleet", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: VppFleetResponse,
     }),
   )
   .add(
-    HttpApiEndpoint.post("releaseVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppReleaseUsersRequest,
-      success: VppReleaseUsersResponse,
-    }),
+    HttpApiEndpoint.post(
+      "assignVppUsers",
+      "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users",
+      {
+        error: EnterpriseAppleWriteErrors,
+        params: TenantAdamIdParam,
+        payload: VppAssignUsersRequest,
+        success: VppAssignUsersResponse,
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "releaseVppUsers",
+      "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users",
+      {
+        error: EnterpriseAppleWriteErrors,
+        params: TenantAdamIdParam,
+        payload: VppReleaseUsersRequest,
+        success: VppReleaseUsersResponse,
+      },
+    ),
   );

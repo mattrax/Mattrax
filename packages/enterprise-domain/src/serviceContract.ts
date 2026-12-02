@@ -24,6 +24,7 @@ import type {
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
   enterpriseVppUserApi,
+  enterpriseWatchApi,
   enterpriseWindowsApi,
   softwareComplianceApi,
   applicationUsageAgentApi,
@@ -59,6 +60,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
   | typeof enterpriseVppUserApi
+  | typeof enterpriseWatchApi
   | typeof enterpriseWindowsApi
   | typeof softwareComplianceApi
   | typeof applicationUsageAgentApi
@@ -780,6 +782,13 @@ export type EnterpriseServiceContract<R> = {
     ErrorOf<"getAppleEnrollmentProfile">,
     R
   >;
+  getAppleWatchEnrollmentProfile: (
+    token: ParamOf<"getAppleWatchEnrollmentProfile", "token">,
+  ) => Effect.Effect<
+    { readonly profile: Uint8Array; readonly filename: string },
+    ErrorOf<"getAppleWatchEnrollmentProfile">,
+    R
+  >;
   getAppleFdeEscrowKey: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getAppleFdeEscrowKey", "tenantId">,
@@ -1302,6 +1311,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"listVppAssignments", "tenantId">,
   ) => ServiceEffect<"listVppAssignments", R>;
+  listVppFleet: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listVppFleet", "tenantId">,
+  ) => ServiceEffect<"listVppFleet", R>;
   listWebhookDeliveries: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listWebhookDeliveries", "tenantId">,
@@ -1464,6 +1477,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchSsoConfig", "tenantId">,
     payload: PayloadOf<"patchSsoConfig">,
   ) => ServiceEffect<"patchSsoConfig", R>;
+  patchUserAppleAccount: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchUserAppleAccount", "tenantId">,
+    userId: ParamOf<"patchUserAppleAccount", "userId">,
+    payload: PayloadOf<"patchUserAppleAccount">,
+  ) => ServiceEffect<"patchUserAppleAccount", R>;
   patchTenant: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchTenant", "tenantId">,

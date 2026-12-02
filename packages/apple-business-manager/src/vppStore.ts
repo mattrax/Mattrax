@@ -171,6 +171,8 @@ export type VppUserRecord = {
   readonly email: string;
   readonly name: string;
   readonly disabled: boolean;
+  /** Explicit Apple Account; the service falls back to `email` when unset. */
+  readonly appleAccount?: string | null;
 };
 
 /** A user-to-asset assignment row. */
@@ -180,6 +182,8 @@ export type VppUserAssignmentRecord = {
   readonly adamId: string;
   readonly clientUserId: string | null;
   readonly pricingParam: string | null;
+  /** User-group ids that granted the seat; empty for a direct assignment. */
+  readonly scopeGroupIds?: ReadonlyArray<string> | null;
   readonly state: VppUserAssignmentState;
   readonly eventId: string | null;
   readonly lastError: string | null;
@@ -190,6 +194,7 @@ export type VppUserAssignmentRecord = {
 export type VppUserAssignmentPatch = Partial<{
   clientUserId: string | null;
   pricingParam: string | null;
+  scopeGroupIds: ReadonlyArray<string> | null;
   state: VppUserAssignmentState;
   eventId: string | null;
   lastError: string | null;
@@ -386,6 +391,17 @@ export interface VppStore {
   readonly listPendingUserAssignments: (
     organizationId: string,
   ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /** Every active (assigned or pending) user assignment in the tenant. */
+  readonly listActiveUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /** Current group membership for the given directory people. */
+  readonly listUserGroupMemberships: (
+    organizationId: string,
+    userIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<{ readonly groupId: string; readonly userId: string }>, unknown>;
 
   /**
    * Atomically reduce a user-assignable pool. The service reserves before it

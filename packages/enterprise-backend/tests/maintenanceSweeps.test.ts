@@ -27,6 +27,7 @@ import { runStaleDeviceSweep } from "../src/Tenant/sweeps/staleDevices.ts";
 import { runVppSyncSweep, VPP_CLIENT_LOAD_FAILED } from "../src/Tenant/sweeps/vpp.ts";
 import { runWebhookSweep } from "../src/Tenant/sweeps/webhooks.ts";
 import { makeDb, makeOrganization, makeTestR2, runEffect } from "./helpers.js";
+import { HttpClientTest } from "./httpClient.js";
 import type { HttpClient } from "effect/http";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,7 +36,14 @@ const now = new Date("2026-11-10T12:00:00.000Z");
 const run = <A, E>(
   db: ReturnType<typeof makeDb>,
   effect: Effect.Effect<A, E, Db | R2 | HttpClient.HttpClient>,
-) => runEffect(effect.pipe(Effect.provideService(Db, db), Effect.provideService(R2, makeTestR2())));
+) =>
+  runEffect(
+    effect.pipe(
+      Effect.provideService(Db, db),
+      Effect.provideService(R2, makeTestR2()),
+      Effect.provide(HttpClientTest),
+    ),
+  );
 
 const organization = (id = "org-1") => ({
   id,
@@ -739,7 +747,7 @@ describe("Apps and Books sweep", () => {
           vppSync: true,
           authSecret: "sweep-vpp-secret",
           vppClientLoader: () => Promise.reject(new Error("chunk load failed")),
-        }).pipe(Effect.provideService(Db, db));
+        }).pipe(Effect.provideService(Db, db), Effect.provide(HttpClientTest));
         const logs = yield* TestConsole.logLines;
         const errors = yield* TestConsole.errorLines;
 

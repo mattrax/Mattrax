@@ -4,7 +4,11 @@ import { Context, Data, DateTime, Effect, Layer, Option } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import { syncDirectoryGroupsForUsers } from "@mattrax/mdm-core";
+import {
+  SYSTEM_AUDIT_ACTIONS,
+  syncDirectoryGroupsForUsers,
+  writeSystemAudit,
+} from "@mattrax/mdm-core";
 
 /**
  * Optional hook invoked after a SCIM mutation that changes a directory user or
@@ -23,6 +27,24 @@ export class ScimMembershipNotifier extends Context.Service<
   ScimMembershipNotifier,
   ScimMembershipNotifierHandler
 >()("@mattrax/enterprise-backend/ScimMembershipNotifier") {}
+
+/**
+ * Return the Apps & Books user seats a directory person holds before SCIM
+ * deletes the row. Provided by the host because the release needs the tenant's
+ * sealed Apps & Books token and Apple client; absent in offline tests.
+ */
+export type ScimSeatReleaserHandler = (
+  db: EnterpriseDb,
+  organizationId: string,
+  userId: string,
+) => Effect.Effect<
+  ReadonlyArray<{ readonly adamId: string; readonly clientUserId: string | null }>,
+  unknown
+>;
+
+export class ScimSeatReleaser extends Context.Service<ScimSeatReleaser, ScimSeatReleaserHandler>()(
+  "@mattrax/enterprise-api/ScimSeatReleaser",
+) {}
 
 type ScimDb = Pick<EnterpriseDb, "select" | "insert" | "update" | "delete" | "query">;
 
@@ -444,6 +466,40 @@ const patchUser = (
 
 const deleteUser = (db: EnterpriseDb, organizationId: string, userId: string) =>
   Effect.gen(function* () {
+    // Delete is permanent and cascades the local seat rows, so any seat Apple
+    // still holds must be disassociated first. A failed release aborts the
+    // delete instead of stranding a licence that no longer has a local record.
+    const releaser = yield* Effect.serviceOption(ScimSeatReleaser);
+
+    if (Option.isSome(releaser)) {
+      const released = yield* releaser.value(db, organizationId, userId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ScimInfrastructureError({
+              cause:
+                cause instanceof Error
+                  ? cause
+                  : new Error(
+                      "The Apps & Books seat could not be released before deleting the person.",
+                    ),
+            }),
+        ),
+      );
+
+      for (const seat of released)
+        yield* writeSystemAudit(db, {
+          organizationId,
+          action: SYSTEM_AUDIT_ACTIONS.vppUserLicenceReleased,
+          targetType: "directoryUser",
+          targetId: userId,
+          metadata: {
+            adamId: seat.adamId,
+            clientUserId: seat.clientUserId,
+            reason: "user-deleted",
+          },
+        }).pipe(Effect.catch(() => Effect.void));
+    }
+
     const outcome = yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const current = yield* findUser(tx, organizationId, userId);

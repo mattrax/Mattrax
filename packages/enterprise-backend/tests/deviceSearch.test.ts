@@ -118,6 +118,15 @@ describe("normalizeDeviceSearchQuery", () => {
     expect(() => normalizeDeviceSearchQuery({ staleDays: -1 }, now)).toThrow(/negative/);
   });
 
+  it("carries the Apple Watch device-family filter", () => {
+    expect(normalizeDeviceSearchQuery({ kind: "watch" }, now).kind).toBe("watch");
+    expect(normalizeDeviceSearchQuery({ proto: "apple", kind: "watch" }, now)).toMatchObject({
+      proto: "apple",
+      kind: "watch",
+    });
+    expect(normalizeDeviceSearchQuery({}, now).kind).toBeUndefined();
+  });
+
   it("passes through status, proto and sort", () => {
     expect(
       normalizeDeviceSearchQuery(
