@@ -1232,7 +1232,7 @@ describe("Apple School Manager API flow", () => {
     });
 
     const synced = await runEffect(service.syncAsmRoster(request(headers), organizationId));
-    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 0 });
+    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 1 });
 
     expect(db.store.user.find((user: any) => user.email === "ada@acme.test")).toMatchObject({
       source: "asm",
@@ -1254,7 +1254,7 @@ describe("Apple School Manager API flow", () => {
         enabled: true,
         sharedIpad: {
           maximumUsers: 20,
-          temporarySessionOnly: true,
+          temporarySessionOnly: false,
           temporarySessionTimeoutSeconds: 3600,
           guestSessionAllowed: false,
           allowIcloud: false,
@@ -1263,7 +1263,7 @@ describe("Apple School Manager API flow", () => {
     );
     expect(education).toMatchObject({
       educationEnabled: true,
-      sharedIpadSettings: { maximumUsers: 20, temporarySessionOnly: true },
+      sharedIpadSettings: { maximumUsers: 20, temporarySessionOnly: false },
     });
 
     const actions = db.store.audit_log.map((entry: any) => entry.action);

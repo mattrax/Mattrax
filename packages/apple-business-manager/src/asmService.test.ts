@@ -9,6 +9,7 @@ import {
   saveAsmRosterCredential,
   syncAsmDevices,
   syncAsmRoster,
+  validateAsmSharedIpadSettings,
 } from "./asmService.js";
 import type { AsmDeviceRecord, AsmStore, AsmTenantRecord } from "./asmStore.js";
 
@@ -234,6 +235,38 @@ const makeFakeAsmStore = () => {
 
   return { store, state };
 };
+
+describe("validateAsmSharedIpadSettings", () => {
+  it("rejects temporary-only with guest sessions disabled", async () => {
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        validateAsmSharedIpadSettings({
+          temporarySessionOnly: true,
+          guestSessionAllowed: false,
+        }),
+      ),
+    );
+
+    expect(failure.message).toContain("requires guest sessions");
+  });
+
+  it("ignores resident-user capacity in temporary-only mode", async () => {
+    const settings = await Effect.runPromise(
+      validateAsmSharedIpadSettings({
+        maximumUsers: 20,
+        temporarySessionOnly: true,
+        guestSessionAllowed: true,
+        temporarySessionTimeoutSeconds: 3600,
+      }),
+    );
+
+    expect(settings).toMatchObject({
+      maximumUsers: null,
+      temporarySessionOnly: true,
+      guestSessionAllowed: true,
+    });
+  });
+});
 
 describe("Apple School Manager credential parsing", () => {
   it("forces the school API scope on an ASM API account", async () => {

@@ -125,8 +125,9 @@ than persisting one.
   on the same row. Two ASM ids with the same address keep the first and report the
   duplicate.
 - Classes sync membership additively. A class group keeps its row and every member owned by
-  another provider; only memberships of ASM-owned people are added or, when Apple stops
-  listing the class, removed.
+  another provider. ASM adds the members a class lists and removes only ASM-owned
+  memberships: when a student leaves a class that still exists, or when Apple stops listing
+  the class, that ASM membership goes without deleting the group or its non-ASM members.
 - An ASM person that disappears from the roster is disabled only when ASM still owns the row
   and nothing else depends on them. A device link, BYOD link, direct policy assignment or
   VPP assignment keeps the person enabled so existing targeting is not silently lost.
@@ -149,10 +150,12 @@ Shared iPad values:
 - maximum resident users;
 - temporary sessions only;
 - temporary session timeout (30 seconds to 36 hours);
-- guest sessions;
-- iCloud access.
+- guest sessions.
 
 The values are validated before storage and delivered on the device's next MDM check-in:
+temporary sessions only rejects `guestSessionAllowed: false`, and resident-user capacity is
+ignored in that mode. The older `allowIcloud` field is retained for API compatibility but is
+not delivered: Apple has no honest Shared iPad iCloud switch.
 
 - `maximumUsers` → Apple's `SharedDeviceConfiguration` `ResidentUsers`;
 - `temporarySessionOnly` → `TemporarySessionOnly`;
@@ -160,21 +163,24 @@ The values are validated before storage and delivered on the device's next MDM c
 
 Apple does not expose these as a configuration-profile payload. The supported interface is
 the MDM `Settings` command with `Item = SharedDeviceConfiguration` (Apple's
-`mdm/commands/settings.yaml`); unset numeric values are omitted. Guest sessions
-(`allowSharedDeviceTemporarySession`) and iCloud access (Apple's `allowCloud*`
-restrictions) have no keys in that item, so they ship as a small per-device
-`com.apple.applicationaccess` restrictions profile through the normal `InstallProfile`
-pipeline.
+`mdm/commands/settings.yaml`); unset numeric values are omitted.
 
-Delivery is scoped to iPads in a device (ADE) enrollment; a User Enrollment is BYOD and is
-never supervised, so it receives nothing. Apple does not report the device's current Shared
-iPad mode, so the settings only take effect on an iPad actually running Shared iPad. There
-is no live-ASM validation of this path: see the verification note below.
+Turning guest sessions off adds Apple's `allowSharedDeviceTemporarySession` restriction
+(Apple marks it `sharedipad: required`) as a per-device
+`com.apple.applicationaccess` profile through the normal `InstallProfile` pipeline. It
+is not installed when guest sessions are allowed. The profile applies to every iPad in a
+device (ADE) enrollment for the tenant — not only devices currently in Shared iPad mode,
+which Apple does not report. A User Enrollment is BYOD and never supervised, so it receives
+nothing.
 
-Changes are diffed against the device's command history, so an unchanged setting sends
-nothing, a changed value is queued once, and a new enrollment receives the current values on
-its first check-in. Disabling education queues removal of the restrictions profile and sends
-no new values.
+Changes are diffed against the device's command history; object key order is canonicalised,
+so a MySQL JSON round-trip does not re-queue work. An unchanged setting sends nothing, a
+changed value is queued once, and a new enrollment receives the current values on its first
+check-in. A failed, expired, cancelled or superseded Settings command is retried only after
+the retry window; a succeeded command is not repeated. Disabling education queues removal
+of the guest restriction and sends no new values, but it does **not** revert
+`TemporarySessionOnly` or `ResidentUsers` already applied to an iPad. There is no live-ASM
+validation of this path: see the verification note below.
 
 ## API summary
 

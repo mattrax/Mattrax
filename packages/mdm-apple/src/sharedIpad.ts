@@ -7,10 +7,11 @@ import { PlistValue, serializePlist } from "@mattrax/plist";
  * Apple does not expose these keys on a configuration-profile payload. The
  * supported interface is the MDM `Settings` command, whose
  * `SharedDeviceConfiguration` item carries the numeric and session values
- * (Apple device-management `mdm/commands/settings.yaml`). Guest sessions and
- * iCloud access are managed by the Restrictions payload, so they are compiled
- * into a small per-device `.mobileconfig` delivered through the normal
- * `InstallProfile` pipeline.
+ * (Apple device-management `mdm/commands/settings.yaml`). The guest-session
+ * switch is a Restrictions key Apple marks `sharedipad: required`, so it is
+ * compiled into a small per-device `.mobileconfig` delivered through the normal
+ * `InstallProfile` pipeline. iCloud access has no honest Shared iPad control,
+ * so it is intentionally not delivered.
  */
 export type SharedIpadSettings = {
   readonly maximumUsers: number | null;
@@ -88,26 +89,6 @@ export const sharedDeviceConfigurationFromSettingsPayload = (
   return undefined;
 };
 
-/**
- * iCloud service restrictions. Apple's Restrictions payload has no single
- * "iCloud" switch, so the tenant's one checkbox maps to the documented
- * iCloud-backed service keys.
- */
-export const SHARED_IPAD_ICLOUD_RESTRICTION_KEYS = [
-  "allowCloudAddressBook",
-  "allowCloudBackup",
-  "allowCloudBookmarks",
-  "allowCloudCalendar",
-  "allowCloudDesktopAndDocuments",
-  "allowCloudDocumentSync",
-  "allowCloudFreeform",
-  "allowCloudKeychainSync",
-  "allowCloudMail",
-  "allowCloudNotes",
-  "allowCloudPhotoLibrary",
-  "allowCloudReminders",
-] as const;
-
 const stableUuid = async (value: string): Promise<string> => {
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
@@ -118,12 +99,6 @@ const stableUuid = async (value: string): Promise<string> => {
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-};
-
-type SharedIpadRestrictions = {
-  readonly allowSharedDeviceTemporarySession: boolean;
-} & {
-  readonly [Key in (typeof SHARED_IPAD_ICLOUD_RESTRICTION_KEYS)[number]]: boolean;
 };
 
 const encoder = new TextEncoder();
@@ -143,10 +118,11 @@ export const buildSharedIpadRestrictionsProfile = async (input: {
   readonly contentType: string;
 }> => {
   const identifier = sharedIpadRestrictionsProfileIdentifier(input.deviceId);
-  const restrictions = Object.fromEntries([
-    ["allowSharedDeviceTemporarySession", input.settings.guestSessionAllowed],
-    ...SHARED_IPAD_ICLOUD_RESTRICTION_KEYS.map((key) => [key, input.settings.allowIcloud]),
-  ]) as SharedIpadRestrictions;
+  // Apple marks this key `sharedipad: required`; every other tenant setting
+  // either travels in the Settings command or has no valid Shared iPad control.
+  const restrictions = {
+    allowSharedDeviceTemporarySession: input.settings.guestSessionAllowed,
+  };
 
   const payload = {
     PayloadType: "com.apple.applicationaccess",

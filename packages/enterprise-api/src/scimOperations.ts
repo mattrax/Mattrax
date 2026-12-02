@@ -306,12 +306,27 @@ const createUser = (db: EnterpriseDb, input: ScimCreateUserInput) =>
           });
 
         if (user) {
+          // SCIM is below Entra but above Google/manual/ASM. Adopting one of
+          // those rows must also move ownership, otherwise a later ASM
+          // reconcile could disable a person SCIM now provisions. An Entra
+          // row keeps its owner and provider id.
+          const takesOwnership =
+            user.source !== "entra" &&
+            (user.source === "scim" ||
+              user.source === "google" ||
+              user.source === "manual" ||
+              user.source === "asm");
+
           yield* tx
             .update(schema.user)
             .set({
               // Only overwrite what the IdP actually supplied.
               ...(suppliedName ? { name: suppliedName } : {}),
-              ...(externalId ? { externalId } : {}),
+              ...(takesOwnership
+                ? { source: "scim", externalId: externalId ?? null }
+                : externalId
+                  ? { externalId }
+                  : {}),
               updatedAt: timestamp,
             })
             .where(eq(schema.user.id, user.id));

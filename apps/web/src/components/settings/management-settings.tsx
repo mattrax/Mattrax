@@ -205,7 +205,6 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
   const [asmTemporaryOnly, setAsmTemporaryOnly] = createSignal(false);
   const [asmSessionTimeout, setAsmSessionTimeout] = createSignal("");
   const [asmGuestAllowed, setAsmGuestAllowed] = createSignal(true);
-  const [asmAllowIcloud, setAsmAllowIcloud] = createSignal(true);
   const [vppContent, setVppContent] = createSignal("");
   const [vppEncoding, setVppEncoding] = createSignal<"text" | "base64">("text");
   const [vppFileName, setVppFileName] = createSignal("");
@@ -403,7 +402,6 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
             ? Number(asmSessionTimeout())
             : null,
           guestSessionAllowed: asmGuestAllowed(),
-          allowIcloud: asmAllowIcloud(),
         },
       }),
     onSettled: () => void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) }),
@@ -419,7 +417,6 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
       setAsmTemporaryOnly(data.sharedIpadSettings?.temporarySessionOnly ?? false);
       setAsmSessionTimeout(data.sharedIpadSettings?.temporarySessionTimeoutSeconds?.toString() ?? "");
       setAsmGuestAllowed(data.sharedIpadSettings?.guestSessionAllowed ?? true);
-      setAsmAllowIcloud(data.sharedIpadSettings?.allowIcloud ?? true);
     },
   );
 
@@ -1508,10 +1505,11 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                         <div>
                           <p class="font-medium text-foreground">Shared iPad settings</p>
                           <p class="text-xs leading-relaxed text-muted-foreground">
-                            Delivered only to supervised iPads in Shared iPad mode. These values
-                            do not affect a normal iPad, iPhone or Mac. Changes are applied on
-                            the device's next check-in; Apple does not report whether a device is
-                            currently in Shared iPad mode.
+                            Delivered to every iPad in a device enrollment for this tenant.
+                            Settings take effect only when the device is actually in Shared iPad
+                            mode; Apple does not report that mode, so Mattrax cannot detect it.
+                            Disabling education removes the guest-session restriction but does not
+                            revert temporary-session or resident-user values already sent.
                           </p>
                         </div>
                         <CheckboxField
@@ -1527,8 +1525,13 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                               type="number"
                               min="1"
                               max="1000"
-                              placeholder="Apple default (10)"
-                              value={asmMaximumUsers()}
+                              disabled={asmTemporaryOnly()}
+                              placeholder={
+                                asmTemporaryOnly()
+                                  ? "Ignored for temporary sessions only"
+                                  : "Apple default (10)"
+                              }
+                              value={asmTemporaryOnly() ? "" : asmMaximumUsers()}
                               onInput={(event) => setAsmMaximumUsers(event.currentTarget.value)}
                             />
                           </Field>
@@ -1546,18 +1549,16 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                         <div class="flex flex-wrap gap-4">
                           <CheckboxField
                             checked={asmTemporaryOnly()}
-                            onCheckedChange={setAsmTemporaryOnly}
+                            onCheckedChange={(checked) => {
+                              setAsmTemporaryOnly(checked);
+                              if (checked) setAsmGuestAllowed(true);
+                            }}
                             label="Temporary sessions only"
                           />
                           <CheckboxField
                             checked={asmGuestAllowed()}
                             onCheckedChange={setAsmGuestAllowed}
                             label="Allow guest sessions"
-                          />
-                          <CheckboxField
-                            checked={asmAllowIcloud()}
-                            onCheckedChange={setAsmAllowIcloud}
-                            label="Allow iCloud"
                           />
                         </div>
                       </Show>

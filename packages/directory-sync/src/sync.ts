@@ -326,8 +326,10 @@ export const applyUserPage = (
       const name = user.name?.trim() || email;
 
       if (!existing) {
+        const id = UserId.make();
+
         inserts.push({
-          id: UserId.make(),
+          id,
           organizationId,
           name,
           email,
@@ -337,6 +339,9 @@ export const applyUserPage = (
           createdAt: timestamp,
           updatedAt: timestamp,
         });
+        // A new person is a change the caller must be able to wake for, the
+        // same way a membership change is.
+        context.changedUserIds.add(id);
       } else {
         // Only write when something changed. Google has no delta cursor, so a
         // full sync runs every time; bumping `updatedAt` on every row would
@@ -669,7 +674,10 @@ export const applyGroupPage = (
       }
 
       for (const userId of desiredUserIds)
-        if (!existingMembers.has(userId)) memberInserts.push({ groupId, userId });
+        if (!existingMembers.has(userId)) {
+          memberInserts.push({ groupId, userId });
+          changedMembers.add(userId);
+        }
 
       for (const userId of explicitRemovals)
         if (!desiredUserIds.has(userId) && existingMembers.has(userId))

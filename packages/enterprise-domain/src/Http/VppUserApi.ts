@@ -13,9 +13,9 @@ import { TenantAdamIdParam, TenantParam } from "./Params.js";
  * User-based Apps & Books assignment lives in its own group.
  *
  * `EnterpriseApi` is already at the size the declaration emitter can
- * serialise; these two endpoints would push the generated group type over the
- * limit. They stay in the same served API and client, just as a separate
- * group.
+ * serialise; these endpoints (and the assignments read) would push the
+ * generated group type over the limit. They stay in the same served API and
+ * client, just as a separate group.
  */
 export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
   .add(

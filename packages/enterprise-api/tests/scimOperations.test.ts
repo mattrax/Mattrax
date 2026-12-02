@@ -3,6 +3,7 @@ import type { HttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../config/testing/recorder.ts";
 import { ScimMembershipNotifier, makeScimOperations } from "@mattrax/enterprise-api";
+import { applyAsmRoster } from "@mattrax/enterprise-backend";
 import { makeDb, runEffect } from "./helpers.js";
 import { HttpClientTest } from "./httpClient.js";
 
@@ -61,6 +62,110 @@ describe("ScimOperations users", () => {
       email: "ada@example.com",
       externalId: "idp-1",
       name: "Ada Lovelace",
+      source: "scim",
+      disabled: false,
+    });
+  });
+
+  it("keeps SCIM ownership when ASM runs after provisioning", async () => {
+    const db = makeDb();
+    const scim = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+      }),
+    );
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [
+          {
+            externalId: "asm-ada",
+            email: "ada@example.com",
+            name: "ASM Ada",
+            roles: ["Student"],
+            locationIds: [],
+          },
+        ],
+        classes: [
+          {
+            externalId: "asm-class-1",
+            name: "Maths",
+            membershipExternalIds: ["asm-ada"],
+          },
+        ],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === scim.user.id)).toMatchObject({
+      source: "scim",
+      externalId: "scim-ada",
+    });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === scim.user.id)).toMatchObject({
+      source: "scim",
+      disabled: false,
+    });
+  });
+
+  it("takes SCIM ownership of an ASM row and protects it from ASM removal", async () => {
+    const db = makeDb();
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [
+          {
+            externalId: "asm-ada",
+            email: "ada@example.com",
+            name: "ASM Ada",
+            roles: ["Student"],
+            locationIds: [],
+          },
+        ],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    const asmUser = db.store.user.find((user: any) => user.email === "ada@example.com");
+
+    const scim = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+      }),
+    );
+
+    expect(scim.created).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === asmUser.id)).toMatchObject({
+      source: "scim",
+      externalId: "scim-ada",
+    });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === asmUser.id)).toMatchObject({
       source: "scim",
       disabled: false,
     });

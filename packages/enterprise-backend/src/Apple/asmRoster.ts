@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import { syncDirectory } from "@mattrax/directory-sync";
@@ -9,17 +9,16 @@ import type { AsmDirectoryUser, AsmRosterMapping } from "@mattrax/apple-business
 /**
  * Apply an ASM roster to the tenant directory.
  *
- * ASM shares the directory pipeline with Entra and Google, so import,
- * deduplication, leaver handling and group membership all behave the same:
+ * ASM shares the directory pipeline with Entra and Google, but it is the
+ * lowest-precedence source:
  *
- * - a person already owned by another directory provider is never rewritten;
- *   the ASM record is a duplicate and is skipped;
- * - a manual or SCIM person with the same address is adopted and attributed to
- *   ASM (the shared pipeline's existing rule);
+ * - a person owned by Entra, SCIM, Google or manual remains that provider's
+ *   row; ASM only adds class membership through the member's address;
  * - classes become directory groups and their instructor/student ids become
  *   group memberships;
- * - Apple's listing is authoritative, so people and classes Apple no longer
- *   returns are disabled/removed without touching device links.
+ * - Apple's listing is authoritative for ASM-owned state: ASM memberships and
+ *   people are removed when they disappear, while a class group row and its
+ *   non-ASM members survive. Device links and policy targets keep a person.
  */
 const ASM_DIRECTORY_PROVIDER: DirectoryProviderDefinition = {
   id: "asm",
@@ -119,12 +118,14 @@ export const applyAsmRoster = (
  *
  * - a person still `source = 'asm'` that vanished from the roster is disabled
  *   when nothing links them to a device or policy, and kept intact otherwise;
+ * - a live class keeps its group row and every member owned by another
+ *   provider, but ASM-owned memberships that Apple no longer lists are removed;
  * - a class that vanished keeps its group row and every membership belonging
  *   to a person another provider owns. Only memberships of ASM-owned people
  *   are deleted. A later roster run that lists the class again restores them.
  *
- * Counting the state that changed lets the caller wake the same devices a
- * directory delivery would.
+ * The person disable re-reads `source` before writing, so a concurrent SCIM
+ * adoption cannot be disabled by a stale ASM listing.
  */
 const reconcileAsmRosterRemovals = (
   db: EnterpriseDb,
@@ -138,9 +139,7 @@ const reconcileAsmRosterRemovals = (
     const asmUsers = yield* db
       .select({ id: schema.user.id, externalId: schema.user.externalId })
       .from(schema.user)
-      .where(
-        and(eq(schema.user.organizationId, organizationId), eq(schema.user.source, "asm")),
-      );
+      .where(and(eq(schema.user.organizationId, organizationId), eq(schema.user.source, "asm")));
 
     const staleUsers = asmUsers.filter(
       (user) => !user.externalId || !seenUsers.has(user.externalId),
@@ -180,6 +179,9 @@ const reconcileAsmRosterRemovals = (
       const removable = ids.filter((id) => !owned.has(id));
 
       if (removable.length) {
+        // Re-check ownership at write time: SCIM may have adopted the row
+        // after the initial read. The UPDATE never disables a row another
+        // source now owns.
         yield* db
           .update(schema.user)
           .set({ disabled: true, updatedAt: new Date() })
@@ -187,16 +189,39 @@ const reconcileAsmRosterRemovals = (
             and(
               eq(schema.user.organizationId, organizationId),
               inArray(schema.user.id, removable),
+              eq(schema.user.source, "asm"),
             ),
           );
-        yield* db
-          .delete(schema.userGroupMember)
-          .where(inArray(schema.userGroupMember.userId, removable));
-        changed += removable.length;
+
+        const stillAsm = yield* db
+          .select({ id: schema.user.id })
+          .from(schema.user)
+          .where(
+            and(
+              eq(schema.user.organizationId, organizationId),
+              inArray(schema.user.id, removable),
+              eq(schema.user.source, "asm"),
+            ),
+          );
+
+        if (stillAsm.length) {
+          const stillAsmIds = stillAsm.map((user) => user.id);
+
+          yield* db
+            .delete(schema.userGroupMember)
+            .where(inArray(schema.userGroupMember.userId, stillAsmIds));
+          changed += stillAsmIds.length;
+        }
       }
     }
 
-    const seenClasses = new Set(mapping.classes.map((klass) => klass.externalId));
+    const emailByExternalId = new Map(
+      mapping.users.map((user) => [user.externalId, user.email] as const),
+    );
+    const classesByExternalId = new Map(
+      mapping.classes.map((klass) => [klass.externalId, klass] as const),
+    );
+
     const asmGroups = yield* db
       .select({ id: schema.userGroup.id, externalId: schema.userGroup.externalId })
       .from(schema.userGroup)
@@ -207,39 +232,123 @@ const reconcileAsmRosterRemovals = (
         ),
       );
 
-    const staleGroupIds = asmGroups
-      .filter((group) => !group.externalId || !seenClasses.has(group.externalId))
-      .map((group) => group.id);
-
-    if (staleGroupIds.length) {
+    if (asmGroups.length) {
       const memberships = yield* db
         .select({
           groupId: schema.userGroupMember.groupId,
           userId: schema.userGroupMember.userId,
         })
         .from(schema.userGroupMember)
-        .where(inArray(schema.userGroupMember.groupId, staleGroupIds));
+        .where(
+          inArray(
+            schema.userGroupMember.groupId,
+            asmGroups.map((group) => group.id),
+          ),
+        );
 
       if (memberships.length) {
         const memberIds = [...new Set(memberships.map((member) => member.userId))];
         const members = yield* db
-          .select({ id: schema.user.id, source: schema.user.source })
+          .select({
+            id: schema.user.id,
+            email: schema.user.email,
+            externalId: schema.user.externalId,
+            source: schema.user.source,
+          })
           .from(schema.user)
           .where(inArray(schema.user.id, memberIds));
-        const asmMemberIds = new Set(
-          members.filter((member) => member.source === "asm").map((member) => member.id),
+        const memberById = new Map(members.map((member) => [member.id, member] as const));
+
+        // Resolve every ASM-owned person the roster still lists, so a live
+        // class can distinguish a departed ASM member from a non-ASM member
+        // that must be kept.
+        const desiredExternalIds = [
+          ...new Set(
+            mapping.classes.flatMap((klass) => [...klass.membershipExternalIds]),
+          ),
+        ];
+        const desiredEmails = [
+          ...new Set(
+            desiredExternalIds.flatMap((externalId) => {
+              const email = emailByExternalId.get(externalId);
+
+              return email ? [email] : [];
+            }),
+          ),
+        ];
+
+        const desiredAsmUsers =
+          desiredExternalIds.length > 0 || desiredEmails.length > 0
+            ? yield* db
+                .select({
+                  id: schema.user.id,
+                  email: schema.user.email,
+                  externalId: schema.user.externalId,
+                })
+                .from(schema.user)
+                .where(
+                  and(
+                    eq(schema.user.organizationId, organizationId),
+                    eq(schema.user.source, "asm"),
+                    or(
+                      ...(desiredExternalIds.length
+                        ? [inArray(schema.user.externalId, desiredExternalIds)]
+                        : []),
+                      ...(desiredEmails.length
+                        ? [inArray(schema.user.email, desiredEmails)]
+                        : []),
+                    ),
+                  ),
+                )
+            : [];
+
+        const desiredByExternalId = new Map(
+          desiredAsmUsers.flatMap((user) =>
+            user.externalId ? ([[user.externalId, user.id]] as const) : [],
+          ),
+        );
+        const desiredByEmail = new Map(
+          desiredAsmUsers.map((user) => [user.email.trim().toLowerCase(), user.id] as const),
         );
 
-        if (asmMemberIds.size) {
-          yield* db
-            .delete(schema.userGroupMember)
-            .where(
-              and(
-                inArray(schema.userGroupMember.groupId, staleGroupIds),
-                inArray(schema.userGroupMember.userId, [...asmMemberIds]),
-              ),
-            );
-          changed += asmMemberIds.size;
+        for (const group of asmGroups) {
+          const groupMembers = memberships.filter((member) => member.groupId === group.id);
+
+          if (groupMembers.length === 0) continue;
+
+          const klass = group.externalId ? classesByExternalId.get(group.externalId) : undefined;
+          const desired = new Set<string>();
+
+          if (klass)
+            for (const externalId of klass.membershipExternalIds) {
+              const email = emailByExternalId.get(externalId);
+              const userId =
+                desiredByExternalId.get(externalId) ??
+                (email ? desiredByEmail.get(email.trim().toLowerCase()) : undefined);
+
+              if (userId) desired.add(userId);
+            }
+
+          // A vanished class has no desired members; a live class keeps the
+          // ASM members it still lists. Non-ASM memberships always survive.
+          const removals = groupMembers.flatMap((member) => {
+            if (memberById.get(member.userId)?.source !== "asm") return [];
+            if (klass && desired.has(member.userId)) return [];
+
+            return [member.userId];
+          });
+
+          if (removals.length) {
+            yield* db
+              .delete(schema.userGroupMember)
+              .where(
+                and(
+                  eq(schema.userGroupMember.groupId, group.id),
+                  inArray(schema.userGroupMember.userId, removals),
+                ),
+              );
+            changed += removals.length;
+          }
         }
       }
     }

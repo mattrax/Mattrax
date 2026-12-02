@@ -282,6 +282,56 @@ describe("ASM roster directory mapping", () => {
       source: "manual",
       createdAt: now,
     });
+    seedUser(db, {
+      id: "asm-byod",
+      email: "byod@acme.test",
+      source: "asm",
+      externalId: "asm-byod",
+    });
+    seedUser(db, {
+      id: "asm-apple-user",
+      email: "apple-user@acme.test",
+      source: "asm",
+      externalId: "asm-apple-user",
+    });
+    seedUser(db, {
+      id: "asm-vpp",
+      email: "vpp@acme.test",
+      source: "asm",
+      externalId: "asm-vpp",
+    });
+    seedUser(db, {
+      id: "entra-owned",
+      email: "entra-owned@acme.test",
+      source: "entra",
+      externalId: "entra-owned",
+    });
+
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "asm-linked",
+      source: "manual",
+      createdAt: now,
+    });
+    db.store.device_apple_user.push({
+      deviceId: "device-1",
+      userId: "apple-user@acme.test",
+      directoryUserId: "asm-apple-user",
+      identitySource: "managed-apple-account",
+      identityVerifiedAt: null,
+    });
+    db.store.apple_byod_enrollment.push({
+      id: "byod-1",
+      organizationId,
+      directoryUserId: "asm-byod",
+    });
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: "asm-vpp",
+      adamId: "123",
+      state: "assigned",
+    });
     db.store.user_policy.push({
       organizationId,
       userId: "asm-policied",
@@ -301,7 +351,139 @@ describe("ASM roster directory mapping", () => {
 
     expect(db.store.user.find((user: any) => user.id === "asm-linked")?.disabled).toBe(false);
     expect(db.store.user.find((user: any) => user.id === "asm-policied")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "asm-byod")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "asm-apple-user")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "asm-vpp")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "entra-owned")?.disabled).toBe(false);
     expect(db.store.user.find((user: any) => user.id === "asm-gone")?.disabled).toBe(true);
+  });
+
+  it("applies the full precedence matrix without ASM taking a row", async () => {
+    const db = makeDb();
+
+    for (const source of ["entra", "scim", "google", "manual"] as const)
+      seedUser(db, {
+        id: `${source}-1`,
+        email: `${source}@acme.test`,
+        source,
+        externalId: `${source}-external`,
+      });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: (["entra", "scim", "google", "manual"] as const).map((source) => ({
+          externalId: `asm-${source}`,
+          email: `${source}@acme.test`,
+          name: `ASM ${source}`,
+          roles: [],
+          locationIds: [],
+        })),
+        classes: [
+          {
+            externalId: "asm-class-1",
+            name: "Everyone",
+            membershipExternalIds: ["asm-entra", "asm-scim", "asm-google", "asm-manual"],
+          },
+        ],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    for (const source of ["entra", "scim", "google", "manual"] as const)
+      expect(db.store.user.find((user: any) => user.email === `${source}@acme.test`)).toMatchObject({
+        source,
+        externalId: `${source}-external`,
+      });
+
+    const group = db.store.user_group.find(
+      (candidate: any) => candidate.externalId === "asm-class-1",
+    );
+    expect(memberEmails(db, group.id)).toEqual([
+      "entra@acme.test",
+      "google@acme.test",
+      "manual@acme.test",
+      "scim@acme.test",
+    ]);
+
+    // Higher provider sources still adopt lower ones when they run later.
+    for (const [source, lower, email] of [
+      ["google", "asm", "asm-person@acme.test"],
+      ["entra", "google", "google-person@acme.test"],
+      ["entra", "manual", "manual-person@acme.test"],
+    ] as const) {
+      seedUser(db, {
+        id: `${lower}-${email}`,
+        email,
+        source: lower,
+        externalId: `${lower}-id`,
+      });
+      await runEffect(
+        applyUserPage(
+          db,
+          [{ externalId: `${source}-id-${email}`, email, name: `${source} name` }],
+          {
+            organizationId,
+            source,
+            seenExternalIds: new Set(),
+            changedUserIds: new Set(),
+            at: now,
+          },
+        ),
+      );
+      expect(db.store.user.find((user: any) => user.email === email)).toMatchObject({
+        source,
+        externalId: `${source}-id-${email}`,
+      });
+    }
+  });
+
+  it("shrinks membership of a class that still exists", async () => {
+    const db = makeDb();
+
+    const roster = (members: string[]) => ({
+      users: [
+        {
+          externalId: "asm-a",
+          email: "a@acme.test",
+          name: "A",
+          roles: [],
+          locationIds: [],
+        },
+        {
+          externalId: "asm-b",
+          email: "b@acme.test",
+          name: "B",
+          roles: [],
+          locationIds: [],
+        },
+      ],
+      classes: [
+        {
+          externalId: "asm-class-1",
+          name: "Maths",
+          membershipExternalIds: members,
+        },
+      ],
+      skipped: 0,
+      duplicates: 0,
+    });
+
+    await runEffect(applyAsmRoster(db, organizationId, roster(["asm-a", "asm-b"])));
+
+    const group = db.store.user_group.find(
+      (candidate: any) => candidate.externalId === "asm-class-1",
+    );
+    seedUser(db, { id: "manual-member", email: "manual@acme.test", source: "manual" });
+    db.store.user_group_member.push({ groupId: group.id, userId: "manual-member" });
+
+    await runEffect(applyAsmRoster(db, organizationId, roster(["asm-a"])));
+
+    expect(memberEmails(db, group.id)).toEqual(["a@acme.test", "manual@acme.test"]);
+    expect(db.store.user.find((user: any) => user.email === "b@acme.test")?.disabled).toBe(false);
+    expect(
+      db.store.user_group.find((candidate: any) => candidate.externalId === "asm-class-1"),
+    ).toMatchObject({ source: "asm" });
   });
 
   it("links Shared iPad channels for display without verifying the person", async () => {

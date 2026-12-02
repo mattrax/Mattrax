@@ -1,6 +1,9 @@
 import { HttpClientTest } from "./httpClient.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { readFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
+import { parsePlist } from "@mattrax/plist";
 import { schema } from "@mattrax/enterprise-core";
 import { AppleDeviceEvent, MdmOrigin } from "@mattrax/management-backend";
 import {
@@ -9,7 +12,6 @@ import {
   buildSharedIpadRestrictionsProfile,
   sharedDeviceConfigurationFromSettingsPayload,
   sharedIpadRestrictionsProfileIdentifier,
-  SHARED_IPAD_ICLOUD_RESTRICTION_KEYS,
 } from "@mattrax/mdm-apple";
 import { isAppleSharedIpadSettingsDevice } from "@mattrax/enterprise-domain";
 import { appleIdentityCertificate, dbRows, makeDb, tableName } from "./fake-db.js";
@@ -88,6 +90,9 @@ const enroll = async (backend: ReturnType<typeof setup>["backend"]) => {
 
 const commands = (db: ReturnType<typeof setup>["db"]) => dbRows(db, tableName(schema.deviceCommand));
 
+const commandRows = (db: ReturnType<typeof setup>["db"]) =>
+  db.store[tableName(schema.deviceCommand)] ?? [];
+
 const profileText = (command: Row): string => {
   const payload = command.payload as { Payload?: string };
   const encoded = payload.Payload ?? "";
@@ -112,15 +117,26 @@ const configure = (
   });
 };
 
+type TestSettings = {
+  maximumUsers: number | null;
+  temporarySessionOnly: boolean;
+  temporarySessionTimeoutSeconds: number | null;
+  guestSessionAllowed: boolean;
+  allowIcloud: boolean;
+};
+
+const settings = (overrides: Partial<TestSettings> = {}): TestSettings => ({
+  maximumUsers: 20,
+  temporarySessionOnly: false,
+  temporarySessionTimeoutSeconds: 3600,
+  guestSessionAllowed: false,
+  allowIcloud: false,
+  ...overrides,
+});
+
 const seedEducation = (
   db: ReturnType<typeof setup>["db"],
-  settings: {
-    maximumUsers: number | null;
-    temporarySessionOnly: boolean;
-    temporarySessionTimeoutSeconds: number | null;
-    guestSessionAllowed: boolean;
-    allowIcloud: boolean;
-  } | null,
+  value: TestSettings | null,
   educationEnabled = true,
 ) => {
   db.store[tableName(schema.appleSchoolManager)] = [
@@ -128,7 +144,7 @@ const seedEducation = (
       __table: tableName(schema.appleSchoolManager),
       organizationId: "org-1",
       educationEnabled,
-      sharedIpadSettings: settings,
+      sharedIpadSettings: value,
       status: "active",
       rosterStatus: "unconfigured",
       createdAt: now,
@@ -153,23 +169,31 @@ const sharedProfileCommands = (db: ReturnType<typeof setup>["db"], id: string) =
 
     const payload = row.payload as { Identifier?: string; Payload?: string };
 
-    return (
-      payload.Identifier === id ||
-      (payload.Payload ? profileText(row).includes(id) : false)
-    );
+    return payload.Identifier === id || (payload.Payload ? profileText(row).includes(id) : false);
   });
 
+const acknowledgeProfileCommands = (db: ReturnType<typeof setup>["db"]) => {
+  for (const row of commandRows(db)) if (row.requestType === "InstallProfile") row.status = "succeeded";
+};
+
+const fixture = parseYaml(
+  readFileSync(new URL("./fixtures/apple-shared-ipad.yaml", import.meta.url), "utf8"),
+) as {
+  settings: { SharedDeviceConfiguration: { keys: Record<string, { sharedipad: string }> } };
+  applicationaccess: Record<string, { sharedipad: string }>;
+};
+
 describe("Shared iPad settings compiler", () => {
-  it("emits Apple's SharedDeviceConfiguration item and omits unset numerics", () => {
-    expect(
-      buildSharedDeviceConfigurationSettings({
-        maximumUsers: 20,
-        temporarySessionOnly: true,
-        temporarySessionTimeoutSeconds: 3600,
-        guestSessionAllowed: false,
-        allowIcloud: false,
-      }),
-    ).toEqual({
+  it("emits exactly the SharedDeviceConfiguration keys present in Apple's schema", () => {
+    const built = buildSharedDeviceConfigurationSettings({
+      maximumUsers: 20,
+      temporarySessionOnly: true,
+      temporarySessionTimeoutSeconds: 3600,
+      guestSessionAllowed: false,
+      allowIcloud: false,
+    });
+
+    expect(built).toEqual({
       Settings: [
         {
           Item: "SharedDeviceConfiguration",
@@ -179,6 +203,10 @@ describe("Shared iPad settings compiler", () => {
         },
       ],
     });
+
+    const emitted = Object.keys(built.Settings[0]!).filter((key) => key !== "Item");
+    const allowed = fixture.settings.SharedDeviceConfiguration.keys;
+    for (const key of emitted) expect(allowed[key]?.sharedipad).toBe("required");
 
     expect(
       buildSharedDeviceConfigurationSettings({
@@ -193,24 +221,47 @@ describe("Shared iPad settings compiler", () => {
     });
   });
 
-  it("compiles guest and iCloud access into Apple's restrictions payload", async () => {
+  it("compiles only the sharedipad-required guest restriction", async () => {
     const profile = await buildSharedIpadRestrictionsProfile({
       deviceId: "device-1",
-      settings: {
-        maximumUsers: 20,
-        temporarySessionOnly: true,
-        temporarySessionTimeoutSeconds: 3600,
-        guestSessionAllowed: false,
-        allowIcloud: false,
-      },
+      settings: settings({ guestSessionAllowed: false }),
     });
-    const text = new TextDecoder().decode(profile.content);
+    const plist = await Effect.runPromise(parsePlist(new TextDecoder().decode(profile.content)));
+    const payloads = Schema.decodeUnknownSync(
+      Schema.Struct({
+        PayloadContent: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+      }),
+    )(plist).PayloadContent;
 
     expect(profile.identifier).toBe(sharedIpadRestrictionsProfileIdentifier("device-1"));
-    expect(text).toContain("com.apple.applicationaccess");
-    expect(text).toContain("allowSharedDeviceTemporarySession");
-    for (const key of SHARED_IPAD_ICLOUD_RESTRICTION_KEYS) expect(text).toContain(key);
-    expect(text).toContain("<false/>");
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toMatchObject({
+      PayloadType: "com.apple.applicationaccess",
+      allowSharedDeviceTemporarySession: false,
+    });
+
+    const keys = Object.keys(payloads[0]!).filter(
+      (key) =>
+        !["PayloadType", "PayloadIdentifier", "PayloadUUID", "PayloadVersion", "PayloadDisplayName"].includes(
+          key,
+        ),
+    );
+    expect(keys).toEqual(["allowSharedDeviceTemporarySession"]);
+    expect(fixture.applicationaccess.allowSharedDeviceTemporarySession?.sharedipad).toBe(
+      "required",
+    );
+
+    for (const key of keys) {
+      const mode = fixture.applicationaccess[key]?.sharedipad;
+      expect(mode).not.toBe("forbidden");
+      expect(mode).not.toBe("not-applicable");
+    }
+
+    expect(keys.some((key) => key.startsWith("allowCloud"))).toBe(false);
+    expect(keys).not.toContain("allowCloudDocumentSync");
+    expect(keys).not.toContain("allowCloudBackup");
+    expect(keys).not.toContain("allowCloudKeychainSync");
+    expect(keys).not.toContain("allowCloudPhotoLibrary");
   });
 
   it("is scoped to iPads in a device enrollment", () => {
@@ -255,13 +306,7 @@ describe("Shared iPad settings check-in delivery", () => {
 
     await enroll(backend);
     configure(db);
-    seedEducation(db, {
-      maximumUsers: 20,
-      temporarySessionOnly: true,
-      temporarySessionTimeoutSeconds: 3600,
-      guestSessionAllowed: false,
-      allowIcloud: false,
-    });
+    seedEducation(db, settings());
 
     await checkin(backend);
 
@@ -271,7 +316,7 @@ describe("Shared iPad settings check-in delivery", () => {
     expect(sharedDeviceConfigurationFromSettingsPayload(first[0]!.payload as any)).toEqual({
       Item: "SharedDeviceConfiguration",
       ResidentUsers: 20,
-      TemporarySessionOnly: true,
+      TemporarySessionOnly: false,
       TemporarySessionTimeout: 3600,
     });
 
@@ -280,20 +325,11 @@ describe("Shared iPad settings check-in delivery", () => {
     expect(installed[0]!.requestType).toBe("InstallProfile");
     expect(profileText(installed[0]!)).toContain("allowSharedDeviceTemporarySession");
 
-    // An unchanged check-in is a no-op.
     await checkin(backend);
     expect(sharedSettingsCommands(db)).toHaveLength(1);
     expect(sharedProfileCommands(db, sharedIpadRestrictionsProfileIdentifier(id))).toHaveLength(1);
 
-    // A changed value is delivered again on the next check-in. The restrictions
-    // profile is unchanged, so it is not re-installed.
-    seedEducation(db, {
-      maximumUsers: 30,
-      temporarySessionOnly: true,
-      temporarySessionTimeoutSeconds: 3600,
-      guestSessionAllowed: false,
-      allowIcloud: false,
-    });
+    seedEducation(db, settings({ maximumUsers: 30 }));
     await checkin(backend);
 
     const changed = sharedSettingsCommands(db);
@@ -303,32 +339,136 @@ describe("Shared iPad settings check-in delivery", () => {
     ).toContainEqual(expect.objectContaining({ ResidentUsers: 30 }));
     expect(sharedProfileCommands(db, sharedIpadRestrictionsProfileIdentifier(id))).toHaveLength(1);
 
-    // Disabling education removes the restrictions profile and sends no new
-    // settings values. Acknowledge the installed profile first, as a device
-    // would, so the removal is not waiting behind an in-flight install.
-    for (const row of db.store[tableName(schema.deviceCommand)] ?? [])
-      if (row.requestType === "InstallProfile") row.status = "succeeded";
-
-    seedEducation(
-      db,
-      {
-        maximumUsers: 30,
-        temporarySessionOnly: true,
-        temporarySessionTimeoutSeconds: 3600,
-        guestSessionAllowed: false,
-        allowIcloud: false,
-      },
-      false,
-    );
+    acknowledgeProfileCommands(db);
+    seedEducation(db, settings({ maximumUsers: 30 }), false);
     await checkin(backend);
 
-    const removals = commands(db).filter(
-      (row) =>
-        row.requestType === "RemoveProfile" &&
-        JSON.stringify(row.payload).includes(sharedIpadRestrictionsProfileIdentifier(id)),
-    );
-    expect(removals).toHaveLength(1);
+    expect(
+      sharedProfileCommands(db, sharedIpadRestrictionsProfileIdentifier(id)).filter(
+        (row) => row.requestType === "RemoveProfile",
+      ),
+    ).toHaveLength(1);
     expect(sharedSettingsCommands(db)).toHaveLength(2);
+  });
+
+  it("does not re-queue when MySQL returns the JSON keys in a different order", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings());
+    await checkin(backend);
+
+    const row = commandRows(db).find(
+      (candidate) =>
+        candidate.requestType === "Settings" &&
+        sharedDeviceConfigurationFromSettingsPayload(candidate.payload as any) !== undefined,
+    );
+    expect(row).toBeDefined();
+
+    const item = sharedDeviceConfigurationFromSettingsPayload(row!.payload as any)!;
+    row!.payload = {
+      Settings: [
+        Object.fromEntries(Object.entries(item).reverse()),
+      ],
+    };
+    row!.status = "succeeded";
+
+    await checkin(backend);
+    expect(sharedSettingsCommands(db)).toHaveLength(1);
+  });
+
+  it("retries a failed or expired attempt only after the retry window", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings());
+    await checkin(backend);
+
+    const first = commandRows(db).find(
+      (candidate) =>
+        candidate.requestType === "Settings" &&
+        sharedDeviceConfigurationFromSettingsPayload(candidate.payload as any) !== undefined,
+    )!;
+    first.status = "failed";
+    first.updatedAt = now;
+
+    await checkin(backend);
+    expect(sharedSettingsCommands(db)).toHaveLength(1);
+
+    vi.setSystemTime(new Date(now.getTime() + 25 * 60 * 60 * 1000));
+    await checkin(backend);
+    expect(sharedSettingsCommands(db)).toHaveLength(2);
+
+    const second = commandRows(db).filter(
+      (candidate) =>
+        candidate.requestType === "Settings" &&
+        sharedDeviceConfigurationFromSettingsPayload(candidate.payload as any) !== undefined,
+    )[1]!;
+    second.status = "expired";
+    second.updatedAt = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+
+    const before = sharedSettingsCommands(db).length;
+    await checkin(backend);
+    expect(sharedSettingsCommands(db)).toHaveLength(before);
+
+    vi.setSystemTime(new Date(now.getTime() + 50 * 60 * 60 * 1000));
+    await checkin(backend);
+    expect(sharedSettingsCommands(db)).toHaveLength(before + 1);
+  });
+
+  it("waits for an in-flight install before queuing removal", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings());
+    await checkin(backend);
+
+    const id = sharedIpadRestrictionsProfileIdentifier(deviceId(db));
+    expect(sharedProfileCommands(db, id)).toHaveLength(1);
+    expect(sharedProfileCommands(db, id)[0]!.status).toBe("queued");
+
+    seedEducation(db, settings(), false);
+    await checkin(backend);
+
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "RemoveProfile"),
+    ).toHaveLength(0);
+
+    for (const row of commandRows(db)) if (row.requestType === "InstallProfile") row.status = "succeeded";
+    await checkin(backend);
+
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "RemoveProfile"),
+    ).toHaveLength(1);
+  });
+
+  it("coexists with legacy policy reconciliation across check-ins", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db, { osVersion: "12.0" });
+    seedEducation(db, settings());
+    await checkin(backend);
+
+    const id = sharedIpadRestrictionsProfileIdentifier(deviceId(db));
+    expect(sharedProfileCommands(db, id)).toHaveLength(1);
+
+    acknowledgeProfileCommands(db);
+
+    for (let run = 0; run < 3; run++) {
+      vi.setSystemTime(new Date(now.getTime() + (run + 2) * 60 * 60 * 1000));
+      await checkin(backend);
+    }
+
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "RemoveProfile"),
+    ).toHaveLength(0);
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "InstallProfile"),
+    ).toHaveLength(1);
   });
 
   it("sends nothing to an iPhone or a user-enrolled iPad", async () => {
@@ -336,13 +476,7 @@ describe("Shared iPad settings check-in delivery", () => {
 
     await enroll(phone.backend);
     configure(phone.db, { osEdition: "iOS", model: "iPhone16,1" });
-    seedEducation(phone.db, {
-      maximumUsers: 20,
-      temporarySessionOnly: true,
-      temporarySessionTimeoutSeconds: 3600,
-      guestSessionAllowed: false,
-      allowIcloud: false,
-    });
+    seedEducation(phone.db, settings());
     await checkin(phone.backend);
 
     expect(sharedSettingsCommands(phone.db)).toHaveLength(0);
@@ -355,13 +489,7 @@ describe("Shared iPad settings check-in delivery", () => {
     await enroll(byod.backend);
     configure(byod.db);
     Object.assign(byod.db.store[tableName(schema.deviceApple)]![0]!, { enrollmentMode: "user" });
-    seedEducation(byod.db, {
-      maximumUsers: 20,
-      temporarySessionOnly: true,
-      temporarySessionTimeoutSeconds: 3600,
-      guestSessionAllowed: false,
-      allowIcloud: false,
-    });
+    seedEducation(byod.db, settings());
     await checkin(byod.backend);
 
     expect(sharedSettingsCommands(byod.db)).toHaveLength(0);

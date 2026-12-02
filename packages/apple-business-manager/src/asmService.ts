@@ -104,9 +104,26 @@ export const validateAsmSharedIpadSettings = (
   input: Partial<AsmSharedIpadSettings>,
 ): Effect.Effect<AsmSharedIpadSettings, AppleBusinessManagerError> =>
   Effect.gen(function* () {
-    const settings: AsmSharedIpadSettings = {
+    const supplied: AsmSharedIpadSettings = {
       ...DEFAULT_ASM_SHARED_IPAD_SETTINGS,
       ...input,
+    };
+
+    // A temporary-session-only iPad only offers guest sessions, so turning
+    // guest sessions off contradicts it. Resident-user capacity is meaningless
+    // in that mode as well; ignore a supplied value instead of failing the
+    // whole save.
+    if (supplied.temporarySessionOnly && !supplied.guestSessionAllowed)
+      return yield* Effect.fail(
+        fail(
+          "invalid_response",
+          "Temporary sessions only requires guest sessions to be allowed.",
+        ),
+      );
+
+    const settings: AsmSharedIpadSettings = {
+      ...supplied,
+      maximumUsers: supplied.temporarySessionOnly ? null : supplied.maximumUsers,
     };
 
     if (

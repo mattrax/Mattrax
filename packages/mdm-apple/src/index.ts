@@ -71,6 +71,7 @@ import { buildAdeEnrollmentProfile } from "./adeProfile.js";
 import { applePolicySupport } from "./applePolicySupport.js";
 import { parseAppleUserProfiles } from "./appleUsers.js";
 import {
+  canonicalCommandPayload,
   certificateMaterialKey,
   claimEnrollmentAnswers,
   isAppleCertificateKind,
@@ -92,6 +93,7 @@ import {
   buildSharedDeviceConfigurationSettings,
   buildSharedIpadRestrictionsProfile,
   sharedDeviceConfigurationFromSettingsPayload,
+  SHARED_IPAD_RESTRICTIONS_PROFILE_PREFIX,
   sharedIpadRestrictionsProfileIdentifier,
 } from "./sharedIpad.js";
 import {
@@ -2657,6 +2659,7 @@ const policyInstalledProfiles = (
     [...installed].filter(
       ([identifier]) =>
         !identifier.startsWith(APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX) &&
+        !identifier.startsWith(SHARED_IPAD_RESTRICTIONS_PROFILE_PREFIX) &&
         !isRestrictedSoftwareProfileIdentifier(identifier),
     ),
   );
@@ -4150,14 +4153,20 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
      *
      * The numeric/session values travel as the `Settings` command's
      * `SharedDeviceConfiguration` item (Apple `mdm/commands/settings.yaml`).
-     * Guest sessions and iCloud access have no keys in that item; they are a
-     * per-device Restrictions `.mobileconfig` installed through the profile
-     * pipeline. Both are scoped to iPads in a device enrollment and both are
-     * skipped entirely unless the tenant enabled education and stored settings.
+     * The only tenant setting that maps to a Restrictions payload is the
+     * guest-session switch (`allowSharedDeviceTemporarySession`, which Apple
+     * marks `sharedipad: required`). It is delivered as a per-device
+     * `.mobileconfig` through the profile pipeline only when the tenant turns
+     * guest sessions off; iCloud access has no honest Shared iPad control and
+     * is not delivered.
      *
-     * Delivery is state-diffed, so an unchanged setting queues nothing, a
-     * changed value or new enrollment queues once, and disabling education
-     * removes the restrictions profile without sending new values.
+     * Both paths are scoped to iPads in a device enrollment and skipped
+     * entirely unless the tenant enabled education and stored settings.
+     * Delivery is state-diffed: an unchanged setting queues nothing, a changed
+     * value or new enrollment queues once, and disabling education removes the
+     * restrictions profile without sending new values. A terminal non-success
+     * is retried only after the retry window; active or succeeded commands are
+     * left alone.
      */
     const syncSharedIpadSettings = (
       device: DeviceRow,
@@ -4165,17 +4174,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       at: Date,
     ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
       Effect.gen(function* () {
-        const identifier = sharedIpadRestrictionsProfileIdentifier(device.id);
-        const installed = yield* installedLegacyProfiles(device.id, authSecret ?? "");
-        const installedDigest = installed.get(identifier);
-
-        const eligible = isAppleSharedIpadSettingsDevice({
-          proto: device.proto,
-          enrollmentMode: enrollmentMode === "user" ? "user" : null,
-          osEdition: device.osEdition,
-          model: device.model,
-        });
-
         const [asm] = yield* db
           .select({
             educationEnabled: s.appleSchoolManager.educationEnabled,
@@ -4185,29 +4183,89 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           .where(eq(s.appleSchoolManager.organizationId, device.organizationId))
           .limit(1);
 
+        // No ASM configuration means this feature never installed anything for
+        // the tenant, so there is no profile history worth reading on a poll.
+        if (!asm) return;
+
+        const eligible = isAppleSharedIpadSettingsDevice({
+          proto: device.proto,
+          enrollmentMode: enrollmentMode === "user" ? "user" : null,
+          osEdition: device.osEdition,
+          model: device.model,
+        });
+
         const settings =
-          eligible && asm?.educationEnabled === true ? asm.sharedIpadSettings : null;
+          eligible && asm.educationEnabled === true ? asm.sharedIpadSettings : null;
+
+        const identifier = sharedIpadRestrictionsProfileIdentifier(device.id);
+        // The profile is imperative and absent from policy snapshots. Read the
+        // complete history: a bounded 200-row window can forget it and then
+        // reinstall it on every poll.
+        const installed = yield* installedLegacyProfiles(device.id, authSecret ?? "", null);
+        const installedDigest = installed.get(identifier);
+
+        // Only a command for this profile blocks another one. A lock-screen,
+        // script or policy profile in flight must not stall Shared iPad
+        // delivery, and an install/remove pair must never be queued together.
+        const inFlightProfileCommands = yield* db
+          .select({
+            payload: s.deviceCommand.payload,
+            requestType: s.deviceCommand.requestType,
+          })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+            ),
+          )
+          .limit(20);
+
+        const targetsSharedProfile = (payload: unknown): boolean => {
+          if (!payload || typeof payload !== "object") return false;
+
+          const record = payload as { Identifier?: unknown; Payload?: unknown };
+
+          if (record.Identifier === identifier) return true;
+          if (typeof record.Payload !== "string") return false;
+
+          try {
+            return atob(record.Payload).includes(identifier);
+          } catch {
+            return false;
+          }
+        };
+
+        const profileInFlight = inFlightProfileCommands.some((row) =>
+          targetsSharedProfile(row.payload),
+        );
+
+        const removeProfile = (trigger: string) =>
+          Effect.gen(function* () {
+            if (!installedDigest || profileInFlight) return;
+
+            yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
+            yield* writeSystemAudit(
+              db,
+              {
+                organizationId: device.organizationId,
+                action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+                targetType: "device",
+                targetId: device.id,
+                deviceId: device.id,
+                protocol: "apple",
+                metadata: { platform: "apple", operation: "remove", trigger },
+              },
+              auditOptions,
+            );
+          });
 
         if (!settings) {
-          // A device that is no longer in scope (education disabled, or it
-          // stopped being an eligible iPad) must not keep stale restrictions.
-          if (!installedDigest) return;
-
-          yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
-          yield* writeSystemAudit(
-            db,
-            {
-              organizationId: device.organizationId,
-              action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
-              targetType: "device",
-              targetId: device.id,
-              deviceId: device.id,
-              protocol: "apple",
-              metadata: { platform: "apple", operation: "remove", trigger: "checkin" },
-            },
-            auditOptions,
-          );
-
+          // A device that is no longer in scope (education disabled, no stored
+          // settings, or no longer an eligible iPad) must not keep stale
+          // restrictions.
+          yield* removeProfile("checkin");
           return;
         }
 
@@ -4236,21 +4294,33 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         const previousItem = previous
           ? sharedDeviceConfigurationFromSettingsPayload(previous.payload)
           : undefined;
+        // MySQL JSON columns do not preserve key order, so raw JSON equality
+        // would queue the same command on every poll.
         const unchanged =
           previousItem !== undefined &&
-          JSON.stringify(previousItem) === JSON.stringify(desired.Settings[0]);
+          canonicalCommandPayload(previousItem) ===
+            canonicalCommandPayload(desired.Settings[0]);
         const previousUpdatedAt =
           previous?.updatedAt instanceof Date
             ? previous.updatedAt.getTime()
             : previous?.updatedAt
               ? new Date(previous.updatedAt).getTime()
               : undefined;
-        const retrying =
-          previous?.status === "failed" &&
-          previousUpdatedAt !== undefined &&
-          at.getTime() - previousUpdatedAt < SHARED_IPAD_SETTINGS_RETRY_MS;
 
-        if (!unchanged || retrying) {
+        const activeSettings =
+          previous !== undefined &&
+          (ACTIVE_COMMAND_STATUSES as ReadonlyArray<string>).includes(previous.status ?? "");
+        const retryableTerminal =
+          previous !== undefined &&
+          ["failed", "expired", "superseded", "cancelled"].includes(previous.status ?? "");
+        const retryDue =
+          retryableTerminal &&
+          previousUpdatedAt !== undefined &&
+          at.getTime() - previousUpdatedAt >= SHARED_IPAD_SETTINGS_RETRY_MS;
+
+        const shouldQueueSettings = !unchanged || (!activeSettings && retryDue);
+
+        if (shouldQueueSettings) {
           yield* queueAppleCommand(device, "Settings", desired, at);
           yield* writeSystemAudit(
             db,
@@ -4274,29 +4344,21 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           );
         }
 
+        // The guest-session restriction is the only valid Shared iPad control
+        // in Apple's Restrictions payload for this tenant model. When guest
+        // sessions are allowed the profile is unnecessary, so remove an older
+        // one and avoid touching every iPad with a no-op profile.
+        if (settings.guestSessionAllowed) {
+          yield* removeProfile("checkin");
+          return;
+        }
+
         const profile = yield* Effect.promise(() =>
           buildSharedIpadRestrictionsProfile({ deviceId: device.id, settings }),
         );
         const digest = yield* Effect.promise(() => profileDigest(profile.content));
 
-        if (installedDigest === digest) return;
-
-        // One profile command is in flight at a time; a queued install already
-        // carries this exact content, so wait for its result instead of
-        // stacking a duplicate on every check-in.
-        const [activeProfile] = yield* db
-          .select({ id: s.deviceCommand.id })
-          .from(s.deviceCommand)
-          .where(
-            and(
-              eq(s.deviceCommand.deviceId, device.id),
-              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
-              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
-            ),
-          )
-          .limit(1);
-
-        if (activeProfile) return;
+        if (installedDigest === digest || profileInFlight) return;
 
         yield* queueAppleCommand(device, "InstallProfile", installProfilePayload(profile), at);
         yield* writeSystemAudit(
@@ -4312,7 +4374,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               platform: "apple",
               operation: "install",
               guestSessionAllowed: settings.guestSessionAllowed,
-              allowIcloud: settings.allowIcloud,
               trigger: "checkin",
             },
           },

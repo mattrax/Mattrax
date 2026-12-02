@@ -185,6 +185,7 @@ const AUDIT_TITLES = {
   "application.uninstall_queued": "Application uninstall requested",
   "application.uninstall_requested": "Application uninstall requested",
   "device.lock_screen_message_pushed": "Lock screen message queued",
+  "device.shared_ipad_settings_pushed": "Shared iPad settings queued",
   "device.action": "Remote action requested",
   "device.enrolled": "Device enrolled",
   "device.unenrolled": "Device unenrolled",
@@ -358,6 +359,19 @@ const auditTitle = (row: AuditRow) => {
     return operation === "remove"
       ? "Lock screen message removal queued"
       : "Lock screen message install queued";
+  }
+
+  if (row.action === "device.shared_ipad_settings_pushed") {
+    const metadata = Option.getOrElse(
+      Schema.decodeUnknownOption(AuditMetadata)(row.metadata),
+      () => ({}),
+    );
+
+    const operation = "operation" in metadata ? metadata.operation : undefined;
+
+    if (operation === "remove") return "Shared iPad settings removal queued";
+    if (operation === "settings") return "Shared iPad settings queued";
+    return "Shared iPad restrictions queued";
   }
 
   return AUDIT_TITLE_BY_ACTION.get(row.action) ?? row.action;
