@@ -5,6 +5,7 @@ import { makeApnsService } from "@mattrax/apns";
 import {
   BUILT_IN_ROLE_PERMISSIONS,
   EnterpriseUnauthorized,
+  StepUpRequired,
   hasPermission,
   PERMISSIONS,
 } from "@mattrax/enterprise-domain";
@@ -132,7 +133,11 @@ const winApp = (id: string, overrides: WinAppOverrides = {}) => ({
   ...overrides,
 });
 
-const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
+const seed = (options: {
+  enabled?: boolean;
+  selfService?: boolean;
+  requireStepUp?: boolean;
+} = {}) => {
   const db = makeDb({
     account: [owner, member, ssoVictim, unverified, outsider],
     organization: [
@@ -312,20 +317,33 @@ const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
           },
         });
 
+      const selected = session.includes("member")
+        ? member
+        : session.includes("outsider")
+          ? outsider
+          : session.includes("unverified")
+            ? unverified
+            : session.includes("sso-victim")
+              ? ssoVictim
+              : owner;
+
+      // Read the live row so a test can model the verification flow updating
+      // the account without rebuilding the auth fake.
       return Effect.succeed({
-        user: session.includes("member")
-          ? member
-          : session.includes("outsider")
-            ? outsider
-            : session.includes("unverified")
-              ? unverified
-              : session.includes("sso-victim")
-                ? ssoVictim
-                : owner,
+        user: db.store.account.find((row: { id: string }) => row.id === selected.id) ?? selected,
         apiToken: undefined,
       });
     },
-    requireStepUp: () => Effect.void,
+    requireStepUp: () =>
+      options.requireStepUp === false
+        ? Effect.fail(
+            new StepUpRequired({
+              message: "A fresh step-up is required.",
+              action: "self-service-change",
+              methods: ["passkey", "totp"],
+            }),
+          )
+        : Effect.void,
     listApiTokens: () => Effect.succeed({ tokens: [] }),
     createApiToken: () => Effect.die("not used"),
     revokeApiToken: () => Effect.succeed({ status: "ok" }),
@@ -975,6 +993,27 @@ describe("self-service identity hardening", () => {
     expect(db.store.script_execution).toHaveLength(0);
   });
 
+  it("resolves a legacy account by email only after it is reverified", async () => {
+    const { db, service } = seed();
+    const account = db.store.account.find(
+      (candidate: { id: string }) => candidate.id === member.id,
+    );
+
+    account!.emailVerifiedBy = null;
+
+    const before = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(before.state).toBe("unavailable");
+
+    // This is the value the Mattrax verification flow writes.
+    account!.emailVerifiedBy = "mattrax";
+
+    const after = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(after.state).toBe("ok");
+    expect(after.devices.map((device) => device.id)).toEqual(["device-member"]);
+  });
+
   it("does not fall back to email when an SSO link points at a removed person", async () => {
     const { db, service } = seed();
 
@@ -1360,5 +1399,21 @@ describe("self-service presentation safety", () => {
     const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
 
     expect(entry.devices[0]?.installedApplicationIds).toEqual([]);
+  });
+});
+
+describe("self-service configuration step-up", () => {
+  it("requires a fresh step-up before enabling the portal", async () => {
+    const { db, service } = seed({ enabled: false, requireStepUp: false });
+
+    await expect(
+      runAs(
+        "self_service.write",
+        "patchSelfServiceSettings",
+        service.patchSelfServiceSettings(request(asOwner), orgId, { enabled: true }),
+      ),
+    ).rejects.toMatchObject({ _tag: "StepUpRequired" });
+
+    expect(db.store.organization[0]!.selfServiceEnabled).toBe(false);
   });
 });

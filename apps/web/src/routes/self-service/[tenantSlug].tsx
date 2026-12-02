@@ -33,20 +33,34 @@ import { cn } from "~/lib/utils";
  * returned here.
  */
 export default function SelfServiceEntryRoute() {
+  const params = useParams<{ tenantSlug: string }>();
+  const session = authClient.useSession();
+
   return (
     <QueryClientProvider client={queryClient}>
-      <SelfServiceEntryPage />
+      <SelfServiceEntryPage tenantSlug={params.tenantSlug ?? ""} session={session} />
     </QueryClientProvider>
   );
 }
 
-function SelfServiceEntryPage() {
-  const params = useParams<{ tenantSlug: string }>();
-  const session = authClient.useSession();
+type SessionView = {
+  readonly data?: { readonly user?: { readonly id?: string } };
+  readonly isPending: boolean;
+};
+
+/**
+ * Exported with explicit seams so a render test can mount the real component
+ * without replacing modules. The route wrapper supplies the router params and
+ * session; production uses the shared enterprise query helpers.
+ */
+export function SelfServiceEntryPage(props: {
+  readonly tenantSlug: string;
+  readonly session: () => SessionView;
+}) {
   const qc = useQueryClient();
-  const signedIn = () => Boolean(session().data?.user);
-  const tenantSlug = () => params.tenantSlug ?? "";
-  const accountId = () => session().data?.user?.id ?? "";
+  const signedIn = () => Boolean(props.session().data?.user);
+  const tenantSlug = () => props.tenantSlug;
+  const accountId = () => props.session().data?.user?.id ?? "";
 
   // The query options are enabled on the client only: the session resolves
   // after hydration and this is not a shared-cache surface.
@@ -58,18 +72,20 @@ function SelfServiceEntryPage() {
       queryKey: enterpriseKeys.selfServiceEntry(tenantSlug(), accountId()),
     });
 
-  const approvalStatus = useQuery(() => ({
-    ...enterpriseQueries.selfServiceEntryApproval(tenantSlug(), approval()?.requestId ?? ""),
-    refetchInterval: approval() ? 5_000 : false,
-  }));
-
   const [deviceId, setDeviceId] = createSignal("");
   const [pending, setPending] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
+  // Declare the approval state before the query that reads it: a signal used
+  // by a query accessor must exist before the accessor is created.
   const [approval, setApproval] = createSignal<{
     requestId: string;
     status: "pending" | "approved";
   } | null>(null);
+
+  const approvalStatus = useQuery(() => ({
+    ...enterpriseQueries.selfServiceEntryApproval(tenantSlug(), approval()?.requestId ?? ""),
+    refetchInterval: approval() ? 5_000 : false,
+  }));
 
   const data = () => entry.data;
   const devices = () => data()?.devices ?? [];
@@ -206,7 +222,7 @@ function SelfServiceEntryPage() {
         </header>
 
         <Show
-          when={!session().isPending}
+          when={!props.session().isPending}
           fallback={<LoadingState label="Checking your session…" pattern="wave" />}
         >
           <Show

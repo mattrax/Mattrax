@@ -12272,6 +12272,7 @@ const createEnterpriseServiceImpl = ({
           name: user.name,
           email: user.email,
           emailVerified: user.emailVerified,
+          emailVerifiedBy: user.emailVerifiedBy,
           image: user.image,
           mfaEnabled: hasMfaFactor(user),
           totpEnabled: user.totpEnabled === true,

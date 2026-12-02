@@ -170,6 +170,7 @@ export const makeSsoStrategy = (): AppAuthStrategyDefinition => ({
               name: user.name,
               email: user.email,
               emailVerified: true,
+              emailVerifiedBy: "idp",
             };
 
             const prepared = yield* services.completion.prepare({

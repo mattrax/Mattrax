@@ -951,6 +951,7 @@ export const makeRecoveryStrategy = (): AppAuthStrategyDefinition => ({
               name: user.name,
               email: user.email,
               emailVerified: user.emailVerified,
+              emailVerifiedBy: user.emailVerifiedBy ?? null,
             };
 
             const prepared = yield* services.completion.prepare({

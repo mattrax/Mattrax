@@ -1486,7 +1486,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
         Effect.gen(function* () {
           const { user } = yield* requireUser(request);
 
-          if (user.emailVerified) {
+          if (user.emailVerified && user.emailVerifiedBy === "mattrax") {
             // The account may have been created by a guest sign-up that proved
             // its address before the passkey existed; that path never ran the
             // token verification, so greet the account on its first request.
