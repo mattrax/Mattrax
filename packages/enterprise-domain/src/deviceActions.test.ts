@@ -187,6 +187,19 @@ describe("deviceAvailableActions", () => {
     });
 
     expect(profileOwnerWithoutOwnership).not.toContain("selective-wipe");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "android", status: "enrolled", ownership: null },
+        "wipe",
+      ),
+    ).toContain("ownership has not been reported");
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "android", status: "enrolled", ownership: null },
+        "selective-wipe",
+      ),
+    ).toContain("ownership has not been reported");
   });
 
   it("keeps selective wipe when a device reports an unrelated capability list", () => {

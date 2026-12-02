@@ -1,5 +1,8 @@
 import { Option, Schema } from "effect";
-import { appleAppProtectionPayload } from "@mattrax/enterprise-domain";
+import {
+  androidAppProtectionPolicy,
+  appleAppProtectionPayload,
+} from "@mattrax/enterprise-domain";
 import { parseConfigurationKind } from "./configuration.ts";
 import { compareOsVersion } from "./version.ts";
 
@@ -189,6 +192,38 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
   const apple = appleDeviceOs(device, options.apple);
 
   for (const configuration of configurations) {
+    const parsed = parseConfigurationKind(configuration.kind);
+
+    // App protection has a per-platform projection. Android compiles it into
+    // work-profile settings; a configuration that only asks for an inherent
+    // default (for example blockCopyPaste) compiles to nothing and must not
+    // look delivered. Windows has no projection at all.
+    if (parsed.type === "appProtection") {
+      if (device.proto === "win") {
+        skipped.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          reason: "app protection is not available on Windows",
+        });
+        continue;
+      }
+
+      if (device.proto === "android") {
+        if (!androidAppProtectionPolicy(configuration.data)) {
+          skipped.push({
+            policyId: configuration.policyId,
+            kind: configuration.kind,
+            reason:
+              "the configuration only asks for protections Android already provides, so the compiled policy adds nothing",
+          });
+          continue;
+        }
+
+        delivered.push(configuration);
+        continue;
+      }
+    }
+
     if (device.proto === "win") {
       const problem = windowsSupport(configuration.data, device);
 
@@ -209,8 +244,6 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
       delivered.push(configuration);
       continue;
     }
-
-    const parsed = parseConfigurationKind(configuration.kind);
 
     // Apple publishes the lock screen message as a profile for supervised
     // iPhone/iPadOS only. Other Apple families must not claim support.

@@ -667,6 +667,13 @@ export const deviceActionUnavailableReason = (
 
   if (
     input.proto === "android" &&
+    (action === "wipe" || action === "selective-wipe") &&
+    !input.ownership?.trim()
+  )
+    return "Android ownership has not been reported; collect inventory before choosing a wipe.";
+
+  if (
+    input.proto === "android" &&
     action === "reset-password" &&
     input.ownership?.trim().toUpperCase() === "PERSONALLY_OWNED"
   )

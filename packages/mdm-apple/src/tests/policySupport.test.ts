@@ -162,6 +162,31 @@ describe("scopeConfigurationsToDevice", () => {
     expect(unsupported.skipped[0]?.reason).toContain("only available on iOS/iPadOS User Enrollment");
   });
 
+  it("does not claim an Android no-op app-protection configuration", async () => {
+    const android = {
+      proto: "android",
+      osEdition: "Android",
+      osVersion: "15",
+    };
+
+    const inherentOnly = await scopeConfigurationsToDevice(
+      [configuration("mttx.appProtection", { blockCopyPaste: true })],
+      android,
+      "none",
+    );
+
+    expect(inherentOnly.delivered).toHaveLength(0);
+    expect(inherentOnly.skipped[0]?.reason).toContain("already provides");
+
+    const enforced = await scopeConfigurationsToDevice(
+      [configuration("mttx.appProtection", { blockSaveAs: true })],
+      android,
+      "none",
+    );
+
+    expect(enforced.delivered.map((row) => row.kind)).toEqual(["mttx.appProtection"]);
+  });
+
   it("passes macOS-native payloads through and reports nothing", async () => {
     const result = await scopeConfigurationsToDevice(
       [configuration("mttx.apple.device", { camera: false })],

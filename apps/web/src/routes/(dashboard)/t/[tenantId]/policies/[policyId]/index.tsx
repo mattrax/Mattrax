@@ -18,6 +18,7 @@ import type {
   AppProtectionFeature,
   AppProtectionPolicy,
 } from "@mattrax/enterprise-domain/client";
+import { appProtectionFeatureStatusLine } from "~/lib/app-protection-presentation";
 import { Match, Option, Schema } from "effect";
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
@@ -1189,39 +1190,28 @@ export default function PolicyDetailPage() {
             </div>
             <div class="space-y-3">
               <For each={APP_PROTECTION_FEATURES}>
-                {(feature) => {
-                  const apple = () => APP_PROTECTION_PLATFORM_SUPPORT.apple.features[feature];
-                  const appleStatus = () =>
-                    apple().status === "supported"
-                      ? "enforced"
-                      : apple().status === "inherent"
-                        ? "already provided"
-                        : "not available";
-
-                  return (
-                    <label class="flex items-start gap-2 text-xs text-muted-foreground">
-                      <Checkbox
-                        checked={appProtection()[feature]}
-                        disabled={!writable()}
-                        onCheckedChange={(checked) =>
-                          setAppProtectionFeature(feature, checked === true)
-                        }
-                      />
-                      <span class="min-w-0">
-                        <span class="font-medium text-foreground">
-                          {APP_PROTECTION_FEATURE_LABELS[feature]}
-                        </span>
-                        <span class="mt-0.5 block leading-relaxed">
-                          {APP_PROTECTION_FEATURE_DESCRIPTIONS[feature]}
-                        </span>
-                        <span class="mt-1 block leading-relaxed">
-                          Android: enforced · Apple: {appleStatus()}
-                          {apple().reason ? ` (${apple().reason})` : ""} · Windows: not available
-                        </span>
+                {(feature) => (
+                  <label class="flex items-start gap-2 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={appProtection()[feature]}
+                      disabled={!writable()}
+                      onCheckedChange={(checked) =>
+                        setAppProtectionFeature(feature, checked === true)
+                      }
+                    />
+                    <span class="min-w-0">
+                      <span class="font-medium text-foreground">
+                        {APP_PROTECTION_FEATURE_LABELS[feature]}
                       </span>
-                    </label>
-                  );
-                }}
+                      <span class="mt-0.5 block leading-relaxed">
+                        {APP_PROTECTION_FEATURE_DESCRIPTIONS[feature]}
+                      </span>
+                      <span class="mt-1 block leading-relaxed">
+                        {appProtectionFeatureStatusLine(feature)}
+                      </span>
+                    </span>
+                  </label>
+                )}
               </For>
             </div>
             <div class="flex flex-wrap items-center gap-2">

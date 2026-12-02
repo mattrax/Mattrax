@@ -436,18 +436,30 @@ const mergePasswordPolicies = (
 
   for (const entry of protection) {
     const scope = passwordPolicyScope(entry);
-    const index = policies.findIndex(
-      (candidate) =>
-        candidate !== null &&
-        Schema.is(Schema.JsonObject)(candidate) &&
-        passwordPolicyScope(candidate) === scope,
-    );
+    const index = policies.findIndex((candidate) => {
+      if (candidate === null || !Schema.is(Schema.JsonObject)(candidate)) return false;
+      const candidateScope = passwordPolicyScope(candidate);
+
+      // On a work-profile device an omitted scope is effectively the profile
+      // scope. Normalise it when merging the profile entry so the result does
+      // not carry a second SCOPE_PROFILE entry next to SCOPE_UNSPECIFIED.
+      return (
+        candidateScope === scope ||
+        (scope === "SCOPE_PROFILE" && candidateScope === "SCOPE_UNSPECIFIED")
+      );
+    });
 
     if (index >= 0) {
-      const current = policies[index];
+      const existing = policies[index];
 
-      if (current !== null && Schema.is(Schema.JsonObject)(current))
+      if (existing !== null && Schema.is(Schema.JsonObject)(existing)) {
+        const current = { ...existing };
+
+        if (scope === "SCOPE_PROFILE" && passwordPolicyScope(current) === "SCOPE_UNSPECIFIED")
+          current["passwordScope"] = "SCOPE_PROFILE";
+
         policies[index] = mergePasswordPolicy(current, entry);
+      }
     } else policies.push({ ...entry });
   }
 

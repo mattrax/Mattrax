@@ -196,6 +196,24 @@ describe("app protection policy", () => {
       });
     });
 
+    it("normalises an omitted passwordScope instead of adding a duplicate profile entry", () => {
+      const merged = mergeAndroidAppProtectionPolicy(
+        {
+          passwordPolicies: [{ passwordQuality: "COMPLEX", passwordMinimumLength: 12 }],
+        },
+        protection,
+      );
+
+      expect(merged.passwordPolicies).toEqual([
+        {
+          passwordScope: "SCOPE_PROFILE",
+          passwordQuality: "COMPLEX",
+          passwordMinimumLength: 12,
+          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+        },
+      ]);
+    });
+
     it("produces the same policy when the protection is applied first", () => {
       const forward = mergeAndroidAppProtectionPolicy(device, protection);
       const reverse = mergeAndroidAppProtectionPolicy(protection, device);
