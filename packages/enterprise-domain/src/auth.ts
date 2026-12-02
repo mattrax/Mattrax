@@ -14,8 +14,6 @@ import { Registration } from "./registration.js";
 import type { Effect } from "effect";
 import { Match, Schema } from "effect";
 
-export * from "./registration.js";
-
 /** Stable TOTP module namespace. It is also the persistence scope for secrets. */
 export const TOTP_MODULE_ID = "mattrax/auth/totp";
 

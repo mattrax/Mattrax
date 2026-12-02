@@ -1,20 +1,6 @@
 import { Context, Data, Effect, Schema } from "effect";
 import type { HttpClient } from "effect/http";
-import type {
-  WindowsManagementRequest,
-  WindowsManagementResponse,
-} from "./syncmlSchema.js";
-
-export type {
-  WindowsManagementRequest,
-  WindowsManagementResponse,
-  WindowsSyncMLCommand,
-  WindowsSyncMLEntry,
-  WindowsSyncMLItem,
-  WindowsSyncMLMeta,
-  WindowsSyncMLSource,
-  WindowsSyncMLTarget,
-} from "./syncmlSchema.js";
+import type { WindowsManagementRequest, WindowsManagementResponse } from "./syncmlSchema.js";
 
 /** Where in the Windows protocol a failed request stopped. */
 export const WindowsFailurePhase = Schema.Literals([
@@ -149,7 +135,6 @@ export const WindowsFailureReport = Schema.Struct({
   identityCertificateSerial: Schema.optional(Schema.String),
   /** Windows `DeviceID` the request asserted, when it got that far. */
   deviceId: Schema.optional(Schema.String),
-  /** Verified client address for the audit log. */
   clientIp: Schema.optional(Schema.String),
   /** Bounded request `User-Agent` (audit only). */
   userAgent: Schema.optional(Schema.String),
@@ -191,11 +176,7 @@ export interface WindowsCheckinPortContract {
   ) => Effect.Effect<WindowsDiscoveryResult, WindowsCheckinError, HttpClient.HttpClient>;
   readonly policy: (
     request: WindowsPolicyRequest,
-  ) => Effect.Effect<
-    WindowsEnrollmentPolicy,
-    WindowsCheckinError,
-    HttpClient.HttpClient
-  >;
+  ) => Effect.Effect<WindowsEnrollmentPolicy, WindowsCheckinError, HttpClient.HttpClient>;
   readonly enroll: (
     request: WindowsEnrollmentRequest,
   ) => Effect.Effect<WindowsEnrollmentResult, WindowsCheckinError, HttpClient.HttpClient>;

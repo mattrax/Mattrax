@@ -19,8 +19,8 @@ school and consumer titles with vendor, identifiers, supported platforms and dep
 Adding a title creates ordinary application entries with the right source for each platform; it
 does not introduce a second installer. Catalogue-created Apple entries also record their OS target,
 so a macOS App Store title is not queued on an iPhone or vice versa. See [Software catalogue](/manage/software-catalogue) for
-the platform matrix, the data contract and the limits (notably #568 for Windows Win32/MSIX/Store
-and #589 for versioned vendor feeds).
+the platform matrix, the data contract, the macOS versioned release feed and the limits (notably
+#568 for Windows Win32/MSIX/Store and #561 for updating installed titles).
 
 ## Sources
 
@@ -159,8 +159,9 @@ Nothing is reported as successful without a queued command or policy push.
 - A **manifest** entry queues `InstallApplication` with `ManifestURL`, `InstallAsManaged`
   and `ManagementFlags: 1`. If the URL ends in `.pkg` (or the entry came from the catalogue's
   `apple-pkg` method), Mattrax instead queues `InstallEnterpriseApplication` with an inline
-  manifest and the device downloads the vendor package. The vendor controls those bytes and no
-  SHA-256 is recorded; use an uploaded package when hash pinning is required.
+  manifest and the device downloads the vendor package. A catalogue release feed adds the
+  published SHA-256 to that manifest, so changed vendor bytes fail the install. A hand-typed
+  vendor "latest" URL still has no digest; upload a package when hash pinning is required.
 - A **store** entry consumes a VPP licence when Apps & Books is configured, then queues
   `InstallApplication` with `iTunesStoreID` and `PurchaseMethod: 1`. A configured but
   inactive token fails closed instead of silently using an Apple ID install.
@@ -403,6 +404,12 @@ Inventory is collected from every platform without an administrator pressing any
 
 Each refresh replaces the device's rows, and the device page shows when the last report
 arrived and whether it is stale. `publisher` is reported by Windows inventory.
+
+Installed inventory is not usage. The **Usage & licences** tab compares what is
+installed with aggregate foreground time from the endpoint agent and with the
+seats the tenant owns. See [Application usage and software
+licences](/manage/software-licences) for the report contract, privacy rules and
+platform limits.
 
 ## Limitations
 

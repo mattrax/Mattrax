@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/solid-query";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { readLastTenant } from "~/components/app-shell";
 import { authClient } from "~/lib/auth";
-import { meQueryOptions } from "~/lib/enterprise";
+import { meQueryOptions } from "~/lib/enterprise/queries";
 import { useNavigate } from "~/lib/navigation";
 import { tenantLandingHref } from "~/lib/tenant";
 

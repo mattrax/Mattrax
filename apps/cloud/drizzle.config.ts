@@ -15,7 +15,7 @@ const credentials = databaseUrl
 
 export default defineConfig({
   dialect: "mysql",
-  schema: "./src/db/schema.ts",
+  schema: "../../packages/enterprise-core/src/schema.ts",
   out: "./migrations",
   dbCredentials: credentials,
 });

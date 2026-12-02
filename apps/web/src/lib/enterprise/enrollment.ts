@@ -1,6 +1,6 @@
 import type { RouteParam, EndpointPromise } from "./transport";
 import { required, endpoint } from "./transport";
-import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, AppleSchoolManagerInfo, AsmAssignDeviceResponse, AsmDeviceInfo, AsmDevicesResponse, AsmProfileUrlResponse, AsmRosterSyncResponse, AsmSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
+import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, AppleSchoolManagerInfo, AsmAssignDeviceResponse, AsmDeviceInfo, AsmDevicesResponse, AsmProfileUrlResponse, AsmRosterSyncResponse, AsmSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppAssignUsersResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppReleaseUsersResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
 
 /** MDM enrollment, APNs, ABM, VPP, Android Enterprise and SCEP. */
 export const createEnrollmentClient = () => ({
@@ -223,6 +223,28 @@ export const createEnrollmentClient = () => ({
         payload,
       }),
     ),
+  assignVppUsers: (
+    tenantId: RouteParam,
+    adamId: string,
+    payload: { users?: string[]; userGroups?: string[] },
+  ): EndpointPromise<VppAssignUsersResponse, unknown> =>
+    endpoint((api) =>
+      api.assignVppUsers({
+        params: { tenantId: required(tenantId, "tenantId"), adamId },
+        payload,
+      }),
+    ),
+  releaseVppUsers: (
+    tenantId: RouteParam,
+    adamId: string,
+    payload: { users: string[] },
+  ): EndpointPromise<VppReleaseUsersResponse, unknown> =>
+    endpoint((api) =>
+      api.releaseVppUsers({
+        params: { tenantId: required(tenantId, "tenantId"), adamId },
+        payload,
+      }),
+    ),
   getTenantAndroid: (tenantId: RouteParam): EndpointPromise<AndroidEnterpriseInfo, unknown> =>
     endpoint((api) =>
       api.getTenantAndroid({ params: { tenantId: required(tenantId, "tenantId") } }),
@@ -265,6 +287,8 @@ export const createEnrollmentClient = () => ({
       Pick<
         TenantEnrollmentInfo,
         | "code"
+        | "enrollmentAccess"
+        | "directoryEnrollmentEnabled"
         | "enabledApple"
         | "enabledWindows"
         | "enabledAndroid"

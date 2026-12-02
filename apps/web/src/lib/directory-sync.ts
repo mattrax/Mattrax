@@ -8,14 +8,10 @@
  * tenant reflects.
  */
 
+import { ENTRA_SYNC_STALE_MS } from "@mattrax/enterprise-domain/client";
 import type { DirectorySyncCounts } from "@mattrax/enterprise-domain/client";
 
-/**
- * Mirrors `ENTRA_SYNC_STALE_MS` in `packages/entra-id/src/entraSync.ts`. The
- * web app cannot import that server package, but the lock takeover window and
- * the dashboard's "is this run abandoned?" answer must agree.
- */
-export const DIRECTORY_SYNC_STALE_MS = 15 * 60_000;
+export { ENTRA_SYNC_STALE_MS };
 
 export type DirectorySyncProgress =
   | { readonly state: "running"; readonly message: string }
@@ -56,7 +52,7 @@ export const directorySyncRunIsStale = (options: {
   const heartbeatAt = parseTime(options.lastHeartbeatAt);
   const attemptedAt = parseTime(options.lastAttemptedAt);
   const activityAt = heartbeatAt ?? attemptedAt;
-  const staleAfterMs = options.staleAfterMs ?? DIRECTORY_SYNC_STALE_MS;
+  const staleAfterMs = options.staleAfterMs ?? ENTRA_SYNC_STALE_MS;
   const now = options.now ?? Date.now();
 
   // A running row without a heartbeat or attempt timestamp is corrupt, not

@@ -1,9 +1,10 @@
 # Scripts
 
-Scripts run shell code on managed devices. They are the fleet-automation layer on top of
-settings management: an operator writes a script, assigns it to devices or groups, and the
-device runs it on a schedule or on demand. Every run records its exit code and capped
-stdout/stderr; terminal results reported by `mattraxd` also add a device timeline entry.
+Scripts run shell code or TypeScript on managed devices. They are the fleet-automation
+layer on top of settings management: an operator writes a script, assigns it to devices or
+groups, and the device runs it on a schedule or on demand. Every run records its exit code
+and capped stdout/stderr; terminal results reported by `mattraxd` also add a device
+timeline entry.
 
 Scripts execute arbitrary code with administrator privileges when configured to run as
 root. Treat the **Scripts write** permission as equivalent to remote root access.
@@ -12,9 +13,11 @@ root. Treat the **Scripts write** permission as equivalent to remote root access
 
 1. Open **Scripts → New script**.
 2. Enter a name and the script body (maximum 32 KiB).
-3. Choose a shell: `bash`, `zsh`, `sh` or PowerShell (`pwsh`). `mattraxd` on macOS runs
-   `bash`, `zsh` and `sh`; it reports a skipped run for `pwsh` rather than executing the
-   body with a different shell.
+3. Choose a language: `bash`, `zsh`, `sh`, PowerShell (`pwsh`) or TypeScript.
+   `mattraxd` on macOS runs `bash`, `zsh` and `sh`; it reports a skipped run for `pwsh`
+   rather than executing the body with a different shell. TypeScript runs in
+   `mattraxd`'s embedded JavaScript runtime (see
+   [TypeScript scripts](#typescript-scripts)).
 4. Choose **Run as**:
    - **root** runs elevated. The device must have `mattraxd` installed as a system daemon.
    - **Logged-in user** runs in the console session. A trigger that fires without a
@@ -37,10 +40,13 @@ root. Treat the **Scripts write** permission as equivalent to remote root access
 8. Save. Creating a script only needs the **Scripts write** permission; later edits,
    assignment changes and deletion require a fresh sign-in confirmation (step-up).
 
-Script bodies are stored verbatim. Do not put credentials in the body: environment values
-marked secret are the supported path, and output redaction removes their values plus
-common credential shapes (`Bearer …`, `password=…`, PEM private keys, AWS/GitHub/Stripe
-token prefixes).
+Shell bodies are stored verbatim. A TypeScript body is also stored verbatim for editing,
+but it is parsed and compiled when saved: a syntax error or an unsupported construct is
+rejected with a line and column, and the compiled JavaScript is what the device receives.
+
+Do not put credentials in the body: environment values marked secret are the supported
+path, and output redaction removes their values plus common credential shapes
+(`Bearer …`, `password=…`, PEM private keys, AWS/GitHub/Stripe token prefixes).
 
 ## Assign
 
@@ -62,6 +68,49 @@ Apple devices need the macOS build of `mattraxd` (build and signing instructions
 The release workflow publishes a Windows `mattraxd.exe` zip. It does not implement the
 script source (`GET /api/v1/script-agent/scripts`) yet, so Windows devices report no script
 runs until that delivery path lands.
+
+## TypeScript scripts
+
+Choose **TypeScript** for a script that is easier to express in JavaScript than in shell.
+The editor uses the TypeScript grammar and highlights the body. On save, the server:
+
+1. parses the body with the TypeScript grammar and reports a syntax error with a line and
+   column, or rejects a construct the runtime cannot execute;
+2. erases type-only syntax (annotations, interfaces, type aliases, generics, `as`,
+   `satisfies`, non-null assertions); and
+3. stores the compiled JavaScript next to the source and delivers that to the device.
+
+This is syntax validation and type erasure, not a full type check. The
+[`@mattrax/scripts`](https://github.com/mattrax/Mattrax/tree/main/packages/scripts) types
+are in this repository but are **not yet published on npm**. For a local editor/CI check,
+add the checkout as a `file:` dependency (`"@mattrax/scripts": "file:../Mattrax/packages/scripts"`)
+and set `"types": ["@mattrax/scripts"]`; publishing the package is a follow-up.
+
+The runtime is intentionally small. A TypeScript script gets:
+
+```ts
+console.log("host", mattrax.env.HOSTNAME ?? "unknown"); // stdout
+console.warn("still running");                           // stderr
+mattrax.exit(0);                                         // optional exit code
+```
+
+- `console.log`, `console.info` and `console.debug` write to stdout;
+  `console.warn` and `console.error` write to stderr. Object arguments are encoded as
+  JSON.
+- `mattrax.env` is a read-only copy of the script environment plus
+  `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`. The
+  `mattrax` global, `console` and the environment entries are read-only; assigning
+  to them does not change the runtime.
+- `mattrax.scriptId`, `mattrax.trigger` and `mattrax.runAs` describe the run.
+- `mattrax.exit(code)` finishes with that exit code. An uncaught exception exits 1 and its
+  message goes to stderr.
+- There is no `fetch`, filesystem, process-spawning, timer or module API. A TypeScript
+  script cannot run a shell command; use a shell script for that.
+
+The stdout/exit-code contract is unchanged, so queueing, run history, redaction, output
+caps and device attribute collection work the same way. Timeouts, run-as and skipped-run
+reasons also match shell scripts: the runtime is a child process of `mattraxd`, killed at
+the configured deadline.
 
 ## Run on demand
 

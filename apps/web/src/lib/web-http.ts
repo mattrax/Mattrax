@@ -41,7 +41,19 @@ const webHttpClient = Layer.effect(
 
 const webHttpClientContext = Effect.runSync(Effect.scoped(Layer.build(webHttpClient)));
 
-export const webHttpClientLayer = Layer.succeed(
-  HttpClient.HttpClient,
-  Context.get(webHttpClientContext, HttpClient.HttpClient),
+/**
+ * Resolve `globalThis.fetch` when a request runs, not when this module loads.
+ *
+ * `FetchHttpClient` reads its `Fetch` reference and caches the reference's
+ * default value, so the module-scope transport below would otherwise pin
+ * whichever implementation existed at the first request for the lifetime of the
+ * module graph. Tests replace `globalThis.fetch` per case, and a runtime whose
+ * fetch is instrumented after boot would keep the original. Forwarding keeps the
+ * stable client identity while the underlying implementation stays current.
+ */
+const currentFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
+
+export const webHttpClientLayer = Layer.merge(
+  Layer.succeed(HttpClient.HttpClient, Context.get(webHttpClientContext, HttpClient.HttpClient)),
+  Layer.succeed(FetchHttpClient.Fetch, currentFetch),
 );

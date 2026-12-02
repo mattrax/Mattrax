@@ -560,7 +560,6 @@ describe("SCEP PKCS#7", () => {
       expect(new Uint8Array(result.senderNonce)).toEqual(senderNonce);
       expect(result.signerCerts).toHaveLength(1);
 
-      // Verify the CSR subject
       const cnAttr = result.csr.subject.typesAndValues.find(
         (a: pkijs.AttributeTypeAndValue) => a.type === "2.5.4.3",
       );
@@ -822,7 +821,6 @@ describe("SCEP PKCS#7", () => {
       expect(attrTypes).toContain("2.16.840.1.113733.1.9.6"); // recipientNonce
       expect(attrTypes).toContain("2.16.840.1.113733.1.9.7"); // transactionID
 
-      // Verify no wrong OIDs
       expect(attrTypes).not.toContain("2.16.840.1.113733.1.9.8"); // .8 = extensionRequest, not messageType
     });
   });

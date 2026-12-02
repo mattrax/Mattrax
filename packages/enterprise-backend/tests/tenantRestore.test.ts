@@ -9,7 +9,7 @@ import {
   restoreTenantFromBackup,
   restoreTenantFromUploadedBundle,
 } from "../src/Tenant/tenantRestore.ts";
-import type { TenantRestoreError } from "../src/Tenant/tenantRestore.ts";
+import type { TenantRestoreError } from "../src/Tenant/restoreError.ts";
 import { buildTenantExport } from "../src/Tenant/tenantExport.ts";
 import { makeDb, makeOrganization, runEffect, runWithBucket } from "./helpers.js";
 
@@ -861,6 +861,92 @@ describe("in-place tenant restore", () => {
     // Validation happens before the snapshot and before any write.
     expect(db.store.backup_run).toHaveLength(1);
     expect(db.store.policy.map((row: { name: string }) => row.name)).toEqual(["Old policy"]);
+  });
+
+  it("does not downgrade an existing tenant when restoring a legacy bundle", async () => {
+    const { db, storage, organization } = makeContext();
+
+    db.store.enterprise_enrollment.push({
+      id: "enr-1",
+      organizationId: "org-1",
+      code: null,
+      enrollmentAccess: "account",
+      directoryEnrollmentEnabled: false,
+      enabledApple: true,
+      enabledWindows: true,
+      enabledAndroid: false,
+      enabledAssetTag: false,
+      maxDevices: 100,
+      createdAt: startedAt,
+      updatedAt: startedAt,
+    });
+
+    await runWithBucket(
+      restoreTenantFromUploadedBundle(db, organization, {
+        bundle: {
+          ...bundle,
+          // No enrollmentAccess/directoryEnrollmentEnabled: this is a bundle
+          // captured before the policy existed.
+          enrollment: {
+            code: "legacy",
+            enabledApple: true,
+            enabledWindows: true,
+            enabledAndroid: false,
+            enabledAssetTag: false,
+            maxDevices: 25,
+          },
+        },
+        actor: { accountId: "user-1", email: "owner@example.com" },
+        confirm: "acme",
+        now: new Date("2026-11-01T00:00:00Z"),
+      }),
+      storage,
+    );
+
+    expect(db.store.enterprise_enrollment[0]).toMatchObject({
+      code: "legacy",
+      maxDevices: 25,
+      enrollmentAccess: "account",
+      directoryEnrollmentEnabled: false,
+    });
+
+    // A tenant without an enrollment row was captured under the legacy link,
+    // so the insert branch keeps the bundle's open behaviour.
+    const fresh = makeOrganization({
+      id: "org-2",
+      name: "Fresh",
+      slug: "fresh",
+      createdAt: startedAt,
+      updatedAt: startedAt,
+    });
+    db.store.organization.push(fresh);
+
+    await runWithBucket(
+      restoreTenantFromUploadedBundle(db, fresh, {
+        bundle: {
+          ...bundle,
+          enrollment: {
+            code: "legacy",
+            enabledApple: true,
+            enabledWindows: true,
+            enabledAndroid: false,
+            enabledAssetTag: false,
+            maxDevices: 25,
+          },
+        },
+        actor: { accountId: "user-1", email: "owner@example.com" },
+        confirm: "fresh",
+        now: new Date("2026-11-01T00:00:00Z"),
+      }),
+      storage,
+    );
+
+    expect(
+      db.store.enterprise_enrollment.find((row: any) => row.organizationId === "org-2"),
+    ).toMatchObject({
+      enrollmentAccess: "open",
+      directoryEnrollmentEnabled: true,
+    });
   });
 });
 

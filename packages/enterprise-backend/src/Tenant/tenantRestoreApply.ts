@@ -971,10 +971,21 @@ export const runRestoreStep = (
           maxDevices: bundle.enrollment.maxDevices,
           updatedAt: timestamp,
         };
+        const access = bundle.enrollment.enrollmentAccess;
+        const directoryEnabled = bundle.enrollment.directoryEnrollmentEnabled;
 
         const updated = yield* tx
           .update(schema.enterpriseEnrollment)
-          .set(value)
+          .set({
+            ...value,
+            // A legacy bundle predates the access policy. Updating an existing
+            // tenant must leave its current policy untouched rather than
+            // downgrading an authenticated tenant to the legacy open link.
+            ...(access !== undefined ? { enrollmentAccess: access } : {}),
+            ...(directoryEnabled !== undefined
+              ? { directoryEnrollmentEnabled: directoryEnabled }
+              : {}),
+          })
           .where(eq(schema.enterpriseEnrollment.organizationId, organizationId));
 
         if (updated.affectedRows === 0)
@@ -982,6 +993,10 @@ export const runRestoreStep = (
             id: restoreScopedId("en_", seed, "enrollment"),
             organizationId,
             ...value,
+            // A new tenant created from a legacy bundle keeps the behaviour
+            // that bundle was captured under.
+            enrollmentAccess: access ?? "open",
+            directoryEnrollmentEnabled: directoryEnabled ?? true,
             createdAt: timestamp,
           });
       }

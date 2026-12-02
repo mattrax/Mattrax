@@ -1,4 +1,6 @@
 import { createEffect, createSignal, flush, For, onSettled, Show } from "solid-js";
+import { createEventListener } from "@solid-primitives/event-listener";
+import { createResizeObserver } from "@solid-primitives/resize-observer";
 import { cn } from "~/lib/utils";
 import { activateSectionTabAnchor, sectionTabTarget } from "./section-tabs-nav";
 import { Button } from "@mattrax/ui";
@@ -46,6 +48,7 @@ export default function SectionTabs(props: {
   const anchors = new Map<string, HTMLElement>();
   const [indicator, setIndicator] = createSignal({ left: 0, width: 0 });
   const [measured, setMeasured] = createSignal(false);
+  const [band, setBand] = createSignal<HTMLElement>();
 
   const measure = () => {
     const current = anchors.get(activeId());
@@ -60,22 +63,19 @@ export default function SectionTabs(props: {
     () => queueMicrotask(measure),
   );
 
+  // Observe the band that actually wraps the tabs, plus window resizes that
+  // can change the label widths without changing the band's observed box.
+  if (typeof ResizeObserver !== "undefined") createResizeObserver(band, measure);
+  createEventListener(
+    () => (typeof window === "undefined" ? undefined : window),
+    "resize",
+    measure,
+  );
+
   onSettled(() => {
+    setBand(anchors.values().next().value?.parentElement ?? undefined);
     measure();
     requestAnimationFrame(() => setMeasured(true));
-
-    if (typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(measure);
-    const first = anchors.values().next().value;
-
-    if (first?.parentElement) observer.observe(first.parentElement);
-    window.addEventListener("resize", measure);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
   });
 
   const itemClass = (id: string) =>

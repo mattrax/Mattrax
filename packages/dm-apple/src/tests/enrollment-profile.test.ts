@@ -77,6 +77,34 @@ describe("Apple enrollment profile", () => {
     expect(mdm.ServerCapabilities).not.toContain("com.apple.mdm.token");
   });
 
+  it("advertises the token capability only when watch enrolment is enabled", () => {
+    const watch = buildAppleEnrollmentProfile({
+      origin: "https://mdm.example.com",
+      topic: "com.apple.mgmt.External.example",
+      organizationId: "tenant-1",
+      organizationName: "Acme",
+      challenge: "challenge-1",
+      watchEnrollment: true,
+    });
+
+    const mdm = watch.PayloadContent.find((payload) => payload.PayloadType === "com.apple.mdm")!;
+    expect(mdm.ServerCapabilities).toContain("com.apple.mdm.token");
+
+    // BYOD is never supervised, so a user-enrollment profile never advertises
+    // the watch capability even if the caller asks for it.
+    const byod = buildAppleEnrollmentProfile({
+      origin: "https://mdm.example.com",
+      topic: "com.apple.mgmt.External.example",
+      organizationId: "tenant-1",
+      organizationName: "Acme",
+      challenge: "challenge-1",
+      watchEnrollment: true,
+      userEnrollment: { managedAppleAccount: "oscar@acme.example" },
+    });
+    const byodMdm = byod.PayloadContent.find((payload) => payload.PayloadType === "com.apple.mdm")!;
+    expect(byodMdm.ServerCapabilities).not.toContain("com.apple.mdm.token");
+  });
+
   it("builds an Apple User Enrollment (BYOD) profile", () => {
     const profile = buildAppleEnrollmentProfile({
       origin: "https://mdm.example.com",

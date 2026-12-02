@@ -1,8 +1,6 @@
 import { Effect, Schema } from "effect";
 import { describeEmailFailure, EmailFailure } from "./failure.ts";
 
-export { describeEmailFailure, EmailFailure } from "./failure.ts";
-
 /**
  * Shared transactional-email contract.
  *

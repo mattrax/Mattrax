@@ -10,7 +10,7 @@ import {
   validateGroupDocuments,
 } from "../groupDocument.ts";
 import type { GroupApplyTarget } from "../groupDocument.ts";
-import { CliFailure } from "../settings.ts";
+import { CliFailure } from "../failure.ts";
 import {
   commandContext,
   resolveDeviceIds,

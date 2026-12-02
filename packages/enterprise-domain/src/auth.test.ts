@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { DateTime, Effect, Schema } from "effect";
 import { Sessions, Totp } from "@yielded/auth";
-import { authenticationRequirement, Registration, TOTP_POLICY } from "./auth.ts";
+import { authenticationRequirement, TOTP_POLICY } from "./auth.ts";
+import { Registration } from "./registration.js";
 
 const at = DateTime.makeUnsafe(Date.now());
 

@@ -75,7 +75,9 @@ export type AppleBusinessManagerAccess = Pick<
   | "findVppAssetByStoreId"
   | "assignVppLicence"
   | "assignVppLicences"
+  | "assignVppUserLicences"
   | "releaseVppLicence"
+  | "releaseVppUserLicence"
 > & {
   /** Run against the Apple Business Manager client after loading it. */
   readonly withAppleBusinessManager: <A, E>(
@@ -160,7 +162,11 @@ export const makeAppleBusinessManagerAccess = (
     findVppAssetByStoreId: (...args) => withVpp((module) => module.findVppAssetByStoreId(...args)),
     assignVppLicence: (...args) => withVpp((module) => module.assignVppLicence(...args)),
     assignVppLicences: (...args) => withVpp((module) => module.assignVppLicences(...args)),
+    assignVppUserLicences: (...args) =>
+      withVpp((module) => module.assignVppUserLicences(...args)),
     releaseVppLicence: (...args) => withVpp((module) => module.releaseVppLicence(...args)),
+    releaseVppUserLicence: (...args) =>
+      withVpp((module) => module.releaseVppUserLicence(...args)),
   };
 };
 

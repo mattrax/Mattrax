@@ -2,6 +2,8 @@ export * from "./applicationAssignments.js";
 
 export * from "./applications.js";
 
+export * from "./catalogueReleaseState.js";
+
 export * from "./certificateProfiles.js";
 
 export * from "./audit.js";
@@ -56,6 +58,7 @@ export * from "./securityInfoRefresh.js";
 export * from "./setup.js";
 
 export * from "./webhooks.js";
+export * from "./webhookDestination.js";
 
 export * from "./internal/plistValue.js";
 

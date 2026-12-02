@@ -1,4 +1,6 @@
 import { Schema } from "effect";
+import type { CatalogueDeviceUpdateState } from "./catalogueState.js";
+import type { PatchComplianceState } from "./patchPolicy.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
 
 /**
@@ -140,6 +142,44 @@ const GroupCondition = Schema.Struct({
   value: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
 });
 
+/**
+ * A catalogue title the device has (or is assigned) and whether it is behind
+ * the target release. The value is a catalogue title id or bundle id, matching
+ * how the title page and application page identify the same thing.
+ *
+ * A device with no catalogue state or no inventory row for the title fails
+ * every operator except "unknown", which is how an operator deliberately
+ * targets machines whose inventory cannot answer.
+ */
+const CatalogueReleaseCondition = Schema.Struct({
+  field: Schema.Literal("catalogueRelease"),
+  op: Schema.optional(Schema.Literals(["behind", "current", "unknown"])),
+  value: Schema.String,
+});
+
+/**
+ * Patch compliance for one application on this device.
+ *
+ * The value is the catalogue application id or the bundle identifier/package
+ * the inventory uses, matching how the patch page identifies a title. A device
+ * whose patch state was never loaded fails every operator, so a rule cannot
+ * silently match the whole fleet just because data is missing.
+ */
+const PatchStateCondition = Schema.Struct({
+  field: Schema.Literal("patchState"),
+  op: Schema.optional(
+    Schema.Literals([
+      "behind",
+      "current",
+      "unknown",
+      "update-available",
+      "below-minimum",
+      "not-installed",
+    ]),
+  ),
+  value: Schema.String,
+});
+
 export const DeviceCondition = Schema.Union([
   TextCondition,
   UserSourceCondition,
@@ -152,6 +192,8 @@ export const DeviceCondition = Schema.Union([
   ActivationCondition,
   ApplicationCondition,
   GroupCondition,
+  CatalogueReleaseCondition,
+  PatchStateCondition,
 ]);
 
 export type DeviceCondition = typeof DeviceCondition.Type;
@@ -176,6 +218,18 @@ export const deviceConditionGroupIds = (condition: DeviceCondition): ReadonlyArr
 };
 
 /** Every group id a query references, across all three condition lists. */
+/** Whether a query references patch state that the caller must load. */
+export const deviceQueryNeedsPatchStates = (query: DeviceQuery | null | undefined): boolean =>
+  [...(query?.all ?? []), ...(query?.any ?? []), ...(query?.none ?? [])].some(
+    (condition) => condition.field === "patchState",
+  );
+
+/** Whether a query references catalogue state that the caller must load. */
+export const deviceQueryNeedsCatalogueReleases = (query: DeviceQuery | null | undefined): boolean =>
+  [...(query?.all ?? []), ...(query?.any ?? []), ...(query?.none ?? [])].some(
+    (condition) => condition.field === "catalogueRelease",
+  );
+
 export const deviceQueryGroupIds = (
   query: DeviceQuery | null | undefined,
 ): ReadonlyArray<string> => [
@@ -261,6 +315,29 @@ export type DeviceQueryDevice = {
   readonly applications?: ReadonlyArray<{
     readonly bundleId: string;
     readonly name?: string | null;
+  }>;
+  /**
+   * Catalogue title state for this device. Present only when the caller loaded
+   * it (dynamic groups, the device page). A missing list makes a catalogue
+   * condition fail rather than treating "not loaded" as "not behind".
+   */
+  readonly catalogueReleases?: ReadonlyArray<{
+    readonly titleId: string;
+    readonly bundleId?: string | null;
+    readonly state: CatalogueDeviceUpdateState;
+    readonly behind: boolean;
+  }>;
+  /**
+   * Patch compliance for this device, loaded by dynamic groups. A missing
+   * list makes a patch condition fail rather than treating "not loaded" as
+   * "not behind".
+   */
+  readonly patchStates?: ReadonlyArray<{
+    readonly applicationId: string;
+    readonly bundleId?: string | null;
+    readonly state: PatchComplianceState;
+    readonly installedVersion?: string | null;
+    readonly targetVersion?: string | null;
   }>;
   /**
    * Directory users linked to the device. `undefined` means "not loaded" and
@@ -437,6 +514,62 @@ const activationState = (device: DeviceQueryDevice): WindowsActivationStatus | n
   if (status === "activated" || status === "not-activated" || status === "unknown") return status;
 
   return "unknown";
+};
+
+const matchesCatalogueRelease = (
+  device: DeviceQueryDevice,
+  condition: Extract<DeviceCondition, { field: "catalogueRelease" }>,
+) => {
+  const expected = normalized(condition.value);
+
+  if (!expected) return false;
+
+  const entry = (device.catalogueReleases ?? []).find(
+    (release) =>
+      normalized(release.titleId) === expected || normalized(release.bundleId) === expected,
+  );
+
+  if (!entry) return false;
+
+  switch (condition.op ?? "behind") {
+    case "current":
+      return entry.state === "current";
+    case "unknown":
+      return entry.state === "unknown";
+    default:
+      return entry.behind || entry.state === "behind";
+  }
+};
+
+const matchesPatchState = (
+  device: DeviceQueryDevice,
+  condition: Extract<DeviceCondition, { field: "patchState" }>,
+) => {
+  const expected = normalized(condition.value);
+
+  if (!expected) return false;
+
+  const entry = (device.patchStates ?? []).find(
+    (patch) =>
+      normalized(patch.applicationId) === expected || normalized(patch.bundleId) === expected,
+  );
+
+  if (!entry) return false;
+
+  switch (condition.op ?? "behind") {
+    case "current":
+      return entry.state === "current";
+    case "unknown":
+      return entry.state === "unknown";
+    case "update-available":
+      return entry.state === "update-available";
+    case "below-minimum":
+      return entry.state === "below-minimum";
+    case "not-installed":
+      return entry.state === "not-installed";
+    default:
+      return entry.state === "update-available" || entry.state === "below-minimum";
+  }
 };
 
 const matchesApplication = (
@@ -639,6 +772,11 @@ const matchesCondition = (
 
     case "application":
       return matchesApplication(device, condition);
+    case "catalogueRelease":
+      return matchesCatalogueRelease(device, condition);
+
+    case "patchState":
+      return matchesPatchState(device, condition);
     case "group":
       return matchesGroupCondition(condition, context);
     default:
@@ -696,6 +834,12 @@ const operatorText = (condition: DeviceCondition): string => {
       return op === "ne" ? "is not" : "is";
     case "application":
       return op === "lacks" ? "lacks" : "has";
+    case "catalogueRelease":
+      return op === "current"
+        ? "is current on"
+        : op === "unknown"
+          ? "has unknown state for"
+          : "is behind on";
     case "group":
       return op === "notIn" ? "is not in" : "is in";
     case "fileVault":
@@ -843,6 +987,17 @@ const parseOperator = (field: string, operator: string, value: string): ParsedCo
       if (op === "lacks") return { field, op: "lacks", value };
 
       return null;
+
+    case "catalogueRelease": {
+      if (op === "is behind on" || op === "behind") return { field, op: "behind", value };
+
+      if (op === "is current on" || op === "current") return { field, op: "current", value };
+
+      if (op === "has unknown state for" || op === "unknown")
+        return { field, op: "unknown", value };
+
+      return null;
+    }
 
     case "group": {
       const ids = value

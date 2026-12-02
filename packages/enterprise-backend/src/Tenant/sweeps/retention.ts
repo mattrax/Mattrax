@@ -1,7 +1,8 @@
-import { and, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import { Effect } from "effect";
 import { Db, pruneWindowsFailures, schema as s } from "@mattrax/enterprise-core";
 import { pruneLoginAttempts } from "../../Account/loginAttempts.ts";
+import { applicationUsageRetentionCutoff } from "@mattrax/enterprise-domain";
 import { DAY_MS, deleteExpiredInBatches } from "./shared.ts";
 
 export type RetentionSweepOptions = {
@@ -49,6 +50,8 @@ export type RetentionSweepResult = {
   readonly purgedAndroidPubSubMessages: number;
   /** Windows enrollment/management failure records deleted by retention. */
   readonly purgedWindowsFailures: number;
+  /** Per-application usage rows deleted by their tenant's retention window. */
+  readonly purgedApplicationUsageRows: number;
   /** Terminal approval requests (and their decisions) deleted by retention. */
   readonly purgedApprovalRequests: number;
 };
@@ -79,6 +82,7 @@ export const runRetentionSweep = (
       purgedAndroidPubSubMessages: 0,
       purgedWindowsFailures: 0,
       purgedApprovalRequests: 0,
+      purgedApplicationUsageRows: 0,
     };
 
     // Audit retention. Opt out with `auditRetentionDays: 0`.
@@ -160,6 +164,44 @@ export const runRetentionSweep = (
       now,
       retentionDays: options.windowsFailureRetentionDays,
     });
+
+    // Application usage has a per-tenant window because it is endpoint
+    // telemetry, not deployment audit history. A tenant that disabled the
+    // feature keeps only rows from before that choice until they expire.
+    // Page by organization id. An unordered LIMIT 5000 would silently stop
+    // enforcing retention for every tenant after the first page.
+    let cursor: string | undefined;
+
+    while (true) {
+      const page = yield* db
+        .select({
+          id: s.organization.id,
+          retentionDays: s.organization.applicationUsageRetentionDays,
+        })
+        .from(s.organization)
+        .where(cursor ? gt(s.organization.id, cursor) : undefined)
+        .orderBy(asc(s.organization.id))
+        .limit(1_000);
+
+      if (page.length === 0) break;
+
+      for (const tenant of page) {
+        const cutoff = applicationUsageRetentionCutoff(now, tenant.retentionDays);
+
+        if (!cutoff) continue;
+
+        result.purgedApplicationUsageRows += yield* deleteExpiredInBatches(
+          db,
+          s.applicationUsageDaily,
+          and(
+            eq(s.applicationUsageDaily.organizationId, tenant.id),
+            lt(s.applicationUsageDaily.day, cutoff),
+          )!,
+        );
+      }
+
+      cursor = page.at(-1)!.id;
+    }
 
     return result;
   });

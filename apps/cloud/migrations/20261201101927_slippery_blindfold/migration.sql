@@ -1,0 +1,20 @@
+CREATE TABLE `windows_update_policy` (
+	`organization_id` varchar(255) PRIMARY KEY,
+	`quality_deferral_days` int NOT NULL DEFAULT 0,
+	`quality_deadline_days` int NOT NULL DEFAULT 0,
+	`quality_pause_until` datetime(3),
+	`feature_target_version` varchar(255),
+	`feature_target_product` varchar(255),
+	`feature_deferral_days` int NOT NULL DEFAULT 0,
+	`feature_deadline_days` int NOT NULL DEFAULT 0,
+	`feature_rollout_start_at` datetime(3),
+	`feature_pause_until` datetime(3),
+	`driver_mode` varchar(16) NOT NULL DEFAULT 'automatic',
+	`expedite_kb_id` varchar(255),
+	`expedite_starts_at` datetime(3),
+	`expedite_ends_at` datetime(3),
+	`expedite_deadline_days` int,
+	`created_at` datetime(3) NOT NULL,
+	`updated_at` datetime(3) NOT NULL,
+	CONSTRAINT `windows_update_policy_organization_id_organization_id_fkey` FOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON DELETE CASCADE
+);

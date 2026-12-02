@@ -167,6 +167,12 @@ export type TenantExportApplication = typeof TenantExportApplication.Type;
 
 export const TenantExportEnrollment = Schema.Struct({
   code: Schema.optional(NullableString),
+  /**
+   * Omitted by bundles produced before the access policy existed; restore
+   * treats those as the legacy open behaviour rather than the new default.
+   */
+  enrollmentAccess: Schema.optional(Schema.Literals(["open", "account", "directory"])),
+  directoryEnrollmentEnabled: Schema.optional(Schema.Boolean),
   enabledApple: Schema.Boolean,
   enabledWindows: Schema.Boolean,
   enabledAndroid: Schema.Boolean,

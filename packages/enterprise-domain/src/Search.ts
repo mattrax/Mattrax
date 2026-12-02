@@ -13,7 +13,41 @@ import { PolicyRow } from "./Policy.js";
 import { ApplicationRow } from "./Application.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
 
-export const DeviceListResponse = Schema.Struct({ rows: Schema.Array(DeviceRow) });
+/**
+ * Page size the legacy complete-list endpoints return when a caller asks for
+ * none. They used to return the whole tenant collection; a bounded default
+ * keeps one tenant's fleet from deciding the response size.
+ */
+export const LEGACY_LIST_DEFAULT_LIMIT = 100;
+
+/** Largest page a legacy complete-list endpoint will serve in one response. */
+export const LEGACY_LIST_MAX_LIMIT = 500;
+
+/**
+ * Offset page for the legacy collection endpoints.
+ *
+ * These endpoints predate the server-paginated search endpoints and still back
+ * tables, exports and pickers. They now serve a bounded, ordered page and
+ * report the tenant total, so a caller that needs the complete set can page
+ * through it explicitly instead of receiving it by accident.
+ */
+export const LegacyListQuery = Schema.Struct({
+  limit: Schema.optional(Schema.Number),
+  offset: Schema.optional(Schema.Number),
+});
+
+export type LegacyListQuery = typeof LegacyListQuery.Type;
+
+/** Fields every legacy list response adds to describe its page. */
+export const LegacyListPage = {
+  /** Rows in the whole tenant collection, ignoring the page window. */
+  total: Schema.Number,
+};
+
+export const DeviceListResponse = Schema.Struct({
+  rows: Schema.Array(DeviceRow),
+  ...LegacyListPage,
+});
 
 export const DevicePreRegistrationRow = Schema.Struct({
   id: PreRegistrationId.schema,
@@ -73,7 +107,10 @@ export const DevicePreRegistrationImportResponse = Schema.Struct({
 
 export type DevicePreRegistrationImportResponse = typeof DevicePreRegistrationImportResponse.Type;
 
-export const GroupListResponse = Schema.Struct({ rows: Schema.Array(GroupRow) });
+export const GroupListResponse = Schema.Struct({
+  rows: Schema.Array(GroupRow),
+  ...LegacyListPage,
+});
 
 /**
  * A group named by another group's rules, with the membership the preview
@@ -110,7 +147,10 @@ export const SortDirection = Schema.Literals(["asc", "desc"]);
 
 export type SortDirection = typeof SortDirection.Type;
 
-export const PolicyListResponse = Schema.Struct({ rows: Schema.Array(PolicyRow) });
+export const PolicyListResponse = Schema.Struct({
+  rows: Schema.Array(PolicyRow),
+  ...LegacyListPage,
+});
 
 /**
  * Server-side entity list pagination.
@@ -290,6 +330,18 @@ export const DeviceSearchQuery = Schema.Struct({
    * four-digit year.
    */
   q: Schema.optional(Schema.String),
+  /**
+   * How `q` is matched.
+   *
+   * `substring` (the API default) keeps the historical `LIKE '%text%'` coverage
+   * across every searchable column. Selective terms use the ngram FULLTEXT
+   * index with LIKE verification; broad or very short terms keep LIKE.
+   * `prefix` matches `LIKE 'text%'` through per-column `UNION ALL` branches on
+   * the tenant-leading indexes for name, serial and dmIdentifier. The device
+   * table offers it as an opt-in "Starts with" mode. See
+   * `docs/manage/devices.md`.
+   */
+  match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   /** Shareable structured filter encoded by `formatDeviceQueryText`. */
   query: Schema.optional(Schema.String),
   status: Schema.optional(DeviceStatus),

@@ -1,6 +1,7 @@
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import type { MeResponse, Permission, TenantInfo } from "@mattrax/enterprise-domain/client";
-import { enterpriseKeys, resolveActiveTenant } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { resolveActiveTenant } from "~/lib/enterprise/tenant-access";
 import { preloadPage } from "~/lib/page-data";
 import { tenantPermissions } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";

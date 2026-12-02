@@ -230,7 +230,11 @@ describe("enterprise service plan limits", () => {
       }),
     );
 
-    Object.assign(db.store.enterprise_enrollment[0], { enabledWindows: true, maxDevices: 100 });
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
+      enabledWindows: true,
+      maxDevices: 100,
+    });
 
     const allowed = await runEffect(service.getEnrollment(tenant.id, undefined));
 

@@ -97,7 +97,7 @@ test.describe("social metadata", () => {
     expect(faq.mainEntity[0].name).toMatch(/re-enroll/);
 
     const touchIcon = /<link\b[^>]*rel="apple-touch-icon"[^>]*>/i.exec(html);
-    expect(touchIcon?.[0]).toContain("/assets/brand/apple-touch-icon.png");
+    expect(touchIcon?.[0]).toContain("/assets/pwa/apple-touch-icon.png");
 
     // The landing page is server-rendered and readable without JavaScript, so
     // it must not carry the dashboard's JavaScript notice.

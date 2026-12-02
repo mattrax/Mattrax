@@ -7,7 +7,8 @@ import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/comm
 import { Button } from "@mattrax/ui";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { Package } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { AccessDenied, useCan } from "~/lib/permissions";
 
 const textareaClass =
@@ -118,7 +119,11 @@ export default function NewApplicationPage() {
             create.mutate();
           }}
         >
-          <Panel class="lg:col-span-3" title="Application details" description="Metadata devices and admins will see.">
+          <Panel
+            class="lg:col-span-3"
+            title="Application details"
+            description="Metadata devices and admins will see."
+          >
             <div class="space-y-4">
               <Field label="Name">
                 <Input

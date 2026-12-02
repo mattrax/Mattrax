@@ -15,8 +15,13 @@ import { Button } from "@mattrax/ui";
 import { Input, Label, NativeSelect, Textarea } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { toast, toastFailure } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { RestrictedSoftwareAssignmentInfo, RestrictedSoftwareDetail } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type {
+  RestrictedSoftwareAssignmentInfo,
+  RestrictedSoftwareDetail,
+} from "@mattrax/enterprise-domain/client";
 import {
   CreateRestrictedSoftwareRequest,
   PatchRestrictedSoftwareRequest,

@@ -10,8 +10,10 @@ import { Switch } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ShieldCheck } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { TenantSecuritySettings } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { TenantSecuritySettings } from "@mattrax/enterprise-domain/client";
 import { optimisticallyRemoveCollectionItems, optimisticUpdate } from "~/lib/optimistic";
 import { copyToClipboard } from "~/components/toast";
 import { errorMessage, raisedFailure } from "~/lib/errors";
@@ -149,25 +151,15 @@ export default function IdentitySettingsPage() {
       return (
         <>
           Expired{" "}
-          <TimeHoverCard
-            label="Expired"
-            value={expiresAt}
-            display="local"
-            class="inline w-auto"
-          />
+          <TimeHoverCard label="Expired" value={expiresAt} display="local" class="inline w-auto" />
         </>
       );
 
     return (
       <>
         Expires{" "}
-        <TimeHoverCard
-          label="Expires"
-          value={expiresAt}
-          display="local"
-          class="inline w-auto"
-        />{" "}
-        · {days} day{days === 1 ? "" : "s"} left
+        <TimeHoverCard label="Expires" value={expiresAt} display="local" class="inline w-auto" /> ·{" "}
+        {days} day{days === 1 ? "" : "s"} left
       </>
     );
   };

@@ -10,6 +10,20 @@ import type { DeviceSearchParams } from "~/lib/routes";
 /** The device table's default page size, shared with its preload key. */
 export const DEVICE_LIST_DEFAULT_PAGE_SIZE = 50;
 
+/**
+ * The fleet table keeps the historical substring search by default.
+ *
+ * Prefix mode is index-backed and available from the "Starts with" control,
+ * but it materialises every match before ordering. A broad prefix therefore
+ * costs more than substring mode, which can stop as soon as the ordered name
+ * index has produced a page. Making it the default would trade a slower broad
+ * search for a faster selective one on every keystroke, so it stays opt-in.
+ */
+export const DEVICE_SEARCH_DEFAULT_MATCH = "substring" as const;
+
+/** Free-text match modes the fleet table can request. */
+export type DeviceSearchMatch = "substring" | "prefix";
+
 export const DEVICE_LIST_MAX_PAGE_SIZE = 200;
 
 export type DeviceFilterState = {
@@ -103,6 +117,7 @@ export const deviceSearchQueryFromParams = (
 
   return {
     q: params.q || undefined,
+    match: params.match ?? DEVICE_SEARCH_DEFAULT_MATCH,
     query: formatDeviceQueryText(parseDeviceQueryText(params.query)) || undefined,
     status: params.status,
     proto: params.proto,

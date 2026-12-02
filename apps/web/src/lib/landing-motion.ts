@@ -24,7 +24,7 @@ const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 const REVEAL_FAILSAFE_MS = 3_000;
 
-/** True when the browser is past first paint and motion is welcome. */
+/** True when the browser allows motion and this is not a server render. */
 function motionAllowed(): boolean {
   if (isServer) return false;
 

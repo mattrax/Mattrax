@@ -371,6 +371,62 @@ export const VppAssignmentInfo = Schema.Struct({
 
 export type VppAssignmentInfo = typeof VppAssignmentInfo.Type;
 
+/** A licence associated with a directory person's Apple Account. */
+export const VppUserAssignmentInfo = Schema.Struct({
+  userId: Schema.String,
+  userName: Schema.optional(NullableString),
+  userEmail: Schema.String,
+  /** The Apple Account sent to Apple for this seat; null on a failed attempt. */
+  clientUserId: Schema.NullOr(Schema.String),
+  adamId: Schema.String,
+  /** Catalogue name for the asset, when a catalogue entry matches the adamId. */
+  applicationName: Schema.optional(NullableString),
+  state: Schema.String,
+  eventId: Schema.optional(NullableString),
+  lastError: Schema.optional(NullableString),
+  updatedAt: Schema.String,
+});
+
+export type VppUserAssignmentInfo = typeof VppUserAssignmentInfo.Type;
+
 export const VppAssignmentsResponse = Schema.Struct({
   assignments: Schema.Array(VppAssignmentInfo),
+  userAssignments: Schema.Array(VppUserAssignmentInfo),
 });
+
+export const VppAssignUsersRequest = Schema.Struct({
+  /** Directory person ids to associate a licence with. */
+  users: Schema.optional(Schema.Array(Schema.String)),
+  /** Directory group ids whose active members should receive a licence. */
+  userGroups: Schema.optional(Schema.Array(Schema.String)),
+});
+
+export type VppAssignUsersRequest = typeof VppAssignUsersRequest.Type;
+
+export const VppAssignUsersResponse = Schema.Struct({
+  status: Schema.Literal("ok"),
+  assigned: Schema.Number,
+  /** Seats reserved and accepted by Apple, waiting for its asynchronous event. */
+  pending: Schema.optional(Schema.Number),
+  queued: Schema.Number,
+  skipped: Schema.Number,
+  failed: Schema.Number,
+  message: Schema.optional(Schema.String),
+});
+
+export type VppAssignUsersResponse = typeof VppAssignUsersResponse.Type;
+
+export const VppReleaseUsersRequest = Schema.Struct({
+  users: Schema.Array(Schema.String),
+});
+
+export type VppReleaseUsersRequest = typeof VppReleaseUsersRequest.Type;
+
+export const VppReleaseUsersResponse = Schema.Struct({
+  status: Schema.Literal("ok"),
+  released: Schema.Number,
+  failed: Schema.Number,
+  message: Schema.optional(Schema.String),
+});
+
+export type VppReleaseUsersResponse = typeof VppReleaseUsersResponse.Type;

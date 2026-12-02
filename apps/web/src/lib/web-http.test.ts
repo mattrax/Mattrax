@@ -1,8 +1,19 @@
 import { Effect } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { installGlobals } from "../../../../packages/config/testing/globals.ts";
 import { registerPostHogReader } from "./posthog-context";
 import { webHttpClientLayer, withApplicationAnalytics } from "./web-http";
+
+const get = (url: string) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient;
+      const response = yield* client.get(url);
+
+      return yield* response.text;
+    }).pipe(Effect.provide(webHttpClientLayer)),
+  );
 
 describe("browser transport identity", () => {
   it("supplies the same client instance on every provide", () => {
@@ -12,6 +23,31 @@ describe("browser transport identity", () => {
     const second = Effect.runSync(Effect.provide(HttpClient.HttpClient, webHttpClientLayer));
 
     expect(first).toBe(second);
+  });
+
+  it("resolves fetch when a request runs instead of pinning the first one", async () => {
+    const seen: string[] = [];
+    const fake = (label: string) => async () => {
+      seen.push(label);
+      return new Response(label);
+    };
+
+    let restore = installGlobals({ fetch: fake("first") });
+
+    try {
+      expect(await get("https://example.test/one")).toBe("first");
+
+      restore();
+      restore = installGlobals({ fetch: fake("second") });
+
+      expect(await get("https://example.test/two")).toBe("second");
+    } finally {
+      restore();
+    }
+
+    // The transport must forward to the live global; caching the reference's
+    // default value would strand the second request on the first fetch.
+    expect(seen).toEqual(["first", "second"]);
   });
 });
 

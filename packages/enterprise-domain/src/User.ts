@@ -47,6 +47,8 @@ export type UserListRow = typeof UserListRow.Type;
 
 export const UserListResponse = Schema.Struct({
   rows: Schema.Array(UserListRow),
+  /** Directory people in the whole tenant, ignoring the page window. */
+  total: Schema.Number,
 });
 
 export type UserListResponse = typeof UserListResponse.Type;

@@ -17,14 +17,16 @@ import { Input } from "@mattrax/ui";
 import { GitMerge, Search } from "~/components/ui/app-icons";
 import { toast } from "~/components/toast";
 import { EmptyState, ErrorText } from "./common";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   DirectoryUserMergeCandidate,
   DirectoryUserMergePreview,
   DirectoryUserRef,
   UserDetail,
   UserMergeCounts,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 
 const SOURCE_LABELS: Record<DirectoryUserRef["source"], string> = {
   entra: "Entra ID",
@@ -363,6 +365,13 @@ export function MergeUsersDialog(props: {
                   aria-label="Search directory people to merge"
                 />
               </div>
+              <Show when={(directory.data?.rows.length ?? 0) < (directory.data?.total ?? 0)}>
+                <p class="mt-2 text-xs leading-relaxed text-warning-foreground">
+                  This search covers the first {directory.data?.rows.length} of{" "}
+                  {directory.data?.total} directory people; the merge candidates above are always
+                  complete.
+                </p>
+              </Show>
               <Show when={search().trim().length > 0}>
                 <Show
                   when={searchResults().length > 0}

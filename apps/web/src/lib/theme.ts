@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { makeMediaQueryListener } from "@solid-primitives/media";
 
 /**
  * Theme preference and resolution.
@@ -20,7 +21,7 @@ export type ResolvedTheme = "light" | "dark";
 /** Device-wide preference, used before a user is known and by public pages. */
 export const THEME_STORAGE_KEY = "mattrax:theme";
 
-/** `theme-color` per resolved theme. Keep in sync with `apps/web/src/Document.tsx`. */
+/** `theme-color` per resolved theme, also read by the pre-hydration script. */
 export const THEME_COLOURS = {
   light: "#e9e9e6",
   dark: "#10100f",
@@ -87,10 +88,6 @@ export const writeThemePreference = (preference: ThemePreference, userId?: strin
   }
 };
 
-const systemPrefersDark = (): boolean =>
-  typeof window !== "undefined" &&
-  window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
-
 /** Apply a resolved theme to the document element without a repaint race. */
 export const applyTheme = (theme: ResolvedTheme, root?: HTMLElement): void => {
   const element = root ?? (typeof document === "undefined" ? undefined : document.documentElement);
@@ -127,6 +124,7 @@ export const installTheme = (userId?: string): void => {
 
   const marker = userId ?? "";
   const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const systemPrefersDark = () => media?.matches === true;
 
   const publish = () => {
     const preference = readThemePreference(userId);
@@ -150,11 +148,15 @@ export const installTheme = (userId?: string): void => {
   installedFor = marker;
   publish();
 
-  const onSystemChange = () => {
-    if (readThemePreference(userId) !== "system") return;
+  // Imperative form: installTheme can run from an effect when the signed-in
+  // account changes, where a reactive media primitive has no owner to attach to.
+  const clearMedia = media
+    ? makeMediaQueryListener(media, () => {
+        if (readThemePreference(userId) !== "system") return;
 
-    publish();
-  };
+        publish();
+      })
+    : undefined;
 
   // Another tab changed the theme: follow it without a round trip.
   const onStorage = (event: StorageEvent) => {
@@ -167,11 +169,10 @@ export const installTheme = (userId?: string): void => {
     publish();
   };
 
-  media?.addEventListener("change", onSystemChange);
   window.addEventListener("storage", onStorage);
 
   teardown = () => {
-    media?.removeEventListener("change", onSystemChange);
+    clearMedia?.();
     window.removeEventListener("storage", onStorage);
     teardown = undefined;
     installedFor = undefined;

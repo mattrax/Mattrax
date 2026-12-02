@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 import { RestrictedSoftwareId, sealSecret } from "@mattrax/crypto";
 import { makeEmailTransport } from "@mattrax/email";
 import {
@@ -781,7 +782,7 @@ describe("restricted software notifications", () => {
           emails.push({ to: message.to, subject: message.subject });
         }),
         now,
-      }).pipe(Effect.provide(transport)),
+      }).pipe(Effect.provide(Layer.merge(transport, WebhookDestinationPolicyTest))),
     );
 
     expect(result).toEqual({ due: 1, notified: 1 });

@@ -7,7 +7,9 @@ import { Button } from "@mattrax/ui";
 import { Info } from "~/components/ui/app-icons";
 import Chip from "~/components/settings/status-chip";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { Input, NativeSelect } from "@mattrax/ui";
 
 const copy = async (value: string | undefined, label: string) => {

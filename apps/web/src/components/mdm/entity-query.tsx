@@ -1,16 +1,12 @@
 import { FilterBar } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
-import { defaultFor, joinEntityValues, opsFor, splitEntityValues } from "./entity-query-engine";
-import type { EntityCondition, EntityField } from "./entity-query-engine";
-
-export {
-  formatEntityQuery,
-  matchesEntityQuery,
-  parseEntityQuery,
+import {
+  defaultFor,
+  joinEntityValues,
+  opsFor,
   splitEntityValues,
-  type EntityCondition,
-  type EntityField,
-} from "./entity-query-engine";
+} from "@mattrax/enterprise-domain/client";
+import type { EntityCondition, EntityField } from "@mattrax/enterprise-domain/client";
 
 const toFilterField = <T,>(field: EntityField<T>): FilterField => ({
   id: field.id,
@@ -52,7 +48,7 @@ const fromFilterConditions = (conditions: ReadonlyArray<FilterCondition>): Entit
  * The condition editor for entity tables (groups, policies, applications).
  * Conditions are still encoded in the URL by the page; this only edits them.
  */
-export function EntityQueryBar<T>(props: {
+export default function EntityQueryBar<T>(props: {
   fields: ReadonlyArray<EntityField<T>>;
   conditions: ReadonlyArray<EntityCondition>;
   onChange: (conditions: EntityCondition[]) => void;
