@@ -241,7 +241,6 @@ import { PatchTenantAccountRequest } from "../Tenant.js";
 import { PolicyAssignmentsResponse } from "../Policy.js";
 import { TenantListResponse } from "../Tenant.js";
 import { TenantAccountsResponse } from "../Tenant.js";
-import { VppAssignmentsResponse } from "../Apple.js";
 
 /**
  * The response every mutating endpoint returns when there is nothing to say.
@@ -1145,13 +1144,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       error: EnterpriseAppleReadErrors,
       params: TenantParam,
       success: VppAssetsResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("listVppAssignments", "/v1/tenants/:tenantId/vpp/assignments", {
-      error: EnterpriseAppleReadErrors,
-      params: TenantParam,
-      success: VppAssignmentsResponse,
     }),
   )
   .add(

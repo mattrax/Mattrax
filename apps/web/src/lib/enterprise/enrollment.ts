@@ -1,6 +1,6 @@
 import type { RouteParam, EndpointPromise } from "./transport";
 import { required, endpoint } from "./transport";
-import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppAssignUsersResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppReleaseUsersResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
+import type { AndroidEnterpriseInfo, AndroidProvisioningMode, AndroidSignupResponse, AndroidSyncResponse, AbmAssignDeviceResponse, AbmDeviceInfo, AbmDevicesResponse, AbmProfileUrlResponse, AppleBusinessManagerInfo, AppleBusinessManagerSyncResponse, AppleSchoolManagerInfo, AsmAssignDeviceResponse, AsmDeviceInfo, AsmDevicesResponse, AsmProfileUrlResponse, AsmRosterSyncResponse, AsmSyncResponse, TenantEnrollmentInfo, TenantScepCaInfo, VppAssetsResponse, VppAssignUsersResponse, VppInfo, VppInstallResponse, VppReleaseResponse, VppReleaseUsersResponse, VppSyncResponse } from "@mattrax/enterprise-domain/client";
 
 /** MDM enrollment, APNs, ABM, VPP, Android Enterprise and SCEP. */
 export const createEnrollmentClient = () => ({
@@ -71,6 +71,112 @@ export const createEnrollmentClient = () => ({
     endpoint((api) =>
       api.getAbmDeviceProfileUrl({
         params: { tenantId: required(tenantId, "tenantId"), serial: required(serial, "serial") },
+      }),
+    ),
+  getAppleSchoolManager: (
+    tenantId: RouteParam,
+  ): EndpointPromise<AppleSchoolManagerInfo, unknown> =>
+    endpoint((api) =>
+      api.getAppleSchoolManager({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  uploadAsmApiCredential: (
+    tenantId: RouteParam,
+    payload: {
+      content: string;
+      encoding?: "text" | "base64";
+      fileName?: string;
+      clientId?: string;
+      keyId?: string;
+      teamId?: string;
+      orgId?: string;
+      orgName?: string;
+    },
+  ): EndpointPromise<AppleSchoolManagerInfo, unknown> =>
+    endpoint((api) =>
+      api.uploadAsmApiCredential({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
+      }),
+    ),
+  deleteAsmApiCredential: (tenantId: RouteParam) =>
+    endpoint((api) =>
+      api.deleteAsmApiCredential({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  uploadAsmRosterCredential: (
+    tenantId: RouteParam,
+    payload: {
+      content: string;
+      encoding?: "text" | "base64";
+      fileName?: string;
+      clientId?: string;
+      clientSecret?: string;
+      refreshToken?: string;
+      orgId?: string;
+      orgName?: string;
+    },
+  ): EndpointPromise<AppleSchoolManagerInfo, unknown> =>
+    endpoint((api) =>
+      api.uploadAsmRosterCredential({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
+      }),
+    ),
+  deleteAsmRosterCredential: (tenantId: RouteParam) =>
+    endpoint((api) =>
+      api.deleteAsmRosterCredential({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  syncAsmDevices: (tenantId: RouteParam): EndpointPromise<AsmSyncResponse, unknown> =>
+    endpoint((api) =>
+      api.syncAsmDevices({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  syncAsmRoster: (tenantId: RouteParam): EndpointPromise<AsmRosterSyncResponse, unknown> =>
+    endpoint((api) => api.syncAsmRoster({ params: { tenantId: required(tenantId, "tenantId") } })),
+  listAsmDevices: (tenantId: RouteParam): EndpointPromise<AsmDevicesResponse, unknown> =>
+    endpoint((api) => api.listAsmDevices({ params: { tenantId: required(tenantId, "tenantId") } })),
+  getAsmDevice: (
+    tenantId: RouteParam,
+    serial: RouteParam,
+  ): EndpointPromise<AsmDeviceInfo, unknown> =>
+    endpoint((api) =>
+      api.getAsmDevice({
+        params: { tenantId: required(tenantId, "tenantId"), serial: required(serial, "serial") },
+      }),
+    ),
+  assignAsmDevice: (
+    tenantId: RouteParam,
+    serial: RouteParam,
+  ): EndpointPromise<AsmAssignDeviceResponse, unknown> =>
+    endpoint((api) =>
+      api.assignAsmDevice({
+        params: { tenantId: required(tenantId, "tenantId"), serial: required(serial, "serial") },
+      }),
+    ),
+  getAsmDeviceProfileUrl: (
+    tenantId: RouteParam,
+    serial: RouteParam,
+  ): EndpointPromise<AsmProfileUrlResponse, unknown> =>
+    endpoint((api) =>
+      api.getAsmDeviceProfileUrl({
+        params: { tenantId: required(tenantId, "tenantId"), serial: required(serial, "serial") },
+      }),
+    ),
+  updateAsmEducationSettings: (
+    tenantId: RouteParam,
+    payload: {
+      enabled: boolean;
+      sharedIpad?: {
+        maximumUsers?: number | null;
+        temporarySessionOnly?: boolean;
+        temporarySessionTimeoutSeconds?: number | null;
+        guestSessionAllowed?: boolean;
+        allowIcloud?: boolean;
+      };
+    },
+  ): EndpointPromise<AppleSchoolManagerInfo, unknown> =>
+    endpoint((api) =>
+      api.updateAsmEducationSettings({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
       }),
     ),
   getVpp: (tenantId: RouteParam): EndpointPromise<VppInfo, unknown> =>

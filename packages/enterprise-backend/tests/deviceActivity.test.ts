@@ -107,6 +107,24 @@ describe("buildDeviceActivity", () => {
     );
   });
 
+  it("labels Shared iPad settings operations", () => {
+    const events = buildDeviceActivity({
+      ...inputs,
+      audits: [
+        {
+          ...inputs.audits[0]!,
+          id: "audit-shared-ipad",
+          action: "device.shared_ipad_settings_pushed",
+          metadata: { operation: "remove" },
+        },
+      ],
+    });
+
+    expect(events.find((event) => event.id === "audit:audit-shared-ipad")?.title).toBe(
+      "Shared iPad settings removal queued",
+    );
+  });
+
   it("shows the command lifecycle and its deadline", () => {
     const events = buildDeviceActivity({
       ...inputs,

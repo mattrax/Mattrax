@@ -189,6 +189,23 @@ export type {
 // the startup closure.
 export { makeAbmStore } from "./Apple/abmStore.ts";
 export { makeVppStore } from "./Apple/vppStore.ts";
+export { makeAsmStore } from "./Apple/asmStore.ts";
+export { applyAsmRoster, bindAsmSharedIpadChannels } from "./Apple/asmRoster.ts";
+export type { AsmRosterApplyResult } from "./Apple/asmRoster.ts";
+export type {
+  AsmApiCredential,
+  AsmApiTokenUpload,
+  AsmCredential,
+  AsmDeviceRow,
+  AsmDirectoryClass,
+  AsmDirectoryUser,
+  AsmRosterCredential,
+  AsmRosterMapping,
+  AsmRosterSnapshot,
+  AsmRosterTokenUpload,
+  AsmSharedIpadSettings,
+  AsmStatus,
+} from "@mattrax/apple-business-manager";
 
 export {
   SCRIPT_EXECUTION_SWEEP_LIMIT,

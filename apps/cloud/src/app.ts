@@ -37,6 +37,7 @@ import {
   enterpriseDeviceHandoverHandlers,
   enterpriseGroupHandlers,
   enterpriseHandlers,
+  enterpriseSchoolHandlers,
   appleByodRoutes,
   enterpriseApplicationHandlers,
   enterpriseCutoverHandlers,
@@ -440,6 +441,7 @@ const apiDocsResponse = () => HttpServerResponse.html(apiDocsHtml);
 const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAccount", enterpriseAccountHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApi", enterpriseHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseSchool", enterpriseSchoolHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApplication", enterpriseApplicationHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseCutover", enterpriseCutoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseGroup", enterpriseGroupHandlers),

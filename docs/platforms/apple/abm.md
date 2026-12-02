@@ -46,7 +46,8 @@ Mattrax exchanges an ES256 client assertion for a one-hour bearer token and vali
 credential immediately. Tokens are never persisted. A rejected credential stores
 `status: error` and `lastError` on the tenant.
 
-For school organizations use `scope: "school.api"`; the API base becomes
+For school organizations use [Apple School Manager](/platforms/apple/asm), which records the
+`school.api` scope automatically and adds roster sync; the API base becomes
 `https://api-school.apple.com/v1`.
 
 ## Sync devices

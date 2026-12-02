@@ -115,6 +115,7 @@ export default defineConfig({
           items: [
             { text: "Overview", link: "/platforms/apple/" },
             { text: "Apple Business Manager", link: "/platforms/apple/abm" },
+            { text: "Apple School Manager", link: "/platforms/apple/asm" },
             { text: "Apps & Books", link: "/platforms/apple/vpp" },
             { text: "DDM and profiles", link: "/platforms/apple/ddm" },
             { text: "Security and inventory", link: "/platforms/apple/security" },

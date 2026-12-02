@@ -202,7 +202,7 @@ export type ParsedBundle = {
     email: string;
     name: string;
     externalId: string | null;
-    source: "manual" | "entra" | "google" | "scim";
+    source: "manual" | "entra" | "google" | "asm" | "scim";
     disabled: boolean;
   }>;
   userAssignments: ReadonlyArray<{

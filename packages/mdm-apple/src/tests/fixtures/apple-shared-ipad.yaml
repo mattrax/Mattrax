@@ -1,0 +1,67 @@
+# Checked-in slice of Apple's device-management schema, used to verify the
+# Shared iPad keys Mattrax emits. Source:
+#   https://github.com/apple/device-management/blob/release/mdm/commands/settings.yaml
+#   https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.applicationaccess.yaml
+#
+# `sharedipad` records Apple's per-key applicability. `required` means the key
+# only applies in Shared iPad mode; `forbidden` must never be sent there.
+
+settings:
+  SharedDeviceConfiguration:
+    item: SharedDeviceConfiguration
+    keys:
+      ResidentUsers:
+        sharedipad: required
+      TemporarySessionOnly:
+        sharedipad: required
+      TemporarySessionTimeout:
+        sharedipad: required
+      UserSessionTimeout:
+        sharedipad: required
+
+applicationaccess:
+  allowSharedDeviceTemporarySession:
+    introduced: "13.4"
+    sharedipad: required
+    supervised: true
+    userenrollment: forbidden
+  allowCloudBackup:
+    introduced: "5.0"
+    sharedipad: allowed
+    userenrollment: forbidden
+  allowCloudKeychainSync:
+    introduced: "7.0"
+    sharedipad: allowed
+    userenrollment: forbidden
+  allowCloudPhotoLibrary:
+    introduced: "9.0"
+    sharedipad: allowed
+    userenrollment: forbidden
+  allowCloudDocumentSync:
+    introduced: "5.0"
+    sharedipad: forbidden
+    userenrollment: forbidden
+  allowCloudCalendar:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudAddressBook:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudMail:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudNotes:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudReminders:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudBookmarks:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudFreeform:
+    introduced: null
+    sharedipad: not-applicable
+  allowCloudDesktopAndDocuments:
+    introduced: null
+    sharedipad: not-applicable
