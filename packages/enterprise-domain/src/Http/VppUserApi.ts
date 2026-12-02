@@ -62,4 +62,5 @@ export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
         success: VppReleaseUsersResponse,
       },
     ),
-  );
+  )
+  .prefix("/api");
