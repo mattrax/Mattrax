@@ -24,6 +24,10 @@ export const makeOrganization = (
     metadata: null,
     requireMfa: false,
     scriptsEnabled: true,
+    selfServiceEnabled: false,
+    selfServiceIntro: null,
+    selfServiceSupportUrl: null,
+    selfServiceLinks: null,
     localAccountHealthEnabled: true,
     appleWatchEnrollmentEnabled: false,
     localAdminRotationDays: null,
@@ -72,7 +76,7 @@ const isDrizzleTable = (value: unknown): value is DrizzleTable => isTable(value)
 const columnKeys = new WeakMap<object, string>();
 
 // oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
-const defaultTables = Object.fromEntries(
+export const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
 ) as unknown as Record<string, DrizzleTable>;
 
@@ -729,6 +733,10 @@ const UNIQUE_COLUMNS = new Map<string, ReadonlyArray<string>>([
   ["vpp_asset", ["organizationId", "adamId"]],
   ["autopilot_device", ["organizationId", "serial"]],
   ["autopilot_sync", ["organizationId"]],
+  // Agent state is one row per device and product inventory is keyed by
+  // (device, product); both upsert in production MySQL.
+  ["security_agent", ["deviceId"]],
+  ["security_agent_product", ["deviceId", "productId"]],
   // Directory sync upserts a page by primary key.
   ["user", ["id"]],
   ["user_group", ["id"]],

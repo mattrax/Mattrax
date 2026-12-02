@@ -82,6 +82,23 @@ describe("dispatch descriptors", () => {
     });
   });
 
+  it("treats the end-user portal as a session-only account surface", () => {
+    for (const method of [
+      "getSelfServiceEntry",
+      "installSelfServiceEntryApplication",
+      "runSelfServiceEntryScript",
+    ] as const) {
+      expect(DISPATCH_DESCRIPTORS[method]).toEqual({
+        scope: "account",
+        permission: null,
+        tenant: "none",
+      });
+      expect(permissionForMethod(method)).toBeUndefined();
+      expect(isAccountMethod(method)).toBe(true);
+      expect(isPublicMethod(method)).toBe(false);
+    }
+  });
+
   it("declares the methods whose tenant is not the second argument", () => {
     expect(DISPATCH_DESCRIPTORS.getAdeEnrollmentProfile.tenant).toBe("none");
     expect(DISPATCH_DESCRIPTORS.getAppleEnrollmentProfile.tenant).toBe("none");

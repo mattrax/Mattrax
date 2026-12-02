@@ -29,6 +29,7 @@ export const DEVICE_LIST_MAX_PAGE_SIZE = 200;
 export type DeviceFilterState = {
   status: string;
   proto: string;
+  kind: string;
   groupId: string;
   health: string;
   push: string;
@@ -55,6 +56,8 @@ export const deviceFilterConditions = (state: DeviceFilterState): FilterConditio
   if (state.status) conditions.push({ field: "status", operator: "is", values: [state.status] });
 
   if (state.proto) conditions.push({ field: "proto", operator: "is", values: [state.proto] });
+
+  if (state.kind) conditions.push({ field: "kind", operator: "is", values: [state.kind] });
 
   if (state.groupId) conditions.push({ field: "groupId", operator: "is", values: [state.groupId] });
 
@@ -100,9 +103,7 @@ export const deviceFilterConditions = (state: DeviceFilterState): FilterConditio
  * same object the page will read. Presentation-only parameters (view, columns,
  * import) are ignored because they do not change the query.
  */
-export const deviceSearchQueryFromParams = (
-  params: DeviceSearchParams,
-): DeviceSearchQuery => {
+export const deviceSearchQueryFromParams = (params: DeviceSearchParams): DeviceSearchQuery => {
   const pageSizeValue = Number(params.pageSize ?? DEVICE_LIST_DEFAULT_PAGE_SIZE);
   const pageSize =
     Number.isInteger(pageSizeValue) &&
@@ -121,6 +122,7 @@ export const deviceSearchQueryFromParams = (
     query: formatDeviceQueryText(parseDeviceQueryText(params.query)) || undefined,
     status: params.status,
     proto: params.proto,
+    kind: params.kind,
     groupId: params.groupId || undefined,
     staleDays: params.staleDays ? Number(params.staleDays) : undefined,
     health: params.health,

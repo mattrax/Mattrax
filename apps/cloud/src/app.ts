@@ -33,10 +33,12 @@ import {
   enterpriseAttributeHandlers,
   enterpriseDashboardHandlers,
   enterpriseVppUserHandlers,
+  enterpriseWatchHandlers,
   enterpriseDeviceViewHandlers,
   enterpriseDeviceHandoverHandlers,
   enterpriseGroupHandlers,
   enterpriseHandlers,
+  enterpriseSchoolHandlers,
   appleByodRoutes,
   enterpriseApplicationHandlers,
   enterpriseCutoverHandlers,
@@ -48,6 +50,8 @@ import {
   enterpriseUserHandlers,
   enterpriseListHandlers,
   enterpriseSoftwareCatalogueHandlers,
+  enterpriseSelfServiceHandlers,
+  enterpriseSelfServiceEntryHandlers,
   enterpriseWindowsHandlers,
   fleetMigrationHandlers,
   mcpOAuthRoutes,
@@ -57,6 +61,8 @@ import {
   patchPolicyHandlers,
   restrictedSoftwareHandlers,
   restrictedSoftwareAgentHandlers,
+  securityHandlers,
+  securityIngestHandlers,
   softwareComplianceHandlers,
   applicationUsageAgentHandlers,
   scimRoutes,
@@ -74,6 +80,7 @@ import {
   runScheduledBackups,
   runTenantJobSweep,
   runScheduledEntraSync,
+  runScheduledEntraCompliance,
   runScheduledReports,
   runScheduledGoogleSync,
   loadGoogleDirectoryConfig,
@@ -93,6 +100,7 @@ import {
   billingEntitlementRoutes,
   drainEmailOutbox,
   notifyRestrictedSoftwareViolations,
+  notifySecuritySignals,
   refreshCatalogueReleases,
   sendTransactionalEmail,
   loadTrustedScepCaCertificates,
@@ -440,6 +448,7 @@ const apiDocsResponse = () => HttpServerResponse.html(apiDocsHtml);
 const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAccount", enterpriseAccountHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApi", enterpriseHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseSchool", enterpriseSchoolHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseApplication", enterpriseApplicationHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseCutover", enterpriseCutoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseGroup", enterpriseGroupHandlers),
@@ -447,6 +456,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAttribute", enterpriseAttributeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDashboard", enterpriseDashboardHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseVppUser", enterpriseVppUserHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseWatch", enterpriseWatchHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceView", enterpriseDeviceViewHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceHandover", enterpriseDeviceHandoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseIdentity", enterpriseIdentityHandlers),
@@ -460,11 +470,15 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseApproval", enterpriseApprovalHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseJob", enterpriseJobHandlers),
   HttpApiBuilder.group(apiRoot, "FleetMigration", fleetMigrationHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseSelfService", enterpriseSelfServiceHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseSelfServiceEntry", enterpriseSelfServiceEntryHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptApi", scriptHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "PatchPolicyApi", patchPolicyHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityApi", securityHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityIngestApi", securityIngestHandlers),
   HttpApiBuilder.group(apiRoot, "SoftwareComplianceApi", softwareComplianceHandlers),
   HttpApiBuilder.group(apiRoot, "ApplicationUsageAgentApi", applicationUsageAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
@@ -812,6 +826,27 @@ const restrictedSoftwareNotificationsJob = (
   );
 
 /**
+ * Deliver new endpoint-security detections and unhealthy-agent alerts. The
+ * API write path marks each row pending; this sweep signs the webhook, queues
+ * the optional email, then records delivery.
+ */
+const securityNotificationsJob = (env: Env, webhookDestination: WebhookDestinationPolicyService) =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+
+    return yield* notifySecuritySignals({
+      db,
+      authSecret: env.AUTH_SECRET,
+      email: resolveMailer(env).transport,
+    });
+  }).pipe(
+    Effect.orDie,
+    Effect.provideService(WebhookDestinationPolicy, webhookDestination),
+    Effect.provide(Db.layer),
+    Effect.provide(databaseLayer(env)),
+  );
+
+/**
  * Review the deployment origin's TLS certificate. Runs from the hourly trigger
  * so the code path is exercised often; the check itself is throttled to once an
  * hour, and the daily maintenance run reuses a fresh observation.
@@ -903,6 +938,39 @@ const makeMembershipRefresher = (db: EnterpriseDb, env: Env, apns: ApnsService.S
       );
     });
 };
+
+/** Standalone scheduled Entra compliance sweep used by the hourly trigger. */
+const entraComplianceJob = (env: Env) =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const now = new Date();
+
+    if (!env.AZURE_CLIENT_ID || !env.AZURE_CLIENT_SECRET)
+      return yield* runScheduledEntraCompliance({
+        db,
+        authSecret: apiEnv.AUTH_SECRET,
+        now,
+      });
+
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(
+          AzureGraphLive({
+            clientId: env.AZURE_CLIENT_ID!,
+            clientSecret: env.AZURE_CLIENT_SECRET!,
+            origin: env.ORIGIN,
+          }),
+        );
+
+        return yield* runScheduledEntraCompliance({
+          db,
+          graph: Context.get(context, AzureGraph),
+          authSecret: apiEnv.AUTH_SECRET,
+          now,
+        });
+      }),
+    );
+  });
 
 /** Standalone scheduled Entra sweep used by the hourly trigger. */
 const entraSyncJob = (env: Env, apns: ApnsService.Service) =>
@@ -2228,6 +2296,14 @@ export const createApiRuntime = (
                 console.log("Scheduled restricted software notifications complete", result);
             },
           ),
+          observeJob(
+            "Scheduled endpoint security notifications failed",
+            securityNotificationsJob(env, webhookDestination),
+            (result) => {
+              if (result.detections > 0 || result.unhealthy > 0)
+                console.log("Scheduled endpoint security notifications complete", result);
+            },
+          ),
           ...(graphConfigured
             ? [
                 observeJob(
@@ -2239,6 +2315,14 @@ export const createApiRuntime = (
                 ),
               ]
             : []),
+          observeJob(
+            "Scheduled Entra compliance reporting failed",
+            entraComplianceJob(env),
+            (result) => {
+              if (result.due > 0)
+                console.log("Scheduled Entra compliance reporting complete", result);
+            },
+          ),
           observeJob(
             "Scheduled Google directory sync failed",
             googleSyncJob(env, apns),

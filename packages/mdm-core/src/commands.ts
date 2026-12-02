@@ -9,6 +9,7 @@ import {
 } from "@mattrax/enterprise-domain";
 import { parseCatalogueApplicationAssetIdentifier } from "./configuration.js";
 import type { DeviceCommandStatus } from "@mattrax/enterprise-domain";
+import type { WindowsAppCommandPayload, WindowsAppResultRequest } from "@mattrax/enterprise-domain";
 
 const MINUTE = 60 * 1000;
 
@@ -53,6 +54,12 @@ const BUDGETS = new Map<string, number>([
   // Installs: an app download is allowed a day to complete.
   ["InstallApplication", 24 * HOUR],
   ["InstallEnterpriseApplication", 24 * HOUR],
+  // The MSIX package-family Add that must precede HostedInstall.
+  ["WindowsAddApplication", 24 * HOUR],
+  // Win32 installs are executed by the mattraxd agent, not the OMA-DM client.
+  // The download and installer run allowance matches an MSI install.
+  ["WindowsWin32Install", 24 * HOUR],
+  ["WindowsWin32Uninstall", 24 * HOUR],
   // Uninstalls wait for a matching inventory, so they share the install budget.
   ["RemoveApplication", 24 * HOUR],
   ["WindowsRemoveApplication", 24 * HOUR],
@@ -87,6 +94,33 @@ const BUDGETS = new Map<string, number>([
  */
 export const deviceCommandBudget = (requestType: string): number | undefined =>
   BUDGETS.get(requestType);
+
+/**
+ * Request types the Windows agent runs, not the OMA-DM client. They share the
+ * `device_command` queue, budgets and de-duplication with every other command,
+ * but SyncML delivery must skip them: Windows MDM has no CSP that executes an
+ * installer or a registry write.
+ */
+export const WINDOWS_WIN32_INSTALL_REQUEST_TYPE = "WindowsWin32Install";
+
+export const WINDOWS_WIN32_UNINSTALL_REQUEST_TYPE = "WindowsWin32Uninstall";
+
+export const WINDOWS_AGENT_APPLICATION_REQUEST_TYPES: ReadonlySet<string> = new Set([
+  WINDOWS_WIN32_INSTALL_REQUEST_TYPE,
+  WINDOWS_WIN32_UNINSTALL_REQUEST_TYPE,
+]);
+
+export const isWindowsAgentApplicationRequest = (requestType: string): boolean =>
+  WINDOWS_AGENT_APPLICATION_REQUEST_TYPES.has(requestType);
+
+/**
+ * The Win32 command payload the agent receives. The wire contract lives in
+ * `@mattrax/enterprise-domain` so the API and the daemon's JSON agree; these
+ * aliases give the command queue a local, discoverable name for it.
+ */
+export type WindowsWin32CommandPayload = WindowsAppCommandPayload;
+
+export type WindowsWin32Result = WindowsAppResultRequest;
 
 /** Retry delay for a command the device deferred with `NotNow`. */
 export const DEVICE_COMMAND_DEFERRED_RETRY_MS = 10 * MINUTE;
@@ -381,6 +415,8 @@ export const supersededRequestTypes = (requestType: string): ReadonlyArray<strin
       "InstallEnterpriseApplication",
       "RemoveApplication",
       "WindowsRemoveApplication",
+      "WindowsWin32Install",
+      "WindowsWin32Uninstall",
       "InstallProfile",
       "RemoveProfile",
       "RotateFileVaultKey",
@@ -513,7 +549,8 @@ export const reconcileDeviceCommands = (
 
     if (
       row.requestType !== "InstallApplication" &&
-      row.requestType !== "InstallEnterpriseApplication"
+      row.requestType !== "InstallEnterpriseApplication" &&
+      row.requestType !== WINDOWS_WIN32_INSTALL_REQUEST_TYPE
     )
       continue;
 
@@ -664,11 +701,14 @@ export const installApplicationTarget = (
     };
   const manifest = inlineManifestTarget(payload);
   const manifestUrl = textOf(payload["ManifestURL"]);
+  // A Win32 agent command carries its stable identifier as `bundleId`, not in
+  // an Apple manifest.
+  const windowsBundleId = textOf(payload["bundleId"]);
 
   return {
     manifestUrl,
     storeId: textOf(payload["iTunesStoreID"]),
-    bundleId: manifest.bundleId,
+    bundleId: manifest.bundleId ?? windowsBundleId,
     assetUrl: manifest.assetUrl,
     assetIdentifier:
       assetIdentifierFromUrl(manifestUrl) ?? assetIdentifierFromUrl(manifest.assetUrl),
@@ -677,7 +717,9 @@ export const installApplicationTarget = (
 
 /** Whether a command asks the device to install an application. */
 export const isApplicationInstallRequest = (requestType: string): boolean =>
-  requestType === "InstallApplication" || requestType === "InstallEnterpriseApplication";
+  requestType === "InstallApplication" ||
+  requestType === "InstallEnterpriseApplication" ||
+  requestType === WINDOWS_WIN32_INSTALL_REQUEST_TYPE;
 
 /**
  * Whether a queued install command targeted this catalogue entry.

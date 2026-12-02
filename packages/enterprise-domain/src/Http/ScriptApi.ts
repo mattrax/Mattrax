@@ -11,6 +11,9 @@ import { Schema } from "effect";
 import { ScriptAgentResultRequest } from "../scripts.js";
 import { ScriptAgentResultResponse } from "../scripts.js";
 import { ScriptAgentSyncResponse } from "../scripts.js";
+import { WindowsAppAgentSyncResponse } from "../windowsApps.js";
+import { WindowsAppResultRequest } from "../windowsApps.js";
+import { WindowsAppResultResponse } from "../windowsApps.js";
 import { ScriptAssignmentsResponse } from "../scripts.js";
 import { ScriptDetail } from "../scripts.js";
 import { ScriptExecutionsResponse } from "../scripts.js";
@@ -173,6 +176,24 @@ export const scriptAgentApi = HttpApiGroup.make("ScriptAgentApi")
       ],
       payload: WindowsActivationReportRequest,
       success: WindowsActivationReportResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("syncWindowsAgentApps", "/v1/windows-agent/apps", {
+      error: EnterpriseAuthRequiredErrors,
+      success: WindowsAppAgentSyncResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("reportWindowsAgentAppResult", "/v1/windows-agent/apps/results", {
+      error: [
+        ...EnterpriseAuthRequiredErrors,
+        EnterpriseBadRequest.pipe(HttpApiSchema.status(400)),
+        EnterpriseNotFound.pipe(HttpApiSchema.status(404)),
+        EnterpriseConflict.pipe(HttpApiSchema.status(409)),
+      ],
+      payload: WindowsAppResultRequest,
+      success: WindowsAppResultResponse,
     }),
   )
   .prefix("/api");

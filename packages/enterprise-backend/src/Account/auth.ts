@@ -435,6 +435,7 @@ export const makeAuthLive = ({
         name: user.name,
         email: user.email,
         emailVerified: user.emailVerified,
+        emailVerifiedBy: user.emailVerifiedBy ?? null,
       } satisfies AuthClaims;
     });
 

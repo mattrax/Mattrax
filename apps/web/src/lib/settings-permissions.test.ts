@@ -31,6 +31,13 @@ describe("settings tab permissions", () => {
   it("gates the legacy Delivery route with Management access", () => {
     expect(permissionForTenantPath("/t/acme/settings/delivery", "acme")).toBe("management.read");
   });
+
+  it("separates using the portal from configuring it", () => {
+    expect(permissionForTenantPath("/t/acme/self-service", "acme")).toBe("self_service.read");
+    expect(permissionForTenantPath("/t/acme/settings/self-service", "acme")).toBe(
+      "self_service.write",
+    );
+  });
 });
 
 describe("first readable settings tab", () => {

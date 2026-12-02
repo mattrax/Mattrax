@@ -35,6 +35,7 @@ import {
   AppleMailConfiguration,
   LOCK_SCREEN_MESSAGE_PUSH_RETRY_MS,
   isAppleLockScreenMessageDevice,
+  isAppleSharedIpadSettingsDevice,
   isConfirmedMacOsDevice,
   isTenantApplicationObjectKey,
   parseAppleLockScreenMessageConfiguration,
@@ -44,11 +45,15 @@ import type { ApnsService } from "@mattrax/apns";
 import { PlistValue } from "@mattrax/plist";
 import {
   appleOsFamily,
+  compareOsVersion,
   buildInstallApplicationPayload,
   buildInstallEnterpriseApplicationPayload,
   buildAppleManifest,
+  buildEndpointProtectionProfile,
   buildRestrictedSoftwareProfile,
   buildScriptProfile,
+  ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+  MATTRAX_ENDPOINT_PROTECTION_PAYLOAD_TYPE,
   createAppleProfileSigner,
   signAppleProfilePlistEffect,
   appleInstallAssetExpiresAt,
@@ -64,12 +69,15 @@ import {
   verifyAppleAssetTokenEffect,
   signAppleWatchPairingTokenEffect,
   appleWatchPairingTokenExpiresAt,
+  signAppleWatchProfileToken,
+  appleWatchProfileTokenExpiresAt,
 } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
 import { applePolicySupport } from "./applePolicySupport.js";
 import { parseAppleUserProfiles } from "./appleUsers.js";
 import {
+  canonicalCommandPayload,
   certificateMaterialKey,
   claimEnrollmentAnswers,
   isAppleCertificateKind,
@@ -87,6 +95,13 @@ import {
 } from "./restrictedSoftwareDelivery.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
+import {
+  buildSharedDeviceConfigurationSettings,
+  buildSharedIpadRestrictionsProfile,
+  sharedDeviceConfigurationFromSettingsPayload,
+  SHARED_IPAD_RESTRICTIONS_PROFILE_PREFIX,
+  sharedIpadRestrictionsProfileIdentifier,
+} from "./sharedIpad.js";
 import {
   APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX,
   appleLockScreenProfileIdentifier,
@@ -178,7 +193,11 @@ import {
   writeSystemAudit,
 } from "@mattrax/mdm-core";
 import type { SystemAuditOptions } from "@mattrax/mdm-core";
-import { describeSkippedConfigurations, scopeConfigurationsToDevice } from "@mattrax/mdm-core";
+import {
+  appleAppProtectionDeliverable,
+  describeSkippedConfigurations,
+  scopeConfigurationsToDevice,
+} from "@mattrax/mdm-core";
 import type { SkippedConfiguration } from "@mattrax/mdm-core";
 
 import { isScriptProfileIdentifier, planScriptProfileChanges } from "@mattrax/mdm-core";
@@ -221,6 +240,11 @@ const DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN = "660CF896-1647-4FAD-B8A8-7A21
 const DEVICE_INFORMATION_CONFIGURATION_ID = "13DE3EE0-D5A8-46E9-B967-27E56A4D918F";
 
 const MANAGEMENT_DECLARATION_ID = "F8C4C3A1-2B6E-4D7F-A9E5-3C8B7D9E2F4A";
+
+/** Stable identifiers for the automatic Apple Watch enrollment configuration. */
+const WATCH_ENROLLMENT_ACTIVATION_ID = "A6F4B0D8-3C2E-4F1A-9B7D-5E8C0A2F4B61";
+
+const WATCH_ENROLLMENT_CONFIGURATION_ID = "B7E5C1A9-4D3F-4A2B-8C6E-1F9D0B3A7C52";
 
 const MANAGEMENT_DECLARATION_SERVER_TOKEN = "CFC79DC6-B2A3-434D-8F2A-E03E11197A67";
 
@@ -587,10 +611,26 @@ const scopedConfigurations = (
           : `direct:${configuration.policyId}`,
     }));
 
+    const [appleDelivery] = yield* db
+      .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+      .from(s.deviceApple)
+      .where(eq(s.deviceApple.deviceId, device.id))
+      .limit(1);
+    const enrollmentMode = appleDelivery?.enrollmentMode ?? null;
+
     const scoped = yield* Effect.promise(() =>
-      scopeConfigurationsToDevice<ScopedConfiguration>(rows, device, mode, {
-        apple: applePolicySupport,
-      }),
+      scopeConfigurationsToDevice<ScopedConfiguration>(
+        rows,
+        {
+          proto: device.proto,
+          osEdition: device.osEdition,
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          enrollmentMode,
+        },
+        mode,
+        { apple: applePolicySupport },
+      ),
     );
     const deliveryEligible = scoped.delivered.filter(
       (configuration) =>
@@ -744,6 +784,80 @@ const deviceTokenFor = (deviceId: string) =>
     return apple?.deviceToken ?? deviceId;
   }).pipe(Effect.mapError(internal));
 
+type WatchEnrollmentDeclaration = {
+  readonly identifier: string;
+  readonly serverToken: string;
+  readonly enrollmentProfileUrl: string;
+};
+
+/**
+ * The `com.apple.configuration.watch.enrollment` payload for a paired iPhone.
+ *
+ * Apple requires iOS 17+, a supervised (device-channel) iPhone, and a profile
+ * URL the watch can fetch without the phone's MDM identity. The same ABM +
+ * default-off tenant flag that advertises `com.apple.mdm.token` gates this
+ * declaration, so disabling either removes it from the next sync.
+ */
+const watchEnrollmentDeclarationForDevice = (
+  device: DeviceRow,
+  context: Pick<DeclarationContext, "origin" | "authSecret">,
+): Effect.Effect<WatchEnrollmentDeclaration | null, unknown, Db> =>
+  Effect.gen(function* () {
+    if (device.proto !== "apple" || !/^iPhone/i.test(device.model?.trim() ?? "")) return null;
+
+    if (appleOsFamily(device.osEdition) !== "iOS") return null;
+
+    // An unknown iOS version cannot prove the 17+ requirement; omit the
+    // declaration rather than send one Apple may reject.
+    if (!device.osVersion || compareOsVersion(device.osVersion, "17.0") < 0) return null;
+
+    const db = yield* Db;
+
+    const [organizationRows, abmRows, appleRows] = yield* Effect.all(
+      [
+        db
+          .select()
+          .from(s.organization)
+          .where(eq(s.organization.id, device.organizationId))
+          .limit(1),
+        db
+          .select()
+          .from(s.appleBusinessManager)
+          .where(eq(s.appleBusinessManager.organizationId, device.organizationId))
+          .limit(1),
+        db.select().from(s.deviceApple).where(eq(s.deviceApple.deviceId, device.id)).limit(1),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    // Device-channel Apple enrollment is supervised; BYOD is not, and Apple
+    // rejects the declaration on a User Enrollment phone.
+    if (
+      organizationRows[0]?.appleWatchEnrollmentEnabled !== true ||
+      abmRows.length === 0 ||
+      appleRows[0]?.enrollmentMode !== "device"
+    )
+      return null;
+
+    if (!context.authSecret) return null;
+
+    const expiresAt = appleWatchProfileTokenExpiresAt();
+    const token = yield* Effect.tryPromise({
+      try: () =>
+        signAppleWatchProfileToken(context.authSecret!, { deviceId: device.id, expiresAt }),
+      catch: internal,
+    });
+
+    const enrollmentProfileUrl = `${context.origin.replace(/\/+$/, "")}/api/v1/watch/enrollment-profile/${encodeURIComponent(token)}`;
+    const serverToken = yield* hashTokenEffect([enrollmentProfileUrl]);
+
+    return {
+      identifier: WATCH_ENROLLMENT_CONFIGURATION_ID,
+      serverToken,
+      enrollmentProfileUrl,
+    };
+  });
+
 const declarationItemsForDevice = (
   device: DeviceRow,
   deviceToken: string,
@@ -770,6 +884,17 @@ const declarationItemsForDevice = (
         serverToken: DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN,
       },
     ];
+    const watchEnrollment =
+      mode === "ddm" ? yield* watchEnrollmentDeclarationForDevice(device, context) : null;
+
+    if (watchEnrollment)
+      activations.push({
+        identifier: WATCH_ENROLLMENT_ACTIVATION_ID,
+        serverToken: yield* hashTokenEffect([
+          watchEnrollment.identifier,
+          watchEnrollment.serverToken,
+        ]),
+      });
 
     for (const [groupId, configurations] of groups) {
       activations.push({
@@ -796,6 +921,14 @@ const declarationItemsForDevice = (
         identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
         serverToken: deviceInformationServerToken,
       },
+      ...(watchEnrollment
+        ? [
+            {
+              identifier: watchEnrollment.identifier,
+              serverToken: watchEnrollment.serverToken,
+            },
+          ]
+        : []),
       ...(yield* Effect.forEach(
         [...uniqueConfigurations],
         ([identifier, row]) =>
@@ -1054,6 +1187,13 @@ const userDeclarationItems = (
     const db = yield* Db;
     const effective = yield* resolveEffectivePolicyForUser(db, device, directoryUserId);
 
+    const [appleDelivery] = yield* db
+      .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+      .from(s.deviceApple)
+      .where(eq(s.deviceApple.deviceId, device.id))
+      .limit(1);
+    const enrollmentMode = appleDelivery?.enrollmentMode ?? null;
+
     const rows: Array<ScopedConfiguration> = effective.configurations
       .filter(
         (configuration) =>
@@ -1073,9 +1213,18 @@ const userDeclarationItems = (
       }));
 
     const scoped = yield* Effect.promise(() =>
-      scopeConfigurationsToDevice<ScopedConfiguration>(rows, device, "ddm", {
-        apple: applePolicySupport,
-      }),
+      scopeConfigurationsToDevice<ScopedConfiguration>(
+        rows,
+        {
+          proto: device.proto,
+          osEdition: device.osEdition,
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          enrollmentMode,
+        },
+        "ddm",
+        { apple: applePolicySupport },
+      ),
     );
 
     const userPolicyIds = [...new Set(scoped.delivered.map((row) => row.policyId))];
@@ -1295,6 +1444,12 @@ const updateInventoryFromStatus = (
       .from(s.deviceDeclaration)
       .where(eq(s.deviceDeclaration.deviceId, deviceId));
 
+    const [securitySettingsRow] = yield* db
+      .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+      .from(s.securitySettings)
+      .where(eq(s.securitySettings.organizationId, organizationId))
+      .limit(1);
+
     const healthInput = (
       device: typeof s.device.$inferSelect,
       declarations: ReadonlyArray<typeof s.deviceDeclaration.$inferSelect>,
@@ -1318,6 +1473,15 @@ const updateInventoryFromStatus = (
       managementApps: Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.Array(DeviceHealthManagementApp))(device.managementApps),
       ),
+      endpointProtectionRequired: securitySettingsRow?.requireEndpointProtection ?? false,
+      endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
+      endpointSecurityInstalled: device.endpointSecurityInstalled,
+      endpointSecurityRunning: device.endpointSecurityRunning,
+      endpointSecuritySignature: device.endpointSecuritySignature,
+      endpointSecurityProductKnown: device.endpointSecurityProductKnown,
+      endpointSecurityProduct: device.endpointSecurityProduct,
+      endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
+      endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
     });
 
     const previousHealth = deviceBefore
@@ -2650,6 +2814,7 @@ const policyInstalledProfiles = (
     [...installed].filter(
       ([identifier]) =>
         !identifier.startsWith(APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX) &&
+        !identifier.startsWith(SHARED_IPAD_RESTRICTIONS_PROFILE_PREFIX) &&
         !isRestrictedSoftwareProfileIdentifier(identifier),
     ),
   );
@@ -3613,6 +3778,84 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         return { installed: changes.install.length, removed: changes.remove.length };
       });
 
+    /**
+     * Install the collector configuration for mattraxd. The agent can reuse
+     * script credentials, but a dedicated profile carries the cadence and works
+     * on a Mac with no scripts. One profile per device; the payload is stable,
+     * so it is installed once and never rewritten.
+     */
+    const syncAppleEndpointProtection = (device: DeviceRow, at: Date): Effect.Effect<void, unknown, Db> =>
+      Effect.gen(function* () {
+        if (!authSecret) return;
+
+        // Only macOS runs mattraxd.
+        if (device.proto !== "apple" || appleOsFamily(device.osEdition) !== "macOS") return;
+
+        const [active] = yield* db
+          .select({ id: s.deviceCommand.id })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+            ),
+          )
+          .limit(1);
+
+        if (active) return;
+
+        const [security] = yield* db
+          .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+          .from(s.securitySettings)
+          .where(eq(s.securitySettings.organizationId, device.organizationId))
+          .limit(1);
+        const required = security?.requireEndpointProtection === true;
+
+        // The profile can be older than the default 200-command history window;
+        // presence for removal must be unbounded or a disabled tenant keeps
+        // reporting forever.
+        const installed = yield* installedLegacyProfiles(device.id, authSecret, null);
+        const present = installed.has(ENDPOINT_PROTECTION_PROFILE_IDENTIFIER);
+
+        // Requiring endpoint protection is also the server-side collection
+        // gate: turning it off removes the config and stops new reports.
+        if (!required) {
+          if (present)
+            yield* queueAppleCommand(
+              device,
+              "RemoveProfile",
+              { Identifier: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER },
+              at,
+            );
+
+          return;
+        }
+
+        if (present) return;
+
+        const token = yield* Effect.promise(() => scriptAgentToken(device.id, authSecret));
+        const profile = yield* Effect.promise(() =>
+          buildEndpointProtectionProfile({
+            serverUrl: `${origin}/api`,
+            deviceToken: token,
+            intervalSeconds: 15 * 60,
+          }),
+        );
+
+        yield* queueAppleCommand(
+          device,
+          "InstallProfile",
+          installProfilePayload({
+            identifier: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+            policyId: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+            kind: MATTRAX_ENDPOINT_PROTECTION_PAYLOAD_TYPE,
+            content: profile,
+          }),
+          at,
+        );
+      });
+
     const syncAppleRestrictedSoftware = (
       device: DeviceRow,
       at: Date,
@@ -4131,6 +4374,249 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         Effect.catch((error) =>
           Effect.logWarning(
             `Failed to sync the lock screen profile for ${device.id}: ${String(error)}`,
+          ),
+        ),
+      );
+
+    /** Retry a failed settings command at most once a day. */
+    const SHARED_IPAD_SETTINGS_RETRY_MS = 24 * 60 * 60 * 1000;
+
+    /**
+     * Deliver Apple School Manager's Shared iPad settings.
+     *
+     * The numeric/session values travel as the `Settings` command's
+     * `SharedDeviceConfiguration` item (Apple `mdm/commands/settings.yaml`).
+     * The only tenant setting that maps to a Restrictions payload is the
+     * guest-session switch (`allowSharedDeviceTemporarySession`, which Apple
+     * marks `sharedipad: required`). It is delivered as a per-device
+     * `.mobileconfig` through the profile pipeline only when the tenant turns
+     * guest sessions off; iCloud access has no honest Shared iPad control and
+     * is not delivered.
+     *
+     * Both paths are scoped to iPads in a device enrollment and skipped
+     * entirely unless the tenant enabled education and stored settings.
+     * Delivery is state-diffed: an unchanged setting queues nothing, a changed
+     * value or new enrollment queues once, and disabling education removes the
+     * restrictions profile without sending new values. A terminal non-success
+     * is retried only after the retry window; active or succeeded commands are
+     * left alone.
+     */
+    const syncSharedIpadSettings = (
+      device: DeviceRow,
+      enrollmentMode: string | null,
+      at: Date,
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
+      Effect.gen(function* () {
+        const [asm] = yield* db
+          .select({
+            educationEnabled: s.appleSchoolManager.educationEnabled,
+            sharedIpadSettings: s.appleSchoolManager.sharedIpadSettings,
+          })
+          .from(s.appleSchoolManager)
+          .where(eq(s.appleSchoolManager.organizationId, device.organizationId))
+          .limit(1);
+
+        // No ASM configuration means this feature never installed anything for
+        // the tenant, so there is no profile history worth reading on a poll.
+        if (!asm) return;
+
+        const eligible = isAppleSharedIpadSettingsDevice({
+          proto: device.proto,
+          enrollmentMode: enrollmentMode === "user" ? "user" : null,
+          osEdition: device.osEdition,
+          model: device.model,
+        });
+
+        const settings =
+          eligible && asm.educationEnabled === true ? asm.sharedIpadSettings : null;
+
+        const identifier = sharedIpadRestrictionsProfileIdentifier(device.id);
+        // The profile is imperative and absent from policy snapshots. Read the
+        // complete history: a bounded 200-row window can forget it and then
+        // reinstall it on every poll.
+        const installed = yield* installedLegacyProfiles(device.id, authSecret ?? "", null);
+        const installedDigest = installed.get(identifier);
+
+        // Only a command for this profile blocks another one. A lock-screen,
+        // script or policy profile in flight must not stall Shared iPad
+        // delivery, and an install/remove pair must never be queued together.
+        const inFlightProfileCommands = yield* db
+          .select({
+            payload: s.deviceCommand.payload,
+            requestType: s.deviceCommand.requestType,
+          })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+            ),
+          )
+          .limit(20);
+
+        const targetsSharedProfile = (payload: unknown): boolean => {
+          if (!payload || typeof payload !== "object") return false;
+
+          const record = payload as { Identifier?: unknown; Payload?: unknown };
+
+          if (record.Identifier === identifier) return true;
+          if (typeof record.Payload !== "string") return false;
+
+          try {
+            return atob(record.Payload).includes(identifier);
+          } catch {
+            return false;
+          }
+        };
+
+        const profileInFlight = inFlightProfileCommands.some((row) =>
+          targetsSharedProfile(row.payload),
+        );
+
+        const removeProfile = (trigger: string) =>
+          Effect.gen(function* () {
+            if (!installedDigest || profileInFlight) return;
+
+            yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
+            yield* writeSystemAudit(
+              db,
+              {
+                organizationId: device.organizationId,
+                action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+                targetType: "device",
+                targetId: device.id,
+                deviceId: device.id,
+                protocol: "apple",
+                metadata: { platform: "apple", operation: "remove", trigger },
+              },
+              auditOptions,
+            );
+          });
+
+        if (!settings) {
+          // A device that is no longer in scope (education disabled, no stored
+          // settings, or no longer an eligible iPad) must not keep stale
+          // restrictions.
+          yield* removeProfile("checkin");
+          return;
+        }
+
+        // The Settings command history also contains device-name changes, so
+        // find the newest command that actually carries a shared-device item.
+        const settingsHistory = yield* db
+          .select({
+            payload: s.deviceCommand.payload,
+            status: s.deviceCommand.status,
+            updatedAt: s.deviceCommand.updatedAt,
+          })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              eq(s.deviceCommand.requestType, "Settings"),
+            ),
+          )
+          .orderBy(desc(s.deviceCommand.createdAt))
+          .limit(50);
+
+        const desired = buildSharedDeviceConfigurationSettings(settings);
+        const previous = settingsHistory.find((row) =>
+          sharedDeviceConfigurationFromSettingsPayload(row.payload),
+        );
+        const previousItem = previous
+          ? sharedDeviceConfigurationFromSettingsPayload(previous.payload)
+          : undefined;
+        // MySQL JSON columns do not preserve key order, so raw JSON equality
+        // would queue the same command on every poll.
+        const unchanged =
+          previousItem !== undefined &&
+          canonicalCommandPayload(previousItem) ===
+            canonicalCommandPayload(desired.Settings[0]);
+        const previousUpdatedAt =
+          previous?.updatedAt instanceof Date
+            ? previous.updatedAt.getTime()
+            : previous?.updatedAt
+              ? new Date(previous.updatedAt).getTime()
+              : undefined;
+
+        const activeSettings =
+          previous !== undefined &&
+          (ACTIVE_COMMAND_STATUSES as ReadonlyArray<string>).includes(previous.status ?? "");
+        const retryableTerminal =
+          previous !== undefined &&
+          ["failed", "expired", "superseded", "cancelled"].includes(previous.status ?? "");
+        const retryDue =
+          retryableTerminal &&
+          previousUpdatedAt !== undefined &&
+          at.getTime() - previousUpdatedAt >= SHARED_IPAD_SETTINGS_RETRY_MS;
+
+        const shouldQueueSettings = !unchanged || (!activeSettings && retryDue);
+
+        if (shouldQueueSettings) {
+          yield* queueAppleCommand(device, "Settings", desired, at);
+          yield* writeSystemAudit(
+            db,
+            {
+              organizationId: device.organizationId,
+              action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+              targetType: "device",
+              targetId: device.id,
+              deviceId: device.id,
+              protocol: "apple",
+              metadata: {
+                platform: "apple",
+                operation: "settings",
+                temporarySessionOnly: settings.temporarySessionOnly,
+                maximumUsers: settings.maximumUsers,
+                temporarySessionTimeoutSeconds: settings.temporarySessionTimeoutSeconds,
+                trigger: "checkin",
+              },
+            },
+            auditOptions,
+          );
+        }
+
+        // The guest-session restriction is the only valid Shared iPad control
+        // in Apple's Restrictions payload for this tenant model. When guest
+        // sessions are allowed the profile is unnecessary, so remove an older
+        // one and avoid touching every iPad with a no-op profile.
+        if (settings.guestSessionAllowed) {
+          yield* removeProfile("checkin");
+          return;
+        }
+
+        const profile = yield* Effect.promise(() =>
+          buildSharedIpadRestrictionsProfile({ deviceId: device.id, settings }),
+        );
+        const digest = yield* Effect.promise(() => profileDigest(profile.content));
+
+        if (installedDigest === digest || profileInFlight) return;
+
+        yield* queueAppleCommand(device, "InstallProfile", installProfilePayload(profile), at);
+        yield* writeSystemAudit(
+          db,
+          {
+            organizationId: device.organizationId,
+            action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+            targetType: "device",
+            targetId: device.id,
+            deviceId: device.id,
+            protocol: "apple",
+            metadata: {
+              platform: "apple",
+              operation: "install",
+              guestSessionAllowed: settings.guestSessionAllowed,
+              trigger: "checkin",
+            },
+          },
+          auditOptions,
+        );
+      }).pipe(
+        // A settings delivery failure must never fail the device's check-in.
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `Failed to sync Shared iPad settings for ${device.id}: ${String(error)}`,
           ),
         ),
       );
@@ -7138,6 +7624,19 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               at,
             );
 
+            // Apple School Manager's Shared iPad settings are device-wide and
+            // independent of policy delivery.
+            yield* syncSharedIpadSettings(device, appleState?.enrollmentMode ?? null, at);
+            // Installed last so it never displaces policy, script or lock-screen
+            // profiles from the one-profile-in-flight slot.
+            yield* syncAppleEndpointProtection(device, at).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  `Failed to deliver endpoint-protection config to ${device.id}: ${String(error)}`,
+                ),
+              ),
+            );
+
             const delivery = yield* deliverQueuedCommand(device, null, at);
 
             if (delivery) return { _tag: "Command" as const, ...delivery };
@@ -7544,6 +8043,37 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             };
 
             const mode = yield* deliveryModeForDevice(device.id).pipe(Effect.mapError(internal));
+            const watchEnrollment =
+              mode === "ddm"
+                ? yield* watchEnrollmentDeclarationForDevice(device, context).pipe(
+                    Effect.mapError(internal),
+                  )
+                : null;
+
+            if (type === "activation" && identifier === WATCH_ENROLLMENT_ACTIVATION_ID) {
+              if (!watchEnrollment) return null;
+
+              return {
+                Type: "com.apple.activation.simple",
+                Identifier: WATCH_ENROLLMENT_ACTIVATION_ID,
+                ServerToken: yield* hashTokenEffect([
+                  watchEnrollment.identifier,
+                  watchEnrollment.serverToken,
+                ]),
+                Payload: { StandardConfigurations: [watchEnrollment.identifier] },
+              };
+            }
+
+            if (type === "configuration" && identifier === WATCH_ENROLLMENT_CONFIGURATION_ID) {
+              if (!watchEnrollment) return null;
+
+              return {
+                Type: "com.apple.configuration.watch.enrollment",
+                Identifier: WATCH_ENROLLMENT_CONFIGURATION_ID,
+                ServerToken: watchEnrollment.serverToken,
+                Payload: { EnrollmentProfileURL: watchEnrollment.enrollmentProfileUrl },
+              };
+            }
 
             if (type === "activation" && identifier === DEVICE_INFORMATION_ACTIVATION_ID) {
               return {
@@ -7962,7 +8492,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             if (!row || row.policy.enabled === false) return null;
 
             const [device] = yield* db
-              .select({ organizationId: s.device.organizationId, status: s.device.status })
+              .select({
+                organizationId: s.device.organizationId,
+                status: s.device.status,
+                osEdition: s.device.osEdition,
+              })
               .from(s.device)
               .where(eq(s.device.id, deviceId))
               .limit(1)
@@ -7979,11 +8513,38 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
             const parsed = parseConfigurationKind(row.configuration.kind);
 
-            if (parsed.type !== "device" && parsed.type !== "custom") return null;
+            if (
+              parsed.type !== "device" &&
+              parsed.type !== "custom" &&
+              parsed.type !== "appProtection"
+            )
+              return null;
 
             const data = Schema.decodeUnknownOption(Schema.Json)(row.configuration.data);
 
             if (Option.isNone(data)) return null;
+
+            // The declaration is only advertised to a User Enrollment device,
+            // but a signed URL must fail closed too: never serve the app
+            // protection profile to a supervised iOS/macOS/watchOS/tvOS
+            // device or for an Android-only configuration.
+            if (parsed.type === "appProtection") {
+              const [apple] = yield* db
+                .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+                .from(s.deviceApple)
+                .where(eq(s.deviceApple.deviceId, deviceId))
+                .limit(1)
+                .pipe(Effect.mapError(internal));
+
+              if (
+                !appleAppProtectionDeliverable({
+                  osFamily: appleOsFamily(device.osEdition),
+                  enrollmentMode: apple?.enrollmentMode ?? null,
+                  data: data.value,
+                })
+              )
+                return null;
+            }
 
             const profile = yield* Effect.tryPromise({
               try: () =>
@@ -8098,6 +8659,7 @@ export * from "./deliveryMode.js";
 export * from "./statusItems.js";
 export * from "./policy.js";
 export * from "./legacyDelivery.js";
+export * from "./sharedIpad.js";
 
 export {
   certificateMaterialKey,

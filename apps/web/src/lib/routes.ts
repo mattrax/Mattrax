@@ -76,6 +76,8 @@ export const SORT_DIRECTIONS = ["asc", "desc"] as const;
 export const DeviceSearchParams = Schema.Struct({
   status: Schema.optional(Schema.Literals(DEVICE_STATUSES)),
   proto: Schema.optional(Schema.Literals(DEVICE_PROTOCOLS)),
+  /** Apple Watch refinement on the existing Apple protocol. */
+  kind: Schema.optional(Schema.Literals(["watch"])),
   /** Positive day count; the picker shows 7/30/90 but a view may store any. */
   staleDays: Schema.optional(Schema.String),
   health: Schema.optional(Schema.Literals(DEVICE_HEALTH_FILTERS)),
@@ -163,6 +165,7 @@ export const decodeDeviceSearchParams = (search: RouteSearch): DeviceSearchParam
   const params: MutableDeviceSearchParams = {};
   const status = literalValue(DEVICE_STATUSES, values.status);
   const proto = literalValue(DEVICE_PROTOCOLS, values.proto);
+  const kind = literalValue(["watch"], values.kind);
   const staleDaysValue = values.staleDays === undefined ? undefined : Number(values.staleDays);
   const staleDays =
     staleDaysValue !== undefined &&
@@ -199,6 +202,8 @@ export const decodeDeviceSearchParams = (search: RouteSearch): DeviceSearchParam
   if (status !== undefined) params.status = status;
 
   if (proto !== undefined) params.proto = proto;
+
+  if (kind !== undefined) params.kind = kind;
 
   if (staleDays !== undefined) params.staleDays = staleDays;
 
@@ -254,6 +259,7 @@ export const readDeviceSearchParams = (search: RouteSearch): DeviceSearchParams 
   decodeDeviceSearchParams({
     status: search.status,
     proto: search.proto,
+    kind: search.kind,
     staleDays: search.staleDays,
     health: search.health,
     push: search.push,
@@ -342,10 +348,13 @@ export const routes = {
       application: (applicationId: string) => `${base}/applications/${segment(applicationId)}`,
       softwareCatalogue: () => `${base}/applications/catalogue`,
       softwareLicences: () => `${base}/applications/licences`,
+      vpp: () => `${base}/applications/vpp`,
       softwareCatalogueTitle: (titleId: string) =>
         `${base}/applications/catalogue/${segment(titleId)}`,
       scripts: () => `${base}/scripts`,
+      selfService: () => `${base}/self-service`,
       restrictedSoftware: () => `${base}/restricted-software`,
+      security: () => `${base}/security`,
       restrictedSoftwareRule: (ruleId: string) => `${base}/restricted-software/${segment(ruleId)}`,
       migrations: () => `${base}/migration`,
       migration: (migrationId: string) => `${base}/migration/${segment(migrationId)}`,
@@ -371,6 +380,7 @@ export const routes = {
           | "integrations"
           | "audit"
           | "os-updates"
+          | "self-service"
           | "billing"
           | "storage"
           | "about",

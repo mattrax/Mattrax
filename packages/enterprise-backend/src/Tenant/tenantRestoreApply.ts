@@ -52,9 +52,7 @@ export type RestoreCursor = {
   readonly restoredDeviceAssignments: number;
 };
 
-export const initialRestoreCursor = (
-  preRestoreBackupId: string | null = null,
-): RestoreCursor => ({
+export const initialRestoreCursor = (preRestoreBackupId: string | null = null): RestoreCursor => ({
   phase: "reset",
   offset: 0,
   preRestoreBackupId,
@@ -120,7 +118,10 @@ export const restoreScopedId = (prefix: string, seed: string, key: string): stri
 
 export const restoreIdsFor = (bundle: ParsedBundle, seed: string): IdMaps => ({
   policies: new Map(
-    bundle.policies.map((policy) => [policy.key, restoreScopedId("pl_", seed, `policy:${policy.key}`)]),
+    bundle.policies.map((policy) => [
+      policy.key,
+      restoreScopedId("pl_", seed, `policy:${policy.key}`),
+    ]),
   ),
   groups: new Map(
     bundle.groups.map((group) => [group.key, restoreScopedId("gr_", seed, `group:${group.key}`)]),
@@ -445,6 +446,7 @@ export const runRestoreStep = (
               organizationId,
               name: user.name,
               email: user.email,
+              appleAccount: user.appleAccount ?? null,
               externalId: user.externalId,
               source: user.source,
               disabled: user.disabled,
@@ -750,6 +752,7 @@ export const runRestoreStep = (
           sha256: application.sha256,
           r2Key: primaryR2Key,
           notes: application.notes,
+          selfServiceDescription: application.selfServiceDescription ?? null,
           catalogueTitleId: application.catalogueTitleId ?? null,
           catalogueMethodId: application.catalogueMethodId ?? null,
           catalogueTarget: application.catalogueTarget ?? null,
@@ -776,6 +779,13 @@ export const runRestoreStep = (
                 r2Key: application.r2Key,
                 minOsVersion: null,
                 requiredCapability: null,
+                windowsKind: null,
+                installCommand: null,
+                uninstallCommand: null,
+                installContext: null,
+                detectionRules: null,
+                dependencies: null,
+                successReturnCodes: null,
                 priority: 0,
                 provisioningExpiresAt: null,
               },
@@ -811,6 +821,13 @@ export const runRestoreStep = (
             r2Key: installerR2Key,
             minOsVersion: installer.minOsVersion ?? null,
             requiredCapability: installer.requiredCapability ?? null,
+            windowsKind: installer.windowsKind ?? null,
+            installCommand: installer.installCommand ?? null,
+            uninstallCommand: installer.uninstallCommand ?? null,
+            installContext: installer.installContext ?? null,
+            detectionRules: installer.detectionRules ?? null,
+            dependencies: installer.dependencies ?? null,
+            successReturnCodes: installer.successReturnCodes ?? null,
             priority: installer.priority ?? 0,
             provisioningExpiresAt: installer.provisioningExpiresAt
               ? new Date(installer.provisioningExpiresAt)
@@ -908,8 +925,7 @@ export const runRestoreStep = (
         yield* tx.insert(schema.applicationDevice).ignore().values(applicationDeviceValues);
 
       const delta = {
-        skippedDeviceAssignments:
-          cursor.skippedDeviceAssignments + skippedDeviceAssignments,
+        skippedDeviceAssignments: cursor.skippedDeviceAssignments + skippedDeviceAssignments,
         restoredDeviceAssignments:
           cursor.restoredDeviceAssignments +
           devicePolicyValues.length +
@@ -951,8 +967,7 @@ export const runRestoreStep = (
         });
       }
 
-      if (values.length > 0)
-        yield* tx.insert(schema.devicePreRegistration).ignore().values(values);
+      if (values.length > 0) yield* tx.insert(schema.devicePreRegistration).ignore().values(values);
 
       if (cursor.offset + slice.length >= bundle.preRegistrations.length)
         return finishPhase(cursor, slice.length);

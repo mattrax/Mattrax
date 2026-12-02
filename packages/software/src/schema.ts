@@ -134,6 +134,12 @@ export const CatalogueDeployment = Schema.Struct({
   storeId: Schema.optional(Schema.String),
   /** Microsoft Store product id (for example `9N0DX20HK701`). */
   microsoftStoreId: Schema.optional(Schema.String),
+  /**
+   * Package Family Name used by the EnterpriseModernAppManagement CSP. The
+   * Store product id is not the same value, and Windows MDM nodes are keyed by
+   * this name.
+   */
+  packageFamilyName: Schema.optional(Schema.String),
   /** Apple bundle identifier used to reconcile inventory. */
   bundleId: Schema.optional(Schema.String),
   /** Managed Google Play package name. */

@@ -932,6 +932,56 @@ describe("Windows enterprise backend", () => {
     expect(dateValue(device.lastSeenAt).getTime()).toBeGreaterThan(old.getTime());
   });
 
+  it("does not deliver a Win32 agent command over SyncML", async () => {
+    const { backend, db } = await setup();
+    const policy = await run(backend.getWindowsEnrollmentPolicy(""));
+    await run(backend.windowsEnroll(enrollmentRequest(policy.authToken, await makeCsr())));
+    suppressInventory(db);
+
+    const now = new Date();
+    const commands = (db.store[tableName(schema.deviceCommand)] ??= []);
+    commands.push({
+      id: "win32-command-1",
+      organizationId: "org-early",
+      deviceId: "device-1",
+      requestType: "WindowsWin32Install",
+      payload: { kind: "install", applicationId: "app-1" },
+      userId: null,
+      status: "queued",
+      dedupeKey: "win32-dedupe",
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+      resultStatus: null,
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const response = await run(
+      backend.windowsManagementCheckin(
+        { deviceId: "device-1", mdmOrigin },
+        {
+          sessionID: "1",
+          msgID: "1",
+          source: "device-1",
+          target: origin,
+          statuses: [],
+          alerts: [],
+        },
+      ),
+    );
+
+    expect(
+      response.commands.some(
+        (command) => command.locURI?.includes("Win32") || command.cmdID === "win32-command-1",
+      ),
+    ).toBe(false);
+
+    const [row] = db.store[tableName(schema.deviceCommand)].filter(
+      (command) => command.id === "win32-command-1",
+    );
+    expect(row).toMatchObject({ status: "queued" });
+  });
+
   it("requests inventory on the first check-in and throttles repeats", async () => {
     const { backend, db } = await setup();
     const policy = await run(backend.getWindowsEnrollmentPolicy(""));
@@ -2496,6 +2546,115 @@ describe("Windows command history and desired-state policy", () => {
     expect(JSON.stringify(stored?.payload)).not.toContain("pfx-secret");
   });
 
+  it("delivers a queued packaged-app Add command", async () => {
+    const { backend, db } = await setup();
+    const policy = await run(backend.getWindowsEnrollmentPolicy(""));
+    await run(backend.windowsEnroll(enrollmentRequest(policy.authToken, await makeCsr())));
+    suppressInventory(db);
+
+    const deviceRow = db.store[tableName(schema.device)][0];
+    const commandTable = tableName(schema.deviceCommand);
+    const packageFamilyName = "Contoso.App_8wekyb3d8bbwe";
+    const locURI =
+      "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppInstallation/" + packageFamilyName;
+
+    (db.store[commandTable] ??= []).push({
+      __table: commandTable,
+      id: "msix-add-1",
+      organizationId: "org-early",
+      deviceId: deviceRow.id,
+      requestType: "WindowsAddApplication",
+      payload: { kind: "Add", locURI, data: "", format: "chr" },
+      status: "queued",
+      // The command budget is measured against the real clock, so a fixture
+      // date a month old would be expired instead of delivered.
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const first = await checkin(backend);
+    const add = first.commands.find((command) => command.cmdID === "msix-add-1");
+
+    expect(add).toMatchObject({ kind: "Add", locURI });
+
+    await checkin(backend, {
+      statuses: [{ cmdID: "1", cmdRef: "msix-add-1", data: "200" }],
+    });
+
+    expect(dbRows(db, commandTable).find((row) => row.id === "msix-add-1")).toMatchObject({
+      status: "succeeded",
+      resultStatus: "200",
+    });
+  });
+
+  it("confirms a packaged-app uninstall from the command result", async () => {
+    const { backend, db } = await setup();
+    const policy = await run(backend.getWindowsEnrollmentPolicy(""));
+    await run(backend.windowsEnroll(enrollmentRequest(policy.authToken, await makeCsr())));
+    suppressInventory(db);
+
+    const deviceRow = db.store[tableName(schema.device)][0];
+    const commandTable = tableName(schema.deviceCommand);
+    const uninstallTable = tableName(schema.applicationUninstall);
+    const installTable = tableName(schema.applicationInstall);
+
+    (db.store[installTable] ??= []).push({
+      __table: installTable,
+      id: "install-1",
+      organizationId: "org-early",
+      deviceId: deviceRow.id,
+      applicationId: "app-1",
+      installerId: null,
+      platform: "win",
+      bundleId: "Contoso.App_8wekyb3d8bbwe",
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+    });
+
+    (db.store[commandTable] ??= []).push({
+      __table: commandTable,
+      id: "msix-remove-1",
+      organizationId: "org-early",
+      deviceId: deviceRow.id,
+      requestType: "WindowsRemoveApplication",
+      payload: {
+        kind: "Delete",
+        locURI:
+          "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppManagement/nonStore/Contoso.App_8wekyb3d8bbwe",
+      },
+      status: "sent",
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+    });
+
+    (db.store[uninstallTable] ??= []).push({
+      __table: uninstallTable,
+      id: "uninstall-1",
+      organizationId: "org-early",
+      deviceId: deviceRow.id,
+      applicationId: "app-1",
+      platform: "win",
+      bundleId: "Contoso.App_8wekyb3d8bbwe",
+      commandId: "msix-remove-1",
+      status: "queued",
+      verification: "command",
+      requestedAt: new Date(NOW),
+      deadline: new Date(NOW + 24 * 60 * 60 * 1000),
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+    });
+
+    await checkin(backend, {
+      statuses: [{ cmdID: "1", cmdRef: "msix-remove-1", data: "200" }],
+    });
+
+    expect(dbRows(db, uninstallTable).find((row) => row.id === "uninstall-1")).toMatchObject({
+      status: "succeeded",
+      resultDetail: expect.stringContaining("accepted the removal request"),
+    });
+    expect(dbRows(db, installTable)).toEqual([]);
+  });
+
   it("uses Add again after a parent Delete clears the applied blob", async () => {
     const { backend, db, device } = await enroll();
 
@@ -2518,7 +2677,9 @@ describe("Windows command history and desired-state policy", () => {
     );
 
     expect(parentDelete).toBeDefined();
-    await checkin(backend, { statuses: [{ cmdID: "1", cmdRef: parentDelete!.cmdID, data: "200" }] });
+    await checkin(backend, {
+      statuses: [{ cmdID: "1", cmdRef: parentDelete!.cmdID, data: "200" }],
+    });
 
     db.store[table(schema.policy)][0].enabled = true;
     const readded = await checkin(backend);
@@ -2678,7 +2839,11 @@ describe("Windows command history and desired-state policy", () => {
     expect(dbRows(db, table(schema.deviceCommand))).toHaveLength(before);
 
     await checkin(backend, {
-      statuses: repeatedDeletes.map((command) => ({ cmdID: "1", cmdRef: command.cmdID, data: "200" })),
+      statuses: repeatedDeletes.map((command) => ({
+        cmdID: "1",
+        cmdRef: command.cmdID,
+        data: "200",
+      })),
     });
 
     const reverted = dbRows(db, table(schema.device))[0];

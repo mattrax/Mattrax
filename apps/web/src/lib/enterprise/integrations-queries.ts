@@ -70,6 +70,26 @@ export const createIntegrationsQueries = (api: Enterprise) => {
       throwOnError: false,
       suspense: false,
     }),
+  asm: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.asm(tenantId),
+      queryFn: () => api.getAppleSchoolManager(tenantId),
+      enabled: Boolean(tenantId),
+    }),
+  asmDevices: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.asmDevices(tenantId),
+      queryFn: () => api.listAsmDevices(tenantId),
+      enabled: Boolean(tenantId),
+    }),
+  asmDevice: (tenantId: RouteParam, serial: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.asmDevice(tenantId, serial),
+      queryFn: () => api.getAsmDevice(tenantId, serial),
+      enabled: Boolean(tenantId) && Boolean(serial),
+      throwOnError: false,
+      suspense: false,
+    }),
   vpp: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.vpp(tenantId),
@@ -80,6 +100,12 @@ export const createIntegrationsQueries = (api: Enterprise) => {
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.vppAssets(tenantId),
       queryFn: () => api.listVppAssets(tenantId),
+      enabled: Boolean(tenantId),
+    }),
+  vppFleet: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.vppFleet(tenantId),
+      queryFn: () => api.listVppFleet(tenantId),
       enabled: Boolean(tenantId),
     }),
   vppAssignments: (tenantId: RouteParam) =>

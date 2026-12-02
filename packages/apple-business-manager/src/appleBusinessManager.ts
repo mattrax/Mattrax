@@ -622,6 +622,9 @@ export type AppleApiConfig = {
   readonly assertionAudience?: string;
   readonly businessBaseUrl?: string;
   readonly schoolBaseUrl?: string;
+  /** Roster API base and token endpoint overrides for tests. */
+  readonly rosterBaseUrl?: string;
+  readonly rosterTokenUrl?: string;
   /** Clock override for tests. */
   readonly now?: () => number;
 };

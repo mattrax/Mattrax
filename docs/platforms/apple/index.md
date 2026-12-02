@@ -33,7 +33,8 @@ legacy `.mobileconfig` profiles where DDM does not cover the setting.
 1. Configure [APNs](/platforms/apple/#apns) so the tenant can push.
 2. Create the enrollment link and install the profile on a test device.
 3. Create groups and a baseline [policy](/platforms/apple/ddm).
-4. Add [ABM](/platforms/apple/abm) for zero-touch and [VPP](/platforms/apple/vpp) for apps.
+4. Add [ABM](/platforms/apple/abm) for zero-touch, [ASM](/platforms/apple/asm) for school
+   devices and rosters, and [VPP](/platforms/apple/vpp) for apps.
 5. Turn on [FileVault escrow and inventory](/platforms/apple/security) for production.
 
 ## Enrollment
@@ -362,18 +363,39 @@ iOS 17, Apple's flow is:
 
 The iPhone's device page lists the watches that paired through it, and a watch's page
 links back to its iPhone. Watch inventory (model, watchOS version, passcode and compliance
-status) is collected like any other Apple device.
+status) is collected like any other Apple device. The device list has an **Apple Watch**
+type filter and the fleet rollups count watches as an `Apple Watch` platform bucket; a
+watch is still an Apple device in the transport model, so it is not a separate transport
+or a separate billable platform.
+
+**Watch enrollment configuration.** When Apple Business Manager is connected and the
+tenant has enabled Apple Watch enrollment, a supervised iPhone receives the Apple
+declaration `com.apple.configuration.watch.enrollment` through the normal declaration
+sync. Its payload is:
+
+```json
+{
+  "EnrollmentProfileURL": "https://<origin>/api/v1/watch/enrollment-profile/<signed-token>"
+}
+```
+
+The key names and the iOS 17/supervised/system-scope contract match Apple's
+`watch.enrollment.yaml` schema. The URL is an HMAC token bound to one iPhone, valid for
+24–48 hours and consumed once; it serves the same signed tenant MDM profile
+the iPhone installs, which is what Apple requires for the watch to complete SCEP and MDM
+check-in. The serve path re-checks the tenant flag, ABM, supervised/DDM iPhone and iOS 17+
+gate before burning the token, so disabling any gate invalidates an outstanding link. A
+paired watch must be unpaired and paired again to pick up the configuration. An expired or
+already-used link returns an error; the iPhone's next check-in rotates it. This flow is
+validated against Apple's documented contract, not on real paired hardware.
 
 **Limitations.** Apple exposes no command to install, remove or update watch apps, and
 Mattrax does not manage watchOS software updates. WatchOS applies a subset of the paired
-iPhone's restrictions as Apple documents, but Mattrax does not deliver watch-specific
-declarations or verify which settings reach the watch; test the exact policy on hardware.
-The `com.apple.mdm.token` capability is advertised only when Apple Business Manager is
-connected **and** the tenant has explicitly enabled Apple Watch enrollment in settings,
-because the same capability makes Managed Apple Account sign-in ask for a MAID token
-Mattrax does not issue. Automatic `com.apple.configuration.watch.enrollment` delivery is
-not shipped; a custom declaration policy can carry the declaration for a pilot, but
-validate the full flow on real hardware before enabling it for a fleet.
+iPhone's restrictions as Apple documents, and Mattrax does not verify which settings
+reach the watch; test the exact policy on hardware. The `com.apple.mdm.token` capability
+is advertised only when Apple Business Manager is connected **and** the tenant has
+explicitly enabled Apple Watch enrollment in settings, because the same capability makes
+Managed Apple Account sign-in ask for a MAID token Mattrax does not issue.
 
 ### SCEP
 
@@ -545,6 +567,7 @@ deliver scripts yet, so attribute collection is reported as unsupported there. S
 | `install-app`           | Requires `manifestUrl` or `iTunesStoreId`                                                                                  |
 | `collect-security-info` | Requests FileVault/bootstrap-token state                                                                                   |
 | `refresh-applications`  | Replaces installed-application inventory                                                                                   |
+| `selective-wipe`        | User Enrollment only: retires the enrollment, removing managed apps and their data, and leaves personal data alone          |
 | `schedule-os-update`    | `ScheduleOSUpdate` on macOS; iOS/iPadOS only where the DDM declaration is unavailable (below 17 or legacy delivery)        |
 
 Every action except `sync`, `collect-security-info` and `refresh-applications` requires a
@@ -571,6 +594,12 @@ pending actions, and a reported inventory reconciles installs that already lande
 - `mttx.apple.application.<id>` installs a catalogue, manifest, store or uploaded app on
   the policy's devices. An uploaded catalogue `.pkg` targets macOS and an uploaded `.ipa`
   targets iOS/iPadOS; a package uploaded against the policy itself is `.pkg`-only.
+- Apple User Enrollment (BYOD) has no per-app PIN, biometric gate, save-as switch or
+  per-app encryption key through MDM. `mttx.appProtection` can only enforce managed
+  open-in and the managed pasteboard, and only on iOS/iPadOS User Enrollment; macOS,
+  watchOS and tvOS report the policy as unsupported and receive no profile. Those controls
+  need an app SDK. A BYOD device is offered **selective wipe** instead of a full erase or
+  Return to Service.
 - Apple User Enrollment (BYOD) account-driven enrollment is a preview: Mattrax hosts the
   discovery document, tenant SSO sign-in, one-time token and BYOD profile, but real-device
   validation and a tenant-controlled discovery domain are required before it is supported. See
@@ -578,7 +607,8 @@ pending actions, and a reported inventory reconciles installs that already lande
 - `GetToken` serves Apple Watch pairing; `com.apple.maid` (Managed Apple Account
   access) is not implemented because it needs the ABM-assigned server UUID and Apple's
   registered signing certificate. The profile advertises `com.apple.mdm.token` only with
-  ABM connected and the tenant flag enabled.
+  ABM connected and the tenant flag enabled, and a supervised iPhone then receives
+  `com.apple.configuration.watch.enrollment` with a signed `EnrollmentProfileURL`.
 - User-scoped declarations are published only to a user channel that is bound to a
   directory person; an unbound channel is told it has an empty declaration set. The device
   channel never receives user-scoped configurations. See

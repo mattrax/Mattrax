@@ -8,9 +8,11 @@ serial or to a directory person's Apple Account.
 
 - An Apps & Books location token (`.vpptoken`) from Apple Business Manager.
 - For device licences, devices enrolled in Mattrax with a serial number.
-- For user licences, directory people whose **email is their Managed Apple Account** (or
-  the personal Apple Account registered for volume purchasing). User Enrollment (BYOD)
-  devices do not report a serial, so a user licence is the only way to license them.
+- For user licences, directory people with an **Apple Account**. Set the explicit Apple
+  Account on the person when their Managed Apple Account (or the personal Apple Account
+  registered for volume purchasing) differs from their directory email; otherwise the
+  email is used. User Enrollment (BYOD) devices do not report a serial, so a user licence
+  is the only way to license them.
 - An APNs certificate, so installed apps can be pushed to devices.
 
 ## Upload the token
@@ -94,8 +96,9 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/assign-
   -d '{ "users": ["user_id"], "userGroups": ["directory_group_id"] }'
 ```
 
-The directory person's email is sent to Apple as `clientUserId` and stored with the
-assignment, so a later directory rename cannot orphan the seat. Mattrax:
+The person's explicit `appleAccount` is sent to Apple as `clientUserId`, falling back to
+their directory email when it is unset. The value is stored with the assignment, so a
+later directory rename cannot orphan the seat. Mattrax:
 
 1. Refuses a disabled person, a person with no email, or an Apple Account that already
    holds a seat of the same asset.
@@ -107,6 +110,25 @@ assignment, so a later directory rename cannot orphan the seat. Mattrax:
 
 The response reports `assigned`, `pending`, `queued`, `skipped` and `failed`. A group
 expands to its active members; duplicates and disabled people are not charged a seat.
+When the request names `userGroups`, the groups that contained each person are recorded
+as that seat's scope, so leaving every granting group returns the seat automatically. A
+direct `users` assignment has no group scope and is only released when explicitly
+requested, disabled, or deleted.
+
+Seat assignment has no per-group exclusion list: selecting a directory group includes
+every enabled member of that group. Exclude a person by removing their seat explicitly
+(or by disabling them) rather than by adding a policy-style exclusion, which does not
+affect Apps & Books scope.
+
+### Fleet seat view
+
+Applications → **Apps & Books** shows every licence pool for the tenant's location with
+purchased, assigned, available and over-allocated seat counts, the directory people who
+hold user seats, and a warning when local assignments exceed the purchased total. Apple's
+reported assigned count can lag the local rows, so the view uses the larger of the two and
+reports the excess separately. Availability is the stored pool capped by the unassigned
+part of the purchased total (`min(storedAvailable, total - assigned)`), and retired
+licences are shown rather than counted as free seats.
 Apple's documented event statuses are `PENDING`, `COMPLETE` and `FAILED`. A `PENDING`
 seat keeps its reservation and is settled by the scheduled Apps & Books sync; only a
 terminal `FAILED` event returns it to the pool.
@@ -139,11 +161,12 @@ curl -X POST "$MATTRAX_URL/api/v1/tenants/$TENANT_ID/vpp/assets/$ADAM_ID/release
 
 This disassociates the Apple Account with `clientUserIds: [...]`, marks the local row
 `revoked` and returns the seat to the pool. It does not uninstall the app from devices.
-The scheduled Apps & Books sync also releases seats held by a disabled directory person, so
-a leaver disabled by directory sync does not keep a seat. Merging or deleting a directory
-person who still holds an active user licence is refused: the seat belongs to the Apple
-Account, not the directory row, and the local row is the only record of it. Release the
-licence first, then merge or delete the person.
+The scheduled Apps & Books sync releases seats held by a disabled directory person and
+seats whose group scope no longer contains them, so a leaver disabled by directory sync
+does not keep a seat. Deleting a directory person through SCIM, or merging a duplicate
+row away, releases every active seat first; a failed release aborts the delete so the
+licence is never stranded. Every release is written to the audit log with the reason
+(`disabled`, `out-of-scope`, `user-deleted` or `user-merged`).
 
 ## Where VPP fits with the app catalogue
 
@@ -159,9 +182,9 @@ falling back to a user-account App Store install.
 
 ## Limitations
 
-- User assignment uses the directory email as `clientUserId`. A tenant whose directory
-  does not carry the Managed Apple Account address must fix the directory record before
-  assigning a user licence.
+- User assignment prefers the person's explicit Apple Account and falls back to the
+  directory email. A tenant whose directory does not carry the Managed Apple Account
+  address must set the Apple Account on the person before assigning a user licence.
 - Books are modelled as VPP assets. A user assignment makes the title available in the
   person's Books account, but Mattrax does not queue an MDM install for a book and there
   is no book reader integration.

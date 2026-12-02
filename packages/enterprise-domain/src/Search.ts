@@ -301,6 +301,15 @@ export const DeviceHealthFilter = Schema.Literals([
   "stale",
 ]);
 
+/**
+ * Device family refinement on top of the existing protocol. An Apple Watch is
+ * an Apple device (`proto` stays `apple`); this filter only narrows the fleet
+ * to watches without inventing a second transport.
+ */
+export const DeviceKind = Schema.Literal("watch");
+
+export type DeviceKind = typeof DeviceKind.Type;
+
 export type DeviceHealthFilter = typeof DeviceHealthFilter.Type;
 
 /**
@@ -346,6 +355,8 @@ export const DeviceSearchQuery = Schema.Struct({
   query: Schema.optional(Schema.String),
   status: Schema.optional(DeviceStatus),
   proto: Schema.optional(DeviceProtocol),
+  /** Narrow Apple devices to Apple Watch (watchOS/model identifier). */
+  kind: Schema.optional(Schema.Literal("watch")),
   /** Only devices that are members of this group. */
   groupId: Schema.optional(Schema.String),
   /** ISO timestamp; only devices last seen before it. */

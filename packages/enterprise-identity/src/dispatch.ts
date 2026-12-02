@@ -297,6 +297,7 @@ export const DISPATCH_DESCRIPTORS = {
     tenant: "none",
   },
   getAppleByodConfig: tenant("enrollment.read"),
+  getAppleWatchEnrollmentProfile: publicRoute,
   getAppleEnrollmentProfile: {
     scope: "tenant",
     permission: "enrollment.read",
@@ -331,22 +332,26 @@ export const DISPATCH_DESCRIPTORS = {
   syncGroups: tenant("groups.write"),
 
   // identity.read -------------------------------------------------
+  getEntraCompliance: tenant("identity.read"),
   getEntraDirectorySync: tenant("identity.read"),
   getGoogleDirectorySync: tenant("identity.read"),
   getSsoConfig: tenant("identity.read"),
   listEntraDomains: tenant("identity.read"),
   listScimTokens: tenant("identity.read"),
+  previewEntraCompliance: tenant("identity.read"),
 
   // identity.write ------------------------------------------------
   createScimToken: tenant("identity.write"),
   deleteGoogleDirectoryCredentials: tenant("identity.write"),
   linkDirectoryUserSso: tenant("identity.write"),
+  patchEntraCompliance: tenant("identity.write"),
   patchEntraDirectorySync: tenant("identity.write"),
   patchGoogleDirectorySync: tenant("identity.write"),
   patchSsoConfig: tenant("identity.write"),
   putGoogleDirectoryCredentials: tenant("identity.write"),
   refreshEntraDomains: tenant("identity.write"),
   revokeScimToken: tenant("identity.write"),
+  syncEntraCompliance: tenant("identity.write"),
   syncEntraDirectory: tenant("identity.write"),
   syncGoogleDirectory: tenant("identity.write"),
 
@@ -355,22 +360,30 @@ export const DISPATCH_DESCRIPTORS = {
   getAbmDeviceProfileUrl: tenant("management.read"),
   getApns: tenant("management.read"),
   getAppleBusinessManager: tenant("management.read"),
+  getAppleSchoolManager: tenant("management.read"),
+  getAsmDevice: tenant("management.read"),
+  getAsmDeviceProfileUrl: tenant("management.read"),
   getAutopilotSettings: tenant("management.read"),
   getTenantAndroid: tenant("management.read"),
   getVpp: tenant("management.read"),
   listAbmDevices: tenant("management.read"),
+  listAsmDevices: tenant("management.read"),
   listAutopilotDevices: tenant("management.read"),
   listAutopilotProfiles: tenant("management.read"),
   listVppAssets: tenant("management.read"),
+  listVppFleet: tenant("management.read"),
   listVppAssignments: tenant("management.read"),
 
   // management.write ----------------------------------------------
   assignAppleBusinessManagerDevice: tenant("management.write"),
+  assignAsmDevice: tenant("management.write"),
   assignVppUsers: tenant("management.write"),
   assignAutopilotProfile: tenant("management.write"),
   createAndroidSignup: tenant("management.write"),
   createAutopilotProfile: tenant("management.write"),
   deleteAppleBusinessManagerToken: tenant("management.write"),
+  deleteAsmApiCredential: tenant("management.write"),
+  deleteAsmRosterCredential: tenant("management.write"),
   deleteAutopilotDevice: tenant("management.write"),
   deleteVppToken: tenant("management.write"),
   // Generating a CSR creates/replaces a pending APNs key pair.
@@ -382,12 +395,17 @@ export const DISPATCH_DESCRIPTORS = {
   releaseVppAsset: tenant("management.write"),
   releaseVppUsers: tenant("management.write"),
   syncAppleBusinessManager: tenant("management.write"),
+  syncAsmDevices: tenant("management.write"),
+  syncAsmRoster: tenant("identity.write"),
   syncAutopilotDevices: tenant("management.write"),
   syncTenantAndroid: tenant("management.write"),
   syncVpp: tenant("management.write"),
   updateAutopilotProfile: tenant("management.write"),
   uploadApns: tenant("management.write"),
+  updateAsmEducationSettings: tenant("management.write"),
   uploadAppleBusinessManagerToken: tenant("management.write"),
+  uploadAsmApiCredential: tenant("management.write"),
+  uploadAsmRosterCredential: tenant("management.write"),
   uploadVppToken: tenant("management.write"),
 
   // members.read --------------------------------------------------
@@ -441,6 +459,30 @@ export const DISPATCH_DESCRIPTORS = {
   syncPolicies: tenant("policies.write"),
   uploadPolicyApplication: tenant("policies.write"),
 
+  // End-user portal (session only) --------------------------------
+  // The account is resolved to a directory person in the slug's tenant, so no
+  // tenant permission applies. The service checks the tenant switch, item
+  // publication, assignment and device ownership itself.
+  getSelfServiceEntry: account,
+  getSelfServiceEntryApproval: account,
+  installSelfServiceEntryApplication: account,
+  runSelfServiceEntryScript: account,
+
+  // self_service.read ---------------------------------------------
+  getSelfServicePortal: tenant("self_service.read"),
+
+  // self_service.use ----------------------------------------------
+  // The only member-writable operations: they install or run one item the
+  // tenant has already published, scoped to a device linked to the caller.
+  installSelfServiceApplication: tenant("self_service.use"),
+  runSelfServiceScript: tenant("self_service.use"),
+
+  // self_service.write --------------------------------------------
+  getSelfServiceAdmin: tenant("self_service.write"),
+  patchSelfServiceApplication: tenant("self_service.write"),
+  patchSelfServiceScript: tenant("self_service.write"),
+  patchSelfServiceSettings: tenant("self_service.write"),
+
   // restricted_software.read --------------------------------------
   getDeviceRestrictedSoftware: tenant("restricted_software.read"),
   getRestrictedSoftware: tenant("restricted_software.read"),
@@ -452,6 +494,17 @@ export const DISPATCH_DESCRIPTORS = {
   deleteRestrictedSoftware: tenant("restricted_software.write"),
   patchRestrictedSoftware: tenant("restricted_software.write"),
   patchRestrictedSoftwareAssignments: tenant("restricted_software.write"),
+
+  // security.read -------------------------------------------------
+  getDeviceSecurity: tenant("security.read"),
+  getSecurityOverview: tenant("security.read"),
+  listSecurityEvents: tenant("security.read"),
+
+  // security.write ------------------------------------------------
+  createSecurityProvider: tenant("security.write"),
+  deleteSecurityProvider: tenant("security.write"),
+  patchSecurityProvider: tenant("security.write"),
+  patchSecuritySettings: tenant("security.write"),
 
   // roles.read ----------------------------------------------------
   listTenantRoles: tenant("roles.read"),
@@ -535,6 +588,7 @@ export const DISPATCH_DESCRIPTORS = {
   // it stays behind the tenant write permission and the handler's step-up.
   approveAccountRecovery: tenant("tenant.write"),
   generateAppleFdeEscrowKey: tenant("tenant.write"),
+  patchUserAppleAccount: tenant("members.write"),
   patchTenant: tenant("tenant.write"),
   saveSidebarPreference: tenant("tenant.read"),
   patchTenantSecurity: tenant("tenant.write"),
@@ -642,12 +696,16 @@ export const DISPATCH_DESCRIPTORS = {
   getEnrollment: publicRoute,
   previewInvitation: publicRoute,
   previewTenantOwnershipTransfer: publicRoute,
+  ingestSecurityWebhook: publicRoute,
   reportApplicationUsage: publicRoute,
   reportRestrictedSoftwareAgentResult: publicRoute,
   reportScriptAgentResult: publicRoute,
+  reportSecurityAgent: publicRoute,
   reportWindowsActivation: publicRoute,
+  reportWindowsAgentAppResult: publicRoute,
   submitEnrollmentAnswers: publicRoute,
   syncScriptAgent: publicRoute,
+  syncWindowsAgentApps: publicRoute,
   uploadWindowsDiagnostics: publicRoute,
 } satisfies Record<DispatchMethod, DispatchDescriptor>;
 

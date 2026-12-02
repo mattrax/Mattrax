@@ -3,13 +3,16 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   EnterpriseBadRequest,
+  EnterpriseForbidden,
   EnterpriseNotConfigured,
   EnterpriseNotFound,
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
 import { sealVppToken } from "@mattrax/apple-business-manager";
+import { signAppleWatchProfileToken } from "@mattrax/dm-apple";
 import {
   APPLICATION_UPLOAD_MAX_BYTES,
+  appleEnrollmentProfileResponse,
   applicationUploadLimitProblem,
   createEnterpriseService,
 } from "@mattrax/enterprise-api";
@@ -77,6 +80,39 @@ const makeFetch = () => {
   const fetchImpl = (async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
+
+    if (url.includes("appleid.apple.com"))
+      return jsonResponse({ access_token: "roster-access-token", expires_in: 3600 });
+
+    if (url.includes("/rosterapi/v1/organization"))
+      return jsonResponse({ id: "asm-org-1", name: "Acme School", type: "School" });
+
+    if (url.includes("/rosterapi/v1/users"))
+      return jsonResponse({
+        users: [
+          {
+            id: "asm-user-1",
+            givenName: "Ada",
+            familyName: "Lovelace",
+            email: "ada@acme.test",
+            roles: ["Student"],
+          },
+        ],
+        moreToFollow: false,
+      });
+
+    if (url.includes("/rosterapi/v1/classes"))
+      return jsonResponse({
+        classes: [
+          {
+            id: "asm-class-1",
+            displayName: "Maths",
+            studentIds: ["asm-user-1"],
+            instructorIds: [],
+          },
+        ],
+        moreToFollow: false,
+      });
 
     if (url.includes("/auth/oauth2/token"))
       return jsonResponse({
@@ -552,9 +588,7 @@ describe("Apple Business Manager API flow", () => {
       deviceId: "device-1",
     });
 
-    const listed = await runEffect(
-      service.listVppAssignments(request(headers), organizationId),
-    );
+    const listed = await runEffect(service.listVppAssignments(request(headers), organizationId));
     expect(listed.userAssignments).toEqual([
       expect.objectContaining({
         userId: "user-directory-1",
@@ -573,6 +607,187 @@ describe("Apple Business Manager API flow", () => {
     expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
     expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "revoked" });
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+  it("stores an explicit Apple Account on the directory person with validation", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-alice",
+      organizationId,
+      name: "Alice",
+      email: "alice@directory.example",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const saved = await runEffect(
+      service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+        appleAccount: "alice@managed.example",
+      }),
+    );
+
+    expect(saved).toEqual({ status: "ok", appleAccount: "alice@managed.example" });
+    expect(db.store.user.find((row: { id: string }) => row.id === "user-alice")).toMatchObject({
+      appleAccount: "alice@managed.example",
+    });
+
+    const cleared = await runEffect(
+      service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+        appleAccount: null,
+      }),
+    );
+    expect(cleared.appleAccount).toBeNull();
+
+    await expect(
+      runEffect(
+        service.patchUserAppleAccount(request(headers), organizationId, "user-alice", {
+          appleAccount: "not-an-address",
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("reports fleet seats, holders and over-allocation for Apps and Books", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push(
+      {
+        id: "user-alice",
+        organizationId,
+        name: "Alice",
+        email: "alice@directory.example",
+        appleAccount: "alice@managed.example",
+        source: "manual",
+        disabled: false,
+        externalId: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+      {
+        id: "user-bob",
+        organizationId,
+        name: "Bob",
+        email: "bob@directory.example",
+        appleAccount: null,
+        source: "manual",
+        disabled: false,
+        externalId: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+    );
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-alice"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ assigned: 1 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      userId: "user-alice",
+      clientUserId: "alice@managed.example",
+    });
+
+    // A second active holder in a one-seat pool is exactly the over-allocation
+    // the fleet view must surface rather than clamping availability to zero.
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: "user-bob",
+      adamId: "361309726",
+      clientUserId: "bob@directory.example",
+      pricingParam: "STDQ",
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.vpp_asset[0]!.totalLicenses = 1;
+    db.store.vpp_asset[0]!.assignedLicenses = 2;
+
+    const listed = await runEffect(
+      service.listVppFleet(request(headers), organizationId, { holdersLimit: 1 }),
+    );
+
+    expect(listed).toMatchObject({
+      location: "ORG12345",
+      totalLicenses: 1,
+      assignedSeats: 2,
+      availableSeats: 0,
+      overAllocatedSeats: 1,
+    });
+    expect(listed.assets[0]).toMatchObject({
+      adamId: "361309726",
+      totalLicenses: 1,
+      assignedSeats: 2,
+      availableSeats: 0,
+      overAllocatedSeats: 1,
+    });
+    expect(listed.assets[0]).toMatchObject({ userCount: 2, usersTruncated: true });
+    expect(listed.assets[0]?.users).toEqual([
+      expect.objectContaining({ userId: "user-alice", clientUserId: "alice@managed.example" }),
+    ]);
+  });
+
+  it("clears group scope when the same person is assigned directly", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-direct",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.user_group.push({
+      id: "group-vpp",
+      organizationId,
+      name: "VPP",
+      description: null,
+      source: "manual",
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.user_group_member.push({ groupId: "group-vpp", userId: "user-direct" });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        userGroups: ["group-vpp"],
+      }),
+    );
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      scopeGroupIds: ["group-vpp"],
+    });
+
+    await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-direct"],
+      }),
+    );
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({ scopeGroupIds: null });
   });
 
   it("assigns a book licence without queueing an MDM install", async () => {
@@ -1057,7 +1272,435 @@ describe("Apple Business Manager API flow", () => {
     );
 
     expect(result).toMatchObject({ queued: 0 });
-    expect(result.message).toContain("Intune Management Extension");
+    expect(result.message).toContain("install command");
+    expect(db.store.device_command).toHaveLength(0);
+  });
+
+  it("validates Windows package fields before saving", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("install command") });
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "MSIX",
+          installers: [
+            {
+              platform: "win",
+              source: "manifest",
+              bundleId: "not-a-package-family-name",
+              manifestUrl: "https://cdn.example.test/App.msix",
+              windowsKind: "msix",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("Package Family Name") });
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32 incomplete",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+              installCommand: "setup.exe /silent",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("detection rule") });
+  });
+
+  it("refuses a per-user Win32 installer", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32 user",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+              installCommand: "setup.exe /silent",
+              installContext: "user",
+              detectionRules: [
+                { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("SYSTEM only") });
+  });
+
+  it("stores Win32 commands, detection rules and return codes", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const created = await runEffect(
+      service.createApplication(request(headers), organizationId, {
+        name: "Win32",
+        installers: [
+          {
+            platform: "win",
+            source: "upload",
+            bundleId: "Vendor.Tool",
+            windowsKind: "win32",
+            installCommand: "setup.exe /silent",
+            uninstallCommand: "setup.exe /uninstall /silent",
+            detectionRules: [
+              { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+              { type: "msi", productCode: "8A69D345-D564-463C-AFF1-A69D9E530F96" },
+            ],
+            successReturnCodes: [0, 3010, 1641],
+          },
+        ],
+      }),
+    );
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      applicationId: created.id,
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      successReturnCodes: [0, 3010, 1641],
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+        { type: "msi", productCode: "8A69D345-D564-463C-AFF1-A69D9E530F96" },
+      ],
+    });
+  });
+
+  it("queues Add and HostedInstall for an MSIX package", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const packageFamilyName = "Contoso.App_8wekyb3d8bbwe";
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-msix",
+      organizationId,
+      name: "Contoso",
+      platform: "win",
+      bundleId: packageFamilyName,
+      version: "1.0.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/Contoso.msix",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-msix",
+      organizationId,
+      applicationId: "win-msix",
+      platform: "win",
+      source: "manifest",
+      bundleId: packageFamilyName,
+      version: "1.0.0",
+      manifestUrl: "https://cdn.example.test/Contoso.msix",
+      windowsKind: "msix",
+      installContext: "system",
+      dependencies: ["https://cdn.example.test/Framework.msix"],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-msix" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-msix"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+
+    const add = db.store.device_command.find(
+      (row: any) => row.requestType === "WindowsAddApplication",
+    );
+    const install = db.store.device_command.find(
+      (row: any) => row.requestType === "InstallApplication",
+    );
+
+    expect(add?.payload.kind).toBe("Add");
+    expect(add?.payload.locURI).toContain(packageFamilyName);
+    expect(install?.payload.kind).toBe("Exec");
+    expect(install?.payload.locURI).toMatch(/\/HostedInstall$/);
+    expect(install?.payload.data).toContain("Framework.msix");
+  });
+
+  it("queues StoreInstall for a Microsoft Store package family name", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const packageFamilyName = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-store",
+      organizationId,
+      name: "Calculator",
+      platform: "win",
+      bundleId: packageFamilyName,
+      storeId: "9WZDNCRFHVN5",
+      version: null,
+      source: "store",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-store",
+      organizationId,
+      applicationId: "win-store",
+      platform: "win",
+      source: "store",
+      bundleId: packageFamilyName,
+      storeId: "9WZDNCRFHVN5",
+      windowsKind: "store",
+      installContext: "system",
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-store" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-store"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    const command = db.store.device_command[0]!;
+    expect(command.payload.kind).toBe("Exec");
+    expect(command.payload.locURI).toBe(
+      "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppInstallation/" +
+        packageFamilyName +
+        "/StoreInstall",
+    );
+  });
+
+  it("queues a Win32 package for the mattraxd agent", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const sha256 = "ab".repeat(32);
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256,
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0, 3010],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+
+    const command = db.store.device_command[0]!;
+    expect(command.requestType).toBe("WindowsWin32Install");
+    expect(command.payload).toMatchObject({
+      kind: "install",
+      applicationId: "win-win32",
+      installerId: "installer-win32",
+      bundleId: "Vendor.Tool",
+      url: "https://cdn.example.test/tool.exe",
+      sha256,
+      command: "setup.exe /silent",
+      context: "system",
+      successExitCodes: [0, 3010],
+      rebootExitCodes: [3010],
+    });
+    expect(command.payload.detectionRules).toEqual([
+      { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+    ]);
+    // A queued Win32 command is only an attempt; provenance is written when
+    // the agent reports a verified install.
+    expect(db.store.application_install).toHaveLength(0);
+  });
+
+  it("serves an uploaded Win32 package through a signed device URL", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "upload",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "upload",
+      bundleId: "Vendor.Tool",
+      fileName: "tool.exe",
+      sha256: "ab".repeat(32),
+      r2Key: "tenants/org-1/applications/installer-win32/tool.exe",
+      windowsKind: "win32",
+      installCommand: "tool.exe /S",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    const url: string = db.store.device_command[0]!.payload.url;
+    expect(url).toContain("https://enterprise.test/mdm/apple/assets/");
+    expect(url).toContain("token=");
+  });
+
+  it("does not queue Win32 work for a device without the agent capability", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0, 3010],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 0, skipped: 1 });
+    expect(result.message).toContain("mattraxd");
     expect(db.store.device_command).toHaveLength(0);
   });
 
@@ -1120,6 +1763,127 @@ describe("Apple Business Manager API flow", () => {
     expect(db.store.device_command).toHaveLength(0);
   });
 
+  it("serves a short-lived, single-use Apple Watch profile and re-checks every gate", async () => {
+    const setupWatch = async (overrides: {
+      watchEnabled?: boolean;
+      abm?: boolean;
+      model?: string;
+      osVersion?: string | null;
+      enrollmentMode?: "device" | "user";
+    } = {}) => {
+      const context = await makeContext();
+      const at = new Date();
+
+      Object.assign(context.db.store.organization[0]!, {
+        appleWatchEnrollmentEnabled: overrides.watchEnabled ?? true,
+      });
+      Object.assign(context.db.store.device[0]!, {
+        model: overrides.model ?? "iPhone16,1",
+        osEdition: "iOS",
+        osVersion: overrides.osVersion === undefined ? "18.0" : overrides.osVersion,
+        status: "enrolled",
+      });
+      context.db.store.device_apple.push({
+        deviceId: "device-1",
+        enrollmentMode: overrides.enrollmentMode ?? "device",
+        declarationMode: "ddm",
+      });
+
+      if (overrides.abm !== false)
+        context.db.store.apple_business_manager.push({
+          organizationId,
+          credentialType: "abm_api",
+          encryptedToken: "sealed",
+          status: "active",
+          createdAt: at,
+          updatedAt: at,
+        });
+
+      return context;
+    };
+
+    const tokenFor = (deviceId = "device-1", expiresAt = Math.floor(Date.now() / 1000) + 600) =>
+      signAppleWatchProfileToken(authSecret, { deviceId, expiresAt });
+
+    const first = await setupWatch();
+    const token = await tokenFor();
+    const profile = await runEffect(first.service.getAppleWatchEnrollmentProfile(token));
+    expect(profile.profile.byteLength).toBeGreaterThan(0);
+    expect(profile.filename).toContain("mobileconfig");
+    expect(appleEnrollmentProfileResponse(profile).headers["cache-control"]).toBe("no-store");
+
+    await expect(
+      runEffect(first.service.getAppleWatchEnrollmentProfile(token)),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+
+    const concurrent = await setupWatch();
+    const concurrentToken = await tokenFor();
+    const outcomes = await Promise.allSettled([
+      runEffect(concurrent.service.getAppleWatchEnrollmentProfile(concurrentToken)),
+      runEffect(concurrent.service.getAppleWatchEnrollmentProfile(concurrentToken)),
+    ]);
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(
+      outcomes.filter(
+        (outcome) =>
+          outcome.status === "rejected" && outcome.reason instanceof EnterpriseForbidden,
+      ),
+    ).toHaveLength(1);
+
+    const rotated = await setupWatch();
+    const tokenB = await tokenFor(
+      "device-1",
+      Math.floor(Date.now() / 1000) + 3600,
+    );
+    const tokenC = await tokenFor(
+      "device-1",
+      Math.floor(Date.now() / 1000) + 7200,
+    );
+    await runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenB));
+    await runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenC));
+    await expect(
+      runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenB)),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+
+    const expired = await setupWatch();
+    await expect(
+      runEffect(
+        expired.service.getAppleWatchEnrollmentProfile(
+          await tokenFor("device-1", Math.floor(Date.now() / 1000) - 1),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    const wrongSecret = await setupWatch();
+    const forged = await signAppleWatchProfileToken("a-different-secret", {
+      deviceId: "device-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    });
+    await expect(
+      runEffect(wrongSecret.service.getAppleWatchEnrollmentProfile(forged)),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
+    const tamperedContext = await setupWatch();
+    await expect(
+      runEffect(tamperedContext.service.getAppleWatchEnrollmentProfile(tampered)),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    for (const [overrides, error] of [
+      [{ watchEnabled: false }, EnterpriseForbidden],
+      [{ abm: false }, EnterpriseForbidden],
+      [{ model: "iPad14,1" }, EnterpriseNotFound],
+      [{ osVersion: null }, EnterpriseNotFound],
+      [{ osVersion: "16.7" }, EnterpriseNotFound],
+      [{ enrollmentMode: "user" }, EnterpriseForbidden],
+    ] as const) {
+      const context = await setupWatch(overrides);
+      await expect(
+        runEffect(context.service.getAppleWatchEnrollmentProfile(await tokenFor())),
+      ).rejects.toBeInstanceOf(error);
+    }
+  });
+
   it("fails VPP installs closed when the token is inactive and reports no licence", async () => {
     const { db, service, headers } = await makeContext();
     const now = new Date();
@@ -1132,6 +1896,144 @@ describe("Apple Business Manager API flow", () => {
     });
     await expect(
       runEffect(service.installApplication(request(headers), organizationId, "app-1")),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+});
+
+describe("Apple School Manager API flow", () => {
+  const rosterCredential = JSON.stringify({
+    clientId: "roster-client",
+    clientSecret: "roster-secret",
+    refreshToken: "roster-refresh",
+    orgId: "asm-org-1",
+    orgName: "Acme School",
+  });
+
+  it("separates the API and Roster credentials, syncs devices and maps the roster", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const api = await runEffect(
+      service.uploadAsmApiCredential(request(headers), organizationId, {
+        content: JSON.stringify({
+          ...(await credentialJson()),
+          orgId: "asm-org-1",
+          orgName: "Acme School",
+        }),
+      }),
+    );
+
+    expect(api).toMatchObject({
+      configured: true,
+      apiConfigured: true,
+      rosterConfigured: false,
+      status: "active",
+      rosterStatus: "unconfigured",
+      appleOrgId: "asm-org-1",
+    });
+
+    const devices = await runEffect(service.syncAsmDevices(request(headers), organizationId));
+    expect(devices).toMatchObject({ devices: 1, assigned: 1, unassigned: 0 });
+    expect(db.store.asm_device[0]).toMatchObject({
+      organizationId,
+      serial: "SERIAL-1",
+      deviceId: "device-1",
+    });
+    // The ABM inventory is untouched by an ASM sync.
+    expect(db.store.abm_device).toHaveLength(0);
+
+    const assigned = await runEffect(
+      service.assignAsmDevice(request(headers), organizationId, "SERIAL-1"),
+    );
+    expect(assigned).toMatchObject({ status: "ok", mdmServerId: "mdm-server-1" });
+
+    const link = await runEffect(
+      service.getAsmDeviceProfileUrl(request(headers), organizationId, "SERIAL-1"),
+    );
+    expect(link.url).toContain("/api/v1/abm/ade/");
+
+    const roster = await runEffect(
+      service.uploadAsmRosterCredential(request(headers), organizationId, {
+        content: rosterCredential,
+      }),
+    );
+    expect(roster).toMatchObject({
+      rosterConfigured: true,
+      rosterStatus: "active",
+      rosterOrgId: "asm-org-1",
+    });
+
+    const synced = await runEffect(service.syncAsmRoster(request(headers), organizationId));
+    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 1 });
+
+    expect(db.store.user.find((user: any) => user.email === "ada@acme.test")).toMatchObject({
+      source: "asm",
+      externalId: "asm-user-1",
+    });
+    expect(
+      db.store.user_group.find((group: any) => group.externalId === "asm-class-1"),
+    ).toMatchObject({ source: "asm", name: "Maths" });
+
+    const info = await runEffect(service.getAppleSchoolManager(request(headers), organizationId));
+    expect(info).toMatchObject({
+      deviceCount: 1,
+      assignedCount: 1,
+      rosterCounts: { users: 1, classes: 1 },
+    });
+
+    const education = await runEffect(
+      service.updateAsmEducationSettings(request(headers), organizationId, {
+        enabled: true,
+        sharedIpad: {
+          maximumUsers: 20,
+          temporarySessionOnly: false,
+          temporarySessionTimeoutSeconds: 3600,
+          guestSessionAllowed: false,
+          allowIcloud: false,
+        },
+      }),
+    );
+    expect(education).toMatchObject({
+      educationEnabled: true,
+      sharedIpadSettings: { maximumUsers: 20, temporarySessionOnly: false },
+    });
+
+    const actions = db.store.audit_log.map((entry: any) => entry.action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        "asm.api_credential_uploaded",
+        "asm.devices_synced",
+        "asm.device_assigned",
+        "asm.profile_url_created",
+        "asm.roster_credential_uploaded",
+        "asm.roster_synced",
+        "asm.education_settings_updated",
+      ]),
+    );
+  });
+
+  it("scopes ASM reads and writes to the tenant and validates Shared iPad limits", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(service.getAsmDevice(request(headers), otherOrganizationId, "SERIAL-1")),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+    await expect(
+      runEffect(service.syncAsmDevices(request(headers), otherOrganizationId)),
+    ).rejects.toBeInstanceOf(EnterpriseNotConfigured);
+
+    await runEffect(
+      service.uploadAsmApiCredential(request(headers), organizationId, {
+        content: JSON.stringify(await credentialJson()),
+      }),
+    );
+
+    await expect(
+      runEffect(
+        service.updateAsmEducationSettings(request(headers), organizationId, {
+          enabled: true,
+          sharedIpad: { maximumUsers: 0 },
+        }),
+      ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 });

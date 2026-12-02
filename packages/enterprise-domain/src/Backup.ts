@@ -4,6 +4,7 @@ import { DynamicGroupRules } from "./dynamicGroups.js";
 import { Schema } from "effect";
 import { ApplicationPlatform } from "./Application.js";
 import { ApplicationSource } from "./Application.js";
+import { WindowsDetectionRule, WindowsInstallContext, WindowsPackageKind } from "./Application.js";
 import { JsonRecord } from "./Errors.js";
 import { NullableString } from "./Errors.js";
 import { ConfigurationScope } from "./Policy.js";
@@ -123,6 +124,14 @@ export const TenantExportInstaller = Schema.Struct({
   r2Key: Schema.optional(NullableString),
   minOsVersion: Schema.optional(NullableString),
   requiredCapability: Schema.optional(NullableString),
+  /** Windows delivery mechanism and Win32/MSIX metadata. */
+  windowsKind: Schema.optional(Schema.NullOr(WindowsPackageKind)),
+  installCommand: Schema.optional(NullableString),
+  uninstallCommand: Schema.optional(NullableString),
+  installContext: Schema.optional(Schema.NullOr(WindowsInstallContext)),
+  detectionRules: Schema.optional(Schema.NullOr(Schema.Array(WindowsDetectionRule))),
+  dependencies: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  successReturnCodes: Schema.optional(Schema.NullOr(Schema.Array(Schema.Number))),
   priority: Schema.optional(Schema.Number),
   /** Provisioning-profile expiry read from an uploaded `.ipa`, when known. */
   provisioningExpiresAt: Schema.optional(NullableString),
@@ -146,6 +155,8 @@ export const TenantExportApplication = Schema.Struct({
   /** Hint only. Object bytes are never part of a bundle. */
   r2Key: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
+  /** End-user Self Service copy; absent on bundles produced before it existed. */
+  selfServiceDescription: Schema.optional(NullableString),
   /** Curated catalogue provenance; absent on manual entries and older bundles. */
   catalogueTitleId: Schema.optional(NullableString),
   catalogueMethodId: Schema.optional(NullableString),
@@ -229,8 +240,10 @@ export type TenantExportUserAssignment = typeof TenantExportUserAssignment.Type;
 export const TenantExportDirectoryUser = Schema.Struct({
   email: Schema.String,
   name: Schema.String,
+  /** Explicit Apple Account used for Apps & Books user assignment. */
+  appleAccount: Schema.optional(NullableString),
   externalId: Schema.optional(NullableString),
-  source: Schema.Literals(["manual", "entra", "google", "scim"]),
+  source: Schema.Literals(["manual", "entra", "google", "asm", "scim"]),
   disabled: Schema.Boolean,
 });
 

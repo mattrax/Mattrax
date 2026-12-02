@@ -11,11 +11,13 @@ import { enterpriseAccountApi } from "./AccountApi.js";
 import { enterpriseAdeApi } from "./AdeApi.js";
 import { enterpriseAttributeApi } from "./AttributeApi.js";
 import { enterpriseApi } from "./EnterpriseApi.js";
+import { enterpriseSchoolApi } from "./SchoolApi.js";
 
 import { enterpriseApplicationApi } from "./ApplicationApi.js";
 import { enterpriseCutoverApi } from "./CutoverApi.js";
 import { enterpriseDashboardApi } from "./DashboardApi.js";
 import { enterpriseVppUserApi } from "./VppUserApi.js";
+import { enterpriseWatchApi } from "./WatchApi.js";
 import { enterpriseDeviceViewApi } from "./DeviceViewApi.js";
 import { enterpriseDeviceHandoverApi } from "./DeviceHandoverApi.js";
 import { enterpriseGroupApi } from "./GroupApi.js";
@@ -33,6 +35,8 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import { securityApi, securityIngestApi } from "./SecurityApi.js";
+import { enterpriseSelfServiceApi, enterpriseSelfServiceEntryApi } from "./SelfServiceApi.js";
 import { applicationUsageAgentApi, softwareComplianceApi } from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
@@ -65,6 +69,8 @@ export * from "./SoftwareUpdateApi.js";
 
 export * from "./OsPolicyApi.js";
 
+export * from "./SchoolApi.js";
+
 export * from "./ListApi.js";
 
 export * from "./SoftwareCatalogueApi.js";
@@ -75,8 +81,11 @@ export * from "./Params.js";
 
 export * from "./ScriptApi.js";
 
+export * from "./SelfServiceApi.js";
+
 export * from "./RestrictedSoftwareApi.js";
 
+export * from "./SecurityApi.js";
 export * from "./PatchPolicyApi.js";
 
 export * from "./SoftwareComplianceApi.js";
@@ -88,6 +97,7 @@ export * from "./ApprovalApi.js";
 export * from "./JobApi.js";
 
 export * from "./VppUserApi.js";
+export * from "./WatchApi.js";
 
 export const enterpriseHttpApi: HttpApi.HttpApi<
   "MattraxEnterprise",
@@ -112,7 +122,11 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof enterpriseApprovalApi
   | typeof softwareComplianceApi
   | typeof enterpriseJobApi
+  | typeof enterpriseSchoolApi
+  | typeof enterpriseSelfServiceApi
+  | typeof enterpriseSelfServiceEntryApi
   | typeof enterpriseVppUserApi
+  | typeof enterpriseWatchApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
   .add(enterpriseApi)
@@ -135,7 +149,11 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(enterpriseApprovalApi)
   .add(softwareComplianceApi)
   .add(enterpriseJobApi)
-  .add(enterpriseVppUserApi);
+  .add(enterpriseSchoolApi)
+  .add(enterpriseSelfServiceApi)
+  .add(enterpriseSelfServiceEntryApi)
+  .add(enterpriseVppUserApi)
+  .add(enterpriseWatchApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
 
@@ -161,6 +179,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
   | typeof scriptAgentApi
   | typeof restrictedSoftwareApi
   | typeof restrictedSoftwareAgentApi
+  | typeof securityApi
+  | typeof securityIngestApi
   | typeof patchPolicyApi
   | typeof applicationUsageAgentApi
   | typeof authHttpGroup
@@ -172,6 +192,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     scriptAgentApi,
     restrictedSoftwareApi,
     restrictedSoftwareAgentApi,
+    securityApi,
+    securityIngestApi,
     patchPolicyApi,
     applicationUsageAgentApi,
   )
@@ -264,7 +286,11 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof enterpriseApprovalApi> &
   HttpApiClient.Client<typeof softwareComplianceApi> &
   HttpApiClient.Client<typeof enterpriseJobApi> &
-  HttpApiClient.Client<typeof enterpriseVppUserApi>;
+  HttpApiClient.Client<typeof enterpriseSchoolApi> &
+  HttpApiClient.Client<typeof enterpriseVppUserApi> &
+  HttpApiClient.Client<typeof enterpriseSelfServiceApi> &
+  HttpApiClient.Client<typeof enterpriseSelfServiceEntryApi> &
+  HttpApiClient.Client<typeof enterpriseWatchApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

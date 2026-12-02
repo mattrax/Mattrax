@@ -860,6 +860,27 @@ The device channel and a user channel never share a queue. A command queued for 
 is not delivered on a user check-in, and a user command is only acknowledged by the same
 user's channel. Results from a user channel never overwrite device inventory.
 
+### Selective wipe (BYOD)
+
+A personally-owned device is never offered a full erase. **Selective wipe** removes only
+organisation data:
+
+- **Apple User Enrollment**: retirement removes the MDM profile, the managed apps and
+  their data, and the organisation's key. Personal apps, photos and accounts stay.
+- **Android**: deleting the Google enterprise device removes the work profile and its
+  data. The personal profile is untouched.
+
+The action requires a step-up confirmation and can be gated by a
+`device.selective-wipe` four-eyes policy. If a tenant only has a `device.wipe` policy,
+selective wipe inherits it so the BYOD action cannot bypass the existing wipe gate. The
+action is recorded on the device timeline with `selectiveWipe: true`.
+
+Apple User Enrollment has its own APNs token on the user channel; Mattrax wakes that
+channel rather than the device channel. If no user-channel push can be sent, the request
+reports a conflict (the device is already marked `unenrolling` and leaves management on
+its next check-in) instead of claiming the wipe was delivered. Removed work data cannot be
+recovered and the device must be enrolled again to use work apps.
+
 ## Unenroll and delete
 
 These are different operations.

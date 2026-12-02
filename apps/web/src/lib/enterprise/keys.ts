@@ -80,6 +80,19 @@ export const enterpriseKeys = {
     [...enterpriseKeys.item(tenantId, "device", id), "commands"] as const,
   deviceWindowsSecurity: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "windows-security", keyTenant(tenantId), id ?? ""] as const,
+  securityOverview: (tenantId: RouteParam) =>
+    ["enterprise", "security-overview", keyTenant(tenantId)] as const,
+  securityEvents: (
+    tenantId: RouteParam,
+    query: {
+      severity?: string;
+      action?: string;
+      deviceId?: string;
+      limit?: number;
+    } = {},
+  ) => ["enterprise", "security-events", keyTenant(tenantId), query] as const,
+  deviceSecurity: (tenantId: RouteParam, id: RouteParam) =>
+    ["enterprise", "device-security", keyTenant(tenantId), id ?? ""] as const,
   deviceWindowsDiagnostics: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "windows-diagnostics", keyTenant(tenantId), id ?? ""] as const,
   accountSessions: () => ["enterprise", "account-sessions"] as const,
@@ -105,11 +118,16 @@ export const enterpriseKeys = {
     ["enterprise", "apns-identity", keyTenant(tenantId)] as const,
   android: (tenantId: RouteParam) => ["enterprise", "android", keyTenant(tenantId)] as const,
   abm: (tenantId: RouteParam) => ["enterprise", "abm", keyTenant(tenantId)] as const,
+  asm: (tenantId: RouteParam) => ["enterprise", "asm", keyTenant(tenantId)] as const,
+  asmDevices: (tenantId: RouteParam) => ["enterprise", "asm-devices", keyTenant(tenantId)] as const,
+  asmDevice: (tenantId: RouteParam, serial: RouteParam) =>
+    ["enterprise", "asm-device", keyTenant(tenantId), serial ?? ""] as const,
   abmDevices: (tenantId: RouteParam) => ["enterprise", "abm-devices", keyTenant(tenantId)] as const,
   abmDevice: (tenantId: RouteParam, serial: RouteParam) =>
     ["enterprise", "abm-device", keyTenant(tenantId), serial ?? ""] as const,
   vpp: (tenantId: RouteParam) => ["enterprise", "vpp", keyTenant(tenantId)] as const,
   vppAssets: (tenantId: RouteParam) => ["enterprise", "vpp-assets", keyTenant(tenantId)] as const,
+  vppFleet: (tenantId: RouteParam) => ["enterprise", "vpp-fleet", keyTenant(tenantId)] as const,
   vppAssignments: (tenantId: RouteParam) =>
     ["enterprise", "vpp-assignments", keyTenant(tenantId)] as const,
   storageUsage: (tenantId: RouteParam) =>
@@ -140,6 +158,14 @@ export const enterpriseKeys = {
   /** The single overview response: dashboard, widgets and health rollups. */
   overview: (tenantId: RouteParam) => ["enterprise", "overview", keyTenant(tenantId)] as const,
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
+  selfServiceEntry: (tenantSlug: string, accountId = "") =>
+    ["enterprise", "self-service-entry", tenantSlug, accountId] as const,
+  selfServiceEntryApproval: (tenantSlug: string, approvalId: string) =>
+    ["enterprise", "self-service-entry-approval", tenantSlug, approvalId] as const,
+  selfServicePortal: (tenantId: RouteParam) =>
+    ["enterprise", "self-service", keyTenant(tenantId)] as const,
+  selfServiceAdmin: (tenantId: RouteParam) =>
+    ["enterprise", "self-service-admin", keyTenant(tenantId)] as const,
   dashboard: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "dashboard", keyTenant(tenantId), id ?? ""] as const,
   dashboardQuery: (tenantId: RouteParam, request: DashboardQueryRequest) =>
@@ -278,6 +304,21 @@ export const enterpriseKeys = {
     ["enterprise", "device-users", keyTenant(tenantId), id ?? ""] as const,
   deviceAppleUsers: (tenantId: RouteParam, id: RouteParam) =>
     ["enterprise", "device-apple-users", keyTenant(tenantId), id ?? ""] as const,
+  entraCompliance: (tenantId: RouteParam) =>
+    ["enterprise", "entra-compliance", keyTenant(tenantId)] as const,
+  entraCompliancePreview: (
+    tenantId: RouteParam,
+    deviceId?: string,
+    page?: { readonly limit?: number; readonly offset?: number },
+  ) =>
+    [
+      "enterprise",
+      "entra-compliance-preview",
+      keyTenant(tenantId),
+      deviceId ?? "",
+      page?.limit ?? "",
+      page?.offset ?? "",
+    ] as const,
   directorySync: (tenantId: RouteParam) =>
     ["enterprise", "directory-sync", keyTenant(tenantId)] as const,
   googleDirectorySync: (tenantId: RouteParam) =>

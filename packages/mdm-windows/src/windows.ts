@@ -34,6 +34,7 @@ import {
   RECONCILED_RESULT_STATUS,
   commandStatusIsActive,
   planCommandDeliveryBatch,
+  isWindowsAgentApplicationRequest,
 } from "@mattrax/mdm-core";
 import {
   WINDOWS_APPLICATION_INVENTORY_GET_REQUEST_TYPE,
@@ -2205,6 +2206,59 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             .set(commandPatch)
             .where(and(eq(s.deviceCommand.id, row.id), eq(s.deviceCommand.deviceId, device.id)));
 
+          // Packaged Windows apps are not part of Win32AppInventory, so an
+          // uninstall for one is confirmed by this command result rather than
+          // by pretending its absence from that inventory proves removal.
+          if (row.requestType === "WindowsRemoveApplication" && outcome.status !== "queued") {
+            const succeeded = outcome.status === "succeeded";
+            const [uninstall] = yield* db
+              .select({
+                applicationId: s.applicationUninstall.applicationId,
+                status: s.applicationUninstall.status,
+                verification: s.applicationUninstall.verification,
+              })
+              .from(s.applicationUninstall)
+              .where(
+                and(
+                  eq(s.applicationUninstall.commandId, row.id),
+                  eq(s.applicationUninstall.deviceId, device.id),
+                ),
+              )
+              .limit(1);
+
+            if (uninstall?.verification === "command" && uninstall.status === "queued") {
+              yield* db
+                .update(s.applicationUninstall)
+                .set({
+                  status: succeeded ? "succeeded" : "failed",
+                  resultDetail: succeeded
+                    ? "The device accepted the removal request. Packaged Windows apps are not included in the application inventory, so this command result is the available confirmation."
+                    : `The device rejected the removal request with SyncML status ${outcome.resultStatus}.`,
+                  updatedAt: timestamp,
+                })
+                .where(
+                  and(
+                    eq(s.applicationUninstall.commandId, row.id),
+                    eq(s.applicationUninstall.deviceId, device.id),
+                    eq(s.applicationUninstall.status, "queued"),
+                    eq(s.applicationUninstall.verification, "command"),
+                  ),
+                );
+
+              // Provenance describes a current install. A confirmed removal
+              // must clear it so a later user-installed copy is not claimed.
+              if (succeeded)
+                yield* db
+                  .delete(s.applicationInstall)
+                  .where(
+                    and(
+                      eq(s.applicationInstall.deviceId, device.id),
+                      eq(s.applicationInstall.applicationId, uninstall.applicationId),
+                    ),
+                  );
+            }
+          }
+
           // One row per result transition. Inventory `Get`s are omitted: their
           // outcome is already represented by `mdm.status_report` when the
           // values changed, and recording every daily poll result would drown
@@ -3048,7 +3102,14 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           .limit(DEVICE_COMMAND_ACTIVE_LIMIT);
 
         const plan = planCommandDeliveryBatch(
-          activeCommands.filter((row) => !WINDOWS_STATE_COMMAND_REQUEST_TYPES.has(row.requestType)),
+          activeCommands.filter(
+            (row) =>
+              !WINDOWS_STATE_COMMAND_REQUEST_TYPES.has(row.requestType) &&
+              // Win32 installers are executed by mattraxd over its own channel.
+              // Sending one as SyncML would give the device an OMA-URI it
+              // cannot execute.
+              !isWindowsAgentApplicationRequest(row.requestType),
+          ),
           timestamp,
         );
 
@@ -3081,7 +3142,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           const format = payloadString(payload, "format");
 
           const syncCommand: WindowsCommand = {
-            kind: ["Get", "Replace", "Delete", "Exec"].includes(kind) ? kind : "Exec",
+            kind: ["Get", "Add", "Replace", "Delete", "Exec"].includes(kind) ? kind : "Exec",
             cmdID: command.id,
             locURI: locURI ?? "./Device/Vendor/MSFT/RemoteWipe/doWipeProtected",
             data: data ?? "",

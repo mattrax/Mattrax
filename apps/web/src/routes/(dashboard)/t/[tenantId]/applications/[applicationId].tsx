@@ -115,6 +115,18 @@ const installerFromDraft = (
   storeId: draft.storeId || null,
   minOsVersion: draft.minOsVersion || null,
   requiredCapability: draft.requiredCapability || null,
+  windowsKind: draft.windowsKind || null,
+  installCommand: draft.installCommand || null,
+  uninstallCommand: draft.uninstallCommand || null,
+  installContext: draft.platform === "win" ? draft.installContext : null,
+  detectionRules: previous?.detectionRules ?? null,
+  dependencies: draft.dependencies
+    ? draft.dependencies
+        .split("\n")
+        .map((value) => value.trim())
+        .filter(Boolean)
+    : null,
+  successReturnCodes: previous?.successReturnCodes ?? null,
   priority: Number(draft.priority) || 0,
 });
 
@@ -140,7 +152,7 @@ const identityFieldLabel = (platform: "apple" | "win" | "android" | undefined): 
     case "android":
       return "Managed Google Play package";
     case "win":
-      return "MSI ProductCode";
+      return "ProductCode / Package family name";
     default:
       return "Bundle / package ID";
   }
@@ -149,7 +161,7 @@ const identityFieldLabel = (platform: "apple" | "win" | "android" | undefined): 
 const installMechanismLabel = (platform: "apple" | "win" | "android" | undefined): string => {
   switch (platform) {
     case "win":
-      return "EnterpriseDesktopAppManagement (MSI)";
+      return "EnterpriseDesktopAppManagement (MSI) or EnterpriseModernAppManagement (MSIX, Store)";
     case "android":
       return "Managed Google Play policy";
     default:
@@ -311,6 +323,7 @@ export default function ApplicationDetailPage() {
   const [storefrontNotice, setStorefrontNotice] = createSignal<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = createSignal(false);
   const [notes, setNotes] = createSignal("");
+  const [selfServiceDescription, setSelfServiceDescription] = createSignal("");
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [userGroupIds, setUserGroupIds] = createSignal<Set<string>>(new Set());
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
@@ -362,6 +375,7 @@ export default function ApplicationDetailPage() {
         })),
       );
       setNotes(value.notes ?? "");
+      setSelfServiceDescription(value.selfServiceDescription ?? "");
       setGroupIds(new Set(value.groups.map((group) => group.id)));
       setUserGroupIds(new Set(value.userGroups.map((group) => group.id)));
       setDeviceIds(new Set(value.devices.map((device) => device.id)));
@@ -460,6 +474,7 @@ export default function ApplicationDetailPage() {
             ...current,
             name: draft.name,
             notes: draft.notes,
+            selfServiceDescription: draft.selfServiceDescription,
             removeOnUnassign: draft.removeOnUnassign,
             installers: draft.installers.map((installer) =>
               installerFromDraft(
@@ -533,6 +548,7 @@ export default function ApplicationDetailPage() {
     const draft = {
       name: name(),
       notes: notes() || null,
+      selfServiceDescription: selfServiceDescription() || null,
       removeOnUnassign: removeOnUnassign(),
       expectedUpdatedAt: guard.expectedUpdatedAt(),
       installers: installers().map((installer) => ({ ...installer })),
@@ -594,7 +610,7 @@ export default function ApplicationDetailPage() {
               tone: "success",
               text:
                 result.message ??
-                `Queued ${result.queued} uninstall command(s); the device timeline shows when each inventory confirms removal.`,
+                `Queued ${result.queued} uninstall command(s); the device timeline shows when the command result or a later inventory confirms removal.`,
             }
           : {
               tone: "warning",
@@ -1122,7 +1138,11 @@ export default function ApplicationDetailPage() {
                     {(row) => (
                       <div class="rounded-lg border border-border bg-surface p-3">
                         <div class="flex flex-wrap items-center gap-2">
-                          <Badge variant={row().licence?.status === "over-allocated" ? "warning" : "outline"}>
+                          <Badge
+                            variant={
+                              row().licence?.status === "over-allocated" ? "warning" : "outline"
+                            }
+                          >
                             {row().licence ? "Licensed" : "No licence record"}
                           </Badge>
                           <span class="font-mono text-xs text-muted-foreground">
@@ -1130,10 +1150,11 @@ export default function ApplicationDetailPage() {
                           </span>
                         </div>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          {row().installedDevices} installed · {row().usedLast30Days} used in 30 days ·{" "}
-                          {row().usedLast90Days} used in 90 days
+                          {row().installedDevices} installed · {row().usedLast30Days} used in 30
+                          days · {row().usedLast90Days} used in 90 days
                           <Show when={!row().usageReported}>
-                            {" "}· usage is not reported on this platform
+                            {" "}
+                            · usage is not reported on this platform
                           </Show>
                         </p>
                         <Show when={row().licence}>
@@ -1146,7 +1167,10 @@ export default function ApplicationDetailPage() {
                           )}
                         </Show>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          <a class="underline" href={routes.tenant(params.tenantId).softwareLicences()}>
+                          <a
+                            class="underline"
+                            href={routes.tenant(params.tenantId).softwareLicences()}
+                          >
                             Manage licence records
                           </a>
                         </p>
@@ -1198,6 +1222,13 @@ export default function ApplicationDetailPage() {
                                 storeId: "",
                                 minOsVersion: "",
                                 requiredCapability: "",
+                                windowsKind: "",
+                                installCommand: "",
+                                uninstallCommand: "",
+                                installContext: "system",
+                                detectionRules: "",
+                                dependencies: "",
+                                successReturnCodes: "0, 3010",
                                 priority: "0",
                               },
                             ])
@@ -1395,6 +1426,179 @@ export default function ApplicationDetailPage() {
                                   }
                                 />
                               </Field>
+                              <Show when={installer.platform === "win"}>
+                                <Field
+                                  label="Windows package"
+                                  hint="MSI, MSIX/AppX, Microsoft Store, or Win32"
+                                >
+                                  <NativeSelect
+                                    disabled={!writable()}
+                                    value={installer.windowsKind}
+                                    onChange={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                windowsKind: event.currentTarget
+                                                  .value as InstallerDraft["windowsKind"],
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    <option value="">Infer from source / file</option>
+                                    <option value="msi">MSI (OMA-DM)</option>
+                                    <option value="msix">MSIX (HostedInstall)</option>
+                                    <option value="appx">AppX (HostedInstall)</option>
+                                    <option value="store">Microsoft Store (StoreInstall)</option>
+                                    <option value="win32">Win32 / .intunewin (mattraxd)</option>
+                                  </NativeSelect>
+                                </Field>
+                                <Field
+                                  label="Install context"
+                                  hint="MSIX and Store can target a user; Win32 is SYSTEM only"
+                                >
+                                  <NativeSelect
+                                    disabled={!writable()}
+                                    value={installer.installContext}
+                                    onChange={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                installContext: event.currentTarget
+                                                  .value as InstallerDraft["installContext"],
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    <option value="system">Device (system)</option>
+                                    <option
+                                      value="user"
+                                      disabled={installer.windowsKind === "win32"}
+                                    >
+                                      User (MSIX/Store only)
+                                    </option>
+                                  </NativeSelect>
+                                </Field>
+                                <Field
+                                  label="Dependencies"
+                                  hint="One HTTPS MSIX framework URL per line"
+                                >
+                                  <textarea
+                                    class="min-h-16 w-full rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs"
+                                    disabled={!writable()}
+                                    value={installer.dependencies}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? { ...item, dependencies: event.currentTarget.value }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field
+                                  label="Install command"
+                                  hint="Win32 only; mattraxd downloads, SHA-256 verifies and runs it as SYSTEM"
+                                >
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.installCommand}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? { ...item, installCommand: event.currentTarget.value }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field label="Uninstall command" hint="Win32 only">
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.uninstallCommand}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                uninstallCommand: event.currentTarget.value,
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <Field
+                                  label="Success exit codes"
+                                  hint="Comma-separated; Win32 defaults to 0 and 3010"
+                                >
+                                  <Input
+                                    disabled={!writable()}
+                                    value={installer.successReturnCodes}
+                                    onInput={(event) =>
+                                      setInstallers((current) =>
+                                        current.map((item, itemIndex) =>
+                                          itemIndex === index()
+                                            ? {
+                                                ...item,
+                                                successReturnCodes: event.currentTarget.value,
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </Field>
+                                <div class="sm:col-span-2">
+                                  <Field
+                                    label="Detection rules"
+                                    hint='One JSON object per line: {"type":"file","path":"C:\\Program Files\\App\\app.exe","version":"1.2"}, {"type":"registry","key":"HKLM\\Software\\Vendor","valueName":"Version","equals":"1.2"}, or {"type":"msi","productCode":"{GUID}"}'
+                                  >
+                                    <textarea
+                                      class="min-h-20 w-full rounded-md border border-border bg-background px-2.5 py-2 font-mono text-xs"
+                                      disabled={!writable()}
+                                      value={installer.detectionRules}
+                                      onInput={(event) =>
+                                        setInstallers((current) =>
+                                          current.map((item, itemIndex) =>
+                                            itemIndex === index()
+                                              ? {
+                                                  ...item,
+                                                  detectionRules: event.currentTarget.value,
+                                                }
+                                              : item,
+                                          ),
+                                        )
+                                      }
+                                    />
+                                  </Field>
+                                </div>
+                                <Show when={installer.windowsKind === "win32"}>
+                                  <p class="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:col-span-2">
+                                    Win32 installs run as SYSTEM only; per-user installs are not
+                                    supported. The assigned device must have the mattraxd agent
+                                    provisioned with MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN;
+                                    until its first poll Mattrax reports that nothing was queued.
+                                    Mattrax does not unpack .intunewin packages, so upload the
+                                    installer the command expects (or use a vendor .exe URL with its
+                                    SHA-256). Detection rules support file, registry and MSI product
+                                    code checks in this release.
+                                  </p>
+                                </Show>
+                              </Show>
                             </div>
                             <Show when={installer.source === "upload"}>
                               <div class="flex flex-wrap items-center gap-2">
@@ -1455,6 +1659,17 @@ export default function ApplicationDetailPage() {
                       onInput={(e) => setNotes(e.currentTarget.value)}
                     />
                   </Field>
+                  <Field
+                    label="Self Service description"
+                    hint="Shown to end users in the portal. Internal notes stay private."
+                  >
+                    <textarea
+                      disabled={!writable()}
+                      class={textareaClass}
+                      value={selfServiceDescription()}
+                      onInput={(e) => setSelfServiceDescription(e.currentTarget.value)}
+                    />
+                  </Field>
                   <label class="flex items-start gap-2.5 rounded-lg border border-border bg-surface p-3">
                     <Checkbox
                       class="mt-0.5 size-3.5"
@@ -1469,9 +1684,10 @@ export default function ApplicationDetailPage() {
                       <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         When this app's assignment is removed, Mattrax queues a removal on devices
                         where it recorded installing it. Apple devices also apply the rule at every
-                        check-in, covering group membership changes. The device is only reported
-                        removed once its next application inventory confirms the app is gone.
-                        Android removes the package from the compiled Managed Google Play policy.
+                        check-in, covering group membership changes. Packaged Windows apps and Win32
+                        installs are reported removed when the agent's command result confirms it;
+                        everything else waits for the next application inventory. Android removes
+                        the package from the compiled Managed Google Play policy.
                       </span>
                     </span>
                   </label>

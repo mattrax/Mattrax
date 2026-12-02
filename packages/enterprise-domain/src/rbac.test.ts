@@ -18,10 +18,17 @@ describe("RBAC catalogue", () => {
     expect(BUILT_IN_ROLE_PERMISSIONS.admin).not.toContain("tenant.delete");
     expect(BUILT_IN_ROLE_PERMISSIONS.admin).not.toContain("tenant.export");
     expect(
-      BUILT_IN_ROLE_PERMISSIONS.member.every((permission) => permission.endsWith(".read")),
+      BUILT_IN_ROLE_PERMISSIONS.member.every(
+        (permission) => permission.endsWith(".read") || permission === "self_service.use",
+      ),
     ).toBe(true);
     expect(builtInRolePermissions("owner,auditor").size).toBe(PERMISSIONS.length);
     expect(hasAnyWritePermission(builtInRolePermissions("member"))).toBe(false);
+    // Endpoint-security reads name products, signatures and device activity;
+    // admins and auditors keep them, plain members do not.
+    expect(BUILT_IN_ROLE_PERMISSIONS.member).not.toContain("security.read");
+    expect(BUILT_IN_ROLE_PERMISSIONS.auditor).toContain("security.read");
+    expect(BUILT_IN_ROLE_PERMISSIONS.admin).toContain("security.read");
     expect(hasAnyWritePermission(builtInRolePermissions("admin"))).toBe(true);
   });
 

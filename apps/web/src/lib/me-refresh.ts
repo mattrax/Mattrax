@@ -46,7 +46,16 @@ export async function refreshMeAfterEmailVerification(
 ): Promise<void> {
   if (options.optimistic) {
     client.setQueryData<MeResponse>(ME_QUERY_KEY, (current) =>
-      current ? { ...current, account: { ...current.account, emailVerified: true } } : current,
+      current
+        ? {
+            ...current,
+            account: {
+              ...current.account,
+              emailVerified: true,
+              emailVerifiedBy: "mattrax" as const,
+            },
+          }
+        : current,
     );
   }
 

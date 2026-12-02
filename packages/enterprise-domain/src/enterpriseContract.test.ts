@@ -9,6 +9,8 @@ import {
   enterpriseApplicationApi,
   enterpriseApprovalApi,
   enterpriseDeviceHandoverApi,
+  enterpriseDeviceViewApi,
+  enterpriseWatchApi,
   enterpriseAttributeApi,
   enterpriseGroupApi,
   enterpriseIdentityApi,
@@ -16,13 +18,18 @@ import {
   enterpriseSoftwareUpdateApi,
   enterpriseOsPolicyApi,
 } from "./Http/index.js";
-import { EnterpriseNotConfigured, EnterpriseUpstreamError } from "./Errors.js";
+import {
+  EnterpriseForbidden,
+  EnterpriseNotConfigured,
+  EnterpriseUpstreamError,
+} from "./Errors.js";
 import { Registration } from "./registration.js";
 import { StepUpRequired } from "./stepUp.js";
 
 const endpoints = {
   ...enterpriseAccountApi.endpoints,
   ...enterpriseApi.endpoints,
+  ...enterpriseDeviceViewApi.endpoints,
   ...enterpriseApplicationApi.endpoints,
   ...enterpriseDeviceHandoverApi.endpoints,
   ...enterpriseApprovalApi.endpoints,
@@ -74,6 +81,19 @@ describe("enterprise API error contract", () => {
       ] as const)
         expect(Schema.is(union)(error), `${identifier} does not encode ${name}`).toBe(true);
     }
+  });
+
+  it("advertises the ADE-style failure set on the public watch profile", () => {
+    const endpoint = enterpriseWatchApi.endpoints.getAppleWatchEnrollmentProfile;
+    const union = Schema.Union([...endpoint.error]);
+
+    expect(
+      Schema.is(union)(new EnterpriseNotConfigured({ message: "not configured" })),
+    ).toBe(true);
+    expect(
+      Schema.is(union)(new EnterpriseUpstreamError({ message: "upstream failed" })),
+    ).toBe(true);
+    expect(Schema.is(union)(new EnterpriseForbidden({ message: "disabled" }))).toBe(true);
   });
 
   it("keeps successful identifiers stable and unique", () => {

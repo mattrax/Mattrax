@@ -72,6 +72,16 @@ export const account = mysqlTable(
     name: varchar("name", { length: 255 }).notNull(),
     email: varchar("email", { length: 320 }).notNull(),
     emailVerified: boolean("email_verified").notNull().default(false),
+    /**
+     * Which authority proved the account's address. `mattrax` is written only
+     * by Mattrax's own registration/verification flows; `idp` records an SSO
+     * assertion. Null rows predate the marker and stay fail-closed for
+     * features that need verified ownership (the Self Service email fallback).
+     */
+    emailVerifiedBy: varchar("email_verified_by", {
+      length: 16,
+      enum: ["mattrax", "idp"],
+    }),
     image: text("image"),
     /**
      * Account-level landing tenant, independent of the browser's last-used
@@ -144,9 +154,19 @@ export const user = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: varchar("name", { length: 255 }).notNull(),
     email: varchar("email", { length: 320 }).notNull(),
+    /**
+     * Apple Account used for Apps and Books user-assigned licences. Null means
+     * fall back to `email`. Stored explicitly because a directory address is
+     * not necessarily the Managed Apple Account or the personal Apple Account
+     * registered for volume purchasing.
+     */
+    appleAccount: varchar("apple_account", { length: 320 }),
     /** Provider object id (Graph id or SCIM external id), when known. */
     externalId: shortText("external_id"),
-    source: varchar("source", { length: 16, enum: ["manual", "entra", "scim", "google"] })
+    source: varchar("source", {
+      length: 16,
+      enum: ["manual", "entra", "scim", "google", "asm"],
+    })
       .notNull()
       .default("manual"),
     disabled: boolean("disabled").notNull().default(false),
@@ -817,6 +837,8 @@ export const passkeyRegistrationMapping: AppPasskeyRegistrationMapping = {
           image: null,
           disabled: false,
           source: "manual",
+          // The grant above is mandatory and is the proof of address ownership.
+          emailVerifiedBy: "mattrax",
           totpEnabled: false,
           passkeyEnabled: true,
           authRevision: marker,
@@ -856,6 +878,21 @@ export const organization = mysqlTable(
      * runs; existing execution history is retained until its normal expiry.
      */
     scriptsEnabled: boolean("scripts_enabled").notNull().default(true),
+    /**
+     * Tenant opt-in for the end-user Self Service portal. Publishing an item
+     * still requires its own flag; this switch makes the whole surface
+     * unavailable and stops members taking self-service actions.
+     */
+    selfServiceEnabled: boolean("self_service_enabled").notNull().default(false),
+    /** Short copy shown above the portal catalogue. */
+    selfServiceIntro: text("self_service_intro"),
+    /** Where a member asks for help when an item is not available. */
+    selfServiceSupportUrl: shortText("self_service_support_url"),
+    /** Published bookmarks; bounded and validated by the domain module. */
+    selfServiceLinks:
+      json("self_service_links").$type<
+        Array<{ id: string; label: string; url: string; description?: string | null }>
+      >(),
     /**
      * Tenant opt-out for local-account health reasons on macOS. Apple's
      * `UserList` inventory is useful but a shared Mac with deliberate extra
@@ -1676,7 +1713,10 @@ export const userGroup = mysqlTable(
     name: shortText("name").notNull(),
     externalId: shortText("external_id"),
     description: text("description"),
-    source: varchar("source", { length: 16, enum: ["scim", "graph", "manual", "google"] })
+    source: varchar("source", {
+      length: 16,
+      enum: ["scim", "graph", "manual", "google", "asm"],
+    })
       .notNull()
       .default("manual"),
     createdAt: timestamp("created_at").notNull(),
@@ -1870,6 +1910,128 @@ export const entraDirectorySync = mysqlTable("entra_directory_sync", {
   createdAt: timestamp("created_at").notNull(),
   updatedAt: timestamp("updated_at").notNull(),
 });
+
+/**
+ * Tenant configuration for reporting device compliance to Microsoft Entra ID.
+ *
+ * platforms and compliant_health_levels are JSON arrays of stable enum values.
+ * The row is optional: a tenant that has never configured reporting is
+ * unconfigured, and the adapter does nothing.
+ */
+export const entraComplianceConfig = mysqlTable("entra_compliance_config", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  /** Entra-facing platforms whose result may be reported. */
+  platforms: json("platforms").$type<string[]>(),
+  /** Device health levels the tenant treats as compliant. */
+  compliantHealthLevels: json("compliant_health_levels").$type<string[]>(),
+  includeOsPolicy: boolean("include_os_policy").notNull().default(true),
+  unknownIsNonCompliant: boolean("unknown_is_non_compliant").notNull().default(false),
+  /** Delay a downgrade for this many minutes; zero reports immediately. */
+  gracePeriodMinutes: int("grace_period_minutes").notNull().default(0),
+  /** Ordered rule list; null means use the migrated defaults. */
+  rules: json("rules").$type<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly enabled: boolean;
+      readonly graceMinutes: number;
+      readonly threshold?: number;
+      readonly target?: string;
+    }>
+  >(),
+  /** Publish transitions to subscribed tenant webhooks for an operator bridge. */
+  reportWebhook: boolean("report_webhook").notNull().default(true),
+  /** Update Windows Entra device objects through Microsoft Graph. */
+  reportWindowsGraph: boolean("report_windows_graph").notNull().default(true),
+  /**
+   * The tenant confirmed its Azure app is an approved MDM/Intune app for
+   * Windows compliance writes. Graph writes are refused until this is true.
+   */
+  windowsGraphAcknowledged: boolean("windows_graph_acknowledged").notNull().default(false),
+  /** Scheduled evaluation cadence in minutes. Zero disables scheduled runs. */
+  syncIntervalMinutes: int("sync_interval_minutes").notNull().default(60),
+  lastRunAt: timestamp("last_run_at"),
+  /** Set while a scheduled or manual run owns the tenant's reporting slot. */
+  lockedAt: timestamp("locked_at"),
+  lastError: text("last_error"),
+  nextSyncAt: timestamp("next_sync_at"),
+  lastCounts: json("last_counts"),
+  createdAt: timestamp("created_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
+/**
+ * Per-device Entra compliance state. The row is the transition journal: a push
+ * only happens when the reported state differs from last_state, and a failed
+ * delivery keeps its attempt count/backoff so the next run can retry without
+ * treating the device as already reported.
+ */
+export const entraComplianceDevice = mysqlTable(
+  "entra_compliance_device",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    /** Azure AD device id, once a Windows device reports one. */
+    entraDeviceId: shortText("entra_device_id"),
+    mappingStatus: varchar("mapping_status", {
+      length: 16,
+      enum: ["matched", "candidate", "unmatched"],
+    })
+      .notNull()
+      .default("unmatched"),
+    mappingMethod: varchar("mapping_method", {
+      length: 32,
+      enum: ["entra-device-id", "serial", "none"],
+    })
+      .notNull()
+      .default("none"),
+    /** Last successfully reported state (after the tenant grace period). */
+    lastState: varchar("last_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    /** Last state successfully written to the Entra device object. */
+    lastGraphState: varchar("last_graph_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    /** Last state successfully exported to tenant webhooks. */
+    lastWebhookState: varchar("last_webhook_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    /** Last evaluated state before the grace period, for diagnostics. */
+    lastEvaluatedState: varchar("last_evaluated_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    lastReasons: json("last_reasons"),
+    /** First evaluation that found the device non-compliant. */
+    nonCompliantSince: timestamp("non_compliant_since"),
+    /** First failing/unknown instant per ordered rule id. */
+    ruleNonCompliantSince: json("rule_non_compliant_since").$type<Record<string, string>>(),
+    lastReportedAt: timestamp("last_reported_at"),
+    lastAttemptedAt: timestamp("last_attempted_at"),
+    lastError: text("last_error"),
+    /** Consecutive failed deliveries; reset to zero after a success. */
+    attempts: int("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.deviceId] }),
+    // Covers the foreign key to device; the primary key starts with the
+    // organisation, so it cannot serve this FK.
+    index("entra_compliance_device_device_idx").on(table.deviceId),
+  ],
+);
 
 /**
  * Google Workspace directory sync state and tenant credentials.
@@ -2918,6 +3080,37 @@ export const device = mysqlTable(
     windowsActivationUpdatedAt: timestamp("windows_activation_updated_at"),
     /** When the last Windows security inventory snapshot was written. */
     securityUpdatedAt: timestamp("security_updated_at"),
+    /**
+     * Endpoint-protection evidence, denormalised from `security_agent` so the
+     * existing device-health derivation can read it without an extra join. A
+     * null product means no report has ever been received; it does not mean the
+     * device is unprotected.
+     */
+    endpointSecurityProduct: shortText("endpoint_security_product"),
+    endpointSecurityVersion: shortText("endpoint_security_version"),
+    endpointSecurityInstalled: boolean("endpoint_security_installed"),
+    endpointSecurityRunning: boolean("endpoint_security_running"),
+    endpointSecuritySource: varchar("endpoint_security_source", {
+      length: 16,
+      enum: ["mattrax-agent", "os", "provider"],
+    }),
+    /** Signature verdict for the primary product; null before the first report. */
+    endpointSecuritySignature: varchar("endpoint_security_signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    }),
+    /** False when the primary product is not in the catalogue. */
+    endpointSecurityProductKnown: boolean("endpoint_security_product_known"),
+    /** Catalogue id of the primary product, when known. */
+    endpointSecurityCatalogueProductId: varchar("endpoint_security_catalogue_product_id", {
+      length: 64,
+    }),
+    endpointSecurityCheckedInAt: timestamp("endpoint_security_checked_in_at"),
+    endpointSecurityLastDetectionAt: timestamp("endpoint_security_last_detection_at"),
+    endpointSecurityLastDetectionSeverity: varchar("endpoint_security_last_detection_severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }),
     /** OMA-URIs whose `Replace` the Windows device acknowledged. */
     windowsPolicyApplied: json("windows_policy_applied").$type<string[]>(),
     /**
@@ -4156,6 +4349,252 @@ export const restrictedSoftwareViolation = mysqlTable(
   ],
 );
 
+/**
+ * Tenant policy and retention for endpoint protection.
+ *
+ * Kept separate from `organization` so the feature can be absent without
+ * widening every tenant row, and so a tenant that never configures security
+ * gets explicit defaults from one place.
+ */
+export const securitySettings = mysqlTable(
+  "security_settings",
+  {
+    organizationId: id("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Whether missing agent evidence becomes a device health reason. */
+    requireEndpointProtection: boolean("require_endpoint_protection").notNull().default(false),
+    /** Detection rows older than this are deleted by the daily retention sweep. */
+    retentionDays: int("retention_days").notNull().default(90),
+    /** Optional recipients for new-detection email alerts. */
+    notificationEmails: json("notification_emails").$type<Array<string>>(),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    updatedByAccountId: id("updated_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("security_settings_created_by_idx").on(table.createdByAccountId),
+    index("security_settings_updated_by_idx").on(table.updatedByAccountId),
+  ],
+);
+
+/**
+ * One tenant connection to an endpoint-security product.
+ *
+ * `kind` selects the payload adapter; the credential is sealed with the
+ * deployment secret and only its suffix is readable afterwards. A webhook
+ * provider stores the SHA-256 of its ingest token, never the token itself.
+ */
+export const securityProvider = mysqlTable(
+  "security_provider",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    kind: varchar("kind", {
+      length: 32,
+      enum: [
+        "mattrax-agent",
+        "jamf-protect",
+        "microsoft-defender",
+        "sentinelone",
+        "generic-webhook",
+      ],
+    }).notNull(),
+    name: shortText("name").notNull(),
+    status: varchar("status", { length: 16, enum: ["active", "warning", "disabled"] })
+      .notNull()
+      .default("active"),
+    /** Sealed API credential. Null when the provider only posts to us. */
+    credentialSealed: text("credential_sealed"),
+    credentialSuffix: varchar("credential_suffix", { length: 4 }),
+    /** SHA-256 hex of the bearer token the provider posts with. */
+    ingestTokenHash: varchar("ingest_token_hash", { length: 64 }),
+    ingestTokenSuffix: varchar("ingest_token_suffix", { length: 4 }),
+    /** Optional HTTPS JSON endpoint polled on the daily sweep. */
+    pollUrl: text("poll_url"),
+    lastReportAt: timestamp("last_report_at"),
+    lastError: shortText("last_error"),
+    enabled: boolean("enabled").notNull().default(true),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("security_provider_ingest_token_unique").on(table.ingestTokenHash),
+    index("security_provider_organization_created_idx").on(table.organizationId, table.createdAt),
+    index("security_provider_created_by_idx").on(table.createdByAccountId),
+  ],
+);
+
+/**
+ * Latest endpoint-protection agent state per device. Agent state is separate
+ * from detections because it is current truth, not a history.
+ */
+export const securityAgent = mysqlTable(
+  "security_agent",
+  {
+    deviceId: id("device_id")
+      .primaryKey()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    product: shortText("product").notNull(),
+    version: shortText("version"),
+    installed: boolean("installed").notNull(),
+    running: boolean("running").notNull(),
+    source: varchar("source", { length: 16, enum: ["mattrax-agent", "os", "provider"] })
+      .notNull()
+      .default("mattrax-agent"),
+    /** Catalogue id when the reported primary product is known. */
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    /** False only when a collector explicitly reported an uncatalogued product. */
+    known: boolean("known").notNull().default(true),
+    /** Signature verdict for the primary product. */
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    lastCheckInAt: timestamp("last_check_in_at"),
+    lastDetectionAt: timestamp("last_detection_at"),
+    lastDetectionSeverity: varchar("last_detection_severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }),
+    /** Set by the notification sweep so one unhealthy episode alerts once. */
+    notifiedUnhealthyAt: timestamp("notified_unhealthy_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("security_agent_organization_product_idx").on(table.organizationId, table.product),
+    index("security_agent_notified_idx").on(table.notifiedUnhealthyAt),
+  ],
+);
+
+/**
+ * Latest reported state for each endpoint-protection product on a device.
+ *
+ * A device can run more than one product, and a tenant can require a different
+ * one over time. Rows are replaced on each report; this is current truth, not
+ * history. `productId` is a catalogue id, or `unknown:<digest>` for a
+ * security-looking process the catalogue does not know.
+ */
+export const securityAgentProduct = mysqlTable(
+  "security_agent_product",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    productId: varchar("product_id", { length: 80 }).notNull(),
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    name: shortText("name").notNull(),
+    vendor: shortText("vendor"),
+    bundleId: varchar("bundle_id", { length: 255 }),
+    executable: varchar("executable", { length: 255 }),
+    version: shortText("version"),
+    installed: boolean("installed").notNull(),
+    running: boolean("running").notNull(),
+    teamId: varchar("team_id", { length: 64 }),
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.productId] }),
+    index("security_agent_product_organization_idx").on(table.organizationId, table.productId),
+  ],
+);
+
+/**
+ * One deduped detection. The unique key is `(organizationId, dedupeKey)`; a
+ * repeated provider event refreshes the row instead of appending history. The
+ * notification sweep reads rows with `notifiedAt = null`.
+ */
+export const securityEvent = mysqlTable(
+  "security_event",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    providerId: id("provider_id").references(() => securityProvider.id, {
+      onDelete: "set null",
+    }),
+    providerKind: varchar("provider_kind", {
+      length: 32,
+      enum: [
+        "mattrax-agent",
+        "jamf-protect",
+        "microsoft-defender",
+        "sentinelone",
+        "generic-webhook",
+      ],
+    }).notNull(),
+    /** Provider idempotency key or a digest of the event identity. */
+    dedupeKey: shortText("dedupe_key").notNull(),
+    externalId: shortText("external_id"),
+    threatName: shortText("threat_name").notNull(),
+    path: text("path"),
+    action: varchar("action", {
+      length: 16,
+      enum: ["blocked", "quarantined", "remediated", "allowed", "detected", "unknown"],
+    }).notNull(),
+    severity: varchar("severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }).notNull(),
+    occurredAt: timestamp("occurred_at").notNull(),
+    receivedAt: timestamp("received_at").notNull(),
+    product: shortText("product"),
+    productVersion: shortText("product_version"),
+    detail: text("detail"),
+    occurrenceCount: int("occurrence_count").notNull().default(1),
+    /** Set by the notification sweep after webhook/email delivery. */
+    notifiedAt: timestamp("notified_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("security_event_organization_dedupe_unique").on(
+      table.organizationId,
+      table.dedupeKey,
+    ),
+    index("security_event_organization_occurred_idx").on(
+      table.organizationId,
+      table.occurredAt,
+      table.id,
+    ),
+    index("security_event_device_occurred_idx").on(table.deviceId, table.occurredAt),
+    index("security_event_provider_idx").on(table.providerId),
+    index("security_event_notified_idx").on(table.notifiedAt),
+  ],
+);
+
 export const applePushCertificate = mysqlTable("apple_push_certificate", {
   organizationId: id("organization_id")
     .primaryKey()
@@ -4281,6 +4720,130 @@ export const abmDevice = mysqlTable(
     // organisation scope.
     primaryKey({ columns: [table.organizationId, table.serial] }),
     index("abm_device_device_idx").on(table.deviceId),
+  ],
+);
+
+/**
+ * Apple School Manager (ASM) credential, roster sync and education settings.
+ *
+ * ASM uses two independent Apple grants:
+ *
+ * - an API account (the same OAuth client assertion as ABM, with the
+ *   `school.api` scope) for devices, MDM server assignment and ADE; and
+ * - an OAuth grant for the Roster API, which is the only Apple interface that
+ *   exposes users, classes and rosters.
+ *
+ * They are stored as separate sealed blobs because a tenant can configure one
+ * without the other, and because rotating one must not invalidate the other.
+ * Plaintext credentials never reach the database or an API response.
+ */
+export const appleSchoolManager = mysqlTable(
+  "apple_school_manager",
+  {
+    organizationId: id("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Sealed ASM API account JSON (Client/Key/Team id + private key). */
+    encryptedApiCredential: text("encrypted_api_credential"),
+    /** Client-assertion credential expiry when Apple supplied one. */
+    apiCredentialExpiresAt: timestamp("api_credential_expires_at"),
+    appleOrgId: shortText("apple_org_id"),
+    appleOrgName: shortText("apple_org_name"),
+    /** ASM device management service used for automatic assignment. */
+    mdmServerId: shortText("mdm_server_id"),
+    /** Stable ADE enrollment profile UUID tracked for this tenant. */
+    profileUuid: shortText("profile_uuid"),
+    /** Device/API credential health. Roster health is tracked separately. */
+    status: varchar("status", {
+      length: 16,
+      enum: ["unconfigured", "active", "error"],
+    })
+      .notNull()
+      .default("unconfigured"),
+    lastSyncedAt: timestamp("last_synced_at"),
+    lastError: text("last_error"),
+
+    /** Sealed Roster API OAuth grant (client id/secret + refresh token). */
+    encryptedRosterCredential: text("encrypted_roster_credential"),
+    /** When the cached Roster API access token expires. */
+    rosterAccessTokenExpiresAt: timestamp("roster_access_token_expires_at"),
+    rosterOrgId: shortText("roster_org_id"),
+    rosterOrgName: shortText("roster_org_name"),
+    rosterStatus: varchar("roster_status", {
+      length: 16,
+      enum: ["unconfigured", "active", "error"],
+    })
+      .notNull()
+      .default("unconfigured"),
+    rosterLastSyncedAt: timestamp("roster_last_synced_at"),
+    rosterLastAttemptedAt: timestamp("roster_last_attempted_at"),
+    rosterLastError: text("roster_last_error"),
+    /** `{ users, classes }` from the last successful roster run. */
+    rosterLastCounts: json("roster_last_counts").$type<{ users: number; classes: number }>(),
+
+    /**
+     * Per-tenant education flag. Shared iPad settings are only shown and
+     * applied when an administrator explicitly enables education features.
+     */
+    educationEnabled: boolean("education_enabled").notNull().default(false),
+    /**
+     * Validated Shared iPad settings. `null` means the tenant keeps Apple's
+     * defaults. Delivery is through the settings command, not a profile.
+     */
+    sharedIpadSettings: json("shared_ipad_settings").$type<{
+      maximumUsers: number | null;
+      temporarySessionOnly: boolean;
+      temporarySessionTimeoutSeconds: number | null;
+      guestSessionAllowed: boolean;
+      allowIcloud: boolean;
+    }>(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  // One ASM configuration per tenant: `organization_id` is the primary key.
+);
+
+/**
+ * A device known to Apple School Manager before it enrolls. Mirrors
+ * `abm_device` but keeps the ASM inventory distinguishable, so a tenant can
+ * connect both Apple organizations without one sync removing the other's
+ * rows.
+ */
+export const asmDevice = mysqlTable(
+  "asm_device",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    serial: shortText("serial").notNull(),
+    /** Apple `orgDevices` resource id (usually the serial number). */
+    asmDeviceId: shortText("asm_device_id"),
+    model: shortText("model"),
+    deviceFamily: shortText("device_family"),
+    os: shortText("os"),
+    profileStatus: varchar("profile_status", {
+      length: 16,
+      enum: ["unassigned", "assigned", "removed", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    assignedProfileUuid: shortText("assigned_profile_uuid"),
+    enrollmentState: varchar("enrollment_state", {
+      length: 16,
+      enum: ["ASSIGNED", "UNASSIGNED", "REMOVED"],
+    })
+      .notNull()
+      .default("UNASSIGNED"),
+    assignedServerId: shortText("assigned_server_id"),
+    deviceId: id("device_id").references(() => device.id, { onDelete: "set null" }),
+    lastSeenAt: timestamp("last_seen_at"),
+    raw: json("raw"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.serial] }),
+    index("asm_device_device_idx").on(table.deviceId),
   ],
 );
 
@@ -4551,13 +5114,25 @@ export const userVppAssignment = mysqlTable(
      * later assignment of the same Apple Account.
      */
     activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
-      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      sql`case when \`state\` in ('assigned', 'pending', 'releasing') then \`client_user_id\` else null end`,
       { mode: "stored" },
     ),
     pricingParam: shortText("pricing_param"),
+    /**
+     * Directory user-group ids whose assignment granted this seat. Empty or
+     * null for a direct assignment. The scheduled sweep returns the seat when
+     * the person no longer belongs to any of these groups.
+     */
+    scopeGroupIds: json("scope_group_ids").$type<ReadonlyArray<string>>(),
+    /**
+     * When the last out-of-scope sweep first observed this seat outside every
+     * granting group. A second sweep after the grace window releases it, so a
+     * partial directory-sync membership page cannot revoke a still-scoped seat.
+     */
+    scopeMissingAt: timestamp("scope_missing_at"),
     state: varchar("state", {
       length: 16,
-      enum: ["assigned", "pending", "revoked", "failed"],
+      enum: ["assigned", "pending", "releasing", "revoked", "failed"],
     })
       .notNull()
       .default("assigned"),
@@ -4579,6 +5154,75 @@ export const userVppAssignment = mysqlTable(
     ),
     // MySQL needs a leading index for the user foreign key.
     index("user_vpp_assignment_user_idx").on(table.userId),
+  ],
+);
+
+/**
+ * A user seat whose directory row was removed before Apple confirmed the
+ * disassociation. The scheduled sweep retries it, so an Apps & Books outage
+ * never blocks offboarding or silently strands a licence.
+ */
+export const userVppSeatRelease = mysqlTable(
+  "user_vpp_seat_release",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Directory id at the time of removal, for the audit trail. */
+    userId: shortText("user_id"),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    clientUserId: varchar("client_user_id", { length: 320 }).notNull(),
+    /** Whether the removed row held a settled or merely reserved seat. */
+    state: varchar("state", { length: 16, enum: ["assigned", "pending"] }).notNull(),
+    reason: varchar("reason", {
+      length: 16,
+      enum: ["user-deleted", "user-merged"],
+    }).notNull(),
+    attempts: int("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    /** Set while one sweep owns the row, so concurrent sweeps cannot race. */
+    claimedAt: timestamp("claimed_at"),
+    releasedAt: timestamp("released_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_vpp_seat_release_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.clientUserId,
+    ),
+    index("user_vpp_seat_release_pending_idx").on(table.organizationId, table.releasedAt),
+  ],
+);
+
+/**
+ * One device's consumed Apple Watch enrollment URL.
+ *
+ * The `com.apple.configuration.watch.enrollment` URL is a pairing credential,
+ * not a profile subscription: the watch fetches it once while pairing. Storing
+ * the token hash and its consumption makes a replay fail even while the signed
+ * token is still inside its short expiry window.
+ */
+export const appleWatchProfileUse = mysqlTable(
+  "apple_watch_profile_use",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    tokenHash: shortText("token_hash").notNull(),
+    consumedAt: timestamp("consumed_at").notNull(),
+    /** The token's own expiry; retention deletes rows after this instant. */
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    // One row per consumed token, not one row per device: rotating to token C
+    // must not make the still-unexpired token B replayable.
+    primaryKey({ columns: [table.deviceId, table.tokenHash] }),
+    index("apple_watch_profile_use_expires_idx").on(table.expiresAt),
   ],
 );
 
@@ -5240,6 +5884,19 @@ export const application = mysqlTable(
      * next application inventory no longer lists the app.
      */
     removeOnUnassign: boolean("remove_on_unassign").notNull().default(false),
+    /**
+     * Offer this app in the end-user Self Service portal. The app keeps normal
+     * assignments and exclusions; this only lets a member installed on a
+     * linked device request it. Off means the app is not exposed at all.
+     */
+    selfService: boolean("self_service").notNull().default(false),
+    /** Heading used to group the app in the portal. */
+    selfServiceCategory: shortText("self_service_category"),
+    /**
+     * Administrator-authored copy shown to end users. Kept separate from
+     * `notes` so internal sourcing/licensing notes never reach the portal.
+     */
+    selfServiceDescription: text("self_service_description"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -5337,6 +5994,38 @@ export const applicationInstaller = mysqlTable(
     minOsVersion: shortText("min_os_version"),
     /** Capability the device must report (for example `vpp`). */
     requiredCapability: shortText("required_capability"),
+    /**
+     * Windows delivery mechanism: `msi`, `msix`, `appx`, `store` or
+     * `win32`. Null on non-Windows rows and on legacy installers, where the
+     * API infers the kind from the source and file name.
+     */
+    windowsKind: varchar("windows_kind", {
+      length: 16,
+      enum: ["msi", "msix", "appx", "store", "win32"],
+    }),
+    /** Win32 install command, run by the on-device executor. */
+    installCommand: text("install_command"),
+    /** Win32 uninstall command, run by the on-device executor. */
+    uninstallCommand: text("uninstall_command"),
+    /** Packaged-app install context: device (system) or user. */
+    installContext: varchar("install_context", { length: 16, enum: ["system", "user"] }),
+    /** Win32 detection rules; evaluated by the on-device executor. */
+    detectionRules: json("detection_rules").$type<
+      ReadonlyArray<{
+        type: "file" | "registry" | "msi";
+        path?: string | null;
+        key?: string | null;
+        valueName?: string | null;
+        productCode?: string | null;
+        exists?: boolean | null;
+        equals?: string | null;
+        version?: string | null;
+      }>
+    >(),
+    /** MSIX/AppX framework dependency package URLs. */
+    dependencies: json("dependencies").$type<ReadonlyArray<string>>(),
+    /** Win32 exit codes treated as success. Defaults to [0, 3010]. */
+    successReturnCodes: json("success_return_codes").$type<ReadonlyArray<number>>(),
     /** Higher values win when several installers match. */
     priority: int("priority").notNull().default(0),
     /**
@@ -5464,6 +6153,15 @@ export const applicationUninstall = mysqlTable(
     })
       .notNull()
       .default("queued"),
+    /**
+     * How removal is confirmed. `inventory` waits for the app to disappear
+     * from the device's application report. `command` is used for packaged
+     * apps Windows does not include in that inventory (MSIX/Store); it trusts
+     * the CSP command result instead of inventing an absence.
+     */
+    verification: varchar("verification", { length: 16, enum: ["inventory", "command"] })
+      .notNull()
+      .default("inventory"),
     requestedAt: timestamp("requested_at").notNull(),
     /** Inventory reported after this instant must show the app gone. */
     deadline: timestamp("deadline").notNull(),
@@ -6005,6 +6703,14 @@ export const script = mysqlTable(
     /** Five-field cron expression for the `cron` trigger. */
     cronExpression: shortText("cron_expression"),
     enabled: boolean("enabled").notNull().default(true),
+    /**
+     * Offer this script in the end-user Self Service portal. The caller must
+     * still have the script assigned to their own device; publishing never
+     * widens the assignment.
+     */
+    selfService: boolean("self_service").notNull().default(false),
+    /** Heading used to group the script in the portal. */
+    selfServiceCategory: shortText("self_service_category"),
     createdByAccountId: id("created_by_account_id").references(() => account.id, {
       onDelete: "set null",
     }),
@@ -6315,12 +7021,16 @@ export const relations = defineRelations(
     applePushKey,
     appleBusinessManager,
     abmDevice,
+    appleSchoolManager,
+    asmDevice,
     autopilotProfile,
     autopilotDevice,
     vppToken,
     vppAsset,
     deviceVppAssignment,
     userVppAssignment,
+    userVppSeatRelease,
+    appleWatchProfileUse,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -6413,6 +7123,14 @@ export const relations = defineRelations(
       abmDevices: r.many.abmDevice({
         from: r.organization.id,
         to: r.abmDevice.organizationId,
+      }),
+      appleSchoolManager: r.one.appleSchoolManager({
+        from: r.organization.id,
+        to: r.appleSchoolManager.organizationId,
+      }),
+      asmDevices: r.many.asmDevice({
+        from: r.organization.id,
+        to: r.asmDevice.organizationId,
       }),
       vppToken: r.one.vppToken({
         from: r.organization.id,
@@ -6695,6 +7413,19 @@ export const relations = defineRelations(
         to: r.organization.id,
       }),
       device: r.one.device({ from: r.abmDevice.deviceId, to: r.device.id }),
+    },
+    appleSchoolManager: {
+      organization: r.one.organization({
+        from: r.appleSchoolManager.organizationId,
+        to: r.organization.id,
+      }),
+    },
+    asmDevice: {
+      organization: r.one.organization({
+        from: r.asmDevice.organizationId,
+        to: r.organization.id,
+      }),
+      device: r.one.device({ from: r.asmDevice.deviceId, to: r.device.id }),
     },
     autopilotProfile: {
       organization: r.one.organization({

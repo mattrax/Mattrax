@@ -88,6 +88,7 @@ const seedAccountAndTenant = () => {
         name: "Owner",
         email: "owner@example.com",
         emailVerified: true,
+        emailVerifiedBy: null as "mattrax" | "idp" | null,
         disabled: false,
         source: "manual",
         welcomeEmailSentAt: null,
@@ -482,6 +483,37 @@ describe("email verification", () => {
 
     expect(result).toEqual({ status: "ok" });
     expect(db.store.account[0]!.emailVerified).toBe(true);
+  });
+
+  it.each([
+    ["legacy", null],
+    ["IdP-verified", "idp"],
+  ])("lets a %s account reverify and stamps Mattrax proof", async (_label, marker) => {
+    const sent: Array<{ text: string }> = [];
+    const seed = seedAccountAndTenant();
+    seed.account = [
+      {
+        ...seed.account[0],
+        emailVerified: true,
+        emailVerifiedBy: marker as "mattrax" | "idp" | null,
+      },
+    ];
+
+    const { db, run } = makeContext(seed, {
+      email: makeEmailTransport(async (message: any) => void sent.push(message), { local: true }),
+    });
+
+    const requested = await run((auth) => auth.requestEmailVerification(session()));
+    const code = sent[0]?.text.match(/code is:?\s+(\d{6})/)?.[1];
+
+    expect(code).toMatch(/^\d{6}$/);
+
+    await run((auth) => auth.verifyEmail(session(), { code, challenge: requested.challenge }));
+
+    expect(db.store.account[0]).toMatchObject({
+      emailVerified: true,
+      emailVerifiedBy: "mattrax",
+    });
   });
 
   it("tries the provider in the request and keeps a failed code queued", async () => {

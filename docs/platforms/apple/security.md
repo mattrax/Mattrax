@@ -315,7 +315,7 @@ update availability, managed flag and last-reported time.
 
 ## Device health
 
-Health is a derived rollup, not a compliance engine. It evaluates:
+Health is a derived rollup, not a general compliance engine. It evaluates:
 
 | Reason                                 | Level    |
 | -------------------------------------- | -------- |
@@ -337,6 +337,9 @@ Health is a derived rollup, not a compliance engine. It evaluates:
 | Battery service/replace/poor           | Warning  |
 | Device is in Lost Mode                 | Warning  |
 | Managed admin without a SecureToken    | Warning  |
+| Required endpoint agent missing/stale  | Warning  |
+| Endpoint agent installed but stopped   | Warning  |
+| Critical malware detection in 7 days   | Critical |
 
 Levels are `healthy`, `attention`, `missing` (MIA), `critical` and `unknown`. MIA only
 applies to an enrolled device; `unenrolled`/`unenrolling` take precedence and a critical
@@ -440,8 +443,21 @@ passphrase and decrypt the file locally. See
   managed administrator Mattrax creates is known to be an admin, so there is no
   "unexpected admin" filter or health rule; the SecureToken rule can only judge
   that managed account.
-- Compliance is derived health only. There is no policy engine, baseline or
-  remediation.
+- Compliance is derived health plus the tenant OS minimum mapped to Entra. There
+  is no general policy engine, baseline or remediation.
+
+## Entra ID device compliance
+
+Tenant settings under **Settings → Identity → Entra compliance** map derived
+health and the configured OS minimum to an Entra compliance state. The result
+is evaluated live for every device and exposed as a "what would be sent" table.
+
+For macOS, iOS and iPadOS the only supported delivery is Microsoft's Partner
+Compliance Management API, which requires Microsoft partner onboarding and an
+Entra device registration. Until that onboarding exists, Mattrax exports
+transitions as the `device.entra_compliance_changed` webhook event; an operator
+can bridge that to their own compliance partner. The export is not Conditional
+Access by itself, and Mattrax does not claim otherwise.
 
 ## Next
 

@@ -36,6 +36,7 @@ export * from "./Enrollment.ts";
 export * from "./Credential.ts";
 export * from "./Billing.ts";
 export * from "./sso.ts";
+export * from "./entraCompliance.ts";
 export * from "./Http/index.ts";
 
 export * from "./attributes.ts";
@@ -51,6 +52,7 @@ export * from "./branding.ts";
 export * from "./webhooks.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appProtection.ts";
 export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
@@ -70,6 +72,9 @@ export * from "./scripts.ts";
 
 export * from "./restrictedSoftware.ts";
 
+export * from "./endpointCatalogue.ts";
+
+export * from "./endpointSecurity.ts";
 export * from "./patchPolicy.ts";
 
 export * from "./fleetMigration.ts";
@@ -83,6 +88,8 @@ export * from "./storageUsage.ts";
 export * from "./dashboard.ts";
 
 export * from "./Sidebar.ts";
+
+export * from "./SelfService.ts";
 
 export * from "./overview.ts";
 

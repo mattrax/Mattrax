@@ -542,6 +542,7 @@ describe("cutover import", () => {
             sha256: "a".repeat(64),
             r2Key: foreignKey,
             notes: null,
+            selfServiceDescription: "Cutover end-user copy",
             groupKeys: [],
             userGroupIds: [],
             installers: [
@@ -606,6 +607,7 @@ describe("cutover import", () => {
     );
 
     expect(application?.r2Key ?? null).toBeNull();
+    expect(application?.selfServiceDescription).toBe("Cutover end-user copy");
     expect(installer?.r2Key ?? null).toBeNull();
     expect(result.needsReissue.map((item) => item.kind)).toContain("application_files");
 

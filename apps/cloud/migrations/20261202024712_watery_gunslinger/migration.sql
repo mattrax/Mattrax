@@ -1,0 +1,1 @@
+ALTER TABLE `security_agent` ADD `known` boolean DEFAULT true NOT NULL;

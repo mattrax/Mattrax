@@ -306,15 +306,30 @@ const createUser = (db: EnterpriseDb, input: ScimCreateUserInput) =>
           });
 
         if (user) {
-          yield* tx
-            .update(schema.user)
-            .set({
-              // Only overwrite what the IdP actually supplied.
-              ...(suppliedName ? { name: suppliedName } : {}),
-              ...(externalId ? { externalId } : {}),
-              updatedAt: timestamp,
-            })
-            .where(eq(schema.user.id, user.id));
+          // SCIM is below Entra but above Google/manual/ASM. Adopting one of
+          // those rows must also move ownership, otherwise a later ASM
+          // reconcile could disable a person SCIM now provisions. An Entra
+          // row keeps its owner and provider id.
+          const takesOwnership =
+            user.source !== "entra" &&
+            (user.source === "scim" ||
+              user.source === "google" ||
+              user.source === "manual" ||
+              user.source === "asm");
+
+          // A higher-precedence owner is never rewritten by SCIM: not its
+          // name, source or provider id. The returned row is still the
+          // existing person, so a retry stays idempotent.
+          if (takesOwnership)
+            yield* tx
+              .update(schema.user)
+              .set({
+                ...(suppliedName ? { name: suppliedName } : {}),
+                source: "scim",
+                externalId: externalId ?? null,
+                updatedAt: timestamp,
+              })
+              .where(eq(schema.user.id, user.id));
 
           const existing = yield* findUser(tx, organizationId, user.id);
 
@@ -450,27 +465,55 @@ const deleteUser = (db: EnterpriseDb, organizationId: string, userId: string) =>
 
         if (!current) return yield* Effect.fail(failure(404, "User not found"));
 
-        // A user VPP seat is held by the Apple Account, not the directory row.
-        // Deleting the person would cascade the only local record of it.
-        const [activeLicence] = yield* tx
-          .select({ userId: schema.userVppAssignment.userId })
+        // A user VPP seat is keyed by Apple Account and the local row is the
+        // only record of it. Queue the release in the same transaction, then
+        // let the sweep disassociate it. An Apps & Books outage therefore never
+        // blocks offboarding or strands the seat.
+        const seats = yield* tx
+          .select({
+            adamId: schema.userVppAssignment.adamId,
+            clientUserId: schema.userVppAssignment.clientUserId,
+            state: schema.userVppAssignment.state,
+          })
           .from(schema.userVppAssignment)
           .where(
             and(
               eq(schema.userVppAssignment.organizationId, organizationId),
               eq(schema.userVppAssignment.userId, userId),
-              eq(schema.userVppAssignment.state, "assigned"),
-            ),
-          )
-          .limit(1);
-
-        if (activeLicence)
-          return yield* Effect.fail(
-            failure(
-              409,
-              "Release the Apps & Books user licence before deleting this directory person.",
+              inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
             ),
           );
+
+        if (seats.length > 0) {
+          const timestamp = new Date();
+
+          yield* tx
+            .insert(schema.userVppSeatRelease)
+            .ignore()
+            .values(
+              seats.flatMap((seat) =>
+                seat.clientUserId
+                  ? [
+                      {
+                        id: crypto.randomUUID(),
+                        organizationId,
+                        userId,
+                        adamId: seat.adamId,
+                        clientUserId: seat.clientUserId,
+                        state: seat.state as "assigned" | "pending",
+                        reason: "user-deleted" as const,
+                        attempts: 0,
+                        lastError: null,
+                        claimedAt: null,
+                        releasedAt: null,
+                        createdAt: timestamp,
+                        updatedAt: timestamp,
+                      },
+                    ]
+                  : [],
+              ),
+            );
+        }
 
         // Capture linked devices before the cascade removes device_user.
         const linkedDevices = yield* tx

@@ -587,7 +587,8 @@ describe("Apps and Books asset sync and licences", () => {
       syncScheduledVppAssets({ store: makeVppStore(db), authSecret, config: { fetch: fetchImpl } }),
     );
 
-    expect(first).toEqual({ tenants: 1, synced: 1, failed: 0 });
+    expect(first).toMatchObject({ tenants: 1, synced: 1, failed: 0 });
+    expect(first.releasedUserSeats).toEqual([]);
     expect(db.store.application).toHaveLength(1);
 
     // A token synced moments ago is not due again.
@@ -595,7 +596,7 @@ describe("Apps and Books asset sync and licences", () => {
       syncScheduledVppAssets({ store: makeVppStore(db), authSecret, config: { fetch: fetchImpl } }),
     );
 
-    expect(second).toEqual({ tenants: 0, synced: 0, failed: 0 });
+    expect(second).toMatchObject({ tenants: 0, synced: 0, failed: 0 });
 
     // With the interval elapsed it runs again.
     const third = await runEffect(
@@ -616,6 +617,7 @@ describe("Apps and Books asset sync and licences", () => {
     await expect(runEffect(syncScheduledVppAssets({ store: makeVppStore(db) }))).resolves.toEqual({
       tenants: 0,
       synced: 0,
+      releasedUserSeats: [],
       failed: 0,
     });
   });

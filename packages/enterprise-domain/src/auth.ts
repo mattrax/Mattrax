@@ -81,6 +81,8 @@ export const AuthClaims = Schema.Struct({
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,
+  /** Which authority proved the address; absent on sessions created before it. */
+  emailVerifiedBy: Schema.optional(Schema.NullOr(Schema.Literals(["mattrax", "idp"]))),
 });
 
 export type AuthClaims = typeof AuthClaims.Type;

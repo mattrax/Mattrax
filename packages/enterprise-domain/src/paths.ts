@@ -58,6 +58,16 @@ export const shouldExposeMcpPath = (path: string) => {
 
   if (path.includes("/answers")) return false;
 
+  // Endpoint-security detections and provider credentials are administrator
+  // evidence, not delegated fleet operations. Keep the whole surface out of an
+  // MCP consent grant.
+  if (
+    hasPathSegment(path, "endpoint-security") ||
+    path.includes("/security-webhook") ||
+    path.includes("/security-agent")
+  )
+    return false;
+
   // Per-device secret reads are privileged, step-up and audited operations.
   // They are never part of the consent grant an MCP client receives, and a
   // model must not be able to retrieve a recovery key or bypass code.

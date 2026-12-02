@@ -89,6 +89,12 @@ enum AgentCommand {
     /// WindowServer session.
     #[command(name = "usage-sample")]
     UsageSample,
+
+    /// Run one Win32 application command from stdin and print its result JSON.
+    /// The server delivers these over the Windows agent channel; this hidden
+    /// command exists so the execution path can be exercised without a server.
+    #[command(name = "win32", hide = true)]
+    Win32,
 }
 
 fn main() -> ExitCode {
@@ -129,6 +135,7 @@ fn main() -> ExitCode {
             }
             AgentCommand::Run => Agent::system().run_forever(),
             AgentCommand::Js => ExitCode::from(mattraxd::js::run_from_stdin() as u8),
+            AgentCommand::Win32 => ExitCode::from(mattraxd::win32::run_from_stdin()),
         },
         // A device updated from 1.0 keeps its old plist ("mattraxd run") until
         // the next pkg install; both aliases must keep the daemon alive.

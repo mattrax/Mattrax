@@ -6,6 +6,7 @@ import type {
   DeviceHealthReason,
 } from "./Device.js";
 import { deriveDevicePresence } from "./devicePresence.ts";
+import { SECURITY_LIMITS } from "./endpointSecurity.ts";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -119,6 +120,31 @@ export type DeviceHealthInput = {
   readonly localAccounts?: ReadonlyArray<DeviceHealthLocalAccount> | null;
   /** Tenant opt-out for the local-account risk reasons. Defaults to enabled. */
   readonly localAccountHealthEnabled?: boolean;
+  /**
+   * Tenant policy: an enrolled device must have a fresh, installed and running
+   * endpoint-protection agent. Missing evidence is then a compliance reason;
+   * without the policy a device that cannot report is only shown as such.
+   */
+  readonly endpointProtectionRequired?: boolean;
+  /** When the device last sent an endpoint-protection report. */
+  readonly endpointSecurityReportedAt?: Date | string | null;
+  /**
+   * Signature verdict for the primary product. A mismatch means the running
+   * process is not the vendor build the catalogue expects, so the device is not
+   * counted as protected.
+   */
+  readonly endpointSecuritySignature?: "verified" | "mismatch" | "unknown" | null;
+  /** False when the reported product is not in Mattrax's catalogue. */
+  readonly endpointSecurityProductKnown?: boolean | null;
+  /** Whether the last report says the product is installed. */
+  readonly endpointSecurityInstalled?: boolean | null;
+  /** Whether the last report says the product is running. */
+  readonly endpointSecurityRunning?: boolean | null;
+  /** Human name of the product, used in the reason label. */
+  readonly endpointSecurityProduct?: string | null;
+  /** Most recent detection severity known for the device. */
+  readonly endpointSecurityLastDetectionAt?: Date | string | null;
+  readonly endpointSecurityLastDetectionSeverity?: string | null;
   /** Injectable clock so the derivation stays pure and testable. */
   readonly now?: Date;
   readonly staleAfterDays?: number;
@@ -620,6 +646,71 @@ export const deriveDeviceHealth = (input: DeviceHealthInput): DeviceHealthSummar
     );
   }
 
+  const endpointReportedAt = parseDate(input.endpointSecurityReportedAt);
+  const endpointReportFresh =
+    endpointReportedAt !== null &&
+    now.getTime() - endpointReportedAt.getTime() <=
+      SECURITY_LIMITS.agentStaleAfterDays * MS_PER_DAY;
+  const endpointProduct = input.endpointSecurityProduct?.trim();
+  const endpointInstalled = input.endpointSecurityInstalled === true;
+  const endpointRunning = input.endpointSecurityRunning === true;
+  const endpointLastDetection = parseDate(input.endpointSecurityLastDetectionAt);
+  const endpointCritical =
+    endpointLastDetection !== null &&
+    input.endpointSecurityLastDetectionSeverity === "critical" &&
+    now.getTime() - endpointLastDetection.getTime() <=
+      SECURITY_LIMITS.criticalDetectionWindowDays * MS_PER_DAY;
+
+  if (input.endpointProtectionRequired === true && (!endpointReportFresh || !endpointInstalled)) {
+    reasons.push(
+      reason(
+        "endpoint_protection_missing",
+        endpointReportFresh && !endpointInstalled
+          ? `Endpoint protection is required but ${endpointProduct ?? "the agent"} is not installed`
+          : "Endpoint protection is required but this device has not reported an agent",
+        "warning",
+      ),
+    );
+  }
+
+  if (endpointReportFresh && endpointInstalled && !endpointRunning) {
+    reasons.push(
+      reason(
+        "endpoint_protection_stopped",
+        `${endpointProduct ?? "Endpoint protection"} is installed but not running`,
+        "warning",
+      ),
+    );
+  }
+
+  if (
+    endpointReportFresh &&
+    endpointInstalled &&
+    endpointRunning &&
+    (input.endpointSecurityProductKnown === false ||
+      input.endpointSecuritySignature !== "verified")
+  ) {
+    reasons.push(
+      reason(
+        "endpoint_protection_unverified",
+        input.endpointSecurityProductKnown === false
+          ? `${endpointProduct ?? "Endpoint protection"} is running but is not in Mattrax's catalogue`
+          : `${endpointProduct ?? "Endpoint protection"} is running but its code signature is not verified`,
+        "warning",
+      ),
+    );
+  }
+
+  if (endpointCritical) {
+    reasons.push(
+      reason(
+        "endpoint_threat_detected",
+        `A critical malware detection was reported in the last ${SECURITY_LIMITS.criticalDetectionWindowDays} days`,
+        "critical",
+      ),
+    );
+  }
+
   if (needsBatteryService(input.batteryHealth)) {
     reasons.push(
       reason(
@@ -708,6 +799,10 @@ const REASON_GROUP_LABELS = new Map<string, string>([
   ["secure_boot_disabled", "Secure Boot off"],
   ["not_joined", "Not domain or Entra joined"],
   ["battery_service", "Battery service"],
+  ["endpoint_protection_missing", "No endpoint protection"],
+  ["endpoint_protection_stopped", "Endpoint protection stopped"],
+  ["endpoint_protection_unverified", "Endpoint protection unverified"],
+  ["endpoint_threat_detected", "Malware detected"],
 ]);
 
 const SEVERITY_RANK: Record<DeviceHealthReason["severity"], number> = {

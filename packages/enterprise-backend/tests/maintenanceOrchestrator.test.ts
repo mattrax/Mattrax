@@ -205,6 +205,7 @@ describe("maintenance orchestrator", () => {
       "commands",
       "fleet-migrations",
       "archive-retention",
+      "security-retention",
       "billing-usage",
       "tenant-jobs",
     ]);

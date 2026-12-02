@@ -27,6 +27,22 @@ export { isUniqueViolationForConstraint } from "./sqlErrors.ts";
 export { assertTenantOwnsIds, type TenantOwnedTable } from "./tenantOwnership.ts";
 
 export {
+  defaultSecuritySettings,
+  listSecurityEventsForDevice,
+  loadSecurityAgent,
+  loadSecurityAgentProducts,
+  loadSecurityProviders,
+  loadSecuritySettings,
+  markSecurityAgentNotified,
+  markSecurityEventNotified,
+  pendingSecurityEvents,
+  pendingUnhealthyAgents,
+  pruneSecurityEventsForOrganization,
+  recordSecurityReport,
+  securitySettingsInfo,
+} from "./endpointSecurity.ts";
+
+export {
   markAndroidRestrictedSoftwarePolicyDelivered,
   recordRestrictedSoftwareEnforcement,
   reconcileRestrictedSoftwareForDevice,

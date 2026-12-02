@@ -1,4 +1,23 @@
 export {
+  createSecurityProvider,
+  deleteSecurityProvider,
+  deviceSecurity,
+  getSecuritySettings,
+  ingestSecurityWebhook,
+  listSecurityEvents,
+  notifySecuritySignals,
+  securityAgentInfoFor,
+  securityOverview,
+  securityProviderInfo,
+  updateSecurityProvider,
+  updateSecuritySettings,
+} from "./Security/endpointSecurity.ts";
+
+export type { SecurityIngestOutcome } from "./Security/endpointSecurity.ts";
+
+export { securityThreatEmail, securityAgentUnhealthyEmail } from "./Mail/securityEmail.ts";
+
+export {
   CATALOGUE_RELEASE_FETCH_TIMEOUT_MS,
   CATALOGUE_RELEASE_MAX_CASK_BYTES,
   CATALOGUE_RELEASE_MAX_LABEL_BYTES,
@@ -189,6 +208,23 @@ export type {
 // the startup closure.
 export { makeAbmStore } from "./Apple/abmStore.ts";
 export { makeVppStore } from "./Apple/vppStore.ts";
+export { makeAsmStore } from "./Apple/asmStore.ts";
+export { applyAsmRoster, bindAsmSharedIpadChannels } from "./Apple/asmRoster.ts";
+export type { AsmRosterApplyResult } from "./Apple/asmRoster.ts";
+export type {
+  AsmApiCredential,
+  AsmApiTokenUpload,
+  AsmCredential,
+  AsmDeviceRow,
+  AsmDirectoryClass,
+  AsmDirectoryUser,
+  AsmRosterCredential,
+  AsmRosterMapping,
+  AsmRosterSnapshot,
+  AsmRosterTokenUpload,
+  AsmSharedIpadSettings,
+  AsmStatus,
+} from "@mattrax/apple-business-manager";
 
 export {
   SCRIPT_EXECUTION_SWEEP_LIMIT,
@@ -433,6 +469,26 @@ export type {
 } from "./Mail/emailOutbox.ts";
 
 export { settlePendingInvitations } from "@mattrax/enterprise-identity";
+
+export {
+  ENTRA_COMPLIANCE_RETRY_BASE_MS,
+  ENTRA_COMPLIANCE_RETRY_MAX_MS,
+  ENTRA_COMPLIANCE_WEBHOOK_EVENT,
+  entraComplianceCounts,
+  entraComplianceRetryDelayMs,
+  loadEntraComplianceConfig,
+  patchEntraComplianceConfig,
+  previewTenantEntraCompliance,
+  runScheduledEntraCompliance,
+  saveEntraComplianceConfig,
+  syncTenantEntraCompliance,
+} from "./Compliance/entraCompliance.ts";
+
+export type {
+  EntraCompliancePreview,
+  EntraComplianceSyncOutcome,
+  ScheduledEntraComplianceResult,
+} from "./Compliance/entraCompliance.ts";
 
 export { makeAuthLive, sessionCookie } from "./Account/auth.ts";
 
@@ -1094,12 +1150,32 @@ export {
 } from "./Tenant/tenantTeardown.ts";
 
 export {
+  buildMsixHostedInstallXml,
   isMsiInstaller,
+  recordWindowsAgentApplicationResult,
+  windowsAgentApplicationCommands,
+  windowsWin32CommandPayload,
+  windowsWin32PayloadProblem,
+  windowsKindForCatalogueKind,
+  WINDOWS_AGENT_CAPABILITY,
+  deviceHasWindowsAgent,
   isMsiProductCode,
+  isWindowsPackageFamilyName,
+  MSI_INSTALL_LOCURI_PREFIX,
   normalizeMsiProductCode,
+  WINDOWS_MODERN_APP_INSTALLATION_PREFIX,
+  WINDOWS_MODERN_APP_MANAGEMENT_PREFIX,
   windowsMsiInstallPayload,
   windowsMsiUninstallPayload,
+  windowsMsixInstallPayloads,
+  windowsMsixUninstallPayload,
+  windowsPackageKindFor,
+  windowsPackageKindUnsupportedReason,
+  windowsStoreInstallPayload,
+  windowsStoreUninstallPayload,
 } from "./Device/windowsApplications.ts";
+
+export type { WindowsPackageKind, WindowsPackagePayload } from "./Device/windowsApplications.ts";
 
 export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
 

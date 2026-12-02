@@ -44,6 +44,10 @@ export * from "./webhooks.ts";
 
 export * from "./deviceHealth.ts";
 
+export * from "./endpointCatalogue.ts";
+
+export * from "./endpointSecurity.ts";
+
 export * from "./devicePresence.ts";
 
 export * from "./realtime.ts";
@@ -52,14 +56,17 @@ export * from "./softwareUpdates.ts";
 
 export * from "./osPolicy.ts";
 
+export * from "./entraCompliance.ts";
 export * from "./softwareCompliance.ts";
 
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appProtection.ts";
 
 export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
+export * from "./windowsApps.ts";
 
 export * from "./scripts.ts";
 
@@ -119,6 +126,8 @@ export * from "./storageUsage.ts";
 export * from "./dashboard.ts";
 
 export * from "./Sidebar.ts";
+
+export * from "./SelfService.ts";
 
 export * from "./overview.ts";
 
@@ -243,6 +252,8 @@ export * as User from "./User.ts";
 export * as Enrollment from "./Enrollment.ts";
 
 export * as Group from "./Group.ts";
+
+export * as SelfService from "./SelfService.ts";
 
 export * as Http from "./Http/index.ts";
 

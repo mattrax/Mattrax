@@ -5,6 +5,7 @@ import {
   DeviceQuery,
   deviceQueryProblem,
   EnterpriseBadRequest,
+  isAppleWatchDevice,
   LicenceComplianceStatus,
 } from "@mattrax/enterprise-domain";
 import type {
@@ -167,9 +168,20 @@ export const normalizeWidgetConfig = (
   }
 };
 
-export const platformBucket = (proto: string | null | undefined) =>
+export const platformBucket = (
+  proto: string | null | undefined,
+  device?: { readonly model?: string | null; readonly osEdition?: string | null },
+) =>
   Match.value(proto).pipe(
-    Match.when("apple", () => "Apple"),
+    Match.when("apple", () =>
+      isAppleWatchDevice({
+        proto: "apple",
+        model: device?.model ?? null,
+        osEdition: device?.osEdition ?? null,
+      })
+        ? "Apple Watch"
+        : "Apple",
+    ),
     Match.when("win", () => "Windows"),
     Match.when("android", () => "Android"),
     Match.orElse(() => "Unknown"),
@@ -195,7 +207,7 @@ export const deviceBucket = (
   switch (dimension) {
     case "platform":
     case "proto":
-      return platformBucket(device.proto);
+      return platformBucket(device.proto, device);
     case "health":
       return health?.level ? titleCase(health.level) : "Unknown";
     case "status":

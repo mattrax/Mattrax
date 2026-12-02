@@ -10,6 +10,7 @@ import {
   CommandId,
   DashboardId,
   DeploymentId,
+  DeviceId,
   EnrollmentId,
   GroupId,
   InstallerId,
@@ -22,6 +23,7 @@ import {
   RevisionId,
   JobId,
   RoleId,
+  ScriptId,
   TenantId,
   TokenId,
   TransferId,
@@ -42,7 +44,11 @@ import {
   Stream,
 } from "effect";
 import type { HttpApiBuilder } from "effect/http-api";
-import { authenticationRequirement } from "@mattrax/enterprise-domain";
+import {
+  appleAccountProblem,
+  authenticationRequirement,
+  vppSeatCounts,
+} from "@mattrax/enterprise-domain";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiSchema } from "effect/http-api";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
@@ -56,26 +62,33 @@ import type {
   enterpriseAdeApi,
   enterpriseDashboardApi,
   enterpriseVppUserApi,
+  enterpriseWatchApi,
   enterpriseDeviceViewApi,
   enterpriseIdentityApi,
   enterpriseOnboardingApi,
+  enterpriseSchoolApi,
   enterpriseUserApi,
   enterpriseListApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseWindowsApi,
   enterpriseApprovalApi,
+  enterpriseSelfServiceApi,
+  enterpriseSelfServiceEntryApi,
   fleetMigrationApi,
   patchPolicyApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
   scriptApi,
+  securityApi,
+  securityIngestApi,
 } from "@mattrax/enterprise-domain";
 import {
   Common,
   enterpriseDeviceHandoverApi,
   MOBILECONFIG_REQUEST_MAX_BYTES,
   MobileconfigRequest,
+  SelfService,
 } from "@mattrax/enterprise-domain";
 import {
   applicationKey,
@@ -258,6 +271,8 @@ import {
   OS_UPDATE_SYSTEM_POLICY_KEY,
   OS_UPDATE_SYSTEM_POLICY_NAME,
   unsupportedAppleOsPolicyFamily,
+  ENTRA_COMPLIANCE_CAPABILITIES,
+  entraComplianceConfigProblem,
   WINDOWS_UPDATE_CAPABILITY,
   WINDOWS_UPDATE_CONFIGURATION_KIND,
   windowsFeatureTargetProgress,
@@ -344,6 +359,9 @@ import {
   LEGACY_LIST_DEFAULT_LIMIT,
   LEGACY_LIST_MAX_LIMIT,
   restrictedSoftwareAgentResultRejection,
+  securityAgentProductsProblem,
+  securityAgentStatusProblem,
+  securityReportProblem,
 } from "@mattrax/enterprise-domain";
 import {
   newRegistrationNonce,
@@ -399,6 +417,7 @@ import {
   recordApplicationInstalls,
   reconcileRestrictedSoftwareForOrganization,
   recordRestrictedSoftwareEnforcement,
+  recordSecurityReport,
   resolveRestrictedSoftwareForDevice,
   restrictedSoftwareDeviceIds,
   tenantLimitForAccount,
@@ -495,6 +514,8 @@ import {
   webhookEventForAuditAction,
   webhookSecretPrefix,
   writeSystemAudit,
+  WINDOWS_WIN32_INSTALL_REQUEST_TYPE,
+  WINDOWS_WIN32_UNINSTALL_REQUEST_TYPE,
 } from "@mattrax/mdm-core";
 import type {
   BackgroundDeliveryService,
@@ -526,6 +547,14 @@ import {
   loginAttemptEntry,
   normalizeEntityListQuery,
   redactAuditObjectKeys,
+  createSecurityProvider as connectSecurityProvider,
+  deleteSecurityProvider as disconnectSecurityProvider,
+  deviceSecurity,
+  ingestSecurityWebhook as ingestProviderSecurityWebhook,
+  listSecurityEvents as listSecurityEventsFromDb,
+  securityOverview,
+  updateSecurityProvider as patchSecurityProviderRow,
+  updateSecuritySettings,
 } from "@mattrax/enterprise-backend";
 import type {
   NormalizedEntityListQuery,
@@ -659,6 +688,13 @@ import {
   scriptAssignedDeviceIds,
   scriptDeliveryDeviceIdsForTenant,
   updateScript,
+} from "@mattrax/enterprise-backend";
+import {
+  entraComplianceCounts,
+  loadEntraComplianceConfig,
+  patchEntraComplianceConfig,
+  previewTenantEntraCompliance,
+  syncTenantEntraCompliance,
 } from "@mattrax/enterprise-backend";
 import { invitationEmail } from "@mattrax/enterprise-backend";
 import {
@@ -832,7 +868,7 @@ import {
   loadCredentialHealth,
 } from "@mattrax/enterprise-backend";
 import { loadScepCaState } from "@mattrax/enterprise-backend";
-import { makeAbmStore, makeVppStore } from "@mattrax/enterprise-backend";
+import { makeAbmStore, makeAsmStore, makeVppStore, applyAsmRoster } from "@mattrax/enterprise-backend";
 import type { ScepCaState } from "@mattrax/enterprise-backend";
 import {
   backupRunFromRow,
@@ -864,9 +900,24 @@ import {
 import {
   isMsiInstaller,
   isMsiProductCode,
+  isWindowsPackageFamilyName,
   normalizeMsiProductCode,
   windowsMsiInstallPayload,
+  windowsMsixInstallPayloads,
+  windowsMsixUninstallPayload,
+  windowsPackageKindFor,
+  windowsPackageKindUnsupportedReason,
+  windowsKindForCatalogueKind,
+  WINDOWS_AGENT_CAPABILITY,
+  deviceHasWindowsAgent,
+  windowsStoreInstallPayload,
+  windowsStoreUninstallPayload,
+  windowsWin32CommandPayload,
+  windowsWin32PayloadProblem,
+  windowsAgentApplicationCommands,
+  recordWindowsAgentApplicationResult,
 } from "@mattrax/enterprise-backend";
+import type { WindowsPackageKind } from "@mattrax/enterprise-backend";
 import { AndroidManagement } from "@mattrax/dm-android";
 import { collectTenantStorageUsage, StorageUsageCache } from "@mattrax/enterprise-backend";
 import {
@@ -887,6 +938,7 @@ import {
   buildInstallEnterpriseApplicationPayload,
   buildRemoveApplicationPayload,
   appleOsFamily,
+  compareOsVersion,
   isApplePackageUrl,
   createAppleProfileSigner,
   AppleAdeEnrollmentError,
@@ -894,6 +946,7 @@ import {
   parseAppleAdeMachineInfo,
   signAppleAssetToken,
   signAppleProfilePlist,
+  verifyAppleWatchProfileToken,
 } from "@mattrax/dm-apple";
 import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
 import { ensureScepCa, importScepCa, replaceScepCa, rotateScepCa, ScepError } from "@mattrax/scep";
@@ -945,6 +998,16 @@ const {
   createAdeProfileToken,
   readAdeProfileToken,
   openAbmCredential,
+  loadAppleSchoolManager,
+  appleSchoolManagerInfo,
+  saveAsmApiCredential,
+  saveAsmRosterCredential,
+  clearAsmApiCredential,
+  clearAsmRosterCredential,
+  updateAsmEducationSettings,
+  syncAsmDevices,
+  assignAsmDevice,
+  syncAsmRoster,
   vppInfo,
   saveVppToken,
   clearVppToken,
@@ -955,6 +1018,8 @@ const {
   assignVppUserLicences,
   releaseVppLicence,
   releaseVppUserLicence,
+  reconcilePendingVppUserLicences,
+  releaseQueuedVppUserLicences,
   withAppleBusinessManager,
 } = appleBusinessManager;
 
@@ -1876,6 +1941,13 @@ export const createConcurrencyGate = (limit: number): ConcurrencyGate => {
   };
 };
 
+/**
+ * Narrows an ordinary catalogue install to the devices a Self Service caller
+ * may touch. The self-service handler already proves the caller owns these
+ * devices and that the item is published; providing this scope reuses the
+ * existing install pipeline (installer selection, VPP, deadlines, auditing)
+ * without duplicating it.
+ */
 const mobileconfigParses = createConcurrencyGate(MOBILECONFIG_MAX_CONCURRENT);
 
 const APPLE_PROFILE_WINDOW_MS = 60_000;
@@ -2848,6 +2920,7 @@ const createEnterpriseServiceImpl = ({
   // ABM/VPP persistence is supplied by the host. The vendor client and its
   // service only see these narrow ports, never the Drizzle handle or schema.
   const abmStore = makeAbmStore(db);
+  const asmStore = makeAsmStore(db);
   const vppStore = makeVppStore(db);
 
   // Webhook delivery resolves the shared HttpClient from the Effect context;
@@ -5299,6 +5372,898 @@ const createEnterpriseServiceImpl = ({
       return devices;
     });
 
+  /**
+   * The directory person an account owns in one tenant.
+   *
+   * Directory people are separate rows from accounts. Entra SSO is the
+   * deterministic link when the account signed in through the tenant's
+   * identity provider: `sso_identity` holds the Graph object id, which is the
+   * directory row's `external_id`. Otherwise a *verified* email address is the
+   * only bridge Mattrax owns.
+   *
+   * Everything stays tenant-scoped. An SSO link is authoritative even when its
+   * directory row is gone or disabled: falling back to email could attach the
+   * account to a different person. An ambiguous match stays unresolved rather
+   * than guessing, because showing one person's devices is worse than the
+   * support state.
+   */
+  const selfServicePersonFor = (
+    organizationId: string,
+    account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    },
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
+      const identities = yield* exec.query.ssoIdentity.findMany({
+        where: { organizationId, accountId: account.id },
+      });
+
+      if (identities.length > 0) {
+        const candidates: Array<SelfService.SelfServiceDirectoryCandidate> = [];
+
+        for (const objectId of new Set(identities.map((identity) => identity.objectId))) {
+          const rows = yield* exec.query.user.findMany({
+            where: { organizationId, externalId: objectId },
+          });
+
+          candidates.push(...rows);
+        }
+
+        return SelfService.selectSelfServiceDirectoryMatch(candidates);
+      }
+
+      // `emailVerified` is not proof of ownership: SSO auto-provisioning sets
+      // it from an IdP's mail claim, and `account.source` cannot be trusted
+      // either (older provisioning left it at the "manual" default). Only a
+      // Mattrax-proved address may match by email; SSO and legacy rows stay
+      // fail-closed until they reverify.
+      if (!SelfService.selfServiceEmailFallbackAllowed(account))
+        return { kind: "unverified" as const };
+
+      const exact = yield* exec.query.user.findMany({
+        where: { organizationId, email: account.email },
+      });
+
+      if (exact.length > 0)
+        return SelfService.selectSelfServiceDirectoryMatch(exact);
+
+      // Addresses are case-insensitive. The production collation normally does
+      // this, but the explicit lower() keeps a case-only mismatch from hiding a
+      // person on deployments with a binary collation.
+      const folded = yield* exec
+        .select()
+        .from(schema.user)
+        .where(
+          and(
+            eq(schema.user.organizationId, organizationId),
+            like(sql`lower(${schema.user.email})`, escapeLike(account.email.toLowerCase())),
+          ),
+        );
+
+      return SelfService.selectSelfServiceDirectoryMatch(folded);
+    });
+
+  /**
+   * Devices linked to one directory person.
+   *
+   * Mattrax links directory people (not accounts) to devices, so the portal
+   * only ever reads the devices of the person the account resolved to. It
+   * never falls back to a tenant-wide device list.
+   */
+  const selfServiceDevicesForPerson = (
+    organizationId: string,
+    directoryUserId: string,
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
+      return yield* exec
+        .select({
+          id: schema.device.id,
+          name: schema.device.name,
+          proto: schema.device.proto,
+          status: schema.device.status,
+          lastSeenAt: schema.device.lastSeenAt,
+        })
+        .from(schema.deviceUser)
+        .innerJoin(schema.device, eq(schema.device.id, schema.deviceUser.deviceId))
+        .where(
+          and(
+            eq(schema.deviceUser.organizationId, organizationId),
+            eq(schema.deviceUser.userId, directoryUserId),
+            eq(schema.device.organizationId, organizationId),
+          ),
+        )
+        .orderBy(asc(schema.device.name));
+    });
+
+  const selfServiceInstalledApplications = (
+    organizationId: string,
+    deviceIds: ReadonlyArray<string>,
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
+      if (deviceIds.length === 0) return [];
+
+      return yield* exec
+        .select({
+          deviceId: schema.applicationInstall.deviceId,
+          applicationId: schema.applicationInstall.applicationId,
+        })
+        .from(schema.applicationInstall)
+        .where(
+          and(
+            eq(schema.applicationInstall.organizationId, organizationId),
+            inArray(schema.applicationInstall.deviceId, [...deviceIds]),
+          ),
+        );
+    });
+
+  const selfServiceSettingsFrom = (organization: {
+    readonly selfServiceEnabled: boolean;
+    readonly selfServiceIntro: string | null;
+    readonly selfServiceSupportUrl: string | null;
+    readonly selfServiceLinks: ReadonlyArray<{
+      id: string;
+      label: string;
+      url: string;
+      description?: string | null;
+    }> | null;
+    readonly updatedAt: Date;
+  }): SelfService.SelfServiceSettings => ({
+    enabled: organization.selfServiceEnabled,
+    intro: organization.selfServiceIntro,
+    supportUrl: organization.selfServiceSupportUrl,
+    links: Array.isArray(organization.selfServiceLinks)
+      ? organization.selfServiceLinks.flatMap((link) =>
+          typeof link?.id === "string" &&
+          typeof link.label === "string" &&
+          typeof link.url === "string"
+            ? [
+                {
+                  id: link.id,
+                  label: link.label,
+                  url: link.url,
+                  description: link.description ?? null,
+                },
+              ]
+            : [],
+        )
+      : [],
+    updatedAt: iso(organization.updatedAt),
+  });
+
+
+  /**
+   * The published catalogue reduced to the caller's own devices.
+   *
+   * Scope is the approval: an item is visible only when one of the caller's
+   * devices is inside its assignments. Publishing alone is never enough.
+   */
+  const selfServiceCatalogueFor = (
+    organization: { readonly id: string; readonly scriptsEnabled: boolean },
+    directoryUserId: string,
+  ) =>
+    Effect.gen(function* () {
+      const devices = yield* selfServiceDevicesForPerson(organization.id, directoryUserId);
+      const deviceIds = devices.map((device) => device.id);
+      const installs = yield* selfServiceInstalledApplications(organization.id, deviceIds);
+      const installedByDevice = new Map<string, Set<string>>();
+
+      for (const row of installs) {
+        const set = installedByDevice.get(row.deviceId) ?? new Set<string>();
+
+        set.add(row.applicationId);
+        installedByDevice.set(row.deviceId, set);
+      }
+
+      // Inventory also proves an app is present when it was installed outside
+      // Mattrax (or before install provenance was recorded). Match the bundle
+      // id case-insensitively; the device reports the vendor's value.
+      const inventory =
+        deviceIds.length > 0
+          ? yield* db
+              .select({
+                deviceId: schema.deviceApplication.deviceId,
+                bundleId: schema.deviceApplication.bundleId,
+              })
+              .from(schema.deviceApplication)
+              .where(
+                and(
+                  eq(schema.deviceApplication.organizationId, organization.id),
+                  inArray(schema.deviceApplication.deviceId, deviceIds),
+                ),
+              )
+          : [];
+      const inventoryByDevice = new Map<string, Set<string>>();
+
+      for (const row of inventory) {
+        const set = inventoryByDevice.get(row.deviceId) ?? new Set<string>();
+
+        set.add(row.bundleId.toLowerCase());
+        inventoryByDevice.set(row.deviceId, set);
+      }
+
+      // Provenance proves a queued install; only inventory proves it landed.
+      const queuedOn = (deviceId: string, app: { id: string }) =>
+        installedByDevice.get(deviceId)?.has(app.id) === true;
+      const reportedInstalledOn = (deviceId: string, app: { bundleId: string | null }) =>
+        app.bundleId != null &&
+        inventoryByDevice.get(deviceId)?.has(app.bundleId.toLowerCase()) === true;
+
+      const applications = (yield* db.query.application.findMany({
+        where: { organizationId: organization.id, selfService: true },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+
+      const scripts = organization.scriptsEnabled
+        ? (yield* db.query.script.findMany({
+            where: {
+              organizationId: organization.id,
+              selfService: true,
+              enabled: true,
+            },
+          })).sort((left, right) => left.name.localeCompare(right.name))
+        : [];
+
+      const visibleApplications: Array<SelfService.SelfServiceApplication> = [];
+
+      for (const app of applications) {
+        const assigned = yield* applicationAssignedDeviceIds(organization.id, app.id);
+        const assignedIds = new Set(assigned.map((device) => device.id));
+
+        // Scope is the approval: an app is visible only when the caller's own
+        // device is inside its assignments. Publishing alone is never enough.
+        const callerDevices = devices.filter((device) => assignedIds.has(device.id));
+
+        if (callerDevices.length === 0) continue;
+
+        const unavailable = app.availability === "unavailable";
+        const eligibleDeviceIds = unavailable
+          ? []
+          : callerDevices
+              .filter((device) => device.status === "enrolled" && device.proto === app.platform)
+              .map((device) => device.id);
+        const installedDeviceIds = callerDevices
+          .filter((device) => reportedInstalledOn(device.id, app))
+          .map((device) => device.id);
+        const pendingDeviceIds = callerDevices
+          .filter((device) => queuedOn(device.id, app) && !reportedInstalledOn(device.id, app))
+          .map((device) => device.id);
+
+        visibleApplications.push({
+          id: ApplicationId.fromParam(app.id),
+          name: app.name,
+          // Administrator-authored end-user copy only. Internal notes and raw
+          // storefront failure text never cross this boundary.
+          description: app.selfServiceDescription,
+          category: SelfService.normaliseSelfServiceCategory(app.selfServiceCategory),
+          platform: app.platform,
+          version: app.version,
+          installedDeviceIds: installedDeviceIds.map((id) => DeviceId.fromParam(id)),
+          pendingDeviceIds: pendingDeviceIds.map((id) => DeviceId.fromParam(id)),
+          eligibleDeviceIds: eligibleDeviceIds.map((id) => DeviceId.fromParam(id)),
+          unavailableReason: unavailable
+            ? SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE
+            : eligibleDeviceIds.length > 0
+              ? null
+              : callerDevices.every((device) => device.status !== "enrolled")
+                ? "Your device is not enrolled yet, so Mattrax cannot install anything on it."
+                : "This app has no installer for your device's platform.",
+        });
+      }
+
+      const visibleScripts: Array<SelfService.SelfServiceScript> = [];
+
+      for (const script of scripts) {
+        const assigned = yield* scriptAssignedDeviceIds(db, organization.id, script.id);
+        const callerDevices = devices.filter((device) =>
+          assigned.some((row) => row.id === device.id),
+        );
+
+        if (callerDevices.length === 0) continue;
+
+        const eligibleDeviceIds = callerDevices
+          .filter((device) => device.status === "enrolled" && device.proto !== "android")
+          .map((device) => device.id);
+
+        const executions =
+          eligibleDeviceIds.length > 0
+            ? yield* db
+                .select({
+                  deviceId: schema.scriptExecution.deviceId,
+                  status: schema.scriptExecution.status,
+                  createdAt: schema.scriptExecution.createdAt,
+                })
+                .from(schema.scriptExecution)
+                .where(
+                  and(
+                    eq(schema.scriptExecution.organizationId, organization.id),
+                    eq(schema.scriptExecution.scriptId, script.id),
+                    inArray(schema.scriptExecution.deviceId, eligibleDeviceIds),
+                  ),
+                )
+                .orderBy(desc(schema.scriptExecution.createdAt))
+            : [];
+
+        const lastByDevice = new Map<string, { status: string; at: Date }>();
+
+        for (const execution of executions)
+          if (!lastByDevice.has(execution.deviceId))
+            lastByDevice.set(execution.deviceId, {
+              status: execution.status,
+              at: execution.createdAt,
+            });
+
+        visibleScripts.push({
+          id: ScriptId.fromParam(script.id),
+          name: script.name,
+          description: script.description,
+          category: SelfService.normaliseSelfServiceCategory(script.selfServiceCategory),
+          language: script.language,
+          eligibleDeviceIds: eligibleDeviceIds.map((id) => DeviceId.fromParam(id)),
+          lastRuns: [...lastByDevice.entries()].map(([deviceId, run]) => ({
+            deviceId: DeviceId.fromParam(deviceId),
+            status: run.status,
+            at: iso(run.at),
+          })),
+          unavailableReason:
+            eligibleDeviceIds.length > 0
+              ? null
+              : callerDevices.every((device) => device.proto === "android")
+                ? "Android has no arbitrary-script command, so this action is unsupported on your device."
+                : "Your device is not enrolled yet, so Mattrax cannot run this action.",
+        });
+      }
+
+      return {
+        devices: devices.map((device) => ({
+          id: DeviceId.fromParam(device.id),
+          name: device.name,
+          proto: device.proto,
+          status: device.status,
+          lastSeenAt: iso(device.lastSeenAt),
+          // Only published catalogue apps whose inventory is on this device:
+          // a queued install or an unpublished app id is not an installed app.
+          installedApplicationIds: applications
+            .filter((app) => reportedInstalledOn(device.id, app))
+            .map((app) => ApplicationId.fromParam(app.id)),
+        })),
+        applications: visibleApplications,
+        scripts: visibleScripts,
+        capabilities: SelfService.SELF_SERVICE_CAPABILITIES,
+      };
+    });
+
+  /** The member-facing dashboard preview; unavailable identities see nothing. */
+  const selfServicePortalFor = (ctx: {
+    readonly organization: Parameters<typeof selfServiceSettingsFrom>[0] & {
+      readonly id: string;
+      readonly scriptsEnabled: boolean;
+    };
+    readonly account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    };
+  }) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(ctx.organization);
+
+      if (!settings.enabled)
+        return {
+          enabled: false as const,
+          settings,
+          devices: [],
+          applications: [],
+          scripts: [],
+          capabilities: [],
+        };
+
+      const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
+
+      if (person.kind !== "matched")
+        return {
+          enabled: true as const,
+          settings,
+          devices: [],
+          applications: [],
+          scripts: [],
+          capabilities: [],
+        };
+
+      const catalogue = yield* selfServiceCatalogueFor(ctx.organization, person.user.id);
+
+      return { enabled: true as const, settings, ...catalogue };
+    });
+
+  /**
+   * The first-class end-user route's response.
+   *
+   * The tenant switch is checked before identity so a disabled portal shows
+   * "not enabled" to everyone, including someone who is not a directory
+   * person. Identity failures collapse to one `unavailable` state so the page
+   * cannot be used to test whether an address or SSO link exists.
+   */
+  const selfServiceEntryFor = (
+    organization: {
+      readonly id: string;
+      readonly name: string;
+      readonly slug: string;
+      readonly scriptsEnabled: boolean;
+    } & Parameters<typeof selfServiceSettingsFrom>[0],
+    account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(organization);
+      const shell = {
+        tenantName: organization.name,
+        tenantSlug: organization.slug,
+        settings,
+      };
+      const empty = {
+        ...shell,
+        devices: [],
+        applications: [],
+        scripts: [],
+        capabilities: [],
+      };
+
+      if (!settings.enabled) return { ...empty, state: "not_enabled" as const };
+
+      const person = yield* selfServicePersonFor(organization.id, account);
+
+      if (person.kind !== "matched") return { ...empty, state: "unavailable" as const };
+
+      const catalogue = yield* selfServiceCatalogueFor(organization, person.user.id);
+
+      return { ...shell, ...catalogue, state: "ok" as const };
+    });
+
+  /**
+   * Audit attribution for an end-user action: the signed-in account, with the
+   * resolved directory person recorded on the event itself.
+   */
+  const selfServiceAuditContext = (
+    request: HttpServerRequest,
+    organization: AuditContext["organization"],
+    account: AuditContext["account"],
+  ): AuditContext => ({
+    organization,
+    account,
+    // The deployment boundary sets this after applying the trusted-proxy
+    // policy; a caller cannot supply it.
+    ip: headerValue(request.headers, "x-mattrax-client-address")?.slice(0, 64) ?? null,
+    userAgent: headerValue(request.headers, "user-agent")?.slice(0, 512) ?? null,
+  });
+
+  /**
+   * Install one published item on the caller's own device.
+   *
+   * Shared by the dashboard member surface and the end-user route: item
+   * publication, assignment, device ownership and the install queue stay in
+   * one place, and the audit row names both the account and directory person.
+   */
+  const selfServiceInstallFor = (
+    ctx: AuditContext & { readonly organization: { readonly id: string } },
+    person: SelfService.SelfServiceDirectoryCandidate,
+    applicationId: string,
+    deviceId: string,
+  ) =>
+    Effect.gen(function* () {
+      const app = yield* db.query.application.findFirst({
+        where: {
+          id: applicationId,
+          organizationId: ctx.organization.id,
+          selfService: true,
+        },
+      });
+
+      if (!app)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This application is not available to you." }),
+        );
+
+      if (app.availability === "unavailable")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE }),
+        );
+
+      const devices = yield* selfServiceDevicesForPerson(ctx.organization.id, person.id);
+      const target = devices.find((device) => device.id === deviceId);
+
+      if (!target)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+        );
+
+      if (target.status !== "enrolled")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "This device is not enrolled, so Mattrax cannot install anything on it.",
+          }),
+        );
+
+      const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
+
+      if (!assigned.some((device) => device.id === deviceId))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "This application is not available for your device." }),
+        );
+
+      const result = yield* installApplicationForTenant(ctx, app.id, new Set([deviceId]));
+
+      // Alias of the catalogue's `application.install_queued` event, written
+      // separately because this row also names the directory person the
+      // install queue itself cannot know. Existing filters still see the queue
+      // event; this one explains who asked for it.
+      yield* audit(ctx, "self_service.application_installed", "application", app.id, {
+        source: "self_service",
+        deviceId,
+        directoryUserId: person.id,
+        directoryUserSource: person.source,
+        queued: result.queued,
+        skipped: result.skipped,
+      });
+
+      return result;
+    });
+
+  /** Run one published script on the caller's own device; same guarantees. */
+  const selfServiceRunFor = (
+    ctx: ApprovalActor,
+    person: SelfService.SelfServiceDirectoryCandidate,
+    scriptId: string,
+    deviceId: string,
+    request: HttpServerRequest,
+  ) =>
+    Effect.gen(function* () {
+      const script = yield* db.query.script.findFirst({
+        where: {
+          id: scriptId,
+          organizationId: ctx.organization.id,
+          selfService: true,
+          enabled: true,
+        },
+      });
+
+      if (!script)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This action is not available to you." }),
+        );
+
+      const devices = yield* selfServiceDevicesForPerson(ctx.organization.id, person.id);
+      const target = devices.find((device) => device.id === deviceId);
+
+      if (!target)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+        );
+
+      if (target.status !== "enrolled")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: "This device is not enrolled." }),
+        );
+
+      if (target.proto === "android")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Android devices cannot run arbitrary scripts.",
+          }),
+        );
+
+      const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+
+      if (!assigned.some((device) => device.id === deviceId))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "This action is not available for your device." }),
+        );
+
+      // A run is the same operation the Scripts page performs, so the tenant's
+      // script.run approval policy must apply. Self-service members usually
+      // have no step-up factor, so this path is approval-gated but not
+      // step-up-gated; the dashboard and docs say so explicitly.
+      yield* requireApproval(ctx, request, {
+        action: "script.run",
+        target: { deviceIds: [deviceId], groupIds: [] },
+        resourceId: script.id,
+        details: {
+          operation: "self-service",
+          scriptId: script.id,
+          deviceId,
+        },
+        summary: {
+          operation: "self-service",
+          scriptId: script.id,
+          deviceId,
+        },
+      });
+
+      const result = yield* runScript(
+        db,
+        ctx.organization.id,
+        script,
+        { devices: [deviceId] },
+        ctx.account.id,
+        now(),
+      );
+
+      const queuedDeviceIds = result.targets
+        .filter((target) => !target.skippedReason && target.executionId)
+        .map((target) => target.deviceId);
+
+      yield* applePush.pushAppleDevices(queuedDeviceIds, {
+        organizationId: ctx.organization.id,
+      });
+
+      yield* audit(ctx, "script.run_requested", "script", script.id, {
+        source: "self_service",
+        deviceId,
+        directoryUserId: person.id,
+        directoryUserSource: person.source,
+        queued: result.queued,
+        skipped: result.skipped,
+      });
+
+      return result;
+    });
+
+  /**
+   * Resolve the tenant and account for an end-user action. Unknown slugs are a
+   * 404; a disabled portal is a 403; an account that is not a directory person
+   * gets the same 403 wording as a disabled person.
+   */
+  /**
+   * Resolve a published slug to its tenant.
+   *
+   * New links use the strict DNS-safe shape. Stored slugs predate that rule
+   * (uppercase, underscores or short legacy spellings), so a strict miss falls
+   * back to an exact case-insensitive lookup rather than making an existing
+   * tenant's portal unreachable.
+   */
+  const selfServiceOrganizationForSlug = (tenantSlug: string) =>
+    Effect.gen(function* () {
+      const raw = tenantSlug.trim().toLowerCase();
+
+      if (!raw || raw.length > 255) return undefined;
+
+      const strict = SelfService.normaliseSelfServiceSlug(raw);
+
+      if (strict) {
+        const exact = yield* db.query.organization.findFirst({ where: { slug: strict } });
+
+        if (exact) return exact;
+      }
+
+      const [stored] = yield* db
+        .select()
+        .from(schema.organization)
+        .where(like(sql`lower(${schema.organization.slug})`, escapeLike(raw)))
+        .limit(1);
+
+      return stored;
+    });
+
+  const selfServiceEntryActionContext = (
+    request: HttpServerRequest,
+    tenantSlug: string,
+    surface: "application" | "script",
+  ) =>
+    Effect.gen(function* () {
+      const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
+
+      // The portal is a browser-session surface. A tenant-bound token is not a
+      // person: it cannot be resolved to a directory row, and allowing one here
+      // would let a credential from another tenant read or act on this slug.
+      if (apiToken || oauth)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service requires a signed-in browser session.",
+          }),
+        );
+
+      if (!user.emailVerified)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Verify your email address before using Self Service.",
+          }),
+        );
+
+      const organization = yield* selfServiceOrganizationForSlug(tenantSlug);
+
+      if (!organization)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      // Tenant-wide MFA applies to the portal too: a borrowed session must not
+      // reach devices just because the person is a directory row.
+      if (tenantMfaBlocked(user, organization))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message:
+              "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
+          }),
+        );
+
+      if (!organization.selfServiceEnabled)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "Self Service is not enabled for this organisation." }),
+        );
+
+      if (surface === "script" && !organization.scriptsEnabled)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "Scripts are not enabled for this organisation." }),
+        );
+
+      const person = yield* selfServicePersonFor(organization.id, user);
+
+      if (person.kind !== "matched")
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service is not available to your account. Ask your administrator.",
+          }),
+        );
+
+      return { organization, account: user, person: person.user };
+    });
+
+  /**
+   * An approval actor for a directory person who is not a tenant member.
+   *
+   * The person has no role; the approval queue only needs a stable requester
+   * (the account) and an organisation for notification/scoping. A policy that
+   * needs a second signature therefore creates a normal request, and only the
+   * same account can retry it. Break-glass stays owner-only.
+   */
+  const selfServiceApprovalActor = (
+    ctx: AuditContext,
+    organization: ApprovalActor["organization"],
+  ): ApprovalActor => ({
+    ...ctx,
+    organization,
+    member: { role: "member", customRoleId: null },
+    role: {
+      roleName: "Self Service",
+      roleKind: "built-in",
+      roleId: null,
+      permissions: new Set(),
+    },
+    permissions: new Set(),
+  });
+
+  /** Session-only, slug-scoped and MFA-gated; mirrors the action context. */
+  const selfServiceEntryReadContext = (request: HttpServerRequest, tenantSlug: string) =>
+    Effect.gen(function* () {
+      const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
+
+      if (apiToken || oauth)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service requires a signed-in browser session.",
+          }),
+        );
+
+      if (!user.emailVerified)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Verify your email address before using Self Service.",
+          }),
+        );
+
+      const organization = yield* selfServiceOrganizationForSlug(tenantSlug);
+
+      if (!organization)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      if (tenantMfaBlocked(user, organization))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message:
+              "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
+          }),
+        );
+
+      return { organization, account: user };
+    });
+
+  /**
+   * Best-effort per-isolate throttle for end-user action spam. Deduplication
+   * still lives in the install/script queues; this only stops a double-click
+   * or a tiny loop from fanning out before the queue sees it.
+   */
+  const selfServiceActionTimes = new Map<string, number>();
+
+  const throttleSelfServiceAction = (accountId: string, kind: string, id: string) => {
+    const key = `${accountId}:${kind}:${id}`;
+    const at = Date.now();
+    const previous = selfServiceActionTimes.get(key);
+
+    if (previous !== undefined && at - previous < 2_000)
+      return Effect.fail(
+        new EnterpriseBadRequest({
+          message: "Please wait a moment before trying this action again.",
+        }),
+      );
+
+    selfServiceActionTimes.set(key, at);
+
+    return Effect.void;
+  };
+
+  /** The administrator configuration view: every catalogue row plus its flag. */
+  const selfServiceAdminFor = (
+    organization: {
+      readonly id: string;
+      readonly scriptsEnabled: boolean;
+    } & Parameters<typeof selfServiceSettingsFrom>[0],
+  ) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(organization);
+      const applications = (yield* db.query.application.findMany({
+        where: { organizationId: organization.id },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+      const scripts = (yield* db.query.script.findMany({
+        where: { organizationId: organization.id },
+      })).sort((left, right) => left.name.localeCompare(right.name));
+
+      const items: Array<SelfService.SelfServiceAdminItem> = [];
+
+      for (const app of applications) {
+        const assigned = yield* applicationAssignedDeviceIds(organization.id, app.id);
+        const publishable = SelfService.selfServiceItemPublishable({
+          selfService: app.selfService,
+          assignedDeviceCount: assigned.length,
+          featureEnabled: settings.enabled,
+        });
+
+        items.push({
+          id: app.id,
+          kind: "application",
+          name: app.name,
+          platform: app.platform,
+          selfService: app.selfService,
+          category: app.selfServiceCategory,
+          assignedDeviceCount: assigned.length,
+          eligible: publishable.eligible,
+          reason: publishable.reason ?? null,
+        });
+      }
+
+      for (const script of scripts) {
+        const assigned = yield* scriptAssignedDeviceIds(db, organization.id, script.id);
+        const publishable = SelfService.selfServiceItemPublishable({
+          selfService: script.selfService,
+          assignedDeviceCount: assigned.length,
+          featureEnabled: settings.enabled && organization.scriptsEnabled,
+        });
+
+        items.push({
+          id: script.id,
+          kind: "script",
+          name: script.name,
+          platform: null,
+          selfService: script.selfService,
+          category: script.selfServiceCategory,
+          assignedDeviceCount: assigned.length,
+          eligible: publishable.eligible,
+          reason: publishable.reason ?? null,
+        });
+      }
+
+      return { settings, items };
+    });
+
   /** Apple enrollment mode per device, for supervised-only command gating. */
   const appleEnrollmentModes = (deviceIds: ReadonlyArray<string>, exec: DbExecutor = db) =>
     Effect.gen(function* () {
@@ -5914,15 +6879,20 @@ const createEnterpriseServiceImpl = ({
         )
           return true;
 
-        // A Windows MSI install carries the ProductCode in the CSP locURI
-        // rather than a top-level Apple/Store identifier.
+        // A Windows install carries the ProductCode or Package Family Name in
+        // the CSP locURI rather than a top-level Apple/Store identifier.
         if (platform !== "win" || !bundleId) return false;
 
-        const normalized = normalizeMsiProductCode(bundleId).toUpperCase();
-        const encoded = encodeURIComponent(normalized).toUpperCase();
         const payload = JSON.stringify(row.payload ?? null).toUpperCase();
+        const bare = bundleId.toUpperCase();
 
-        return payload.includes(normalized) || payload.includes(encoded);
+        if (payload.includes(bare) || payload.includes(encodeURIComponent(bare))) return true;
+
+        if (!isMsiProductCode(bundleId)) return false;
+
+        const normalized = normalizeMsiProductCode(bundleId).toUpperCase();
+
+        return payload.includes(normalized) || payload.includes(encodeURIComponent(normalized));
       });
 
       if (matchedHistory) return true;
@@ -5989,6 +6959,7 @@ const createEnterpriseServiceImpl = ({
       const platform = input.installer?.platform ?? input.application.platform;
 
       let commandId: string | null = null;
+      let verification: "inventory" | "command" = "inventory";
 
       if (platform === "android" && input.removal === "manual" && input.assigned)
         return {
@@ -6012,26 +6983,139 @@ const createEnterpriseServiceImpl = ({
 
         commandId = command.id;
       } else if (platform === "win") {
-        if (!isMsiProductCode(input.bundleId))
-          return {
-            queued: false,
-            failed: true,
-            reason:
-              "Windows can only uninstall an MSI product Mattrax installed. This installer has no MSI ProductCode, so there is no silent uninstall command to queue.",
-          };
+        const kind = windowsPackageKindFor({
+          windowsKind: input.installer?.windowsKind,
+          source: input.installer?.source ?? input.application.source,
+          fileName: input.installer?.fileName ?? input.application.fileName,
+          contentType: input.installer?.contentType ?? input.application.contentType,
+          installerUrl: input.installer?.manifestUrl ?? input.application.manifestUrl,
+          bundleId: input.bundleId,
+        });
+        const context = input.installer?.installContext ?? "system";
 
-        const command = yield* queueDeviceCommand(
-          {
-            organizationId: input.organizationId,
-            deviceId: input.device.id,
-            requestType: "WindowsRemoveApplication",
-            payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
-            at: input.at,
-          },
-          exec,
-        );
+        if (kind === "win32") {
+          if (!deviceHasWindowsAgent(input.device))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "This device has not reported the mattraxd agent, so no Win32 uninstall was queued. Provision MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN on the device.",
+            };
 
-        commandId = command.id;
+          const uninstallCommand = input.installer?.uninstallCommand?.trim();
+
+          if (!uninstallCommand)
+            return {
+              queued: false,
+              failed: true,
+              reason: "A Win32 package needs an uninstall command before the agent can remove it.",
+            };
+
+          if ((input.installer?.installContext ?? "system") !== "system")
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "Win32 packages uninstall as SYSTEM only in this release; per-user installs are not supported.",
+            };
+
+          const rules = input.installer?.detectionRules ?? [];
+
+          if (rules.length === 0)
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "A Win32 uninstall needs at least one detection rule so removal can be confirmed.",
+            };
+
+          const payload = windowsWin32CommandPayload({
+            kind: "uninstall",
+            applicationId: input.application.id,
+            installerId: input.installer?.id ?? null,
+            name: input.application.name,
+            bundleId: input.bundleId,
+            version: input.installer?.version,
+            command: uninstallCommand,
+            successReturnCodes: input.installer?.successReturnCodes,
+            detectionRules: rules,
+          });
+
+          const command = yield* queueDeviceCommand(
+            {
+              organizationId: input.organizationId,
+              deviceId: input.device.id,
+              requestType: WINDOWS_WIN32_UNINSTALL_REQUEST_TYPE,
+              payload,
+              at: input.at,
+            },
+            exec,
+          );
+
+          commandId = command.id;
+
+          // The agent evaluates the detection rules after running the command;
+          // Windows does not inventory every Win32 install itself.
+          verification = "command";
+        } else if (kind === "store" || kind === "msix" || kind === "appx") {
+          if (!isWindowsPackageFamilyName(input.bundleId))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "A packaged Windows app needs its Package Family Name so Windows can address the removal.",
+            };
+
+          const payload =
+            kind === "store"
+              ? windowsStoreUninstallPayload({
+                  packageFamilyName: input.bundleId,
+                  context,
+                })
+              : windowsMsixUninstallPayload({
+                  packageFamilyName: input.bundleId,
+                  kind,
+                  context,
+                });
+
+          const command = yield* queueDeviceCommand(
+            {
+              organizationId: input.organizationId,
+              deviceId: input.device.id,
+              requestType: "WindowsRemoveApplication",
+              payload,
+              at: input.at,
+            },
+            exec,
+          );
+
+          commandId = command.id;
+
+          // Windows does not include packaged apps in Win32AppInventory, so
+          // the command result is the only confirmation available.
+          verification = "command";
+        } else {
+          if (!isMsiProductCode(input.bundleId))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "Windows can only uninstall an MSI product Mattrax installed. This installer has no MSI ProductCode, so there is no silent uninstall command to queue.",
+            };
+
+          const command = yield* queueDeviceCommand(
+            {
+              organizationId: input.organizationId,
+              deviceId: input.device.id,
+              requestType: "WindowsRemoveApplication",
+              payload: windowsMsiUninstallPayload({ productId: input.bundleId }),
+              at: input.at,
+            },
+            exec,
+          );
+
+          commandId = command.id;
+        }
       }
 
       // Only return a licence that is actually assigned; an app installed
@@ -6064,6 +7148,7 @@ const createEnterpriseServiceImpl = ({
         bundleId: input.bundleId,
         adamId,
         commandId,
+        verification,
         status: "queued" as const,
         requestedAt: input.at,
         deadline: new Date(input.at.getTime() + APPLICATION_UNINSTALL_DEADLINE_MS),
@@ -7549,6 +8634,62 @@ const createEnterpriseServiceImpl = ({
     })),
   });
 
+  /**
+   * Entra compliance status shared by GET and PATCH. Counts come from the
+   * same live preview the operator inspects, so a settings card cannot show a
+   * different fleet than the preview table.
+   */
+  // Status is a bounded sample, not another full-fleet run on every GET/PATCH.
+  const ENTRA_COMPLIANCE_STATUS_PAGE_SIZE = 500;
+
+  const entraComplianceStatusFor = (organizationId: string) =>
+    Effect.gen(function* () {
+      const [loaded, linked, preview] = yield* Effect.all(
+        [
+          loadEntraComplianceConfig(db, organizationId),
+          queryEffect(
+            db
+              .select({ azureTenantId: schema.ssoConfig.azureTenantId })
+              .from(schema.ssoConfig)
+              .where(eq(schema.ssoConfig.organizationId, organizationId))
+              .limit(1),
+          ),
+          previewTenantEntraCompliance({
+            db,
+            organizationId,
+            limit: ENTRA_COMPLIANCE_STATUS_PAGE_SIZE,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const { row, config } = loaded;
+      const azureTenantId = linked[0]?.azureTenantId?.trim() || null;
+
+      return {
+        graphConfigured: Boolean(azureGraph),
+        entraLinked: azureTenantId !== null,
+        azureTenantId,
+        enabled: config.enabled,
+        platforms: config.platforms,
+        compliantHealthLevels: config.compliantHealthLevels,
+        includeOsPolicy: config.includeOsPolicy,
+        unknownIsNonCompliant: config.unknownIsNonCompliant,
+        gracePeriodMinutes: config.gracePeriodMinutes,
+        rules: config.rules,
+        reportWebhook: config.reportWebhook,
+        reportWindowsGraph: config.reportWindowsGraph,
+        windowsGraphAcknowledged: config.windowsGraphAcknowledged,
+        syncIntervalMinutes: config.syncIntervalMinutes,
+        nextSyncAt: row?.nextSyncAt ? iso(row.nextSyncAt) : null,
+        lastRunAt: row?.lastRunAt ? iso(row.lastRunAt) : null,
+        lastError: row?.lastError ?? null,
+        updatedAt: row?.updatedAt ? iso(row.updatedAt) : null,
+        counts: entraComplianceCounts(preview.devices),
+        truncated: preview.truncated,
+        capabilities: Object.values(ENTRA_COMPLIANCE_CAPABILITIES),
+      };
+    });
+
   /** The tenant's saved Windows-specific update settings, or null. */
   const loadWindowsUpdatePolicyRow = (organizationId: string) =>
     Effect.map(
@@ -8699,6 +9840,18 @@ const createEnterpriseServiceImpl = ({
    * declarations (and ADE setup state) for the same ids. Device pages fetch
    * setup state anyway, so passing it here avoids a second `device_apple` read.
    */
+  const endpointProtectionRequiredFor = (organizationId: string) =>
+    Effect.map(
+      queryEffect(
+        db
+          .select({ requireEndpointProtection: schema.securitySettings.requireEndpointProtection })
+          .from(schema.securitySettings)
+          .where(eq(schema.securitySettings.organizationId, organizationId))
+          .limit(1),
+      ),
+      (rows) => rows[0]?.requireEndpointProtection ?? false,
+    );
+
   const deviceHealthFrom = (
     devices: ReadonlyArray<EnterpriseDevice>,
     declarations: ReadonlyArray<typeof schema.deviceDeclaration.$inferSelect>,
@@ -8715,6 +9868,7 @@ const createEnterpriseServiceImpl = ({
         }>
       >;
       readonly localAccountHealthEnabled?: boolean;
+      readonly endpointProtectionRequired?: boolean;
     } = {},
   ) => {
     const byDevice = new Map<string, Array<(typeof declarations)[number]>>();
@@ -8736,6 +9890,7 @@ const createEnterpriseServiceImpl = ({
             lostModeEnabled: options.lostModeByDevice?.get(device.id) ?? null,
             localAccounts: options.localAccountsByDevice?.get(device.id) ?? null,
             localAccountHealthEnabled: options.localAccountHealthEnabled,
+            endpointProtectionRequired: options.endpointProtectionRequired,
           },
         ),
       ]),
@@ -8819,12 +9974,124 @@ const createEnterpriseServiceImpl = ({
     /** Only the catalogue feed sets this; the public installer body does not. */
     sha256?: string | null;
     requiredCapability?: string | null;
+    windowsKind?: WindowsPackageKind | null;
+    installCommand?: string | null;
+    uninstallCommand?: string | null;
+    installContext?: "system" | "user" | null;
+    detectionRules?: ReadonlyArray<{
+      type: "file" | "registry" | "msi";
+      path?: string | null;
+      key?: string | null;
+      valueName?: string | null;
+      productCode?: string | null;
+      exists?: boolean | null;
+      equals?: string | null;
+      version?: string | null;
+    }> | null;
+    dependencies?: ReadonlyArray<string> | null;
+    successReturnCodes?: ReadonlyArray<number> | null;
     priority?: number;
   };
 
-  const installerSource = (input: InstallerInput): "manifest" | "store" | "upload" =>
+  const installerSource = (
+    input: InstallerInput,
+    windowsKind?: WindowsPackageKind | null,
+  ): "manifest" | "store" | "upload" =>
     input.source ??
-    (input.storeId?.trim() ? "store" : input.platform === "android" ? "store" : "manifest");
+    (input.storeId?.trim() || windowsKind === "store"
+      ? "store"
+      : input.platform === "android"
+        ? "store"
+        : "manifest");
+
+  const WINDOWS_PACKAGE_KINDS: ReadonlySet<string> = new Set([
+    "msi",
+    "msix",
+    "appx",
+    "store",
+    "win32",
+  ]);
+
+  /** Validate the Win32 command/detection shape before anything is stored. */
+  const windowsInstallerProblem = (input: {
+    kind: WindowsPackageKind | null;
+    bundleId: string | null;
+    manifestUrl: string | null;
+    source: "manifest" | "store" | "upload";
+    installCommand: string | null;
+    installContext: "system" | "user" | null;
+    detectionRules: ReadonlyArray<{
+      type: "file" | "registry" | "msi";
+      path?: string | null;
+      key?: string | null;
+      productCode?: string | null;
+      exists?: boolean | null;
+      equals?: string | null;
+      version?: string | null;
+    }>;
+    dependencies: ReadonlyArray<string>;
+  }): string | undefined => {
+    const pfn = input.bundleId;
+
+    if (input.kind === "win32") {
+      if (input.installContext === "user")
+        return "Win32 installs run as SYSTEM only; per-user installs are not supported in this release.";
+
+      if (!input.installCommand)
+        return "A Win32 installer needs an install command (for example setup.exe /silent).";
+
+      if (!input.bundleId)
+        return "A Win32 installer needs a stable identifier so its install and inventory can be matched.";
+
+      if (input.detectionRules.length === 0)
+        return "A Win32 installer needs at least one detection rule so an installed app is not reinstalled on every check-in.";
+
+      for (const rule of input.detectionRules) {
+        if (rule.type === "file" && !rule.path?.trim())
+          return "A file detection rule needs a path.";
+
+        if (rule.type === "registry" && !rule.key?.trim())
+          return "A registry detection rule needs a registry key.";
+
+        if (rule.type === "msi" && !isMsiProductCode(rule.productCode ?? ""))
+          return "An MSI detection rule needs a valid ProductCode GUID.";
+      }
+
+      return undefined;
+    }
+
+    if (input.kind === "store" && !isWindowsPackageFamilyName(pfn))
+      return "A Microsoft Store app needs its Package Family Name (for example Microsoft.WindowsCalculator_8wekyb3d8bbwe).";
+
+    if ((input.kind === "msix" || input.kind === "appx") && !isWindowsPackageFamilyName(pfn))
+      return "An MSIX/AppX package needs its Package Family Name (for example Contoso.App_8wekyb3d8bbwe).";
+
+    if (
+      (input.kind === "msix" || input.kind === "appx") &&
+      input.source === "manifest" &&
+      !input.manifestUrl
+    )
+      return "An MSIX/AppX installer needs a hosted package URL or an uploaded package.";
+
+    for (const dependency of input.dependencies) {
+      try {
+        if (new URL(dependency).protocol !== "https:")
+          return "MSIX dependencies must be HTTPS URLs.";
+      } catch {
+        return "MSIX dependencies must be absolute HTTPS URLs.";
+      }
+    }
+
+    if (input.kind === "msi") {
+      if (!isMsiProductCode(input.bundleId ?? ""))
+        return "A Windows MSI installer needs its ProductCode (a GUID) in the application identifier.";
+
+      if (input.source === "manifest" && !input.manifestUrl)
+        return "A Windows MSI needs a hosted .msi URL or an uploaded package.";
+    }
+
+    return undefined;
+  };
 
   /**
    * Whether a patch's installer list is identical to the stored rows after the
@@ -8864,6 +10131,15 @@ const createEnterpriseServiceImpl = ({
           current.storeId !== values.storeId ||
           current.minOsVersion !== values.minOsVersion ||
           current.requiredCapability !== values.requiredCapability ||
+          (current.windowsKind ?? null) !== values.windowsKind ||
+          (current.installCommand ?? null) !== values.installCommand ||
+          (current.uninstallCommand ?? null) !== values.uninstallCommand ||
+          (current.installContext ?? null) !== values.installContext ||
+          JSON.stringify(current.detectionRules ?? null) !==
+            JSON.stringify(values.detectionRules) ||
+          JSON.stringify(current.dependencies ?? null) !== JSON.stringify(values.dependencies) ||
+          JSON.stringify(current.successReturnCodes ?? null) !==
+            JSON.stringify(values.successReturnCodes) ||
           current.priority !== values.priority
         )
           return false;
@@ -8874,11 +10150,44 @@ const createEnterpriseServiceImpl = ({
 
   const normaliseInstaller = (input: InstallerInput) =>
     Effect.gen(function* () {
-      const source = installerSource(input);
+      const bundleId = input.bundleId?.trim() || null;
+      const explicitWindowsKind = input.windowsKind?.trim().toLowerCase();
+
+      if (
+        input.platform === "win" &&
+        explicitWindowsKind &&
+        !WINDOWS_PACKAGE_KINDS.has(explicitWindowsKind)
+      )
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: "Unknown Windows package type" }),
+        );
+
+      const windowsKind =
+        input.platform === "win"
+          ? (windowsPackageKindFor({
+              windowsKind: input.windowsKind,
+              source: input.source,
+              fileName: null,
+              installerUrl: input.manifestUrl,
+              bundleId,
+            }) ?? null)
+          : null;
+      const source = installerSource(input, windowsKind);
       const manifestUrl = input.manifestUrl?.trim() || null;
       const storeId = input.storeId?.trim() || null;
-      const bundleId = input.bundleId?.trim() || null;
       const minOsVersion = input.minOsVersion?.trim() || null;
+      const installCommand = input.platform === "win" ? input.installCommand?.trim() || null : null;
+      const uninstallCommand =
+        input.platform === "win" ? input.uninstallCommand?.trim() || null : null;
+      const installContext =
+        input.platform === "win" &&
+        (windowsKind === "msix" ||
+          windowsKind === "appx" ||
+          windowsKind === "store" ||
+          windowsKind === "win32")
+          ? (input.installContext ?? "system")
+          : null;
+
       const sha256 = input.sha256?.trim().toLowerCase() || null;
 
       if (sha256 && !/^[0-9a-f]{64}$/.test(sha256))
@@ -8888,10 +10197,16 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-      if (sha256 && !(input.platform === "apple" && source === "manifest"))
+      // A vendor manifest and a Win32 package are both fetched by the client,
+      // so both need a digest to verify what arrived. Uploaded packages get
+      // theirs from the upload record instead.
+      if (
+        sha256 &&
+        !((input.platform === "apple" && source === "manifest") || windowsKind === "win32")
+      )
         return yield* Effect.fail(
           new EnterpriseBadRequest({
-            message: "Only a vendor manifest installer can carry a SHA-256",
+            message: "Only a vendor manifest or Win32 installer can carry a SHA-256",
           }),
         );
 
@@ -8916,21 +10231,58 @@ const createEnterpriseServiceImpl = ({
           );
       }
 
-      if (
-        input.platform === "win" &&
-        (source === "manifest" || source === "upload") &&
-        !manifestUrl
-      )
-        return yield* Effect.fail(
-          new EnterpriseBadRequest({ message: "Windows installers require an installer URL" }),
-        );
-
       if (input.platform === "android" && source !== "store" && !bundleId)
         return yield* Effect.fail(
           new EnterpriseBadRequest({
             message: "Android applications require a Managed Google Play package name",
           }),
         );
+
+      const dependencies = (input.dependencies ?? []).flatMap((dependency) => {
+        const trimmed = dependency.trim();
+
+        return trimmed ? [trimmed] : [];
+      });
+
+      const detectionRules = (input.detectionRules ?? []).map((rule) => ({
+        type: rule.type,
+        ...(rule.path?.trim() ? { path: rule.path.trim() } : {}),
+        ...(rule.key?.trim() ? { key: rule.key.trim() } : {}),
+        ...(rule.valueName?.trim() ? { valueName: rule.valueName.trim() } : {}),
+        ...(rule.productCode?.trim() ? { productCode: rule.productCode.trim() } : {}),
+        ...(rule.exists === null || rule.exists === undefined ? {} : { exists: rule.exists }),
+        ...(rule.equals?.trim() ? { equals: rule.equals.trim() } : {}),
+        ...(rule.version?.trim() ? { version: rule.version.trim() } : {}),
+      }));
+
+      const successReturnCodes = (input.successReturnCodes ?? [0, 3010]).map((code) =>
+        Math.trunc(code),
+      );
+
+      if (
+        successReturnCodes.length === 0 ||
+        successReturnCodes.some((code) => !Number.isSafeInteger(code) || code < 0)
+      )
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Windows success return codes must be non-negative integers.",
+          }),
+        );
+
+      if (input.platform === "win") {
+        const problem = windowsInstallerProblem({
+          kind: windowsKind,
+          bundleId,
+          manifestUrl,
+          source,
+          installCommand,
+          installContext,
+          detectionRules,
+          dependencies,
+        });
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+      }
 
       return {
         platform: input.platform,
@@ -8944,6 +10296,13 @@ const createEnterpriseServiceImpl = ({
         // generic path cannot erase the digest the upload recorded.
         ...(sha256 ? { sha256 } : {}),
         requiredCapability: input.requiredCapability?.trim() || null,
+        windowsKind,
+        installCommand,
+        uninstallCommand,
+        installContext,
+        detectionRules: detectionRules.length > 0 ? detectionRules : null,
+        dependencies: dependencies.length > 0 ? dependencies : null,
+        successReturnCodes: windowsKind === "win32" ? successReturnCodes : null,
         priority: Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 0,
       };
     });
@@ -8962,6 +10321,13 @@ const createEnterpriseServiceImpl = ({
     sha256: row.sha256,
     minOsVersion: row.minOsVersion,
     requiredCapability: row.requiredCapability,
+    windowsKind: row.windowsKind,
+    installCommand: row.installCommand,
+    uninstallCommand: row.uninstallCommand,
+    installContext: row.installContext,
+    detectionRules: row.detectionRules,
+    dependencies: row.dependencies,
+    successReturnCodes: row.successReturnCodes,
     priority: row.priority,
     provisioningExpiresAt: row.provisioningExpiresAt ? iso(row.provisioningExpiresAt) : null,
     createdAt: iso(row.createdAt),
@@ -9581,6 +10947,7 @@ const createEnterpriseServiceImpl = ({
     size: row.size ?? undefined,
     sha256: row.sha256,
     notes: row.notes,
+    selfServiceDescription: row.selfServiceDescription,
     installers,
     groupsCount,
     userGroupsCount,
@@ -9681,6 +11048,32 @@ const createEnterpriseServiceImpl = ({
       );
 
       return Boolean(abm);
+    });
+
+  /**
+   * Wake enrolled Apple devices after the Watch enrollment gate changes, so a
+   * check-in fetches the added or removed declaration instead of waiting for
+   * the next scheduled poll. A push failure is logged and left to that poll.
+   */
+  const pushAppleDevicesForWatchConfig = (organizationId: string) =>
+    Effect.gen(function* () {
+      const devices = yield* db
+        .select({ id: schema.device.id })
+        .from(schema.device)
+        .where(
+          and(
+            eq(schema.device.organizationId, organizationId),
+            eq(schema.device.proto, "apple"),
+            eq(schema.device.status, "enrolled"),
+          ),
+        );
+
+      if (devices.length === 0) return;
+
+      yield* applePush.pushAppleDevices(
+        devices.map((device) => device.id),
+        { organizationId },
+      );
     });
 
   /**
@@ -10481,6 +11874,20 @@ const createEnterpriseServiceImpl = ({
       if (filters.status) conditions.push(eq(schema.device.status, filters.status));
 
       if (filters.proto) conditions.push(eq(schema.device.proto, filters.proto));
+
+      if (filters.kind === "watch") {
+        // A watch is still an Apple device in the transport model; the family
+        // check mirrors `isAppleWatchDevice` in SQL so the list, export and
+        // dashboard agree.
+        conditions.push(
+          eq(schema.device.proto, "apple"),
+          or(
+            like(schema.device.model, "Watch%"),
+            like(schema.device.model, "Apple Watch%"),
+            sql`lower(${schema.device.osEdition}) = 'watchos'`,
+          )!,
+        );
+      }
 
       if (filters.notSeenBefore)
         conditions.push(lt(schema.device.lastSeenAt, filters.notSeenBefore));
@@ -11367,6 +12774,7 @@ const createEnterpriseServiceImpl = ({
           name: user.name,
           email: user.email,
           emailVerified: user.emailVerified,
+          emailVerifiedBy: user.emailVerifiedBy,
           image: user.image,
           mfaEnabled: hasMfaFactor(user),
           totpEnabled: user.totpEnabled === true,
@@ -12453,12 +13861,13 @@ const createEnterpriseServiceImpl = ({
                 kind: schema.configuration.kind,
                 scope: schema.configuration.scope,
                 hash: schema.configuration.hash,
-                // Only OS rules need their payload for declarability. Keeping
-                // other configuration bodies out of the page projection avoids
-                // transferring every policy's full JSON just for counts.
+                // Only kinds whose declarability depends on their payload
+                // need it here. Keeping other configuration bodies out of the
+                // page projection avoids transferring every policy's JSON just
+                // for counts.
                 data: sql<
                   unknown | null
-                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
+                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' OR ${schema.configuration.kind} = 'mttx.appProtection' THEN ${schema.configuration.data} ELSE NULL END`,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -13195,7 +14604,14 @@ const createEnterpriseServiceImpl = ({
   const requireApproval = (ctx: ApprovalActor, request: HttpServerRequest, gate: ApprovalGate) =>
     Effect.gen(function* () {
       const at = now();
-      const policies = yield* approvalPoliciesFor(ctx.organization.id, gate.action);
+      let policies = yield* approvalPoliciesFor(ctx.organization.id, gate.action);
+
+      // Selective wipe is a wipe of organisation data. A tenant that already
+      // gates device.wipe must not be able to bypass that gate by choosing the
+      // BYOD-specific action because neither a dedicated policy nor a migration
+      // exists yet.
+      if (policies.length === 0 && gate.action === "device.selective-wipe")
+        policies = yield* approvalPoliciesFor(ctx.organization.id, "device.wipe");
 
       if (policies.length === 0) return;
 
@@ -13918,6 +15334,23 @@ const createEnterpriseServiceImpl = ({
       ),
     );
 
+  type SelfServiceMethodKeys =
+    | "getSelfServicePortal"
+    | "getSelfServiceAdmin"
+    | "patchSelfServiceSettings"
+    | "patchSelfServiceApplication"
+    | "patchSelfServiceScript"
+    | "installSelfServiceApplication"
+    | "runSelfServiceScript"
+    | "getSelfServiceEntry"
+    | "getSelfServiceEntryApproval"
+    | "installSelfServiceEntryApplication"
+    | "runSelfServiceEntryScript";
+
+  type BaseServiceResults = Omit<
+    EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>,
+    SelfServiceMethodKeys
+  >;
   /**
    * Queue a catalogue application install for a tenant.
    *
@@ -13926,8 +15359,14 @@ const createEnterpriseServiceImpl = ({
    * fleet; installer selection, command de-duplication, install provenance and
    * inventory reconciliation are the same path every other install uses.
    */
+  type SelfServiceInstallContext = AuditContext & {
+    readonly organization: AuditContext["organization"] & {
+      readonly appStoreRegion?: string | null;
+    };
+  };
+
   const installApplicationForTenant = (
-    ctx: Effect.Success<ReturnType<typeof requireTenant>>,
+    ctx: SelfServiceInstallContext,
     applicationId: string,
     onlyDeviceIds?: ReadonlySet<string>,
   ) =>
@@ -13964,6 +15403,13 @@ const createEnterpriseServiceImpl = ({
                 r2Key: app.r2Key,
                 minOsVersion: null,
                 requiredCapability: null,
+                windowsKind: null,
+                installCommand: null,
+                uninstallCommand: null,
+                installContext: null,
+                detectionRules: null,
+                dependencies: null,
+                successReturnCodes: null,
                 priority: 0,
                 provisioningExpiresAt: null,
                 createdAt: app.createdAt,
@@ -14145,83 +15591,406 @@ const createEnterpriseServiceImpl = ({
         }
 
         if (installer.platform === "win") {
-          if (installer.source === "store") {
+          const kind = windowsPackageKindFor({
+            windowsKind: installer.windowsKind,
+            source: installer.source,
+            fileName: installer.fileName,
+            contentType: installer.contentType,
+            installerUrl: installer.manifestUrl,
+            bundleId: installer.bundleId,
+          });
+
+          const unsupported = windowsPackageKindUnsupportedReason(kind);
+
+          if (unsupported) {
             skipped += groupDevices.length;
-            reasons.push(
-              "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
-            );
+            reasons.push(unsupported);
             continue;
           }
 
+          const context = installer.installContext ?? "system";
+
+          /**
+           * A signed, device-bound URL for an uploaded package. The same
+           * endpoint Apple uses serves the object; it verifies the token,
+           * tenant and enrolled state, so the URL cannot be replayed by
+           * another device.
+           */
+          const uploadedUrl = (
+            device: EnterpriseDevice,
+          ): Effect.Effect<string | null, unknown, never> =>
+            Effect.gen(function* () {
+              if (!installer.r2Key || !installer.sha256) return null;
+
+              if (!authSecret) return null;
+
+              const token = yield* Effect.tryPromise(() =>
+                signAppleAssetToken(authSecret, {
+                  policyId: installer.id,
+                  kind: CATALOGUE_APPLICATION_ASSET_KIND,
+                  deviceId: device.id,
+                  expiresAt: appleInstallAssetExpiresAt(at.getTime()),
+                }),
+              );
+
+              return `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
+                catalogueApplicationAssetIdentifier(installer.id),
+              )}?token=${encodeURIComponent(token)}`;
+            });
+
+          const hostedUrlFor = (device: EnterpriseDevice) =>
+            Effect.gen(function* () {
+              const manifestUrl = installer.manifestUrl?.trim();
+
+              if (manifestUrl) {
+                let url: URL | undefined;
+
+                try {
+                  url = new URL(manifestUrl);
+                } catch {
+                  url = undefined;
+                }
+
+                if (!url || url.protocol !== "https:")
+                  return {
+                    problem: "A Windows package URL must be an absolute HTTPS URL.",
+                    url: null,
+                  } as const;
+
+                return { url: url.toString(), problem: null } as const;
+              }
+
+              const uploaded = yield* uploadedUrl(device);
+
+              return uploaded
+                ? ({ url: uploaded, problem: null } as const)
+                : ({
+                    url: null,
+                    problem:
+                      "Upload the package before installing it, or provide an HTTPS package URL.",
+                  } as const);
+            });
+
+          if (kind === "win32") {
+            const installCommand = installer.installCommand?.trim();
+
+            if (!installCommand) {
+              skipped += groupDevices.length;
+              reasons.push("A Win32 installer needs an install command for the agent to run.");
+              continue;
+            }
+
+            const rules = installer.detectionRules ?? [];
+
+            if (rules.length === 0) {
+              skipped += groupDevices.length;
+              reasons.push(
+                "A Win32 installer needs at least one detection rule so a check-in does not reinstall it.",
+              );
+              continue;
+            }
+
+            if (!installer.sha256?.trim()) {
+              skipped += groupDevices.length;
+              reasons.push(
+                "A Win32 package needs its SHA-256 before the agent can verify the download.",
+              );
+              continue;
+            }
+
+            // SYSTEM only: the agent downloads to its own temp directory and
+            // runs the command as the daemon, so a user-context request is a
+            // configuration error rather than a silent install in the wrong
+            // session.
+            if ((installer.installContext ?? "system") !== "system") {
+              skipped += groupDevices.length;
+              reasons.push(
+                "Win32 packages install as SYSTEM only in this release; per-user installs are not supported.",
+              );
+              continue;
+            }
+
+            const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
+            let packageProblem: string | null = null;
+            let needsAgent = 0;
+
+            for (const device of groupDevices) {
+              // A device that has never polled the agent cannot run a Win32
+              // command. Counting it queued would expire 24 hours later with
+              // no evidence an operator could act on.
+              if (!deviceHasWindowsAgent(device)) {
+                needsAgent++;
+                continue;
+              }
+
+              const hosted = yield* hostedUrlFor(device);
+
+              if (!hosted.url) {
+                packageProblem = hosted.problem;
+                continue;
+              }
+
+              targets.push({ device, url: hosted.url });
+            }
+
+            if (needsAgent > 0) {
+              skipped += needsAgent;
+              reasons.push(
+                "Some assigned devices have not reported the mattraxd agent, so nothing was queued for them. Provision MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN on the device; the agent advertises itself on its first poll.",
+              );
+            }
+
+            if (targets.length === 0) {
+              skipped += groupDevices.length - needsAgent;
+              reasons.push(packageProblem ?? "No device could receive this package.");
+              continue;
+            }
+
+            skipped += groupDevices.length - needsAgent - targets.length;
+
+            const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim() ?? app.id;
+            const payload = windowsWin32CommandPayload({
+              kind: "install",
+              applicationId: app.id,
+              installerId: installer.id,
+              name: app.name,
+              bundleId,
+              version: installer.version,
+              url: targets[0]!.url,
+              sha256: installer.sha256,
+              fileName: installer.fileName,
+              command: installCommand,
+              successReturnCodes: installer.successReturnCodes,
+              detectionRules: rules,
+            });
+
+            const problem = windowsWin32PayloadProblem({
+              kind: "install",
+              url: targets[0]!.url,
+              sha256: installer.sha256,
+              command: installCommand,
+              detectionRules: rules,
+            });
+
+            if (problem) {
+              skipped += groupDevices.length;
+              reasons.push(problem);
+              continue;
+            }
+
+            yield* queueDeviceCommands(
+              targets.map((target) => ({
+                organizationId: ctx.organization.id,
+                deviceId: target.device.id,
+                requestType: WINDOWS_WIN32_INSTALL_REQUEST_TYPE,
+                payload: { ...payload, url: target.url },
+                at,
+              })),
+            );
+
+            // Provenance is written only when the agent proves the install.
+            // A queued Win32 command is an attempt, not an installed app.
+
+            queued += targets.length;
+            continue;
+          }
+
+          if (kind === "store") {
+            const candidate = installer.bundleId ?? installer.storeId;
+            const packageFamilyName = candidate?.trim();
+
+            if (!packageFamilyName || !isWindowsPackageFamilyName(packageFamilyName)) {
+              skipped += groupDevices.length;
+              reasons.push(
+                "A Microsoft Store app needs its Package Family Name (for example Microsoft.WindowsCalculator_8wekyb3d8bbwe); the numeric Store product id cannot be installed over MDM.",
+              );
+              continue;
+            }
+
+            const payload = windowsStoreInstallPayload({ packageFamilyName, context });
+
+            yield* queueDeviceCommands(
+              groupDevices.map((device) => ({
+                organizationId: ctx.organization.id,
+                deviceId: device.id,
+                requestType: "InstallApplication",
+                payload,
+                at,
+              })),
+            );
+            yield* recordApplicationInstalls(
+              db,
+              groupDevices.map((device) => ({
+                organizationId: ctx.organization.id,
+                deviceId: device.id,
+                applicationId: app.id,
+                installerId: installer.id,
+                platform: "win" as const,
+                bundleId: packageFamilyName,
+                at,
+              })),
+            );
+
+            queued += groupDevices.length;
+            continue;
+          }
+
+          if (kind === "msix" || kind === "appx") {
+            const packageFamilyName = installer.bundleId?.trim();
+
+            if (!packageFamilyName || !isWindowsPackageFamilyName(packageFamilyName)) {
+              skipped += groupDevices.length;
+              reasons.push(
+                "An MSIX/AppX package needs its Package Family Name (for example Contoso.App_8wekyb3d8bbwe).",
+              );
+              continue;
+            }
+
+            const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
+            let packageProblem: string | null = null;
+
+            for (const device of groupDevices) {
+              const hosted = yield* hostedUrlFor(device);
+
+              if (!hosted.url) {
+                packageProblem = hosted.problem;
+                continue;
+              }
+
+              targets.push({ device, url: hosted.url });
+            }
+
+            if (targets.length === 0) {
+              skipped += groupDevices.length;
+              reasons.push(packageProblem ?? "No device could receive this package.");
+              continue;
+            }
+
+            skipped += groupDevices.length - targets.length;
+
+            for (const target of targets) {
+              const payloads = windowsMsixInstallPayloads({
+                packageFamilyName,
+                packageUri: target.url,
+                dependencies: installer.dependencies ?? [],
+                context,
+              });
+
+              // Add first: it creates the package-family node Windows needs
+              // to clean the app up at unenrollment. One millisecond keeps
+              // the delivery planner's stable createdAt order.
+              const add = payloads.find((payload) => payload.kind === "Add");
+
+              if (add)
+                yield* queueDeviceCommands([
+                  {
+                    organizationId: ctx.organization.id,
+                    deviceId: target.device.id,
+                    requestType: "WindowsAddApplication",
+                    payload: add,
+                    at,
+                  },
+                ]);
+
+              const install = payloads.find((payload) => payload.kind === "Exec");
+
+              if (!install) continue;
+
+              yield* queueDeviceCommands([
+                {
+                  organizationId: ctx.organization.id,
+                  deviceId: target.device.id,
+                  requestType: "InstallApplication",
+                  payload: install,
+                  at: new Date(at.getTime() + 1),
+                },
+              ]);
+            }
+
+            yield* recordApplicationInstalls(
+              db,
+              targets.map((target) => ({
+                organizationId: ctx.organization.id,
+                deviceId: target.device.id,
+                applicationId: app.id,
+                installerId: installer.id,
+                platform: "win" as const,
+                bundleId: packageFamilyName,
+                at,
+              })),
+            );
+
+            queued += targets.length;
+            continue;
+          }
+
+          // MSI. A catalogue row may identify the package as MSI even when
+          // the URL has no extension (a signed vendor redirect); otherwise
+          // the file name/content type must agree.
           const productId = installer.bundleId?.trim();
 
           if (!productId || !isMsiProductCode(productId)) {
             skipped += groupDevices.length;
-            reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
+            reasons.push("a Windows MSI installer needs the ProductCode (a GUID)");
             continue;
           }
 
-          const installerUrl = installer.manifestUrl?.trim();
+          const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
+          let packageProblem: string | null = null;
 
-          if (!installerUrl) {
+          for (const device of groupDevices) {
+            const hosted = yield* hostedUrlFor(device);
+
+            if (!hosted.url) {
+              packageProblem = hosted.problem;
+              continue;
+            }
+
+            if (
+              !catalogueMsi &&
+              !installer.r2Key &&
+              !isMsiInstaller({
+                fileName: installer.fileName,
+                contentType: installer.contentType,
+                installerUrl: hosted.url,
+              })
+            ) {
+              packageProblem =
+                "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).";
+              continue;
+            }
+
+            targets.push({ device, url: hosted.url });
+          }
+
+          if (targets.length === 0) {
             skipped += groupDevices.length;
-            reasons.push("a Windows installer needs an installer URL");
+            reasons.push(packageProblem ?? "No device could receive this package.");
             continue;
           }
 
-          let url: URL;
-
-          try {
-            url = new URL(installerUrl);
-          } catch {
-            skipped += groupDevices.length;
-            reasons.push("a Windows installer URL is not absolute");
-            continue;
-          }
-
-          if (url.protocol !== "https:") {
-            skipped += groupDevices.length;
-            reasons.push("a Windows installer URL must use HTTPS");
-            continue;
-          }
-
-          if (
-            !catalogueMsi &&
-            !isMsiInstaller({
-              fileName: installer.fileName,
-              contentType: installer.contentType,
-              installerUrl,
-            })
-          ) {
-            skipped += groupDevices.length;
-            reasons.push(
-              "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
-            );
-            continue;
-          }
-
-          const payload = windowsMsiInstallPayload({
-            appId: app.id,
-            productId: normalizeMsiProductCode(productId),
-            version: installer.version ?? "1.0.0",
-            url: url.toString(),
-            sha256: installer.sha256,
-          });
+          skipped += groupDevices.length - targets.length;
 
           yield* queueDeviceCommands(
-            groupDevices.map((device) => ({
+            targets.map((target) => ({
               organizationId: ctx.organization.id,
-              deviceId: device.id,
+              deviceId: target.device.id,
               requestType: "InstallApplication",
-              payload,
+              payload: windowsMsiInstallPayload({
+                appId: app.id,
+                productId: normalizeMsiProductCode(productId),
+                version: installer.version ?? "1.0.0",
+                url: target.url,
+                sha256: installer.sha256,
+              }),
               at,
             })),
           );
           yield* recordApplicationInstalls(
             db,
-            groupDevices.map((device) => ({
+            targets.map((target) => ({
               organizationId: ctx.organization.id,
-              deviceId: device.id,
+              deviceId: target.device.id,
               applicationId: app.id,
               installerId: installer.id,
               platform: "win" as const,
@@ -14230,7 +15999,7 @@ const createEnterpriseServiceImpl = ({
             })),
           );
 
-          queued += groupDevices.length;
+          queued += targets.length;
           continue;
         }
 
@@ -16234,6 +18003,13 @@ const createEnterpriseServiceImpl = ({
               }),
             );
 
+          if ((application.selfServiceDescription ?? "").length > 2_000)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: `Application "${applicationName}" has an end-user description longer than 2000 characters`,
+              }),
+            );
+
           if (
             application.platform !== "apple" &&
             application.platform !== "win" &&
@@ -16526,6 +18302,7 @@ const createEnterpriseServiceImpl = ({
                 // at the source tenant's R2 key.
                 r2Key: null,
                 notes: application.notes ?? null,
+                selfServiceDescription: importString(application.selfServiceDescription, 2_000),
                 catalogueTitleId: importString(application.catalogueTitleId, 255),
                 catalogueMethodId: importString(application.catalogueMethodId, 255),
                 catalogueTarget: importString(application.catalogueTarget, 32),
@@ -16868,6 +18645,15 @@ const createEnterpriseServiceImpl = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Tenant name cannot be empty" }),
           );
+        const [previousWatchConfig] =
+          body.appleWatchEnrollmentEnabled === undefined
+            ? []
+            : yield* db
+                .select({ enabled: schema.organization.appleWatchEnrollmentEnabled })
+                .from(schema.organization)
+                .where(eq(schema.organization.id, tenantId))
+                .limit(1);
+
         yield* db
           .update(schema.organization)
           .set({
@@ -16913,6 +18699,12 @@ const createEnterpriseServiceImpl = ({
           );
 
         yield* audit(ctx, "tenant.updated", "tenant", tenantId, { fields: Object.keys(body) });
+
+        if (
+          body.appleWatchEnrollmentEnabled !== undefined &&
+          previousWatchConfig?.enabled !== body.appleWatchEnrollmentEnabled
+        )
+          yield* pushAppleDevicesForWatchConfig(tenantId);
 
         return ok;
       }),
@@ -16985,6 +18777,110 @@ const createEnterpriseServiceImpl = ({
             objects: result.objectsDeleted,
             subscription: result.subscription,
           },
+        };
+      }),
+    getEntraCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* entraComplianceStatusFor(ctx.organization.id);
+      }),
+    patchEntraCompliance: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "sso-policy");
+        const problem = entraComplianceConfigProblem(payload);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const current = yield* loadEntraComplianceConfig(db, ctx.organization.id);
+
+        yield* patchEntraComplianceConfig({
+          db,
+          organizationId: ctx.organization.id,
+          patch: payload,
+          now: now(),
+        });
+        yield* audit(ctx, "entra.compliance_updated", "entra", ctx.organization.id, {
+          enabled: payload.enabled ?? null,
+          platforms: payload.platforms ?? null,
+          compliantHealthLevels: payload.compliantHealthLevels ?? null,
+          includeOsPolicy: payload.includeOsPolicy ?? null,
+          unknownIsNonCompliant: payload.unknownIsNonCompliant ?? null,
+          gracePeriodMinutes: payload.gracePeriodMinutes ?? null,
+          rules: payload.rules ?? null,
+          reportWebhook: payload.reportWebhook ?? null,
+          reportWindowsGraph: payload.reportWindowsGraph ?? null,
+          windowsGraphAcknowledged: payload.windowsGraphAcknowledged ?? null,
+          previousWindowsGraphAcknowledged: current.config.windowsGraphAcknowledged,
+          syncIntervalMinutes: payload.syncIntervalMinutes ?? null,
+        });
+
+        return yield* entraComplianceStatusFor(ctx.organization.id);
+      }),
+    previewEntraCompliance: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const pageProblem = (name: "limit" | "offset", value: number | undefined) =>
+          value !== undefined && (!Number.isInteger(value) || value < 0)
+            ? `${name} must be a non-negative whole number.`
+            : null;
+        const problem =
+          pageProblem("limit", query?.limit) ?? pageProblem("offset", query?.offset);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        return yield* previewTenantEntraCompliance({
+          db,
+          organizationId: ctx.organization.id,
+          now: now(),
+          deviceId: query?.deviceId ?? null,
+          limit: query?.limit,
+          offset: query?.offset,
+        });
+      }),
+    syncEntraCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "sso-policy");
+
+        const outcome = yield* syncTenantEntraCompliance({
+          db,
+          organizationId: ctx.organization.id,
+          graph: azureGraph,
+          authSecret,
+          now: now(),
+        });
+
+        if (outcome.status !== "ok") {
+          yield* audit(ctx, "entra.compliance_sync_failed", "entra", ctx.organization.id, {
+            message: outcome.message.slice(0, 500),
+            status: outcome.status,
+          });
+
+          if (outcome.status === "locked")
+            return yield* Effect.fail(
+              new EnterpriseConflict({ message: outcome.message }),
+            );
+
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: outcome.message }));
+        }
+
+        yield* audit(ctx, "entra.compliance_sync_completed", "entra", ctx.organization.id, {
+          evaluated: outcome.evaluated,
+          changed: outcome.changed,
+          reported: outcome.reported,
+          failed: outcome.failed,
+          skipped: outcome.skipped,
+        });
+
+        return {
+          status: "ok" as const,
+          evaluated: outcome.evaluated,
+          changed: outcome.changed,
+          reported: outcome.reported,
+          failed: outcome.failed,
+          skipped: outcome.skipped,
         };
       }),
     getEntraDirectorySync: (request, tenantId) =>
@@ -22125,31 +24021,44 @@ const createEnterpriseServiceImpl = ({
                 }),
         });
 
-        const device = yield* db.query.abmDevice.findFirst({
+        // ASM devices use the same ADE endpoint. Look in the ASM inventory
+        // only when ABM has no row for the serial, so a tenant can connect
+        // both organizations without either one shadowing the other.
+        const abmDevice = yield* db.query.abmDevice.findFirst({
           where: { serial: machine.serial },
         });
+        const asmDevice = abmDevice
+          ? undefined
+          : yield* db.query.asmDevice.findFirst({ where: { serial: machine.serial } });
+
+        const device = abmDevice ?? asmDevice;
+        const source = abmDevice ? "Apple Business Manager" : "Apple School Manager";
 
         if (!device || device.enrollmentState === "REMOVED" || device.profileStatus === "removed")
           return yield* Effect.fail(
             new EnterpriseNotFound({
-              message: "This serial is not an assigned device in Apple Business Manager.",
+              message: `This serial is not an assigned device in ${source}.`,
             }),
           );
 
         if (device.enrollmentState !== "ASSIGNED")
           return yield* Effect.fail(
             new EnterpriseForbidden({
-              message:
-                "Assign this device to the Mattrax device management service in Apple Business Manager before it can enrol.",
+              message: `Assign this device to the Mattrax device management service in ${source} before it can enrol.`,
             }),
           );
 
-        const abm = yield* loadAppleBusinessManager(abmStore, device.organizationId);
+        const abm = abmDevice
+          ? yield* loadAppleBusinessManager(abmStore, device.organizationId)
+          : undefined;
+        const asm = abmDevice
+          ? undefined
+          : yield* loadAppleSchoolManager(asmStore, device.organizationId);
 
-        if (!abm)
+        if (!abm && !asm)
           return yield* Effect.fail(
             new EnterpriseNotConfigured({
-              message: "Apple Business Manager is not configured for this tenant.",
+              message: `${source} is not configured for this tenant.`,
             }),
           );
 
@@ -22160,12 +24069,12 @@ const createEnterpriseServiceImpl = ({
         if (!organization)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Tenant not found." }));
         const branding = resolveTenantBranding(organization);
-        const profileUuid = device.assignedProfileUuid ?? abm.profileUuid;
+        const profileUuid = device.assignedProfileUuid ?? abm?.profileUuid ?? asm?.profileUuid;
 
         if (!profileUuid)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
-              message: "No ADE profile UUID is recorded for this tenant. Re-sync ABM.",
+              message: `No ADE profile UUID is recorded for this tenant. Re-sync ${source}.`,
             }),
           );
 
@@ -22188,30 +24097,40 @@ const createEnterpriseServiceImpl = ({
           );
         const signed = yield* mapAppleFailure(readAdeProfileToken({ authSecret, token }));
         const abm = yield* loadAppleBusinessManager(abmStore, signed.organizationId);
+        const asm = abm
+          ? undefined
+          : yield* loadAppleSchoolManager(asmStore, signed.organizationId);
 
-        if (!abm)
+        if (!abm && !asm)
           return yield* Effect.fail(
             new EnterpriseNotConfigured({
-              message: "Apple Business Manager is not configured for this tenant.",
+              message: "Apple device management is not configured for this tenant.",
             }),
           );
 
-        const device = yield* db.query.abmDevice.findFirst({
+        const abmDevice = yield* db.query.abmDevice.findFirst({
           where: { organizationId: signed.organizationId, serial: signed.serial },
         });
+        const asmDevice = abmDevice
+          ? undefined
+          : yield* db.query.asmDevice.findFirst({
+              where: { organizationId: signed.organizationId, serial: signed.serial },
+            });
+
+        const device = abmDevice ?? asmDevice;
+        const source = abmDevice ? "Apple Business Manager" : "Apple School Manager";
 
         if (!device || device.enrollmentState === "REMOVED" || device.profileStatus === "removed")
           return yield* Effect.fail(
             new EnterpriseNotFound({
-              message: "This ABM device is no longer in the organization.",
+              message: `This device is no longer in ${source}.`,
             }),
           );
 
         if (device.enrollmentState !== "ASSIGNED")
           return yield* Effect.fail(
             new EnterpriseForbidden({
-              message:
-                "Assign this device to Mattrax in Apple Business Manager before downloading its ADE profile.",
+              message: `Assign this device to Mattrax in ${source} before downloading its ADE profile.`,
             }),
           );
 
@@ -22248,6 +24167,121 @@ const createEnterpriseServiceImpl = ({
             displayName: `${branding.displayName} Automated Device Enrollment`,
           }),
           filename: `${safeFilename(signed.serial)}.mobileconfig`,
+        };
+      }),
+    /**
+     * The signed profile an Apple Watch downloads while pairing.
+     *
+     * The URL is a short-lived, single-use pairing credential. Every request
+     * re-checks the full gate (flag, ABM, supervised iPhone, iOS 17+, DDM and
+     * an enrolled device) and burns the token, so a captured URL cannot be
+     * replayed even inside its expiry window.
+     */
+    getAppleWatchEnrollmentProfile: (
+      token: string,
+      options?: { readonly ip?: string | null },
+    ) =>
+      Effect.gen(function* () {
+        if (!allowAppleProfileRequest(options?.ip))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Too many profile downloads. Wait a minute and try pairing again.",
+            }),
+          );
+
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "AUTH_SECRET is required to serve Apple Watch enrollment profiles.",
+            }),
+          );
+
+        const signed = yield* Effect.tryPromise({
+          try: () => verifyAppleWatchProfileToken(authSecret, token),
+          catch: () => null,
+        });
+
+        if (!signed)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({
+              message: "This Apple Watch enrollment link is invalid or has expired.",
+            }),
+          );
+
+        const device = yield* db.query.device.findFirst({ where: { id: signed.deviceId } });
+
+        if (
+          !device ||
+          device.proto !== "apple" ||
+          device.status !== "enrolled" ||
+          !/^iPhone/i.test(device.model?.trim() ?? "") ||
+          appleOsFamily(device.osEdition) !== "iOS" ||
+          !device.osVersion ||
+          compareOsVersion(device.osVersion, "17.0") < 0
+        )
+          return yield* Effect.fail(
+            new EnterpriseNotFound({
+              message:
+                "This Apple Watch enrollment link is not for an enrolled supervised iPhone on iOS 17 or later.",
+            }),
+          );
+
+        const [apple, organization, abm] = yield* Effect.all(
+          [
+            db.query.deviceApple.findFirst({ where: { deviceId: device.id } }),
+            db.query.organization.findFirst({ where: { id: device.organizationId } }),
+            loadAppleBusinessManager(abmStore, device.organizationId).pipe(
+              Effect.mapError((cause) => cause),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        if (
+          apple?.enrollmentMode !== "device" ||
+          apple.declarationMode !== "ddm" ||
+          !organization?.appleWatchEnrollmentEnabled ||
+          !abm
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message:
+                "Apple Watch enrollment is not enabled for this managed iPhone.",
+            }),
+          );
+
+        // A row is the permission to serve one token. The composite primary
+        // key (deviceId, tokenHash) makes INSERT IGNORE itself the atomic
+        // claim: rotating to a later token adds a row instead of overwriting
+        // an older one, so every consumed hash stays consumed until expiry.
+        const tokenHash = yield* sha256Hex(
+          bytesToArrayBuffer(new TextEncoder().encode(token)),
+        );
+        const at = now();
+        const claim = yield* db
+          .insert(schema.appleWatchProfileUse)
+          .ignore()
+          .values({
+            deviceId: device.id,
+            tokenHash,
+            consumedAt: at,
+            expiresAt: new Date(signed.expiresAt * 1000),
+            createdAt: at,
+            updatedAt: at,
+          });
+
+        if (Number((claim as { affectedRows?: unknown }).affectedRows ?? 0) === 0)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "This Apple Watch enrollment link has already been used.",
+            }),
+          );
+
+        const branding = resolveTenantBranding(organization);
+
+        return {
+          profile: yield* tenantSignedEnrollmentProfile(organization.id),
+          filename: `${safeFilename(branding.displayName)}-watch-enrollment.mobileconfig`,
         };
       }),
     getTenantScepCa: (request, tenantId) =>
@@ -23712,6 +25746,9 @@ const createEnterpriseServiceImpl = ({
           fileName: body.fileName ?? null,
         });
 
+        // Connecting ABM can add the Watch enrollment declaration.
+        yield* pushAppleDevicesForWatchConfig(ctx.organization.id);
+
         return info;
       }),
     deleteAppleBusinessManagerToken: (request, tenantId) =>
@@ -23721,6 +25758,9 @@ const createEnterpriseServiceImpl = ({
           clearAppleBusinessManagerToken({ store: abmStore, organizationId: ctx.organization.id }),
         );
         yield* audit(ctx, "abm.token_deleted", "apple_business_manager", ctx.organization.id);
+
+        // Disconnecting ABM removes the capability and its declaration.
+        yield* pushAppleDevicesForWatchConfig(ctx.organization.id);
 
         return ok;
       }),
@@ -23886,6 +25926,318 @@ const createEnterpriseServiceImpl = ({
           expiresAt: signed.expiresAt.toISOString(),
         };
       }),
+    getAppleSchoolManager: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* mapAppleFailure(
+          appleSchoolManagerInfo(asmStore, ctx.organization.id, origin),
+        );
+      }),
+    uploadAsmApiCredential: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const info = yield* mapAppleFailure(
+          saveAsmApiCredential({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            upload: payload,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.api_credential_uploaded", "apple_school_manager", ctx.organization.id, {
+          fileName: payload.fileName ?? null,
+        });
+
+        return info;
+      }),
+    deleteAsmApiCredential: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        yield* mapAppleFailure(
+          clearAsmApiCredential({ store: asmStore, organizationId: ctx.organization.id }),
+        );
+        yield* db
+          .delete(schema.asmDevice)
+          .where(eq(schema.asmDevice.organizationId, ctx.organization.id));
+        yield* audit(ctx, "asm.api_credential_deleted", "apple_school_manager", ctx.organization.id);
+
+        return ok;
+      }),
+    uploadAsmRosterCredential: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const info = yield* mapAppleFailure(
+          saveAsmRosterCredential({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            upload: payload,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.roster_credential_uploaded",
+          "apple_school_manager",
+          ctx.organization.id,
+          { fileName: payload.fileName ?? null },
+        );
+
+        return info;
+      }),
+    deleteAsmRosterCredential: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        yield* mapAppleFailure(
+          clearAsmRosterCredential({ store: asmStore, organizationId: ctx.organization.id }),
+        );
+
+        // With the grant gone nothing can maintain these rows. Run the shared
+        // directory pipeline with an empty authoritative listing so ASM people
+        // are disabled and ASM classes removed without touching device links.
+        yield* applyAsmRoster(db, ctx.organization.id, { users: [], classes: [], skipped: 0, duplicates: 0 }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Could not retire ASM directory rows: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          ),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.roster_credential_deleted",
+          "apple_school_manager",
+          ctx.organization.id,
+        );
+
+        return ok;
+      }),
+    syncAsmDevices: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const result = yield* mapAppleFailure(
+          syncAsmDevices({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.devices_synced", "apple_school_manager", ctx.organization.id, result);
+
+        return result;
+      }),
+    syncAsmRoster: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const result = yield* mapAppleFailure(
+          syncAsmRoster({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+            apply: (organizationId, mapping) => applyAsmRoster(db, organizationId, mapping),
+          }),
+        );
+
+        yield* audit(ctx, "asm.roster_synced", "apple_school_manager", ctx.organization.id, {
+          users: result.users,
+          classes: result.classes,
+          changedUsers: result.changedUsers ?? 0,
+          boundChannels: result.boundChannels ?? 0,
+          duplicates: result.duplicates,
+          skipped: result.skipped,
+        });
+
+        return result;
+      }),
+    listAsmDevices: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const rows = yield* db
+          .select()
+          .from(schema.asmDevice)
+          .where(eq(schema.asmDevice.organizationId, ctx.organization.id));
+
+        return {
+          devices: rows.map((device: typeof schema.asmDevice.$inferSelect) => ({
+            serial: device.serial,
+            model: device.model,
+            deviceFamily: device.deviceFamily,
+            os: device.os,
+            profileStatus: device.profileStatus,
+            assignedProfileUuid: device.assignedProfileUuid,
+            enrollmentState: device.enrollmentState,
+            assignedServerId: device.assignedServerId,
+            lastSeenAt: iso(device.lastSeenAt),
+            updatedAt: iso(device.updatedAt),
+          })),
+        };
+      }),
+    getAsmDevice: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        const device = yield* db.query.asmDevice.findFirst({
+          where: { organizationId: ctx.organization.id, serial },
+        });
+
+        if (!device)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This serial is not in the ASM inventory" }),
+          );
+
+        return {
+          serial: device.serial,
+          model: device.model,
+          deviceFamily: device.deviceFamily,
+          os: device.os,
+          profileStatus: device.profileStatus,
+          assignedProfileUuid: device.assignedProfileUuid,
+          enrollmentState: device.enrollmentState,
+          assignedServerId: device.assignedServerId,
+          lastSeenAt: iso(device.lastSeenAt),
+          updatedAt: iso(device.updatedAt),
+        };
+      }),
+    assignAsmDevice: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const apnsRow = yield* db.query.applePushCertificate.findFirst({
+          where: { organizationId: ctx.organization.id },
+        });
+
+        const result = yield* mapAppleFailure(
+          assignAsmDevice({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            serial,
+            authSecret,
+            serverName: appleServerName(ctx.organization),
+            certificatePem: apnsRow?.certPem ? apnsRow.certPem : undefined,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
+        yield* audit(ctx, "asm.device_assigned", "asm_device", serial, {
+          mdmServerId: result.mdmServerId,
+          activityId: result.activityId ?? null,
+        });
+
+        return { status: "ok" as const, ...result };
+      }),
+    getAsmDeviceProfileUrl: (request, tenantId, serial) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "AUTH_SECRET is required to sign ADE profile links.",
+            }),
+          );
+
+        const asm = yield* loadAppleSchoolManager(asmStore, ctx.organization.id);
+
+        if (!asm)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "Apple School Manager is not configured for this tenant.",
+            }),
+          );
+
+        const device = yield* db.query.asmDevice.findFirst({
+          where: { organizationId: ctx.organization.id, serial },
+        });
+
+        if (!device)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "This serial is not in the ASM inventory" }),
+          );
+
+        if (device.enrollmentState !== "ASSIGNED" || device.profileStatus === "removed")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Assign this device to Mattrax in Apple School Manager before generating an ADE profile link.",
+            }),
+          );
+
+        const profileUuid = device.assignedProfileUuid ?? asm.profileUuid;
+
+        if (!profileUuid)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "No ADE profile UUID is recorded for this tenant. Re-sync ASM.",
+            }),
+          );
+
+        const signed = yield* mapAppleFailure(
+          createAdeProfileToken({
+            authSecret,
+            organizationId: ctx.organization.id,
+            serial,
+            profileUuid,
+            ttlSeconds: 60 * 60,
+          }),
+        );
+
+        yield* audit(ctx, "asm.profile_url_created", "asm_device", serial, { profileUuid });
+
+        return {
+          serial,
+          profileUuid,
+          url: `${origin.replace(/\/+$/, "")}/api/v1/abm/ade/${encodeURIComponent(signed.token)}`,
+          expiresAt: signed.expiresAt.toISOString(),
+        };
+      }),
+    updateAsmEducationSettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const body: {
+          enabled: boolean;
+          sharedIpad?: {
+            maximumUsers?: number | null;
+            temporarySessionOnly?: boolean;
+            temporarySessionTimeoutSeconds?: number | null;
+            guestSessionAllowed?: boolean;
+            allowIcloud?: boolean;
+          };
+        } = payload;
+
+        const info = yield* mapAppleFailure(
+          updateAsmEducationSettings({
+            store: asmStore,
+            organizationId: ctx.organization.id,
+            enabled: body.enabled,
+            ...(body.sharedIpad ? { sharedIpad: body.sharedIpad } : {}),
+          }),
+        );
+
+        yield* audit(
+          ctx,
+          "asm.education_settings_updated",
+          "apple_school_manager",
+          ctx.organization.id,
+          { enabled: body.enabled },
+        );
+
+        return info;
+      }),
     getVpp: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -23962,6 +26314,26 @@ const createEnterpriseServiceImpl = ({
           );
         }).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
+        // Settle any asynchronous events before overwriting the counters with
+        // Apple's inventory. A pending row otherwise looks available again and
+        // a second assign could spend the same seat.
+        yield* mapVppFailure(
+          reconcilePendingVppUserLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+        yield* mapVppFailure(
+          releaseQueuedVppUserLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
         const result = yield* mapVppFailure(
           syncVppAssets({
             store: vppStore,
@@ -24003,6 +26375,134 @@ const createEnterpriseServiceImpl = ({
               : undefined,
             lastSyncedAt: iso(asset.lastSyncedAt),
           })),
+        };
+      }),
+    listVppFleet: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const holdersLimit = Math.min(
+          200,
+          Math.max(1, Math.trunc(Number(query?.holdersLimit ?? 25) || 25)),
+        );
+        const holdersOffset = Math.max(0, Math.trunc(Number(query?.holdersOffset ?? 0) || 0));
+
+        const [rows, token, deviceRows, userRows] = yield* Effect.all(
+          [
+            queryEffect(
+              db
+                .select()
+                .from(schema.vppAsset)
+                .where(eq(schema.vppAsset.organizationId, ctx.organization.id)),
+            ),
+            queryEffect(
+              db.query.vppToken.findFirst({
+                where: { organizationId: ctx.organization.id },
+              }),
+            ),
+            queryEffect(
+              db
+                .select({
+                  adamId: schema.deviceVppAssignment.adamId,
+                  state: schema.deviceVppAssignment.state,
+                })
+                .from(schema.deviceVppAssignment)
+                .where(eq(schema.deviceVppAssignment.organizationId, ctx.organization.id)),
+            ),
+            queryEffect(
+              db
+                .select({
+                  adamId: schema.userVppAssignment.adamId,
+                  userId: schema.userVppAssignment.userId,
+                  clientUserId: schema.userVppAssignment.clientUserId,
+                  state: schema.userVppAssignment.state,
+                  userName: schema.user.name,
+                  userEmail: schema.user.email,
+                  appleAccount: schema.user.appleAccount,
+                })
+                .from(schema.userVppAssignment)
+                .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+                .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const deviceSeats = new Map<string, number>();
+        const userAssignedSeats = new Map<string, number>();
+        const pendingSeats = new Map<string, number>();
+        const holders = new Map<string, Array<(typeof userRows)[number]>>();
+
+        for (const row of deviceRows)
+          if (row.state === "assigned")
+            deviceSeats.set(row.adamId, (deviceSeats.get(row.adamId) ?? 0) + 1);
+
+        for (const row of userRows) {
+          if (row.state !== "assigned" && row.state !== "pending") continue;
+
+          if (row.state === "pending")
+            pendingSeats.set(row.adamId, (pendingSeats.get(row.adamId) ?? 0) + 1);
+          else
+            userAssignedSeats.set(
+              row.adamId,
+              (userAssignedSeats.get(row.adamId) ?? 0) + 1,
+            );
+
+          const list = holders.get(row.adamId) ?? [];
+          list.push(row);
+          holders.set(row.adamId, list);
+        }
+
+        const assets = rows.map((asset: typeof schema.vppAsset.$inferSelect) => {
+          const seats = vppSeatCounts({
+            totalLicenses: asset.totalLicenses,
+            reportedAssigned: asset.assignedLicenses,
+            deviceSeats: deviceSeats.get(asset.adamId) ?? 0,
+            userAssignedSeats: userAssignedSeats.get(asset.adamId) ?? 0,
+            pendingSeats: pendingSeats.get(asset.adamId) ?? 0,
+            appleAvailableLicenses: asset.availableLicenses,
+            retiredLicenses: asset.retiredLicenses,
+          });
+          const allHolders = holders.get(asset.adamId) ?? [];
+          const page = allHolders.slice(holdersOffset, holdersOffset + holdersLimit);
+
+          return {
+            adamId: asset.adamId,
+            name: asset.name,
+            bundleId: asset.bundleId,
+            totalLicenses: asset.totalLicenses,
+            ...seats,
+            deviceAssignable: asset.deviceAssignable,
+            revocable: asset.revocable,
+            userCount: allHolders.length,
+            usersTruncated: holdersOffset + page.length < allHolders.length,
+            users: page.map((row) => ({
+              userId: row.userId,
+              userName: row.userName,
+              userEmail: row.userEmail ?? row.clientUserId ?? "",
+              appleAccount: row.appleAccount,
+              clientUserId: row.clientUserId,
+              state: row.state,
+            })),
+          };
+        });
+
+        const totals = assets.reduce(
+          (sum, asset) => ({
+            total: sum.total + asset.totalLicenses,
+            assigned: sum.assigned + asset.assignedSeats,
+            available: sum.available + asset.availableSeats,
+            over: sum.over + asset.overAllocatedSeats,
+          }),
+          { total: 0, assigned: 0, available: 0, over: 0 },
+        );
+
+        return {
+          location: token?.appleOrgId ?? null,
+          totalLicenses: totals.total,
+          assignedSeats: totals.assigned,
+          availableSeats: totals.available,
+          overAllocatedSeats: totals.over,
+          assets,
         };
       }),
     listVppAssignments: (request, tenantId) =>
@@ -24270,14 +26770,41 @@ const createEnterpriseServiceImpl = ({
 
         const groupMembers = body.userGroups?.length
           ? yield* db
-              .select({ userId: schema.userGroupMember.userId })
+              .select({
+                groupId: schema.userGroupMember.groupId,
+                userId: schema.userGroupMember.userId,
+              })
               .from(schema.userGroupMember)
-              .where(inArray(schema.userGroupMember.groupId, body.userGroups))
+              .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+              .where(
+                and(
+                  eq(schema.userGroup.organizationId, ctx.organization.id),
+                  inArray(schema.userGroupMember.groupId, body.userGroups),
+                ),
+              )
           : [];
 
         const userIds = [
           ...new Set([...(body.users ?? []), ...groupMembers.map((row) => row.userId)]),
         ];
+
+        // The groups that actually contain each person become the seat's
+        // scope. A direct selection is not group-scoped, so leaving a group
+        // never reclaims it.
+        const directUserIds = new Set(body.users ?? []);
+        const scopeGroupIdsByUser = new Map<string, Array<string>>();
+
+        for (const member of groupMembers) {
+          // A person named directly stays a direct assignment even when a
+          // selected group also contains them, so leaving that group later
+          // does not reclaim a seat the operator asked for explicitly.
+          if (directUserIds.has(member.userId)) continue;
+
+          const groups = scopeGroupIdsByUser.get(member.userId) ?? [];
+          groups.push(member.groupId);
+          scopeGroupIdsByUser.set(member.userId, groups);
+        }
+
 
         if (userIds.length === 0)
           return {
@@ -24311,6 +26838,8 @@ const createEnterpriseServiceImpl = ({
             store: vppStore,
             organizationId: ctx.organization.id,
             userIds: activeUsers.map((user) => user.id),
+            scopeGroupIdsByUser,
+            directUserIds,
             adamId,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -24465,7 +26994,7 @@ const createEnterpriseServiceImpl = ({
           else released++;
         }
 
-        yield* audit(ctx, "vpp.user_licences_released", "vpp_asset", adamId, {
+        yield* audit(ctx, "vpp.user_licence_released", "vpp_asset", adamId, {
           released,
           failed,
         });
@@ -26310,6 +28839,102 @@ const createEnterpriseServiceImpl = ({
           duplicate: result.duplicate,
         };
       }),
+    syncWindowsAgentApps: (request) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Windows application commands require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        // Win32 execution is a Windows-only capability; an Apple or Android
+        // token must not drain a Windows command queue.
+        if (device.proto !== "win")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Only Windows devices poll the Windows application channel.",
+            }),
+          );
+
+        // The first poll proves the agent is installed and provisioned.
+        // Persist that so installs can refuse devices that cannot run Win32.
+        const capabilities = Array.isArray(device.capabilities)
+          ? device.capabilities.filter((value): value is string => typeof value === "string")
+          : [];
+
+        if (!capabilities.includes(WINDOWS_AGENT_CAPABILITY)) {
+          yield* db
+            .update(schema.device)
+            .set({
+              capabilities: [...capabilities, WINDOWS_AGENT_CAPABILITY],
+            })
+            .where(eq(schema.device.id, device.id));
+        }
+
+        return yield* windowsAgentApplicationCommands(db, device.organizationId, device.id, now());
+      }),
+    reportWindowsAgentAppResult: (request, payload) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Windows application results require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        if (device.proto !== "win")
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Only Windows devices report application results.",
+            }),
+          );
+
+        const result = yield* recordWindowsAgentApplicationResult(db, device, payload, now());
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        return result;
+      }),
     listPatchPolicies: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -26675,6 +29300,236 @@ const createEnterpriseServiceImpl = ({
 
         return result;
       }),
+    getSecurityOverview: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* securityOverview({
+          db,
+          organizationId: ctx.organization.id,
+          now: now(),
+        });
+      }),
+    getDeviceSecurity: (request, tenantId, deviceId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const result = yield* deviceSecurity({
+          db,
+          organizationId: ctx.organization.id,
+          deviceId,
+          now: now(),
+        });
+
+        if (!result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
+
+        return result;
+      }),
+    listSecurityEvents: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* listSecurityEventsFromDb({
+          db,
+          organizationId: ctx.organization.id,
+          severity: query?.severity,
+          action: query?.action,
+          deviceId: query?.deviceId,
+          limit: query?.limit,
+        });
+      }),
+    patchSecuritySettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-settings");
+        const result = yield* updateSecuritySettings({
+          db,
+          organizationId: ctx.organization.id,
+          accountId: ctx.account.id,
+          payload,
+          now: now(),
+        });
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.settings_updated", "tenant", ctx.organization.id, {
+          requireEndpointProtection: result.settings.requireEndpointProtection,
+          retentionDays: result.settings.retentionDays,
+          notificationRecipients: result.settings.notificationEmails.length,
+        });
+
+        return result.settings;
+      }),
+    createSecurityProvider: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* connectSecurityProvider({
+          db,
+          organizationId: ctx.organization.id,
+          accountId: ctx.account.id,
+          authSecret: authSecret ?? undefined,
+          payload,
+          now: now(),
+        });
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.provider_connected", "security_provider", result.id, {
+          kind: payload.kind,
+          name: payload.name.trim(),
+          polling: Boolean(payload.pollUrl?.trim()),
+        });
+
+        return result;
+      }),
+    patchSecurityProvider: (request, tenantId, providerId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* patchSecurityProviderRow({
+          db,
+          organizationId: ctx.organization.id,
+          providerId,
+          accountId: ctx.account.id,
+          authSecret: authSecret ?? undefined,
+          payload,
+          now: now(),
+        });
+
+        if ("notFound" in result)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Security provider not found" }),
+          );
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "security.provider_updated", "security_provider", providerId, {
+          fields: Object.keys(payload),
+        });
+
+        return { status: "ok" as const };
+      }),
+    deleteSecurityProvider: (request, tenantId, providerId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "security-provider-change");
+        const result = yield* disconnectSecurityProvider({
+          db,
+          organizationId: ctx.organization.id,
+          providerId,
+        });
+
+        if (!result.deleted)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Security provider not found" }),
+          );
+
+        yield* audit(ctx, "security.provider_disconnected", "security_provider", providerId);
+
+        return { status: "ok" as const };
+      }),
+    reportSecurityAgent: (request, payload) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Endpoint-security agent reports require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const agentProblem = securityAgentStatusProblem(payload, now());
+
+        if (agentProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: agentProblem }));
+
+        const reportProblem = securityReportProblem(payload, now());
+
+        if (reportProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: reportProblem }));
+
+        const productsProblem = securityAgentProductsProblem(payload.products ?? []);
+
+        if (productsProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: productsProblem }));
+
+        const result = yield* recordSecurityReport({
+          db,
+          organizationId: device.organizationId,
+          deviceId: device.id,
+          platform: device.proto,
+          agent: {
+            product: payload.product,
+            version: payload.version,
+            installed: payload.installed,
+            running: payload.running,
+            source: "mattrax-agent",
+            checkedInAt: payload.checkedInAt,
+            signature: payload.signature,
+          },
+          products: payload.products,
+          events: payload.events ?? [],
+          providerKind: "mattrax-agent",
+          now: now(),
+        });
+
+        return {
+          accepted: result.accepted,
+          duplicates: result.duplicates,
+          rejected: result.rejected,
+        };
+      }),
+    ingestSecurityWebhook: (request, payload) =>
+      Effect.gen(function* () {
+        const header = request.headers.authorization;
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const result = yield* ingestProviderSecurityWebhook({
+          db,
+          token,
+          payload,
+          now: now(),
+        });
+
+        if (!result.ok) {
+          if (result.reason === "invalid_token")
+            return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.reason }));
+        }
+
+        return {
+          accepted: result.accepted,
+          duplicates: result.duplicates,
+          rejected: result.rejected,
+        };
+      }),
     reportRestrictedSoftwareAgentResult: (request, payload) =>
       Effect.gen(function* () {
         if (!authSecret)
@@ -26971,6 +29826,128 @@ const createEnterpriseServiceImpl = ({
               message: "Use the device unenroll endpoint to remove management.",
             }),
           );
+
+        // Selective wipe is the only destructive control a BYOD device is
+        // offered. Apple User Enrollment removes managed apps and their data
+        // when the MDM profile is removed; Android deletes the work profile.
+        // Personal apps, photos and accounts survive on both.
+        if (requestedAction === "selective-wipe") {
+          yield* requireStepUp(auth, request, origin, "device-command");
+          yield* requireApproval(ctx, request, {
+            action: "device.selective-wipe",
+            target: { deviceIds: [device.id], groupIds: [] },
+            resourceId: device.id,
+            details: { platform: device.proto, mode: requestedAction },
+            summary: {
+              deviceId: device.id,
+              deviceName: device.name,
+              platform: device.proto,
+              mode: requestedAction,
+            },
+          });
+
+          if (device.proto === "android") {
+            yield* mapAndroidFailure(
+              unenrollAndroidDevice({
+                db,
+                config: androidConfig,
+                organizationId: ctx.organization.id,
+                device: { id: device.id, dmIdentifier: device.dmIdentifier },
+              }),
+            );
+
+            const revoked = yield* revokeDeviceCertificates(ctx.organization.id, [device]);
+
+            yield* audit(ctx, "device.unenrolled", "device", device.id, {
+              selectiveWipe: true,
+              mode: "work-profile",
+              platform: "android",
+              revokedCertificates: revoked,
+            });
+            yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
+
+            return { status: "ok" as const };
+          }
+
+          // Apple: retire the User Enrollment. Removing the MDM profile removes
+          // the managed apps, their data and the organisation's key. The
+          // device row stays auditable while the device acknowledges.
+
+          // Nothing queued can run after the device leaves management; a
+          // pending wipe especially must not fire on the way out.
+          yield* db
+            .update(schema.deviceCommand)
+            .set({
+              status: "cancelled",
+              dedupeKey: null,
+              resultStatus: RECONCILED_RESULT_STATUS,
+              resultDetail: "The device was selectively wiped before this action could run.",
+              updatedAt: now(),
+            })
+            .where(
+              and(
+                eq(schema.deviceCommand.deviceId, device.id),
+                inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+              ),
+            );
+
+          // A User Enrollment has its own APNs token and push magic on the
+          // user channel; waking device_apple would silently skip the device.
+          const userChannels = yield* db
+            .select({
+              deviceId: schema.deviceAppleUser.deviceId,
+              userId: schema.deviceAppleUser.userId,
+            })
+            .from(schema.deviceAppleUser)
+            .where(
+              and(
+                eq(schema.deviceAppleUser.deviceId, device.id),
+                isNotNull(schema.deviceAppleUser.token),
+              ),
+            );
+
+          let pushed = false;
+
+          for (const channel of userChannels)
+            if (yield* applePush.pushAppleUserChannel(channel.deviceId, channel.userId))
+              pushed = true;
+
+          // Push while the device still counts as enrolled; the user-channel
+          // push service refuses an unenrolling device. The row is marked
+          // before returning either way so the next check-in retires it.
+          if (device.status === "enrolled")
+            yield* db
+              .update(schema.device)
+              .set({ status: "unenrolling" })
+              .where(
+                and(
+                  eq(schema.device.id, device.id),
+                  eq(schema.device.organizationId, ctx.organization.id),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              );
+
+          const revoked = yield* revokeDeviceCertificates(ctx.organization.id, [device]);
+
+          yield* audit(ctx, "device.unenrolled", "device", device.id, {
+            selectiveWipe: true,
+            mode: "user-enrollment",
+            platform: "apple",
+            revokedCertificates: revoked,
+            push: pushed ? "pushed" : "skipped",
+          });
+          yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
+
+          if (!pushed)
+            return yield* Effect.fail(
+              new EnterpriseConflict({
+                message:
+                  "Selective wipe was recorded and the device is marked unenrolling, but no user-channel APNs push could be sent. It leaves management on its next check-in. Check the User Enrollment channel and the tenant APNs certificate.",
+              }),
+            );
+
+          return { status: "ok" as const };
+        }
 
         // A bulk Apply on a DDM device is a wake-up, not a command. Validate
         // that the tenant rule really delivers the declaration before the
@@ -28836,19 +31813,21 @@ const createEnterpriseServiceImpl = ({
         if (!device)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
 
-        const [declarations, certificates, apple, localAccounts] = yield* Effect.all(
-          [
-            queryEffect(deviceDeclarationsFor(device.id)),
-            queryEffect(deviceCertificatesFor(ctx.organization.id, device)),
-            queryEffect(
-              device.proto === "apple"
-                ? db.query.deviceApple.findFirst({ where: { deviceId: device.id } })
-                : Effect.succeed(undefined),
-            ),
-            queryEffect(deviceLocalAccountsFor([device.id])),
-          ],
-          { concurrency: "unbounded" },
-        );
+        const [declarations, certificates, apple, localAccounts, endpointProtectionRequired] =
+          yield* Effect.all(
+            [
+              queryEffect(deviceDeclarationsFor(device.id)),
+              queryEffect(deviceCertificatesFor(ctx.organization.id, device)),
+              queryEffect(
+                device.proto === "apple"
+                  ? db.query.deviceApple.findFirst({ where: { deviceId: device.id } })
+                  : Effect.succeed(undefined),
+              ),
+              queryEffect(deviceLocalAccountsFor([device.id])),
+              endpointProtectionRequiredFor(ctx.organization.id),
+            ],
+            { concurrency: "unbounded" },
+          );
 
         const inventoryCertificates = Schema.is(Schema.Array(Schema.Json))(
           device.managedCertificates,
@@ -28928,6 +31907,7 @@ const createEnterpriseServiceImpl = ({
               lostModeEnabled: apple?.lostModeEnabled ?? null,
               localAccounts: localAccounts.get(device.id) ?? null,
               localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+              endpointProtectionRequired,
             }),
           ),
           declarations: declarations.map(rowDeclaration),
@@ -32052,6 +35032,33 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
+        // A deployment snapshot is stored JSON, not a trusted write. Re-run
+        // the same per-kind validation the save path uses so a rollback cannot
+        // reintroduce unknown or platform-invalid settings.
+        if (entries.length > 0) {
+          const scopes = Object.fromEntries(
+            entries.map(([kind]) => [kind, snapshotScopes[kind] ?? "device"]),
+          );
+          const kinds = entries.map(([kind]) => kind);
+          const escrow = yield* tenantEscrowFingerprint(ctx.organization.id);
+
+          yield* Effect.forEach(
+            entries,
+            ([kind, data]) =>
+              validateConfiguration(kind, data, {
+                escrowCertificateFingerprintSha256: escrow,
+                scope: scopes[kind] ?? "device",
+                configurationKinds: kinds,
+                configurationScopes: scopes,
+              }).pipe(
+                Effect.mapError(
+                  (message) => new EnterpriseBadRequest({ message: `Cannot roll back "${kind}": ${message}` }),
+                ),
+              ),
+            { concurrency: 1 },
+          );
+        }
+
         // Material rows are not versioned with the configuration snapshot. A
         // rollback that claims an old certificate would leave the current PFX
         // in place and silently deliver the wrong identity, so refuse it.
@@ -32931,6 +35938,7 @@ const createEnterpriseServiceImpl = ({
             id: schema.user.id,
             name: schema.user.name,
             email: schema.user.email,
+            appleAccount: schema.user.appleAccount,
             externalId: schema.user.externalId,
             source: schema.user.source,
             disabled: schema.user.disabled,
@@ -33125,6 +36133,7 @@ const createEnterpriseServiceImpl = ({
           id: user.id,
           name: user.name,
           email: user.email,
+          appleAccount: user.appleAccount,
           externalId: user.externalId,
           source: user.source,
           disabled: user.disabled,
@@ -33143,6 +36152,54 @@ const createEnterpriseServiceImpl = ({
             : {}),
           ...(policies ? { policies } : {}),
         };
+      }),
+    /**
+     * Set or clear the Apple Account used for Apps & Books user assignment.
+     *
+     * Directory-owned fields stay provider-owned; this is tenant VPP metadata,
+     * so it is the one person-level value an operator may change. A change does
+     * not rewrite a seat Apple already holds: the next assignment uses it, and
+     * the existing assignment keeps the account it was made with.
+     */
+    patchUserAppleAccount: (request, tenantId, userId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const body: { readonly appleAccount: string | null } = payload;
+        const problem = appleAccountProblem(body.appleAccount);
+
+        if (problem)
+          return yield* Effect.fail(
+            diagnoseError(new EnterpriseBadRequest({ message: problem }), {
+              field: "appleAccount",
+            }),
+          );
+
+        const appleAccount = body.appleAccount?.trim().toLowerCase() || null;
+
+        const [existing] = yield* db
+          .select({ id: schema.user.id, previous: schema.user.appleAccount })
+          .from(schema.user)
+          .where(
+            and(eq(schema.user.organizationId, ctx.organization.id), eq(schema.user.id, userId)),
+          )
+          .limit(1);
+
+        if (!existing)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "User not found" }));
+
+        yield* db
+          .update(schema.user)
+          .set({ appleAccount, updatedAt: now() })
+          .where(
+            and(eq(schema.user.organizationId, ctx.organization.id), eq(schema.user.id, userId)),
+          );
+
+        yield* audit(ctx, "directory.user_apple_account_changed", "directoryUser", userId, {
+          previous: existing.previous ?? null,
+          appleAccount,
+        });
+
+        return { status: "ok" as const, appleAccount };
       }),
     /**
      * Directory rows the target likely duplicates: a shared address, or an
@@ -33595,6 +36652,7 @@ const createEnterpriseServiceImpl = ({
         const selections: Array<{
           methodId: string;
           productCode?: string;
+          packageFamilyName?: string;
           version?: string;
           release?: {
             id: string;
@@ -33664,6 +36722,7 @@ const createEnterpriseServiceImpl = ({
           selections.push({
             methodId: method.methodId,
             productCode: method.productCode ?? undefined,
+            packageFamilyName: method.packageFamilyName ?? undefined,
             version: method.version ?? undefined,
           });
         }
@@ -33784,6 +36843,7 @@ const createEnterpriseServiceImpl = ({
                   manifestUrl: planned.manifestUrl,
                   storeId: planned.storeId,
                   notes: planned.notes,
+                  selfServiceDescription: null,
                   catalogueTitleId: title.id,
                   catalogueMethodId: planned.methodId,
                   catalogueTarget: planned.target,
@@ -33853,6 +36913,15 @@ const createEnterpriseServiceImpl = ({
                 version: planned.version,
                 sha256: planned.sha256,
                 minOsVersion: planned.minOsVersion,
+                windowsKind:
+                  planned.platform === "win"
+                    ? (windowsKindForCatalogueKind(planned.kind) ?? null)
+                    : null,
+                installContext:
+                  planned.platform === "win" &&
+                  (planned.kind === "windows-msix" || planned.kind === "windows-store")
+                    ? "system"
+                    : null,
               },
             ],
           });
@@ -34012,12 +37081,24 @@ const createEnterpriseServiceImpl = ({
           manifestUrl?: string | null;
           storeId?: string | null;
           notes?: string | null;
+          selfServiceDescription?: string | null;
           removeOnUnassign?: boolean;
           installers?: ReadonlyArray<InstallerInput>;
         } = payload;
 
         if (!body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
+
+        if (
+          body.selfServiceDescription !== undefined &&
+          body.selfServiceDescription !== null &&
+          body.selfServiceDescription.length > SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The end-user description must be at most ${SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH} characters.`,
+            }),
+          );
 
         const inputs: ReadonlyArray<InstallerInput> = body.installers?.length
           ? body.installers
@@ -34054,6 +37135,7 @@ const createEnterpriseServiceImpl = ({
           manifestUrl: primary.manifestUrl,
           storeId: primary.storeId,
           notes: body.notes ?? null,
+          selfServiceDescription: body.selfServiceDescription ?? null,
           removeOnUnassign: body.removeOnUnassign ?? false,
           createdAt: at,
           updatedAt: at,
@@ -34099,6 +37181,17 @@ const createEnterpriseServiceImpl = ({
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
+
+        if (
+          body.selfServiceDescription !== undefined &&
+          body.selfServiceDescription !== null &&
+          body.selfServiceDescription.length > SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The end-user description must be at most ${SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH} characters.`,
+            }),
+          );
 
         if (body.installers !== undefined && body.installers.length === 0)
           return yield* Effect.fail(
@@ -34166,6 +37259,10 @@ const createEnterpriseServiceImpl = ({
                 .set({
                   name: body.name?.trim() ?? current.name,
                   notes: body.notes === undefined ? current.notes : body.notes,
+                  selfServiceDescription:
+                    body.selfServiceDescription === undefined
+                      ? current.selfServiceDescription
+                      : body.selfServiceDescription,
                   removeOnUnassign:
                     body.removeOnUnassign === undefined
                       ? current.removeOnUnassign
@@ -35147,18 +38244,6 @@ const createEnterpriseServiceImpl = ({
           );
 
         const body: { name?: string } = payload;
-        const newId = PolicyId.make();
-        yield* db.insert(schema.policy).values({
-          id: newId,
-          organizationId: ctx.organization.id,
-          name: body.name ?? `${source.name} [duplicated]`,
-          notes: source.notes,
-          priority: source.priority ?? 0,
-          enabled: source.enabled ?? true,
-          createdAt: now(),
-          updatedAt: now(),
-        });
-
         const configurations = yield* db
           .select()
           .from(schema.configuration)
@@ -35178,6 +38263,50 @@ const createEnterpriseServiceImpl = ({
               roleKind: ctx.role.roleKind,
             }),
           );
+
+        // Reject a stale or hand-edited row before the duplicate exists, so a
+        // rejected copy cannot leave an empty policy behind.
+        if (configurations.length > 0) {
+          const scopes = Object.fromEntries(
+            configurations.map((configuration) => [
+              configuration.kind,
+              configuration.scope ?? "device",
+            ]),
+          );
+          const kinds = configurations.map((configuration) => configuration.kind);
+          const escrow = yield* tenantEscrowFingerprint(ctx.organization.id);
+
+          yield* Effect.forEach(
+            configurations,
+            (configuration) =>
+              validateConfiguration(configuration.kind, configuration.data as Schema.Json, {
+                escrowCertificateFingerprintSha256: escrow,
+                scope: scopes[configuration.kind] ?? "device",
+                configurationKinds: kinds,
+                configurationScopes: scopes,
+              }).pipe(
+                Effect.mapError(
+                  (message) =>
+                    new EnterpriseBadRequest({
+                      message: `Cannot duplicate "${configuration.kind}": ${message}`,
+                    }),
+                ),
+              ),
+            { concurrency: 1 },
+          );
+        }
+
+        const newId = PolicyId.make();
+        yield* db.insert(schema.policy).values({
+          id: newId,
+          organizationId: ctx.organization.id,
+          name: body.name ?? `${source.name} [duplicated]`,
+          notes: source.notes,
+          priority: source.priority ?? 0,
+          enabled: source.enabled ?? true,
+          createdAt: now(),
+          updatedAt: now(),
+        });
 
         if (configurations.length) {
           const timestamp = now();
@@ -35507,6 +38636,9 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId);
         const filters = normalizeDeviceSearchQuery(query);
         const where = and(yield* deviceSearchWhere(ctx.organization, filters));
+        const endpointProtectionRequired = yield* endpointProtectionRequiredFor(
+          ctx.organization.id,
+        );
 
         if (filters.query) {
           // Structured filters use the same evaluator as dynamic groups and
@@ -35672,6 +38804,7 @@ const createEnterpriseServiceImpl = ({
                   lostModeEnabled: null,
                   localAccounts: null,
                   localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                  endpointProtectionRequired,
                 }),
               ),
               groups: [],
@@ -35722,6 +38855,7 @@ const createEnterpriseServiceImpl = ({
             lostModeByDevice: new Map([...setup].map(([id, row]) => [id, row.lostModeEnabled])),
             localAccountsByDevice: localAccounts,
             localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+            endpointProtectionRequired,
           },
         );
 
@@ -35745,6 +38879,7 @@ const createEnterpriseServiceImpl = ({
                     lostModeEnabled: setup.get(row.id)?.lostModeEnabled ?? null,
                     localAccounts: localAccounts.get(row.id) ?? null,
                     localAccountHealthEnabled: ctx.organization.localAccountHealthEnabled,
+                    endpointProtectionRequired,
                   }),
               ),
               groups: groups.get(row.id) ?? [],
@@ -40224,7 +43359,7 @@ const createEnterpriseServiceImpl = ({
       auth.beginStepUpPasskey(webRequestFromRequest(request, origin), payload),
     completeStepUpPasskey: (request, payload) =>
       auth.completeStepUpPasskey(webRequestFromRequest(request, origin), payload),
-  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
+  } satisfies BaseServiceResults;
 
   const observeMcpActivity: McpActivityObserver = (dispatch) =>
     Effect.gen(function* () {
@@ -40269,7 +43404,334 @@ const createEnterpriseServiceImpl = ({
       });
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("MCP activity audit failed", cause)));
 
-  return wrapServiceErrors(service, true, analytics, diagnostics, observeMcpActivity, r2);
+  const serviceWithSelfService = {
+    ...service,
+    getSelfServicePortal: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* selfServicePortalFor(ctx);
+      }),
+    getSelfServiceAdmin: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    patchSelfServiceSettings: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // Enabling the portal publishes an end-user surface; parity with
+        // publishing a script, which already takes a step-up.
+        yield* requireStepUp(auth, request, origin, "self-service-change");
+
+        const current = selfServiceSettingsFrom(ctx.organization);
+        const next: SelfService.SelfServiceSettings = {
+          enabled: payload.enabled ?? current.enabled,
+          intro: payload.intro === undefined ? current.intro : payload.intro?.trim() || null,
+          supportUrl:
+            payload.supportUrl === undefined
+              ? current.supportUrl
+              : payload.supportUrl?.trim() || null,
+          links: (payload.links ?? current.links).map((link) => ({
+            id: link.id.trim(),
+            label: link.label.trim(),
+            url: link.url.trim(),
+            description: link.description?.trim() || null,
+          })),
+          updatedAt: current.updatedAt,
+        };
+
+        const problem = SelfService.selfServiceSettingsProblem(next);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const at = now();
+
+        yield* db
+          .update(schema.organization)
+          .set({
+            selfServiceEnabled: next.enabled,
+            selfServiceIntro: next.intro ?? null,
+            selfServiceSupportUrl: next.supportUrl ?? null,
+            selfServiceLinks: [...next.links],
+            updatedAt: at,
+          })
+          .where(eq(schema.organization.id, ctx.organization.id));
+
+        yield* audit(ctx, "self_service.settings_updated", "tenant", ctx.organization.id, {
+          enabled: next.enabled,
+          links: next.links.length,
+        });
+
+        return yield* selfServiceAdminFor({
+          ...ctx.organization,
+          selfServiceEnabled: next.enabled,
+          selfServiceIntro: next.intro ?? null,
+          selfServiceSupportUrl: next.supportUrl ?? null,
+          selfServiceLinks: next.links,
+          updatedAt: at,
+        });
+      }),
+    patchSelfServiceApplication: (request, tenantId, applicationId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const app = yield* db.query.application.findFirst({
+          where: { id: applicationId, organizationId: ctx.organization.id },
+        });
+
+        if (!app)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+        if (
+          payload.category !== undefined &&
+          payload.category !== null &&
+          payload.category.trim().length > SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The category must be at most ${SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH} characters.`,
+            }),
+          );
+
+        const category =
+          payload.category === undefined
+            ? app.selfServiceCategory
+            : payload.category?.trim() || null;
+
+        yield* db
+          .update(schema.application)
+          .set({
+            selfService: payload.selfService,
+            selfServiceCategory: category,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.application.id, applicationId),
+              eq(schema.application.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "self_service.application_published", "application", applicationId, {
+          selfService: payload.selfService,
+          category,
+        });
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    patchSelfServiceScript: (request, tenantId, scriptId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // Publishing a script makes an executable action available to end
+        // users, so it takes the same step-up as editing a script.
+        yield* requireStepUp(auth, request, origin, "script-change");
+
+        const script = yield* db.query.script.findFirst({
+          where: { id: scriptId, organizationId: ctx.organization.id },
+        });
+
+        if (!script)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
+
+        if (
+          payload.category !== undefined &&
+          payload.category !== null &&
+          payload.category.trim().length > SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The category must be at most ${SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH} characters.`,
+            }),
+          );
+
+        const category =
+          payload.category === undefined
+            ? script.selfServiceCategory
+            : payload.category?.trim() || null;
+
+        yield* db
+          .update(schema.script)
+          .set({
+            selfService: payload.selfService,
+            selfServiceCategory: category,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.script.id, scriptId),
+              eq(schema.script.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "self_service.script_published", "script", scriptId, {
+          selfService: payload.selfService,
+          category,
+        });
+
+        return yield* selfServiceAdminFor(ctx.organization);
+      }),
+    installSelfServiceApplication: (request, tenantId, applicationId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!ctx.organization.selfServiceEnabled)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({ message: "Self Service is disabled for this tenant." }),
+          );
+
+        const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
+
+        if (person.kind !== "matched")
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Self Service is not available to your account. Ask your administrator.",
+            }),
+          );
+
+        return yield* selfServiceInstallFor(ctx, person.user, applicationId, payload.deviceId);
+      }),
+    runSelfServiceScript: (request, tenantId, scriptId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        if (!ctx.organization.selfServiceEnabled || !ctx.organization.scriptsEnabled)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Self Service scripts are disabled for this tenant.",
+            }),
+          );
+
+        const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
+
+        if (person.kind !== "matched")
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Self Service is not available to your account. Ask your administrator.",
+            }),
+          );
+
+        return yield* selfServiceRunFor(ctx, person.user, scriptId, payload.deviceId, request);
+      }),
+    /**
+     * End-user portal: session-authenticated and slug-scoped, never membership.
+     * The tenant switch is checked before identity so a disabled portal shows
+     * the same "not enabled" state to everyone.
+     */
+    getSelfServiceEntry: (request, tenantSlug) =>
+      Effect.gen(function* () {
+        const { organization, account } = yield* selfServiceEntryReadContext(
+          request,
+          tenantSlug,
+        );
+
+        return yield* selfServiceEntryFor(organization, account);
+      }),
+    getSelfServiceEntryApproval: (request, tenantSlug, approvalId) =>
+      Effect.gen(function* () {
+        const { organization, account } = yield* selfServiceEntryReadContext(
+          request,
+          tenantSlug,
+        );
+        const row = yield* db.query.approvalRequest.findFirst({
+          where: {
+            id: approvalId,
+            organizationId: organization.id,
+            requestedByAccountId: account.id,
+          },
+        });
+
+        // Another person's request, or another tenant's, must look missing.
+        if (!row)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Approval request not found." }),
+          );
+
+        const status = effectiveApprovalStatus(
+          { status: row.status as "pending" | "approved", expiresAt: row.expiresAt },
+          now(),
+        );
+        const received = yield* approvalDecisionsCount(organization.id, row.id);
+
+        return {
+          id: row.id,
+          action: row.action,
+          status,
+          approvalsRequired: row.approvalsRequired,
+          approvalsReceived: received,
+          expiresAt: iso(row.expiresAt),
+          canRetry: status === "approved" && row.consumedAt == null,
+        };
+      }),
+    installSelfServiceEntryApplication: (request, tenantSlug, applicationId, payload) =>
+      Effect.gen(function* () {
+        const { organization, account, person } = yield* selfServiceEntryActionContext(
+          request,
+          tenantSlug,
+          "application",
+        );
+        const ctx = selfServiceAuditContext(request, organization, account);
+
+        // An approved retry is a deliberate follow-up, not spam.
+        if (!headerValue(request.headers, "x-mattrax-approval"))
+          yield* throttleSelfServiceAction(account.id, "install", applicationId);
+
+        const result = yield* selfServiceInstallFor(
+          ctx,
+          person,
+          applicationId,
+          payload.deviceId,
+        );
+
+        // End users get a safe outcome, never a vendor/installer failure string.
+        return {
+          ...result,
+          message:
+            result.queued === 0 ? SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE : undefined,
+        };
+      }),
+    runSelfServiceEntryScript: (request, tenantSlug, scriptId, payload) =>
+      Effect.gen(function* () {
+        const { organization, account, person } = yield* selfServiceEntryActionContext(
+          request,
+          tenantSlug,
+          "script",
+        );
+        const ctx = selfServiceAuditContext(request, organization, account);
+
+        if (!headerValue(request.headers, "x-mattrax-approval"))
+          yield* throttleSelfServiceAction(account.id, "run", scriptId);
+
+        const result = yield* selfServiceRunFor(
+          selfServiceApprovalActor(ctx, organization),
+          person,
+          scriptId,
+          payload.deviceId,
+          request,
+        );
+
+        return {
+          ...result,
+          targets: result.targets.map((target) => ({
+            ...target,
+            skippedReason: target.skippedReason
+              ? "This action could not run on the device. Ask your administrator for help."
+              : null,
+          })),
+        };
+      }),
+  } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
+
+  return wrapServiceErrors(
+    serviceWithSelfService,
+    true,
+    analytics,
+    diagnostics,
+    observeMcpActivity,
+    r2,
+  );
 };
 
 /**
@@ -40422,6 +43884,11 @@ export const enterpriseDeviceViewHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseDeviceViewApi>,
 ) =>
   handlers
+    .handle("searchDevices", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchDevices(request, params.tenantId, query),
+      ),
+    )
     .handle("listDeviceViews", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listDeviceViews(request, params.tenantId),
@@ -40512,6 +43979,16 @@ export const enterpriseVppUserHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseVppUserApi>,
 ) =>
   handlers
+    .handle("listVppFleet", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listVppFleet(request, params.tenantId, query),
+      ),
+    )
+    .handle("listVppAssignments", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listVppAssignments(request, params.tenantId),
+      ),
+    )
     .handle("assignVppUsers", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.assignVppUsers(request, params.tenantId, params.adamId, payload),
@@ -40522,6 +43999,23 @@ export const enterpriseVppUserHandlers = (
         service.releaseVppUsers(request, params.tenantId, params.adamId, payload),
       ),
     );
+
+export const enterpriseWatchHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseWatchApi>,
+) =>
+  handlers.handleRaw("getAppleWatchEnrollmentProfile", ({ request, params }) =>
+    Effect.flatMap(EnterpriseService, (service) => {
+      const headers = Object.fromEntries(headersFromRequest(request));
+      const forwarded = headers["x-forwarded-for"]?.split(",")[0]?.trim();
+
+      return Effect.map(
+        service.getAppleWatchEnrollmentProfile(params.token, {
+          ip: headers["cf-connecting-ip"] ?? forwarded,
+        }),
+        (result) => appleEnrollmentProfileResponse(result),
+      );
+    }),
+  );
 
 export const enterpriseDashboardHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseDashboardApi>,
@@ -40636,6 +44130,11 @@ export const enterpriseUserHandlers = (
     .handle("getUser", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getUser(request, params.tenantId, params.userId),
+      ),
+    )
+    .handle("patchUserAppleAccount", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchUserAppleAccount(request, params.tenantId, params.userId, payload),
       ),
     )
     .handle("listUserMergeCandidates", ({ request, params }) =>
@@ -41171,21 +44670,6 @@ export const enterpriseHandlers = (
         service.patchTenant(request, params.tenantId, payload),
       ),
     )
-    .handle("getEntraDirectorySync", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.getEntraDirectorySync(request, params.tenantId),
-      ),
-    )
-    .handle("patchEntraDirectorySync", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchEntraDirectorySync(request, params.tenantId, payload),
-      ),
-    )
-    .handle("syncEntraDirectory", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.syncEntraDirectory(request, params.tenantId),
-      ),
-    )
     .handle("listEntraDomains", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listEntraDomains(request, params.tenantId),
@@ -41687,11 +45171,6 @@ export const enterpriseHandlers = (
         service.listVppAssets(request, params.tenantId),
       ),
     )
-    .handle("listVppAssignments", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.listVppAssignments(request, params.tenantId),
-      ),
-    )
     .handle("installVppAsset", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.installVppAsset(request, params.tenantId, params.adamId, payload),
@@ -41710,11 +45189,6 @@ export const enterpriseHandlers = (
     .handle("listDevices", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listDevices(request, params.tenantId, query),
-      ),
-    )
-    .handle("searchDevices", ({ request, params, query }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.searchDevices(request, params.tenantId, query),
       ),
     )
     .handle("listDashboards", ({ request, params }) =>
@@ -41933,36 +45407,6 @@ export const enterpriseHandlers = (
         service.getCredentialHealth(request, params.tenantId),
       ),
     )
-    .handle("listApplications", ({ request, params, query }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.listApplications(request, params.tenantId, query),
-      ),
-    )
-    .handle("getApplicationInventory", ({ request, params, query }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.getApplicationInventory(request, params.tenantId, query),
-      ),
-    )
-    .handle("getApplication", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.getApplication(request, params.tenantId, params.id),
-      ),
-    )
-    .handle("createApplication", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.createApplication(request, params.tenantId, payload),
-      ),
-    )
-    .handle("saveApplication", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.saveApplication(request, params.tenantId, params.id, payload),
-      ),
-    )
-    .handle("deleteApplications", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.deleteApplications(request, params.tenantId, payload),
-      ),
-    )
     .handle("patchApplicationStorefronts", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.patchApplicationStorefronts(request, params.tenantId, params.id, payload),
@@ -42117,6 +45561,36 @@ export const enterpriseApplicationHandlers = (
           params.sha256,
         ),
       ),
+    )
+    .handle("listApplications", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listApplications(request, params.tenantId, query),
+      ),
+    )
+    .handle("getApplicationInventory", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApplicationInventory(request, params.tenantId, query),
+      ),
+    )
+    .handle("getApplication", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApplication(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("createApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createApplication(request, params.tenantId, payload),
+      ),
+    )
+    .handle("saveApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.saveApplication(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("deleteApplications", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteApplications(request, params.tenantId, payload),
+      ),
     );
 
 /** Deployment cutover handlers; registered against their own API group. */
@@ -42150,11 +45624,125 @@ export const enterpriseCutoverHandlers = (
 export const enterpriseIdentityHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseIdentityApi>,
 ) =>
-  handlers.handle("linkDirectoryUserSso", ({ request, params }) =>
-    Effect.flatMap(EnterpriseService, (service) =>
-      service.linkDirectoryUserSso(request, params.tenantId, params.id),
-    ),
-  );
+  handlers
+    .handle("linkDirectoryUserSso", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.linkDirectoryUserSso(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("getEntraDirectorySync", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getEntraDirectorySync(request, params.tenantId),
+      ),
+    )
+    .handle("patchEntraDirectorySync", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchEntraDirectorySync(request, params.tenantId, payload),
+      ),
+    )
+    .handle("syncEntraDirectory", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncEntraDirectory(request, params.tenantId),
+      ),
+    )
+    .handle("getEntraCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getEntraCompliance(request, params.tenantId),
+      ),
+    )
+    .handle("patchEntraCompliance", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchEntraCompliance(request, params.tenantId, payload),
+      ),
+    )
+    .handle("previewEntraCompliance", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.previewEntraCompliance(request, params.tenantId, query),
+      ),
+    )
+    .handle("syncEntraCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncEntraCompliance(request, params.tenantId),
+      ),
+    );
+
+/** Tenant Self Service handlers. */
+export const enterpriseSelfServiceHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSelfServiceApi>,
+) =>
+  handlers
+    .handle("getSelfServicePortal", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServicePortal(request, params.tenantId),
+      ),
+    )
+    .handle("getSelfServiceAdmin", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceAdmin(request, params.tenantId),
+      ),
+    )
+    .handle("patchSelfServiceSettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceSettings(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchSelfServiceApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceApplication(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("patchSelfServiceScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSelfServiceScript(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("installSelfServiceApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.installSelfServiceApplication(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("runSelfServiceScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.runSelfServiceScript(request, params.tenantId, params.id, payload),
+      ),
+    );
+
+/**
+ * The first-class end-user portal handlers.
+ *
+ * These endpoints are session-authenticated but not tenant-member scoped: the
+ * service resolves `tenantSlug` and the signed-in account to a directory
+ * person, then enforces publication, assignment and device ownership itself.
+ */
+export const enterpriseSelfServiceEntryHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSelfServiceEntryApi>,
+) =>
+  handlers
+    .handle("getSelfServiceEntry", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceEntry(request, params.tenantSlug),
+      ),
+    )
+    .handle("getSelfServiceEntryApproval", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceEntryApproval(request, params.tenantSlug, params.approvalId),
+      ),
+    )
+    .handle("installSelfServiceEntryApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.installSelfServiceEntryApplication(
+          request,
+          params.tenantSlug,
+          params.id,
+          payload,
+        ),
+      ),
+    )
+    .handle("runSelfServiceEntryScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.runSelfServiceEntryScript(request, params.tenantSlug, params.id, payload),
+      ),
+    );
 
 /**
  * Script management handlers. Registered against `scriptApi`, a group separate
@@ -42391,6 +45979,61 @@ export const restrictedSoftwareHandlers = (
       ),
     );
 
+/**
+ * Endpoint-security configuration handlers. Registered against a dedicated
+ * group so the generated client type stays small.
+ */
+export const securityHandlers = (handlers: HttpApiBuilder.Handlers.FromGroup<typeof securityApi>) =>
+  handlers
+    .handle("getSecurityOverview", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSecurityOverview(request, params.tenantId),
+      ),
+    )
+    .handle("getDeviceSecurity", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getDeviceSecurity(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("listSecurityEvents", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listSecurityEvents(request, params.tenantId, query),
+      ),
+    )
+    .handle("patchSecuritySettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSecuritySettings(request, params.tenantId, payload),
+      ),
+    )
+    .handle("createSecurityProvider", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createSecurityProvider(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchSecurityProvider", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchSecurityProvider(request, params.tenantId, params.providerId, payload),
+      ),
+    )
+    .handle("deleteSecurityProvider", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteSecurityProvider(request, params.tenantId, params.providerId),
+      ),
+    );
+
+export const securityIngestHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof securityIngestApi>,
+) =>
+  handlers
+    .handle("reportSecurityAgent", ({ request, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) => service.reportSecurityAgent(request, payload)),
+    )
+    .handle("ingestSecurityWebhook", ({ request, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.ingestSecurityWebhook(request, payload),
+      ),
+    );
+
 export const restrictedSoftwareAgentHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof restrictedSoftwareAgentApi>,
 ) =>
@@ -42415,6 +46058,14 @@ export const scriptAgentHandlers = (
     .handle("reportWindowsActivation", ({ request, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.reportWindowsActivation(request, payload),
+      ),
+    )
+    .handle("syncWindowsAgentApps", ({ request }) =>
+      Effect.flatMap(EnterpriseService, (service) => service.syncWindowsAgentApps(request)),
+    )
+    .handle("reportWindowsAgentAppResult", ({ request, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.reportWindowsAgentAppResult(request, payload),
       ),
     );
 
@@ -42458,5 +46109,77 @@ export const enterpriseJobHandlers = (
               },
             }),
         ),
+      ),
+    );
+
+/**
+ * Apple School Manager routes.
+ *
+ * The group is separate from the main Enterprise group (declaration size), so
+ * it needs its own thin handler mapping. Every method delegates to the same
+ * service object, keeping permission, audit and tenant scoping identical.
+ */
+export const enterpriseSchoolHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSchoolApi>,
+) =>
+  handlers
+    .handle("getAppleSchoolManager", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAppleSchoolManager(request, params.tenantId),
+      ),
+    )
+    .handle("uploadAsmApiCredential", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.uploadAsmApiCredential(request, params.tenantId, payload),
+      ),
+    )
+    .handle("deleteAsmApiCredential", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteAsmApiCredential(request, params.tenantId),
+      ),
+    )
+    .handle("uploadAsmRosterCredential", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.uploadAsmRosterCredential(request, params.tenantId, payload),
+      ),
+    )
+    .handle("deleteAsmRosterCredential", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteAsmRosterCredential(request, params.tenantId),
+      ),
+    )
+    .handle("syncAsmDevices", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncAsmDevices(request, params.tenantId),
+      ),
+    )
+    .handle("syncAsmRoster", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncAsmRoster(request, params.tenantId),
+      ),
+    )
+    .handle("listAsmDevices", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listAsmDevices(request, params.tenantId),
+      ),
+    )
+    .handle("getAsmDevice", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAsmDevice(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("assignAsmDevice", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.assignAsmDevice(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("getAsmDeviceProfileUrl", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getAsmDeviceProfileUrl(request, params.tenantId, params.serial),
+      ),
+    )
+    .handle("updateAsmEducationSettings", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.updateAsmEducationSettings(request, params.tenantId, payload),
       ),
     );

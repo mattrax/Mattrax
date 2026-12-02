@@ -20,10 +20,13 @@ import type {
   enterpriseListApi,
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
+  enterpriseSelfServiceApi,
+  enterpriseSelfServiceEntryApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
   enterpriseVppUserApi,
+  enterpriseWatchApi,
   enterpriseWindowsApi,
   softwareComplianceApi,
   applicationUsageAgentApi,
@@ -32,7 +35,10 @@ import type {
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
+  securityApi,
+  securityIngestApi,
   scriptApi,
+  enterpriseSchoolApi,
 } from "./Http/index.js";
 import type { AUTH_API_METHODS } from "./Http/index.js";
 import type { EnterpriseApiMethod } from "./Http/index.js";
@@ -55,10 +61,14 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseListApi
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
+  | typeof enterpriseSchoolApi
+  | typeof enterpriseSelfServiceApi
+  | typeof enterpriseSelfServiceEntryApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
   | typeof enterpriseVppUserApi
+  | typeof enterpriseWatchApi
   | typeof enterpriseWindowsApi
   | typeof softwareComplianceApi
   | typeof applicationUsageAgentApi
@@ -67,7 +77,9 @@ type EnterpriseEndpointGroup =
   | typeof restrictedSoftwareApi
   | typeof patchPolicyApi
   | typeof scriptAgentApi
-  | typeof scriptApi;
+  | typeof scriptApi
+  | typeof securityApi
+  | typeof securityIngestApi;
 
 type EnterpriseEndpoint = HttpApiGroup.Endpoints<EnterpriseEndpointGroup>;
 
@@ -233,6 +245,11 @@ export type EnterpriseServiceContract<R> = {
     approvalId: ParamOf<"approveApprovalRequest", "approvalId">,
     payload: PayloadOf<"approveApprovalRequest">,
   ) => ServiceEffect<"approveApprovalRequest", R>;
+  assignAsmDevice: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"assignAsmDevice", "tenantId">,
+    serial: ParamOf<"assignAsmDevice", "serial">,
+  ) => ServiceEffect<"assignAsmDevice", R>;
   assignAppleBusinessManagerDevice: (
     request: HttpServerRequest,
     tenantId: ParamOf<"assignAppleBusinessManagerDevice", "tenantId">,
@@ -459,6 +476,14 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"createWebhookEndpoint", "tenantId">,
     payload: PayloadOf<"createWebhookEndpoint">,
   ) => ServiceEffect<"createWebhookEndpoint", R>;
+  deleteAsmApiCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteAsmApiCredential", "tenantId">,
+  ) => ServiceEffect<"deleteAsmApiCredential", R>;
+  deleteAsmRosterCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteAsmRosterCredential", "tenantId">,
+  ) => ServiceEffect<"deleteAsmRosterCredential", R>;
   deleteAppleBusinessManagerToken: (
     request: HttpServerRequest,
     tenantId: ParamOf<"deleteAppleBusinessManagerToken", "tenantId">,
@@ -753,6 +778,20 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getApnsIdentity", "tenantId">,
   ) => ServiceEffect<"getApnsIdentity", R>;
+  getAppleSchoolManager: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAppleSchoolManager", "tenantId">,
+  ) => ServiceEffect<"getAppleSchoolManager", R>;
+  getAsmDevice: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAsmDevice", "tenantId">,
+    serial: ParamOf<"getAsmDevice", "serial">,
+  ) => ServiceEffect<"getAsmDevice", R>;
+  getAsmDeviceProfileUrl: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getAsmDeviceProfileUrl", "tenantId">,
+    serial: ParamOf<"getAsmDeviceProfileUrl", "serial">,
+  ) => ServiceEffect<"getAsmDeviceProfileUrl", R>;
   getAppleBusinessManager: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getAppleBusinessManager", "tenantId">,
@@ -778,6 +817,14 @@ export type EnterpriseServiceContract<R> = {
   ) => Effect.Effect<
     { readonly profile: Uint8Array; readonly filename: string },
     ErrorOf<"getAppleEnrollmentProfile">,
+    R
+  >;
+  getAppleWatchEnrollmentProfile: (
+    token: ParamOf<"getAppleWatchEnrollmentProfile", "token">,
+    options?: { readonly ip?: string | null },
+  ) => Effect.Effect<
+    { readonly profile: Uint8Array; readonly filename: string },
+    ErrorOf<"getAppleWatchEnrollmentProfile">,
     R
   >;
   getAppleFdeEscrowKey: (
@@ -887,6 +934,10 @@ export type EnterpriseServiceContract<R> = {
       readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<SuccessOf<"getEnrollment">, ErrorOf<"getEnrollment">, R>;
+  getEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getEntraCompliance", "tenantId">,
+  ) => ServiceEffect<"getEntraCompliance", R>;
   getEntraDirectorySync: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getEntraDirectorySync", "tenantId">,
@@ -946,6 +997,49 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"getRestrictedSoftware", "tenantId">,
     id: ParamOf<"getRestrictedSoftware", "id">,
   ) => ServiceEffect<"getRestrictedSoftware", R>;
+  getSecurityOverview: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSecurityOverview", "tenantId">,
+  ) => ServiceEffect<"getSecurityOverview", R>;
+  getDeviceSecurity: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getDeviceSecurity", "tenantId">,
+    id: ParamOf<"getDeviceSecurity", "id">,
+  ) => ServiceEffect<"getDeviceSecurity", R>;
+  listSecurityEvents: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listSecurityEvents", "tenantId">,
+    query: QueryOf<"listSecurityEvents">,
+  ) => ServiceEffect<"listSecurityEvents", R>;
+  patchSecuritySettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSecuritySettings", "tenantId">,
+    payload: PayloadOf<"patchSecuritySettings">,
+  ) => ServiceEffect<"patchSecuritySettings", R>;
+  createSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"createSecurityProvider", "tenantId">,
+    payload: PayloadOf<"createSecurityProvider">,
+  ) => ServiceEffect<"createSecurityProvider", R>;
+  patchSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSecurityProvider", "tenantId">,
+    providerId: ParamOf<"patchSecurityProvider", "providerId">,
+    payload: PayloadOf<"patchSecurityProvider">,
+  ) => ServiceEffect<"patchSecurityProvider", R>;
+  deleteSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteSecurityProvider", "tenantId">,
+    providerId: ParamOf<"deleteSecurityProvider", "providerId">,
+  ) => ServiceEffect<"deleteSecurityProvider", R>;
+  reportSecurityAgent: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"reportSecurityAgent">,
+  ) => ServiceEffect<"reportSecurityAgent", R>;
+  ingestSecurityWebhook: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"ingestSecurityWebhook">,
+  ) => ServiceEffect<"ingestSecurityWebhook", R>;
   getScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getScript", "tenantId">,
@@ -1088,6 +1182,35 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"installApplication", "tenantId">,
     id: ParamOf<"installApplication", "id">,
   ) => ServiceEffect<"installApplication", R>;
+  installSelfServiceEntryApplication: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"installSelfServiceEntryApplication", "tenantSlug">,
+    id: ParamOf<"installSelfServiceEntryApplication", "id">,
+    payload: PayloadOf<"installSelfServiceEntryApplication">,
+  ) => ServiceEffect<"installSelfServiceEntryApplication", R>;
+  installSelfServiceApplication: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"installSelfServiceApplication", "tenantId">,
+    id: ParamOf<"installSelfServiceApplication", "id">,
+    payload: PayloadOf<"installSelfServiceApplication">,
+  ) => ServiceEffect<"installSelfServiceApplication", R>;
+  getSelfServiceAdmin: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSelfServiceAdmin", "tenantId">,
+  ) => ServiceEffect<"getSelfServiceAdmin", R>;
+  getSelfServiceEntry: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"getSelfServiceEntry", "tenantSlug">,
+  ) => ServiceEffect<"getSelfServiceEntry", R>;
+  getSelfServiceEntryApproval: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"getSelfServiceEntryApproval", "tenantSlug">,
+    approvalId: ParamOf<"getSelfServiceEntryApproval", "approvalId">,
+  ) => ServiceEffect<"getSelfServiceEntryApproval", R>;
+  getSelfServicePortal: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSelfServicePortal", "tenantId">,
+  ) => ServiceEffect<"getSelfServicePortal", R>;
   installVppAsset: (
     request: HttpServerRequest,
     tenantId: ParamOf<"installVppAsset", "tenantId">,
@@ -1110,6 +1233,10 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"linkDirectoryUserSso", "tenantId">,
     id: ParamOf<"linkDirectoryUserSso", "id">,
   ) => ServiceEffect<"linkDirectoryUserSso", R>;
+  listAsmDevices: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listAsmDevices", "tenantId">,
+  ) => ServiceEffect<"listAsmDevices", R>;
   listAbmDevices: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listAbmDevices", "tenantId">,
@@ -1302,6 +1429,11 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"listVppAssignments", "tenantId">,
   ) => ServiceEffect<"listVppAssignments", R>;
+  listVppFleet: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listVppFleet", "tenantId">,
+    query?: QueryOf<"listVppFleet">,
+  ) => ServiceEffect<"listVppFleet", R>;
   listWebhookDeliveries: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listWebhookDeliveries", "tenantId">,
@@ -1330,6 +1462,11 @@ export type EnterpriseServiceContract<R> = {
     userId: ParamOf<"mergeDirectoryUsers", "userId">,
     payload: PayloadOf<"mergeDirectoryUsers">,
   ) => ServiceEffect<"mergeDirectoryUsers", R>;
+  previewEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"previewEntraCompliance", "tenantId">,
+    query?: QueryOf<"previewEntraCompliance">,
+  ) => ServiceEffect<"previewEntraCompliance", R>;
   patchAppleByodConfig: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchAppleByodConfig", "tenantId">,
@@ -1402,6 +1539,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchEnrollmentQuestions", "tenantId">,
     payload: PayloadOf<"patchEnrollmentQuestions">,
   ) => ServiceEffect<"patchEnrollmentQuestions", R>;
+  patchEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchEntraCompliance", "tenantId">,
+    payload: PayloadOf<"patchEntraCompliance">,
+  ) => ServiceEffect<"patchEntraCompliance", R>;
   patchEntraDirectorySync: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchEntraDirectorySync", "tenantId">,
@@ -1459,11 +1601,34 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchScriptSettings", "tenantId">,
     payload: PayloadOf<"patchScriptSettings">,
   ) => ServiceEffect<"patchScriptSettings", R>;
+  patchSelfServiceApplication: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceApplication", "tenantId">,
+    id: ParamOf<"patchSelfServiceApplication", "id">,
+    payload: PayloadOf<"patchSelfServiceApplication">,
+  ) => ServiceEffect<"patchSelfServiceApplication", R>;
+  patchSelfServiceScript: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceScript", "tenantId">,
+    id: ParamOf<"patchSelfServiceScript", "id">,
+    payload: PayloadOf<"patchSelfServiceScript">,
+  ) => ServiceEffect<"patchSelfServiceScript", R>;
+  patchSelfServiceSettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSelfServiceSettings", "tenantId">,
+    payload: PayloadOf<"patchSelfServiceSettings">,
+  ) => ServiceEffect<"patchSelfServiceSettings", R>;
   patchSsoConfig: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchSsoConfig", "tenantId">,
     payload: PayloadOf<"patchSsoConfig">,
   ) => ServiceEffect<"patchSsoConfig", R>;
+  patchUserAppleAccount: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchUserAppleAccount", "tenantId">,
+    userId: ParamOf<"patchUserAppleAccount", "userId">,
+    payload: PayloadOf<"patchUserAppleAccount">,
+  ) => ServiceEffect<"patchUserAppleAccount", R>;
   patchTenant: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchTenant", "tenantId">,
@@ -1644,6 +1809,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     payload: PayloadOf<"reportWindowsActivation">,
   ) => ServiceEffect<"reportWindowsActivation", R>;
+  reportWindowsAgentAppResult: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"reportWindowsAgentAppResult">,
+  ) => ServiceEffect<"reportWindowsAgentAppResult", R>;
   requestAccountRecovery: (
     request: HttpServerRequest,
     payload: PayloadOf<"requestAccountRecovery">,
@@ -1737,6 +1906,18 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"runScript", "id">,
     payload: PayloadOf<"runScript">,
   ) => ServiceEffect<"runScript", R>;
+  runSelfServiceEntryScript: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"runSelfServiceEntryScript", "tenantSlug">,
+    id: ParamOf<"runSelfServiceEntryScript", "id">,
+    payload: PayloadOf<"runSelfServiceEntryScript">,
+  ) => ServiceEffect<"runSelfServiceEntryScript", R>;
+  runSelfServiceScript: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"runSelfServiceScript", "tenantId">,
+    id: ParamOf<"runSelfServiceScript", "id">,
+    payload: PayloadOf<"runSelfServiceScript">,
+  ) => ServiceEffect<"runSelfServiceScript", R>;
   runTenantBackup: (
     request: HttpServerRequest,
     tenantId: ParamOf<"runTenantBackup", "tenantId">,
@@ -1828,6 +2009,14 @@ export type EnterpriseServiceContract<R> = {
     payload: PayloadOf<"submitEnrollmentAnswers">,
     options?: { readonly headers?: Readonly<Record<string, string | undefined>> },
   ) => ServiceEffect<"submitEnrollmentAnswers", R>;
+  syncAsmDevices: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncAsmDevices", "tenantId">,
+  ) => ServiceEffect<"syncAsmDevices", R>;
+  syncAsmRoster: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncAsmRoster", "tenantId">,
+  ) => ServiceEffect<"syncAsmRoster", R>;
   syncAppleBusinessManager: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncAppleBusinessManager", "tenantId">,
@@ -1836,6 +2025,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"syncAutopilotDevices", "tenantId">,
   ) => ServiceEffect<"syncAutopilotDevices", R>;
+  syncEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncEntraCompliance", "tenantId">,
+  ) => ServiceEffect<"syncEntraCompliance", R>;
   syncEntraDirectory: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncEntraDirectory", "tenantId">,
@@ -1855,6 +2048,7 @@ export type EnterpriseServiceContract<R> = {
     payload: PayloadOf<"syncPolicies">,
   ) => ServiceEffect<"syncPolicies", R>;
   syncScriptAgent: (request: HttpServerRequest) => ServiceEffect<"syncScriptAgent", R>;
+  syncWindowsAgentApps: (request: HttpServerRequest) => ServiceEffect<"syncWindowsAgentApps", R>;
   syncTenantAndroid: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncTenantAndroid", "tenantId">,
@@ -1910,6 +2104,21 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"uploadApns", "tenantId">,
     payload: PayloadOf<"uploadApns">,
   ) => ServiceEffect<"uploadApns", R>;
+  updateAsmEducationSettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"updateAsmEducationSettings", "tenantId">,
+    payload: PayloadOf<"updateAsmEducationSettings">,
+  ) => ServiceEffect<"updateAsmEducationSettings", R>;
+  uploadAsmApiCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"uploadAsmApiCredential", "tenantId">,
+    payload: PayloadOf<"uploadAsmApiCredential">,
+  ) => ServiceEffect<"uploadAsmApiCredential", R>;
+  uploadAsmRosterCredential: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"uploadAsmRosterCredential", "tenantId">,
+    payload: PayloadOf<"uploadAsmRosterCredential">,
+  ) => ServiceEffect<"uploadAsmRosterCredential", R>;
   uploadAppleBusinessManagerToken: (
     request: HttpServerRequest,
     tenantId: ParamOf<"uploadAppleBusinessManagerToken", "tenantId">,

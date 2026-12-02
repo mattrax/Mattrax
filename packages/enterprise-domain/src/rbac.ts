@@ -25,8 +25,13 @@ export const PERMISSIONS = [
   "applications.write",
   "scripts.read",
   "scripts.write",
+  "self_service.read",
+  "self_service.use",
+  "self_service.write",
   "restricted_software.read",
   "restricted_software.write",
+  "security.read",
+  "security.write",
   "dashboards.read",
   "dashboards.write",
   "enrollment.read",
@@ -84,6 +89,28 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
         label: "Hand over devices",
         description:
           "Export escrowed device secrets in a passphrase-sealed archive before deleting the device.",
+      },
+    ],
+  },
+  {
+    id: "self-service",
+    label: "Self Service",
+    description: "The end-user portal, its published items and its tenant configuration.",
+    permissions: [
+      {
+        id: "self_service.read",
+        label: "Use Self Service",
+        description: "See the tenant's Self Service portal and published items.",
+      },
+      {
+        id: "self_service.use",
+        label: "Install and run self-service items",
+        description: "Install an approved app or run an approved script on a linked device.",
+      },
+      {
+        id: "self_service.write",
+        label: "Configure Self Service",
+        description: "Enable the portal and choose which applications and scripts are published.",
       },
     ],
   },
@@ -157,6 +184,23 @@ export const PERMISSION_GROUPS: ReadonlyArray<{
         id: "restricted_software.write",
         label: "Manage restricted software",
         description: "Create, edit, scope and delete deny-list rules.",
+      },
+    ],
+  },
+  {
+    id: "security",
+    label: "Endpoint security",
+    description: "Endpoint-protection providers, detections and compliance.",
+    permissions: [
+      {
+        id: "security.read",
+        label: "View endpoint security",
+        description: "See agent state, detections and the fleet security view.",
+      },
+      {
+        id: "security.write",
+        label: "Manage endpoint security",
+        description: "Connect providers and change protection policy, retention and alerts.",
       },
     ],
   },
@@ -355,12 +399,20 @@ export const BUILT_IN_ROLE_PERMISSIONS: Record<BuiltInTenantRole, ReadonlyArray<
   // Webhook secrets, delivery history, backups and the approval queue are
   // operational admin surfaces. Backups contain full tenant data and stay with
   // owners; the queue exposes destructive requests and who is deciding them.
-  member: READ_PERMISSIONS.filter(
-    (permission) =>
-      permission !== "webhooks.read" &&
-      permission !== "approvals.read" &&
-      !permission.startsWith("backups."),
-  ),
+  // Self Service is the one action a read-only member may take: installing an
+  // approved app or running an approved script is bounded by the item's own
+  // assignment and never exposes tenant administration. Every other member
+  // permission remains read-only; endpoint-security state stays admin/auditor.
+  member: [
+    ...READ_PERMISSIONS.filter(
+      (permission) =>
+        permission !== "webhooks.read" &&
+        permission !== "approvals.read" &&
+        permission !== "security.read" &&
+        !permission.startsWith("backups."),
+    ),
+    "self_service.use",
+  ],
   auditor: READ_PERMISSIONS.filter(
     (permission) =>
       permission !== "webhooks.read" &&
@@ -501,6 +553,16 @@ export const readPermissionFor = (permission: string): Permission | undefined =>
   return companion !== permission && isPermission(companion) ? companion : undefined;
 };
 
+/**
+ * Coarse "does this credential grant any mutation?" fallback for methods that
+ * do not map to a permission.
+ *
+ * `self_service.use` is deliberately excluded: it authorises one bounded
+ * self-service action, not general tenant writes. Tokens that hold it reach
+ * `installSelfServiceApplication`/`runSelfServiceScript` through their mapped
+ * required permission; treating it as a write grant here would let a narrowly
+ * scoped token fall through to an unmapped admin mutation.
+ */
 export const hasAnyWritePermission = (permissions: ReadonlySet<string>): boolean =>
   [...permissions].some(
     (permission) =>

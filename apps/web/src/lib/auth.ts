@@ -91,6 +91,7 @@ type AuthUser = {
   name: string;
   email: string;
   emailVerified: boolean;
+  emailVerifiedBy?: "mattrax" | "idp" | null;
   image?: string | null;
 };
 
@@ -150,6 +151,7 @@ const userFromSession = (session: Session | null | undefined): AuthUser | undefi
         name: session.claims.name,
         email: session.claims.email,
         emailVerified: session.claims.emailVerified,
+        emailVerifiedBy: session.claims.emailVerifiedBy ?? null,
         image: null,
       }
     : undefined;
@@ -401,6 +403,7 @@ const SessionPayload = Schema.Struct({
     name: Schema.String,
     email: Schema.String,
     emailVerified: Schema.Boolean,
+    emailVerifiedBy: Schema.optional(Schema.NullOr(Schema.Literals(["mattrax", "idp"]))),
   }),
   /** The SSR shell snapshot; absent on a plain `getSession` answer. */
   me: Schema.optional(MeResponse),

@@ -67,6 +67,7 @@ export const QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
     defaultValue: "apple",
     options: [
       { value: "apple", label: "Apple" },
+      { value: "watch", label: "Apple Watch" },
       { value: "win", label: "Windows" },
       { value: "android", label: "Android" },
     ],
@@ -278,6 +279,7 @@ export const USER_QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
     options: [
       { value: "entra", label: "Microsoft Entra ID" },
       { value: "google", label: "Google Workspace" },
+      { value: "asm", label: "Apple School Manager" },
       { value: "scim", label: "SCIM directory" },
       { value: "manual", label: "Local / manual" },
     ],

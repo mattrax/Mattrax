@@ -41,6 +41,7 @@ import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise
 import {
   DEVICE_SEARCH_MAX_OFFSET,
   WindowsActivationStatus,
+  isAppleWatchDevice,
 } from "@mattrax/enterprise-domain/client";
 import type {
   DeviceHealthFilter,
@@ -272,6 +273,8 @@ export default function DevicesPage() {
 
   const initialProto = (): DeviceRow["proto"] | "" => search().proto ?? "";
 
+  const initialKind = (): "watch" | "" => (search().kind === "watch" ? "watch" : "");
+
   const initialStale = (): string => search().staleDays ?? "";
 
   const initialHealth = (): DeviceHealthFilter | "" => search().health ?? "";
@@ -308,6 +311,7 @@ export default function DevicesPage() {
   );
   const [status, setStatus] = createSignal<DeviceRow["status"] | "">(initialStatus());
   const [proto, setProto] = createSignal<DeviceRow["proto"] | "">(initialProto());
+  const [kind, setKind] = createSignal<"watch" | "">(initialKind());
   const [groupId, setGroupId] = createSignal(search().groupId ?? "");
   const [staleDays, setStaleDays] = createSignal(initialStale());
   const [health, setHealth] = createSignal<DeviceHealthFilter | "">(initialHealth());
@@ -504,6 +508,7 @@ export default function DevicesPage() {
       match: match(),
       status: status(),
       proto: proto(),
+      kind: kind(),
       groupId: groupId(),
       staleDays: staleDays(),
       health: health(),
@@ -540,6 +545,8 @@ export default function DevicesPage() {
       if (state.status) next.status = state.status;
 
       if (state.proto) next.proto = state.proto;
+
+      if (state.kind) next.kind = state.kind;
 
       if (state.groupId) next.groupId = state.groupId;
 
@@ -598,6 +605,7 @@ export default function DevicesPage() {
     match: search().match ?? DEVICE_SEARCH_DEFAULT_MATCH,
     status: initialStatus(),
     proto: initialProto(),
+    kind: initialKind(),
     groupId: search().groupId ?? "",
     staleDays: initialStale(),
     health: initialHealth(),
@@ -629,6 +637,7 @@ export default function DevicesPage() {
         match: match(),
         status: status(),
         proto: proto(),
+        kind: kind(),
         groupId: groupId(),
         staleDays: staleDays(),
         health: health(),
@@ -658,6 +667,11 @@ export default function DevicesPage() {
       if (filters.status !== local.status) setStatus(filters.status);
 
       if (filters.proto !== local.proto) setProto(filters.proto);
+
+      if (filters.kind !== local.kind) {
+        setKind(filters.kind);
+        setPage(0);
+      }
 
       if (filters.groupId !== local.groupId) setGroupId(filters.groupId);
 
@@ -757,6 +771,7 @@ export default function DevicesPage() {
     match: match(),
     status: status() || undefined,
     proto: proto() || undefined,
+    kind: kind() || undefined,
     groupId: groupId() || undefined,
     staleDays: staleDays() ? Number(staleDays()) : undefined,
     health: health() || undefined,
@@ -863,6 +878,14 @@ export default function DevicesPage() {
           { value: "win", label: "Windows" },
           { value: "android", label: "Android" },
         ],
+      },
+      {
+        id: "kind",
+        label: "Device type",
+        icon: Smartphone,
+        kind: "select",
+        operators: [{ value: "is", label: "is" }],
+        options: [{ value: "watch", label: "Apple Watch" }],
       },
       {
         id: "groupId",
@@ -998,6 +1021,7 @@ export default function DevicesPage() {
     deviceFilterConditions({
       status: status(),
       proto: proto(),
+      kind: kind(),
       groupId: groupId(),
       health: health(),
       push: push(),
@@ -1015,6 +1039,7 @@ export default function DevicesPage() {
   const applyFilters = (next: ReadonlyArray<FilterCondition>) => {
     setStatus("");
     setProto("");
+    setKind("");
     setGroupId("");
     setHealth("");
     setPush("");
@@ -1052,6 +1077,7 @@ export default function DevicesPage() {
             Schema.decodeUnknownOption(Schema.Literals(["apple", "win", "android"]))(value),
           ) ?? "",
         );
+      else if (condition.field === "kind") setKind(value === "watch" ? "watch" : "");
       else if (condition.field === "groupId") setGroupId(value);
       else if (condition.field === "health")
         setHealth(
@@ -1180,7 +1206,14 @@ export default function DevicesPage() {
       id: "platform",
       header: "Platform",
       icon: MonitorSmartphone,
-      cell: (row) => <PlatformBadge proto={row.proto} />,
+      cell: (row) => (
+        <span class="inline-flex items-center gap-1.5">
+          <PlatformBadge proto={row.proto} />
+          <Show when={isAppleWatchDevice(row)}>
+            <Badge variant="outline">Watch</Badge>
+          </Show>
+        </span>
+      ),
     },
     {
       id: "activation",
@@ -1342,6 +1375,7 @@ export default function DevicesPage() {
       debouncedQ() ||
       status() ||
       proto() ||
+      kind() ||
       groupId() ||
       staleDays() ||
       health() ||
@@ -1359,6 +1393,7 @@ export default function DevicesPage() {
     setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
     setStatus("");
     setProto("");
+    setKind("");
     setGroupId("");
     setStaleDays("");
     setHealth("");

@@ -13,7 +13,11 @@ import {
   makePasskeyRegistrationServices,
 } from "@yielded/auth-persistence-drizzle/Mysql2";
 import { Db, passkeyRegistrationMapping } from "@mattrax/enterprise-core";
-import { PASSKEY_MODULE_ID, Registration } from "@mattrax/enterprise-domain";
+import {
+  PASSKEY_MODULE_ID,
+  Registration,
+  selfServiceEmailFallbackAllowed,
+} from "@mattrax/enterprise-domain";
 import { Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import mysql from "mysql2/promise";
 import type { ConnectionOptions, RowDataPacket } from "mysql2/promise";
@@ -62,6 +66,7 @@ const startMysqlFixture = async (): Promise<MysqlFixture> => {
       name varchar(255) NOT NULL,
       email varchar(320) NOT NULL,
       email_verified boolean NOT NULL DEFAULT false,
+      email_verified_by varchar(16),
       image text,
       default_tenant_id varchar(255),
       disabled boolean NOT NULL DEFAULT false,
@@ -394,9 +399,17 @@ describe.skipIf(!process.env.TEST_MYSQL_URL)("registration grants on disposable 
     expect(account).toMatchObject({
       email: "ada@example.com",
       email_verified: 1,
+      email_verified_by: "mattrax",
       disabled: 0,
       passkey_enabled: 1,
     });
+    // The account the real ceremony created carries Mattrax's own proof, so
+    // the Self Service email fallback accepts it without any seeded row.
+    expect(
+      selfServiceEmailFallbackAllowed({
+        emailVerifiedBy: account.email_verified_by as "mattrax" | "idp" | null,
+      }),
+    ).toBe(true);
     expect(
       await fixture.query<RowDataPacket[]>("SELECT * FROM auth_passkeyCredentials"),
     ).toHaveLength(1);

@@ -32,6 +32,16 @@ describe("device query", () => {
       evaluateDeviceQuery({ all: [{ field: "platform", value: "apple" }] }, device(), { now }),
     ).toBe(true);
     expect(
+      evaluateDeviceQuery({ all: [{ field: "platform", value: "watch" }] }, device(), { now }),
+    ).toBe(false);
+    expect(
+      evaluateDeviceQuery(
+        { all: [{ field: "platform", value: "watch" }] },
+        device({ model: "Watch6,1", osEdition: "watchOS" }),
+        { now },
+      ),
+    ).toBe(true);
+    expect(
       evaluateDeviceQuery({ all: [{ field: "osVersion", op: "gte", value: "14.4" }] }, device(), {
         now,
       }),

@@ -21,6 +21,9 @@ on:
   pull_request:
     paths:
       - "apps/mattraxd/**"
+      # The agent embeds this catalogue with include_str!, so a catalogue change
+      # must rebuild and retest the agent even though it lives in a TS package.
+      - "packages/enterprise-domain/src/endpointCatalogue.json"
       - ".github/workflows/release-agent.yml"
   schedule:
     # 03:17 UTC, off the hour to avoid the usual CI thundering herd.

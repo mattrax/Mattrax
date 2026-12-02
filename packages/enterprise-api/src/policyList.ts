@@ -1,4 +1,7 @@
-import { parseOsUpdateConfiguration } from "@mattrax/enterprise-domain";
+import {
+  appleAppProtectionPayload,
+  parseOsUpdateConfiguration,
+} from "@mattrax/enterprise-domain";
 import type { PolicyDeliveryInfo, PolicyDeliveryState } from "@mattrax/enterprise-domain";
 import {
   configurationDeclarationIdentifier,
@@ -289,6 +292,11 @@ export const isDeclarableAppleKind = (kind: string, data?: unknown) => {
     case "certificate":
     case "declaration":
       return true;
+    case "appProtection":
+      // A BYOD app-protection configuration publishes a legacy declaration
+      // only when it carries an Apple projection. Android-only settings never
+      // produce one, and a supervised or macOS device reports it as skipped.
+      return data !== undefined && appleAppProtectionPayload(data) !== null;
     case "osUpdate": {
       if (
         parsed.platform !== "macos" &&

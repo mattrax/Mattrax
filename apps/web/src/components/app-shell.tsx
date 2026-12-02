@@ -63,6 +63,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   User,
   UsersRound,
 } from "~/components/ui/app-icons";
@@ -581,6 +582,9 @@ function navFor(tenantId: string | undefined): NavItem[] {
     item("scripts", "Scripts", tenant.scripts(), CommandIcon, "tenant", {
       permission: "scripts.read",
     }),
+    item("self-service", "Self Service", tenant.selfService(), Sparkles, "tenant", {
+      permission: "self_service.read",
+    }),
     item(
       "restricted-software",
       "Restricted software",
@@ -589,6 +593,9 @@ function navFor(tenantId: string | undefined): NavItem[] {
       "tenant",
       { permission: "restricted_software.read" },
     ),
+    item("security", "Endpoint security", tenant.security(), ShieldCheck, "tenant", {
+      permission: "security.read",
+    }),
   ];
 }
 

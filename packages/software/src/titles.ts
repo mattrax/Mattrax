@@ -96,7 +96,7 @@ const windowsStore = (microsoftStoreId: string, note?: string): CatalogueDeploym
   microsoftStoreId,
   note:
     note ??
-    "Microsoft Store/MSIX delivery is not wired into the Windows MDM path yet (#568). The listing is recorded so the title can be added without re-research.",
+    "Microsoft Store installs use EnterpriseModernAppManagement StoreInstall, which is keyed by Package Family Name. Enter that family name when adding the title; the Store product id is metadata.",
 });
 
 const windowsExe = (url: string, note?: string): CatalogueDeployment => ({
@@ -107,7 +107,7 @@ const windowsExe = (url: string, note?: string): CatalogueDeployment => ({
   url,
   note:
     note ??
-    "The vendor ships an EXE, which needs the Win32 app path (mattraxd install commands) tracked in #568. It cannot be installed over OMA-DM.",
+    "The vendor ships an EXE. Add a Win32 installer with its SHA-256, install/uninstall commands and detection rules; the mattraxd agent downloads, verifies and runs it as SYSTEM.",
 });
 
 const windowsMsix = (url: string, note?: string): CatalogueDeployment => ({
@@ -118,7 +118,7 @@ const windowsMsix = (url: string, note?: string): CatalogueDeployment => ({
   url,
   note:
     note ??
-    "MSIX delivery through EnterpriseModernAppManagement is tracked in #568; the file is recorded so packaging work does not start from scratch.",
+    "MSIX installs through EnterpriseModernAppManagement HostedInstall. Enter the package's Package Family Name, or upload the MSIX on the application and add it there.",
 });
 
 const vendorDownload = (
@@ -279,7 +279,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
       windowsStore("9WZDNCRDK3WP"),
       windowsExe(
         "https://slack.com/downloads/windows",
-        "Slack publishes an enterprise MSI per release. Supply the MSI URL and ProductCode once Win32/MSI packaging is available (#568/#589).",
+        "Slack publishes an enterprise MSI per release. Supply the MSI URL and ProductCode, or an EXE URL with Win32 metadata and its SHA-256.",
       ),
       ...iosPlay("618783545", "com.tinyspeck.chatlyio", "com.Slack"),
     ],
@@ -304,7 +304,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
       windowsStore("XP8BT8DW290MPQ"),
       windowsMsix(
         "https://go.microsoft.com/fwlink/?linkid=2196106",
-        "Microsoft ships Teams as an MSIX bootstrapper. MSIX delivery is part of #568.",
+        "Microsoft ships Teams as an MSIX bootstrapper. MSIX delivery needs the package's family name and an MSIX package URL.",
       ),
       ...iosPlay("1113153706", "com.microsoft.skype.teams", "com.microsoft.teams"),
     ],
@@ -427,7 +427,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     platforms: ["macos", "windows"],
     popularity: 97,
     notes:
-      "The macOS PKG is a multi-app distribution package. Mattrax records it under com.microsoft.Word so inventory has one bundle to reconcile; the package installs every Office app it contains. Windows ODT produces a setup.exe, not an MSI, so it is not deployable until the Win32 path (#568) or an administratively built MSI exists.",
+      "The macOS PKG is a multi-app distribution package. Mattrax records it under com.microsoft.Word so inventory has one bundle to reconcile; the package installs every Office app it contains. Windows ODT produces a setup.exe, so it needs a Win32 installer with its SHA-256 and detection rules, or an administratively built MSI.",
     deployments: [
       applePkg(
         "https://go.microsoft.com/fwlink/?linkid=525133",
@@ -438,7 +438,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://www.microsoft.com/microsoft-365/enterprise/office-deployment-tool",
-        "The Office Deployment Tool downloads and runs setup.exe. That needs the Win32 app path (#568), or an MSI built and signed by your packaging team.",
+        "The Office Deployment Tool downloads and runs setup.exe. Add it as a Win32 installer with its SHA-256 and detection rules, or use an MSI built and signed by your packaging team.",
       ),
     ],
   },
@@ -746,7 +746,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     name: "Windows Terminal",
     vendor: "Microsoft",
     description:
-      "Microsoft's tabbed terminal for Windows. Distributed through the Microsoft Store/MSIX, which needs the Windows Store path (#568).",
+      "Microsoft's tabbed terminal for Windows. Distributed through the Microsoft Store/MSIX; add its Package Family Name to deploy it.",
     category: "developer",
     aliases: ["terminal", "windows terminal", "wt"],
     website: "https://aka.ms/terminal",
@@ -950,7 +950,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://tailscale.com/download/windows",
-        "Tailscale publishes versioned MSIs. Supply a verified MSI URL and ProductCode once the Win32/MSI catalogue feed exists (#568/#589).",
+        "Tailscale publishes versioned MSIs. Supply a verified MSI URL and ProductCode, or a Win32 installer with its SHA-256.",
       ),
       ...iosPlay("1470499037", "io.tailscale.ipn.ios", "com.tailscale.ipn"),
     ],
@@ -1313,7 +1313,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://education.minecraft.net/en-us/get-started/download",
-        "Microsoft publishes a Windows education installer. It is not an MSI, so it needs the Win32 path (#568) or an administratively packaged MSI.",
+        "Microsoft publishes a Windows education installer. It is not an MSI, so add it as a Win32 installer with its SHA-256, or use an administratively packaged MSI.",
       ),
       vendorDownload(
         "macos",

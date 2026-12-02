@@ -18,6 +18,11 @@ export type EnterpriseAuthUser = {
   readonly name: string;
   readonly email: string;
   readonly emailVerified: boolean;
+  /**
+   * Which authority proved the address. Only `mattrax` may be used for
+   * features that need ownership; `idp` and null stay fail-closed.
+   */
+  readonly emailVerifiedBy: "mattrax" | "idp" | null;
   readonly image?: string | null;
   readonly authRevision: string;
   readonly defaultTenantId: string | null;

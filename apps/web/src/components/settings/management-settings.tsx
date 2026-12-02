@@ -1,7 +1,7 @@
 import { useParams } from "@solidjs/router";
 import { Option, Schema } from "effect";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { ErrorText, Field, Panel, QueryError } from "~/components/mdm/common";
 import TimeHoverCard from "~/components/time-hover-card";
 import { LoadingState } from "@mattrax/ui";
@@ -9,7 +9,7 @@ import SetupNotice from "~/components/settings/setup-notice";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { Button } from "@mattrax/ui";
-import { Checkbox } from "@mattrax/ui";
+import { Checkbox, CheckboxField } from "@mattrax/ui";
 import { Input, NativeSelect } from "@mattrax/ui";
 import {
   Boxes,
@@ -26,6 +26,7 @@ import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   AndroidEnterpriseInfo,
   AppleBusinessManagerInfo,
+  AppleSchoolManagerInfo,
   AutopilotDeviceInfo,
   AutopilotProfileInfo,
   VppInfo,
@@ -76,6 +77,12 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
   );
 
   const abm = useQuery(() => sectionQuery(enterpriseQueries.abm(params.tenantId), "apple"));
+
+  const asm = useQuery(() => sectionQuery(enterpriseQueries.asm(params.tenantId), "apple"));
+
+  const asmDevices = useQuery(() =>
+    sectionQuery(enterpriseQueries.asmDevices(params.tenantId), "apple"),
+  );
 
   const vpp = useQuery(() => sectionQuery(enterpriseQueries.vpp(params.tenantId), "apple"));
   const vppAssets = useQuery(() =>
@@ -183,6 +190,21 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
   const [abmClientId, setAbmClientId] = createSignal("");
   const [abmKeyId, setAbmKeyId] = createSignal("");
   const [abmTeamId, setAbmTeamId] = createSignal("");
+  const [asmContent, setAsmContent] = createSignal("");
+  const [asmFileName, setAsmFileName] = createSignal("");
+  const [asmClientId, setAsmClientId] = createSignal("");
+  const [asmKeyId, setAsmKeyId] = createSignal("");
+  const [asmTeamId, setAsmTeamId] = createSignal("");
+  const [asmRosterContent, setAsmRosterContent] = createSignal("");
+  const [asmRosterFileName, setAsmRosterFileName] = createSignal("");
+  const [asmRosterClientId, setAsmRosterClientId] = createSignal("");
+  const [asmRosterClientSecret, setAsmRosterClientSecret] = createSignal("");
+  const [asmRosterRefreshToken, setAsmRosterRefreshToken] = createSignal("");
+  const [asmEducationEnabled, setAsmEducationEnabled] = createSignal(false);
+  const [asmMaximumUsers, setAsmMaximumUsers] = createSignal("");
+  const [asmTemporaryOnly, setAsmTemporaryOnly] = createSignal(false);
+  const [asmSessionTimeout, setAsmSessionTimeout] = createSignal("");
+  const [asmGuestAllowed, setAsmGuestAllowed] = createSignal(true);
   const [vppContent, setVppContent] = createSignal("");
   const [vppEncoding, setVppEncoding] = createSignal<"text" | "base64">("text");
   const [vppFileName, setVppFileName] = createSignal("");
@@ -199,6 +221,26 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
         setAbmContent(await file.text());
         setAbmEncoding("text");
       }
+    } catch {
+      // User cancelled.
+    }
+  };
+
+  const chooseAsmFile = async () => {
+    try {
+      const file = await selectFile(".pem,.json,.txt");
+      setAsmFileName(file.name);
+      setAsmContent(await file.text());
+    } catch {
+      // User cancelled.
+    }
+  };
+
+  const chooseAsmRosterFile = async () => {
+    try {
+      const file = await selectFile(".json,.txt");
+      setAsmRosterFileName(file.name);
+      setAsmRosterContent(await file.text());
     } catch {
       // User cancelled.
     }
@@ -262,6 +304,121 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
     onError: (_error, _variables, restore) => restore?.(),
     onSettled: () => void qc.invalidateQueries({ queryKey: enterpriseKeys.abm(params.tenantId) }),
   }));
+
+  const uploadAsmApi = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.uploadAsmApiCredential(params.tenantId, {
+        content: asmContent(),
+        fileName: asmFileName() || undefined,
+        clientId: asmClientId() || undefined,
+        keyId: asmKeyId() || undefined,
+        teamId: asmTeamId() || undefined,
+      }),
+    onSuccess: async () => {
+      setAsmContent("");
+      setAsmFileName("");
+      await qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) });
+    },
+  }));
+
+  const deleteAsmApi = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () => enterprise.deleteAsmApiCredential(params.tenantId),
+    onMutate: async () =>
+      optimisticUpdate<AppleSchoolManagerInfo>(
+        qc,
+        enterpriseKeys.asm(params.tenantId),
+        (current) => ({
+          ...current,
+          apiConfigured: false,
+          status: "unconfigured",
+          appleOrgId: null,
+          appleOrgName: null,
+          mdmServerId: null,
+          lastError: null,
+          deviceCount: 0,
+          assignedCount: 0,
+        }),
+      ),
+    onError: (_error, _variables, restore) => restore?.(),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) });
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.asmDevices(params.tenantId) });
+    },
+  }));
+
+  const syncAsmDeviceList = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () => enterprise.syncAsmDevices(params.tenantId),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) });
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.asmDevices(params.tenantId) });
+    },
+  }));
+
+  const uploadAsmRoster = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.uploadAsmRosterCredential(params.tenantId, {
+        content: asmRosterContent(),
+        fileName: asmRosterFileName() || undefined,
+        clientId: asmRosterClientId() || undefined,
+        clientSecret: asmRosterClientSecret() || undefined,
+        refreshToken: asmRosterRefreshToken() || undefined,
+      }),
+    onSuccess: async () => {
+      setAsmRosterContent("");
+      setAsmRosterFileName("");
+      await qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) });
+    },
+  }));
+
+  const deleteAsmRoster = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () => enterprise.deleteAsmRosterCredential(params.tenantId),
+    onSettled: () => void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) }),
+  }));
+
+  const syncAsmRosterNow = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () => enterprise.syncAsmRoster(params.tenantId),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) });
+      void qc.invalidateQueries({ queryKey: ["enterprise", "users"] });
+      void qc.invalidateQueries({ queryKey: ["enterprise", "groups"] });
+    },
+  }));
+
+  const saveAsmEducation = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: () =>
+      enterprise.updateAsmEducationSettings(params.tenantId, {
+        enabled: asmEducationEnabled(),
+        sharedIpad: {
+          maximumUsers: asmMaximumUsers().trim() ? Number(asmMaximumUsers()) : null,
+          temporarySessionOnly: asmTemporaryOnly(),
+          temporarySessionTimeoutSeconds: asmSessionTimeout().trim()
+            ? Number(asmSessionTimeout())
+            : null,
+          guestSessionAllowed: asmGuestAllowed(),
+        },
+      }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: enterpriseKeys.asm(params.tenantId) }),
+  }));
+
+  createEffect(
+    () => asm.data,
+    (data) => {
+      if (!data) return;
+
+      setAsmEducationEnabled(data.educationEnabled);
+      setAsmMaximumUsers(data.sharedIpadSettings?.maximumUsers?.toString() ?? "");
+      setAsmTemporaryOnly(data.sharedIpadSettings?.temporarySessionOnly ?? false);
+      setAsmSessionTimeout(data.sharedIpadSettings?.temporarySessionTimeoutSeconds?.toString() ?? "");
+      setAsmGuestAllowed(data.sharedIpadSettings?.guestSessionAllowed ?? true);
+    },
+  );
 
   const uploadVpp = useMutation(() => ({
     meta: { inlineError: true },
@@ -1089,6 +1246,360 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
       </Show>
 
       <Show when={props.section === "apple"}>
+        <Panel title="Apple School Manager">
+          <div class="flex items-start gap-3 text-xs">
+            <span class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground">
+              <ShieldCheck class="size-4" />
+            </span>
+            <div class="min-w-0 flex-1 space-y-3">
+              <QueryError error={asm.error} onRetry={() => void asm.refetch()} />
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="font-medium text-foreground">Education devices and rosters</p>
+                <Show when={asm.data}>
+                  {(data) => (
+                    <Chip
+                      capitalize
+                      tone={
+                        data().status === "active"
+                          ? "success"
+                          : data().apiConfigured
+                            ? "warning"
+                            : "neutral"
+                      }
+                    >
+                      {!data().apiConfigured ? "No API account" : data().status}
+                    </Chip>
+                  )}
+                </Show>
+              </div>
+              <Show
+                when={asm.data}
+                fallback={
+                  <Show when={!asm.error}>
+                    <LoadingState label="Loading Apple School Manager…" size={16} />
+                  </Show>
+                }
+              >
+                {(data) => (
+                  <>
+                    <p class="text-xs leading-relaxed text-muted-foreground">
+                      Connect an Apple School Manager API account for device assignment and ADE, and
+                      authorize the Roster API app for users and classes. Apple exposes devices
+                      through the school API and rosters through a separate OAuth grant; one can be
+                      connected without the other.
+                    </p>
+                    <div class="space-y-1 text-xs leading-relaxed text-muted-foreground">
+                      <Show when={data().appleOrgName}>
+                        <p>{data().appleOrgName}</p>
+                      </Show>
+                      <Show when={data().appleOrgId}>
+                        <p class="break-all font-mono text-xs text-foreground">
+                          {data().appleOrgId}
+                        </p>
+                      </Show>
+                      <p>
+                        {data().deviceCount} ASM device{data().deviceCount === 1 ? "" : "s"} ·{" "}
+                        {data().assignedCount} assigned
+                        <Show when={data().lastSyncedAt} fallback={" · not synced yet"}>
+                          {" · last sync "}
+                          <TimeHoverCard
+                            label="Last ASM device sync"
+                            value={data().lastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </Show>
+                      </p>
+                      <p>
+                        Roster API{" "}
+                        {data().rosterConfigured
+                          ? `connected${data().rosterOrgName ? ` to ${data().rosterOrgName}` : ""}`
+                          : "not connected"}
+                        <Show when={data().rosterCounts}>
+                          {(counts) => (
+                            <>
+                              {" · "}
+                              {counts().users} user{counts().users === 1 ? "" : "s"} ·{" "}
+                              {counts().classes} class{counts().classes === 1 ? "" : "es"}
+                            </>
+                          )}
+                        </Show>
+                      </p>
+                      <Show when={data().rosterLastSyncedAt}>
+                        <p>
+                          Rosters synced{" "}
+                          <TimeHoverCard
+                            label="Last roster sync"
+                            value={data().rosterLastSyncedAt}
+                            display="local"
+                            class="inline w-auto"
+                          />
+                        </p>
+                      </Show>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() => syncAsmDeviceList.mutate()}
+                        disabled={!writable() || !data().apiConfigured || syncAsmDeviceList.isPending}
+                      >
+                        <RotateCcw class="size-4" />
+                        {syncAsmDeviceList.isPending ? "Syncing…" : "Sync devices"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => syncAsmRosterNow.mutate()}
+                        disabled={!writable() || !data().rosterConfigured || syncAsmRosterNow.isPending}
+                      >
+                        <RotateCcw class="size-4" />
+                        {syncAsmRosterNow.isPending ? "Syncing…" : "Sync rosters"}
+                      </Button>
+                      <Show when={data().apiConfigured}>
+                        <Button
+                          variant="outline"
+                          onClick={() => deleteAsmApi.mutate()}
+                          disabled={!writable() || deleteAsmApi.isPending}
+                        >
+                          Remove API account
+                        </Button>
+                      </Show>
+                      <Show when={data().rosterConfigured}>
+                        <Button
+                          variant="outline"
+                          onClick={() => deleteAsmRoster.mutate()}
+                          disabled={!writable() || deleteAsmRoster.isPending}
+                        >
+                          Disconnect rosters
+                        </Button>
+                      </Show>
+                    </div>
+                    <Show when={data().lastError}>
+                      <p class="rounded-lg border border-warning/25 bg-warning/[0.06] p-3 text-xs leading-relaxed text-warning-foreground">
+                        {data().lastError}
+                      </p>
+                    </Show>
+                    <Show when={data().rosterLastError}>
+                      <p class="rounded-lg border border-warning/25 bg-warning/[0.06] p-3 text-xs leading-relaxed text-warning-foreground">
+                        {data().rosterLastError}
+                      </p>
+                    </Show>
+                    <Show when={!data().apiConfigured}>
+                      <form
+                        class="space-y-3 border-t border-border pt-4"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          uploadAsmApi.mutate();
+                        }}
+                      >
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                          Create an API account in Apple School Manager → Settings → API keys. The
+                          credential must have the school API scope; Mattrax validates it before
+                          storing it encrypted.
+                        </p>
+                        <div class="grid gap-3 md:grid-cols-3">
+                          <Field label="Client ID">
+                            <Input
+                              value={asmClientId()}
+                              onInput={(event) => setAsmClientId(event.currentTarget.value)}
+                            />
+                          </Field>
+                          <Field label="Key ID">
+                            <Input
+                              value={asmKeyId()}
+                              onInput={(event) => setAsmKeyId(event.currentTarget.value)}
+                            />
+                          </Field>
+                          <Field label="Team ID (optional)">
+                            <Input
+                              value={asmTeamId()}
+                              onInput={(event) => setAsmTeamId(event.currentTarget.value)}
+                            />
+                          </Field>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Button type="button" variant="outline" onClick={chooseAsmFile}>
+                            Choose .pem
+                          </Button>
+                          <Show when={asmFileName()}>
+                            <span class="min-w-0 break-all text-xs text-muted-foreground">
+                              {asmFileName()}
+                            </span>
+                          </Show>
+                        </div>
+                        <ErrorText error={uploadAsmApi.error} />
+                        <Button
+                          type="submit"
+                          disabled={!writable() || uploadAsmApi.isPending || !asmContent()}
+                        >
+                          {uploadAsmApi.isPending ? "Validating…" : "Save ASM API credential"}
+                        </Button>
+                      </form>
+                    </Show>
+                    <Show when={!data().rosterConfigured}>
+                      <form
+                        class="space-y-3 border-t border-border pt-4"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          uploadAsmRoster.mutate();
+                        }}
+                      >
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                          Authorize the Mattrax app for Roster API user and class access in Apple
+                          School Manager, then upload the OAuth JSON bundle containing{" "}
+                          <span class="font-mono">clientId</span>,{" "}
+                          <span class="font-mono">clientSecret</span> and{" "}
+                          <span class="font-mono">refreshToken</span>. Users and classes are
+                          imported into the tenant directory; duplicate people owned by another
+                          directory source are left alone.
+                        </p>
+                        <div class="grid gap-3 md:grid-cols-3">
+                          <Field label="Client ID">
+                            <Input
+                              value={asmRosterClientId()}
+                              onInput={(event) => setAsmRosterClientId(event.currentTarget.value)}
+                            />
+                          </Field>
+                          <Field label="Client secret">
+                            <Input
+                              type="password"
+                              value={asmRosterClientSecret()}
+                              onInput={(event) => setAsmRosterClientSecret(event.currentTarget.value)}
+                            />
+                          </Field>
+                          <Field label="Refresh token">
+                            <Input
+                              type="password"
+                              value={asmRosterRefreshToken()}
+                              onInput={(event) => setAsmRosterRefreshToken(event.currentTarget.value)}
+                            />
+                          </Field>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Button type="button" variant="outline" onClick={chooseAsmRosterFile}>
+                            Choose JSON
+                          </Button>
+                          <Show when={asmRosterFileName()}>
+                            <span class="min-w-0 break-all text-xs text-muted-foreground">
+                              {asmRosterFileName()}
+                            </span>
+                          </Show>
+                        </div>
+                        <ErrorText error={uploadAsmRoster.error} />
+                        <Button
+                          type="submit"
+                          disabled={
+                            !writable() ||
+                            uploadAsmRoster.isPending ||
+                            (!asmRosterContent() &&
+                              (!asmRosterClientId() ||
+                                !asmRosterClientSecret() ||
+                                !asmRosterRefreshToken()))
+                          }
+                        >
+                          {uploadAsmRoster.isPending ? "Validating…" : "Save Roster credential"}
+                        </Button>
+                      </form>
+                    </Show>
+                    <div class="space-y-3 border-t border-border pt-4">
+                      <div class="flex items-center justify-between gap-3">
+                        <div>
+                          <p class="font-medium text-foreground">Shared iPad settings</p>
+                          <p class="text-xs leading-relaxed text-muted-foreground">
+                            Delivered to every iPad in a device enrollment for this tenant.
+                            Settings take effect only when the device is actually in Shared iPad
+                            mode; Apple does not report that mode, so Mattrax cannot detect it.
+                            Disabling education removes the guest-session restriction but does not
+                            revert temporary-session or resident-user values already sent.
+                          </p>
+                        </div>
+                        <CheckboxField
+                          checked={asmEducationEnabled()}
+                          onCheckedChange={setAsmEducationEnabled}
+                          label="Education features"
+                        />
+                      </div>
+                      <Show when={asmEducationEnabled()}>
+                        <div class="grid gap-3 md:grid-cols-2">
+                          <Field label="Maximum resident users">
+                            <Input
+                              type="number"
+                              min="1"
+                              max="1000"
+                              disabled={asmTemporaryOnly()}
+                              placeholder={
+                                asmTemporaryOnly()
+                                  ? "Ignored for temporary sessions only"
+                                  : "Apple default (10)"
+                              }
+                              value={asmTemporaryOnly() ? "" : asmMaximumUsers()}
+                              onInput={(event) => setAsmMaximumUsers(event.currentTarget.value)}
+                            />
+                          </Field>
+                          <Field label="Temporary session timeout (seconds)">
+                            <Input
+                              type="number"
+                              min="30"
+                              max="129600"
+                              placeholder="Apple default"
+                              value={asmSessionTimeout()}
+                              onInput={(event) => setAsmSessionTimeout(event.currentTarget.value)}
+                            />
+                          </Field>
+                        </div>
+                        <div class="flex flex-wrap gap-4">
+                          <CheckboxField
+                            checked={asmTemporaryOnly()}
+                            onCheckedChange={(checked) => {
+                              setAsmTemporaryOnly(checked);
+                              if (checked) setAsmGuestAllowed(true);
+                            }}
+                            label="Temporary sessions only"
+                          />
+                          <CheckboxField
+                            checked={asmGuestAllowed()}
+                            onCheckedChange={setAsmGuestAllowed}
+                            disabled={asmTemporaryOnly()}
+                            label="Allow guest sessions"
+                            description={
+                              asmTemporaryOnly()
+                                ? "Required while temporary sessions are the only mode."
+                                : undefined
+                            }
+                          />
+                        </div>
+                      </Show>
+                      <ErrorText error={saveAsmEducation.error} />
+                      <Button
+                        variant="outline"
+                        onClick={() => saveAsmEducation.mutate()}
+                        disabled={!writable() || saveAsmEducation.isPending}
+                      >
+                        {saveAsmEducation.isPending ? "Saving…" : "Save education settings"}
+                      </Button>
+                    </div>
+                    <Show when={asmDevices.data && asmDevices.data.devices.length > 0}>
+                      <div class="space-y-1 border-t border-border pt-3 text-xs">
+                        <p class="font-medium text-foreground">Devices</p>
+                        <For each={asmDevices.data?.devices ?? []}>
+                          {(device) => (
+                            <p class="flex flex-wrap items-center gap-2 text-muted-foreground">
+                              <span class="font-mono text-foreground">{device.serial}</span>
+                              <span>{device.model ?? device.deviceFamily ?? "Unknown model"}</span>
+                              <span>{device.enrollmentState.toLowerCase()}</span>
+                            </p>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </div>
+          </div>
+        </Panel>
+      </Show>
+
+      <Show when={props.section === "apple"}>
         <Panel title="Apps and Books (VPP)">
           <div class="flex items-start gap-3 text-xs">
             <span class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground">
@@ -1163,6 +1674,13 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                           </p>
                         </Show>
                       </div>
+                      <p class="text-xs leading-relaxed text-muted-foreground">
+                        User licences use each person's Apple Account when one is set on their page,
+                        falling back to the directory email. The Apps &amp; Books view under
+                        Applications shows who holds each seat and warns when assignments exceed
+                        purchased seats. Disabled people and people removed from every granting
+                        group are released by the scheduled sync.
+                      </p>
                       <div class="flex flex-wrap gap-2">
                         <Button
                           variant="outline"

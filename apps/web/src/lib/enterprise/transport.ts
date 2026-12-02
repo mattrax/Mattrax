@@ -47,6 +47,7 @@ import {
   patchPolicyHttpApi,
   restrictedSoftwareHttpApi,
   scriptHttpApi,
+  securityHttpApi,
 } from "@mattrax/enterprise-domain/client";
 import type { DeviceSearchQuery } from "@mattrax/enterprise-domain/client";
 
@@ -104,6 +105,7 @@ const enterpriseClientCache = createClientCache();
 const scriptClientCache = createClientCache();
 const migrationClientCache = createClientCache();
 const restrictedSoftwareClientCache = createClientCache();
+const securityClientCache = createClientCache();
 const patchPolicyClientCache = createClientCache();
 
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
@@ -119,7 +121,10 @@ type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["Ente
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseWindows"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseOnboarding"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"] &
-  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseJob"];
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseJob"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSchool"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSelfService"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSelfServiceEntry"];
 
 type EnterpriseAccountClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAccount"];
 
@@ -317,6 +322,22 @@ const restrictedSoftwareClientEffect = (context: EnterpriseRequestContext = {}) 
   );
 };
 
+/** Endpoint security is its own contract for the same declaration-size reason. */
+const securityClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
+
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    securityClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(securityHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
+      ),
+    ),
+  );
+};
+
 /**
  * Per-call request seams. Production callers omit both; tests provide a fake
  * transport and, for SSR header assertions, a request event. Unlike a module
@@ -477,6 +498,9 @@ function endpoint<A, E>(
         ...client.EnterpriseOnboarding,
         ...client.EnterpriseApproval,
         ...client.EnterpriseJob,
+        ...client.EnterpriseSchool,
+        ...client.EnterpriseSelfService,
+        ...client.EnterpriseSelfServiceEntry,
       })),
     call,
     options,
@@ -609,6 +633,7 @@ type RestrictedSoftwareApiClient = Effect.Success<
   ReturnType<typeof restrictedSoftwareClientEffect>
 >["RestrictedSoftwareApi"];
 
+type SecurityApiClient = Effect.Success<ReturnType<typeof securityClientEffect>>["SecurityApi"];
 type PatchPolicyApiClient = Effect.Success<ReturnType<typeof patchPolicyClientEffect>>["PatchPolicyApi"];
 
 function patchPolicyEndpoint<A, E>(
@@ -629,6 +654,17 @@ function restrictedSoftwareEndpoint<A, E>(
   return endpointWith(
     (context) =>
       Effect.map(restrictedSoftwareClientEffect(context), (client) => client.RestrictedSoftwareApi),
+    call,
+    options,
+  );
+}
+
+function securityEndpoint<A, E>(
+  call: (api: SecurityApiClient) => Effect.Effect<A, E, never>,
+  options: EndpointStepUp = { stepUp: false },
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(securityClientEffect(context), (client) => client.SecurityApi),
     call,
     options,
   );
@@ -664,6 +700,7 @@ export type {
   EnterpriseCutoverClient,
   EnterpriseSoftwareComplianceClient,
   FleetMigrationApiClient,
+  SecurityApiClient,
 };
 
 export {
@@ -684,6 +721,7 @@ export {
   migrationEndpoint,
   patchPolicyEndpoint,
   restrictedSoftwareEndpoint,
+  securityEndpoint,
   scriptEndpoint,
   download,
 };

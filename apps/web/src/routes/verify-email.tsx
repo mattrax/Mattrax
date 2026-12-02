@@ -7,6 +7,7 @@ import { Match } from "effect";
 import { createSignal, onSettled, Show } from "solid-js";
 import EmailCodeForm from "~/components/email-code-form";
 import { authClient } from "~/lib/auth";
+import { needsMattraxEmailVerification } from "~/lib/email-verification";
 import { Spinner } from "@mattrax/ui";
 
 const primaryLink =
@@ -168,7 +169,9 @@ export default function VerifyEmailPage() {
             >
               {(user) => (
                 <Show
-                  when={!user().emailVerified}
+                  // A legacy or IdP-verified account may still need Mattrax's
+                  // own proof before Self Service can match it by email.
+                  when={needsMattraxEmailVerification(user())}
                   fallback={
                     <div class="space-y-5 text-center">
                       <h1 class="text-2xl font-semibold text-foreground">Email verified</h1>

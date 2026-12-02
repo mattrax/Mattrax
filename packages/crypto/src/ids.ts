@@ -93,7 +93,8 @@ export const RestrictedSoftwareId = {
   schema: RestrictedSoftwareIdSchema,
   make: (): RestrictedSoftwareId => `rs_${newId()}` as RestrictedSoftwareId,
   fromParam: (value: string): RestrictedSoftwareId => value as RestrictedSoftwareId,
-  is: (value: unknown): value is RestrictedSoftwareId => Schema.is(RestrictedSoftwareIdSchema)(value),
+  is: (value: unknown): value is RestrictedSoftwareId =>
+    Schema.is(RestrictedSoftwareIdSchema)(value),
 };
 
 export const EnrollmentIdSchema = Schema.String.pipe(Schema.brand("EnrollmentId"));
@@ -476,14 +477,17 @@ export const WebhookId = {
   is: (value: unknown): value is WebhookId => Schema.is(WebhookIdSchema)(value),
 };
 
-export const ApplicationUninstallIdSchema = Schema.String.pipe(Schema.brand("ApplicationUninstallId"));
+export const ApplicationUninstallIdSchema = Schema.String.pipe(
+  Schema.brand("ApplicationUninstallId"),
+);
 export type ApplicationUninstallId = typeof ApplicationUninstallIdSchema.Type;
 export const ApplicationUninstallId = {
   prefix: "un_" as const,
   schema: ApplicationUninstallIdSchema,
   make: (): ApplicationUninstallId => `un_${newId()}` as ApplicationUninstallId,
   fromParam: (value: string): ApplicationUninstallId => value as ApplicationUninstallId,
-  is: (value: unknown): value is ApplicationUninstallId => Schema.is(ApplicationUninstallIdSchema)(value),
+  is: (value: unknown): value is ApplicationUninstallId =>
+    Schema.is(ApplicationUninstallIdSchema)(value),
 };
 
 export const ApprovalIdSchema = Schema.String.pipe(Schema.brand("ApprovalId"));
@@ -554,4 +558,24 @@ export const ViolationId = {
   make: (): ViolationId => `vio_${newId()}` as ViolationId,
   fromParam: (value: string): ViolationId => value as ViolationId,
   is: (value: unknown): value is ViolationId => Schema.is(ViolationIdSchema)(value),
+};
+
+export const SecurityProviderIdSchema = Schema.String.pipe(Schema.brand("SecurityProviderId"));
+export type SecurityProviderId = typeof SecurityProviderIdSchema.Type;
+export const SecurityProviderId = {
+  prefix: "sec_" as const,
+  schema: SecurityProviderIdSchema,
+  make: (): SecurityProviderId => `sec_${newId()}` as SecurityProviderId,
+  fromParam: (value: string): SecurityProviderId => value as SecurityProviderId,
+  is: (value: unknown): value is SecurityProviderId => Schema.is(SecurityProviderIdSchema)(value),
+};
+
+export const SecurityEventIdSchema = Schema.String.pipe(Schema.brand("SecurityEventId"));
+export type SecurityEventId = typeof SecurityEventIdSchema.Type;
+export const SecurityEventId = {
+  prefix: "sev_" as const,
+  schema: SecurityEventIdSchema,
+  make: (): SecurityEventId => `sev_${newId()}` as SecurityEventId,
+  fromParam: (value: string): SecurityEventId => value as SecurityEventId,
+  is: (value: unknown): value is SecurityEventId => Schema.is(SecurityEventIdSchema)(value),
 };

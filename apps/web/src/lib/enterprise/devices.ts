@@ -280,7 +280,8 @@ export const createDevicesClient = () => ({
         | "set-lock-screen-message"
         | "fresh-start"
         | "collect-diagnostics"
-        | "rotate-bitlocker-key";
+        | "rotate-bitlocker-key"
+        | "selective-wipe";
       deviceName?: string;
       lockScreenMessage?: string;
       lockScreenIncludeAssetTag?: boolean;

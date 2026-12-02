@@ -3,6 +3,7 @@ import type { HttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { recorder } from "../../config/testing/recorder.ts";
 import { ScimMembershipNotifier, makeScimOperations } from "@mattrax/enterprise-api";
+import { applyAsmRoster } from "@mattrax/enterprise-backend";
 import { makeDb, runEffect } from "./helpers.js";
 import { HttpClientTest } from "./httpClient.js";
 
@@ -61,6 +62,143 @@ describe("ScimOperations users", () => {
       email: "ada@example.com",
       externalId: "idp-1",
       name: "Ada Lovelace",
+      source: "scim",
+      disabled: false,
+    });
+  });
+
+  it("never rewrites an Entra-owned provider id or name", async () => {
+    const db = makeDb();
+    const timestamp = new Date("2026-12-02T00:00:00.000Z");
+
+    db.store.user.push({
+      id: "entra-1",
+      organizationId,
+      name: "Entra Ada",
+      email: "ada@example.com",
+      externalId: "entra-ada",
+      source: "entra",
+      disabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const result = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+        name: { formatted: "SCIM Ada" },
+      }),
+    );
+
+    expect(result.created).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "entra-1")).toMatchObject({
+      source: "entra",
+      externalId: "entra-ada",
+      name: "Entra Ada",
+    });
+  });
+
+  it("keeps SCIM ownership when ASM runs after provisioning", async () => {
+    const db = makeDb();
+    const scim = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+      }),
+    );
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [
+          {
+            externalId: "asm-ada",
+            email: "ada@example.com",
+            name: "ASM Ada",
+            roles: ["Student"],
+            locationIds: [],
+          },
+        ],
+        classes: [
+          {
+            externalId: "asm-class-1",
+            name: "Maths",
+            membershipExternalIds: ["asm-ada"],
+          },
+        ],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === scim.user.id)).toMatchObject({
+      source: "scim",
+      externalId: "scim-ada",
+    });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === scim.user.id)).toMatchObject({
+      source: "scim",
+      disabled: false,
+    });
+  });
+
+  it("takes SCIM ownership of an ASM row and protects it from ASM removal", async () => {
+    const db = makeDb();
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [
+          {
+            externalId: "asm-ada",
+            email: "ada@example.com",
+            name: "ASM Ada",
+            roles: ["Student"],
+            locationIds: [],
+          },
+        ],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    const asmUser = db.store.user.find((user: any) => user.email === "ada@example.com");
+
+    const scim = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+      }),
+    );
+
+    expect(scim.created).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === asmUser.id)).toMatchObject({
+      source: "scim",
+      externalId: "scim-ada",
+    });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === asmUser.id)).toMatchObject({
       source: "scim",
       disabled: false,
     });
@@ -252,7 +390,7 @@ describe("ScimOperations users", () => {
     });
   });
 
-  it("refuses to delete a directory person holding an Apple user licence", async () => {
+  it("queues an Apple user licence for release when the person is deleted", async () => {
     const db = makeDb();
     const ops = operations(db);
     const user = await createUser(db);
@@ -269,10 +407,20 @@ describe("ScimOperations users", () => {
       updatedAt: new Date(0),
     });
 
-    const error = await fail(ops.deleteUser({ organizationId, userId: user.id }));
+    await run(ops.deleteUser({ organizationId, userId: user.id }));
 
-    expect(error).toMatchObject({ _tag: "ScimOperationError", status: 409 });
-    expect(db.store.user).toHaveLength(1);
+    expect(db.store.user).toEqual([]);
+    expect(db.store.user_vpp_seat_release).toEqual([
+      expect.objectContaining({
+        organizationId,
+        userId: user.id,
+        adamId: "361309726",
+        clientUserId: "ada@example.com",
+        state: "assigned",
+        reason: "user-deleted",
+        releasedAt: null,
+      }),
+    ]);
   });
 
   it("reports devices that were linked before deletion", async () => {

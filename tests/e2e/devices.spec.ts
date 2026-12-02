@@ -194,7 +194,7 @@ async function mockDeviceDetail(
           push: { configured: false, consecutiveFailures: 0, invalidToken: false },
         });
       case "/applications":
-        return fulfillJson(route, { applications: [] });
+        return fulfillJson(route, { applications: [], catalogue: [] });
       case "/apple-users":
         return fulfillJson(route, { users: [], enrollmentMode: "device" });
       case "/activity":
@@ -229,12 +229,31 @@ async function mockDeviceDetail(
         return fulfillJson(route, { supported: true, archives: [] });
       case "/patch-status":
         return fulfillJson(route, { deviceId: id, deviceName: fixture.name, policies: [] });
+      case "/endpoint-security":
+        return fulfillJson(route, {
+          deviceId: id,
+          deviceName: fixture.name,
+          platform: "apple",
+          capability: "unsupported",
+          capabilityDetail: "No endpoint-protection agent reported.",
+          required: false,
+          posture: "not_reporting",
+          postureDetail: "No endpoint-protection agent reported.",
+          agent: null,
+          products: [],
+          events: [],
+        });
+      case "/identity/compliance/preview":
+        return fulfillJson(route, { generatedAt: new Date(0).toISOString(), truncated: false, devices: [] });
       default:
         throw new Error(`Unmocked device detail endpoint: ${suffix}`);
     }
   });
   await page.route(`${base}/devices/handover-impact`, (route) =>
     fulfillJson(route, { devices: [], canExport: true }),
+  );
+  await page.route(`${base}/vpp/assignments`, (route) =>
+    fulfillJson(route, { assignments: [], userAssignments: [] }),
   );
   await page.route(`${base}/devices/search*`, (route) =>
     fulfillJson(route, { devices: [row], total: 1 }),

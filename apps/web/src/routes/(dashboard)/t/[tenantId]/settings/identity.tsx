@@ -8,6 +8,7 @@ import { useCan } from "~/lib/permissions";
 const tabs = [
   { id: "", label: "Overview" },
   { id: "directory", label: "Directory sync" },
+  { id: "compliance", label: "Entra compliance" },
   { id: "domains", label: "Domains" },
 ];
 

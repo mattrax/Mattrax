@@ -54,6 +54,8 @@ export function settingsTabPermission(tab: string): Permission {
     case "os-updates":
     case "migration":
       return "devices.read";
+    case "self-service":
+      return "self_service.write";
     case "billing":
       return "billing.read";
     default:
@@ -92,6 +94,10 @@ export function tenantSectionPermission(section: string): Permission | undefined
       return "applications.read";
     case "scripts":
       return "scripts.read";
+    case "security":
+      return "security.read";
+    case "self-service":
+      return "self_service.read";
     case "settings":
       return "tenant.read";
     default:
@@ -121,6 +127,7 @@ const SETTINGS_TABS = [
   "integrations",
   "audit",
   "os-updates",
+  "self-service",
   "billing",
   "storage",
   "about",
@@ -135,6 +142,7 @@ const SECTIONS = [
   "policies",
   "applications",
   "scripts",
+  "self-service",
   "settings",
 ] as const;
 
@@ -159,6 +167,8 @@ function sectionPath(tenantId: string, section: (typeof SECTIONS)[number]): stri
       return tenant.applications();
     case "scripts":
       return tenant.scripts();
+    case "self-service":
+      return tenant.selfService();
     case "settings":
       return tenant.settings();
   }

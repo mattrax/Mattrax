@@ -74,6 +74,11 @@ export const runRetentionSweep = (
     const approvalRetentionDays = options.approvalRetentionDays ?? 90;
     const enrollmentAttemptRetentionDays = options.enrollmentAttemptRetentionDays ?? 30;
     const androidPubSubRetentionDays = options.androidPubSubRetentionDays ?? 30;
+    // Watch profile consumption rows only need to outlive their token. They
+    // are keyed by (device, token hash), so pruning expired rows never revives
+    // a hash that is still inside its pairing window.
+    yield* db.delete(s.appleWatchProfileUse).where(lt(s.appleWatchProfileUse.expiresAt, now));
+
     const result = {
       purgedAuditEntries: 0,
       purgedAccountAuditEntries: 0,

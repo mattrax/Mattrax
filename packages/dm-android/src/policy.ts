@@ -1,6 +1,11 @@
 import { Data, Effect, Result, Schema } from "effect";
 import { Digest } from "effect/crypto";
-import { parseCertificateConfigurationKind } from "@mattrax/enterprise-domain";
+import {
+  APP_PROTECTION_CONFIGURATION_KIND,
+  androidAppProtectionPolicy,
+  mergeAndroidAppProtectionPolicy,
+  parseCertificateConfigurationKind,
+} from "@mattrax/enterprise-domain";
 
 /**
  * Raised when a policy cannot be merged safely.
@@ -377,10 +382,26 @@ export function compileAndroidPolicy(
       }
     }
 
-    return yield* mergeAndroidPolicies([
+    const compiled = yield* mergeAndroidPolicies([
       ...policies,
       ...androidCertificatePolicy(configurations),
     ]);
+
+    // A dedicated app protection policy raises the work-profile controls but
+    // must never lower a stricter device policy for the same device. The
+    // combination is order-independent and a missing field leaves the platform
+    // default alone; the fragment is empty when only Apple settings are on.
+    let effective = compiled;
+
+    for (const configuration of configurations) {
+      if (configuration.kind !== APP_PROTECTION_CONFIGURATION_KIND) continue;
+
+      const fragment = androidAppProtectionPolicy(configuration.data);
+
+      if (fragment) effective = mergeAndroidAppProtectionPolicy(effective, fragment);
+    }
+
+    return effective;
   });
 }
 

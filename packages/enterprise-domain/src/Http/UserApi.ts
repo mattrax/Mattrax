@@ -10,6 +10,8 @@ import {
   DirectoryUserMergePreview,
   DirectoryUserMergeResult,
   MergeDirectoryUsersRequest,
+  PatchUserAppleAccountRequest,
+  PatchUserAppleAccountResponse,
   PreviewDirectoryUserMergeRequest,
   UserDetail,
   UserListResponse,
@@ -40,6 +42,14 @@ export const enterpriseUserApi = HttpApiGroup.make("EnterpriseUser")
       error: EnterpriseTenantReadErrors,
       params: TenantUserParam,
       success: UserDetail,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("patchUserAppleAccount", "/v1/tenants/:tenantId/users/:userId", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantUserParam,
+      payload: PatchUserAppleAccountRequest,
+      success: PatchUserAppleAccountResponse,
     }),
   )
   .add(

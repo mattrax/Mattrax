@@ -20,6 +20,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   UsersRound,
 } from "~/components/ui/app-icons";
 import { MIGRATION_MOVE_PERMISSIONS, settingsTabPermissions } from "~/lib/settings-permissions";
@@ -58,6 +59,7 @@ const icons: Record<SettingsTabId, SectionIcon> = {
   management: Boxes,
   migration: ArrowRightLeft,
   "os-updates": Download,
+  "self-service": Sparkles,
   integrations: LinkIcon,
   audit: BookOpen,
   billing: Package,

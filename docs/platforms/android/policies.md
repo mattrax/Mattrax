@@ -94,6 +94,27 @@ The Android Management API has no client-certificate or PKCS/NDES API, so Mattra
 deliver a Wi-Fi/VPN client identity or S/MIME certificate there. Use Apple or Windows for
 those profiles; Android Wi-Fi trust can use the ONC CA above.
 
+## App protection (BYOD)
+
+`mttx.appProtection` is the dedicated work-profile protection policy. It combines with
+the tenant's `mttx.android.policy.*` fragments using **stricter-wins** semantics: it can
+raise a work-profile lock, encryption or cross-profile restriction, but it never lowers a
+stricter requirement from another policy. A missing field leaves the platform default
+alone, and applying the policies in either order produces the same result:
+
+| Setting                  | AMAPI field                                                             |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `blockCopyPaste`         | Already the work-profile default (`COPY_FROM_WORK_TO_PERSONAL_DISALLOWED`); Mattrax adds no switch |
+| `blockSaveAs`            | `crossProfilePolicies.crossProfileDataSharing` = `CROSS_PROFILE_DATA_SHARING_DISALLOWED` |
+| `requireWorkProfileLock` | A `passwordPolicies` entry with `passwordScope` = `SCOPE_PROFILE`, `unifiedLockSettings` = `REQUIRE_SEPARATE_WORK_LOCK`, `passwordQuality` = `SOMETHING` |
+| `encryptWorkData`        | `encryptionPolicy` = `ENABLED_WITH_PASSWORD`                           |
+
+The work profile is the data boundary: these protections apply to every managed app in
+the profile, not to one package. There is no per-app PIN or per-app encryption key in the
+Android Management API. A device whose policy is only work-profile scoped keeps its
+personal apps, photos and lock screen; [selective wipe](/manage/devices#selective-wipe-byod)
+deletes the work profile without erasing the phone.
+
 ## Targeting
 
 Android policies use the same group and direct-device assignment model as Apple and

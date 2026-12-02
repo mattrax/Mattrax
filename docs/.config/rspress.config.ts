@@ -115,6 +115,7 @@ export default defineConfig({
           items: [
             { text: "Overview", link: "/platforms/apple/" },
             { text: "Apple Business Manager", link: "/platforms/apple/abm" },
+            { text: "Apple School Manager", link: "/platforms/apple/asm" },
             { text: "Apps & Books", link: "/platforms/apple/vpp" },
             { text: "DDM and profiles", link: "/platforms/apple/ddm" },
             { text: "Security and inventory", link: "/platforms/apple/security" },
@@ -154,7 +155,9 @@ export default defineConfig({
             { text: "Patch management", link: "/manage/patch-management" },
             { text: "Software catalogue", link: "/manage/software-catalogue" },
             { text: "Scripts", link: "/manage/scripts" },
+            { text: "Self Service", link: "/manage/self-service" },
             { text: "Restricted software", link: "/manage/restricted-software" },
+            { text: "Endpoint security", link: "/manage/endpoint-security" },
             { text: "AI agents and MCP", link: "/manage/mcp" },
             { text: "Security", link: "/manage/security" },
           ],

@@ -25,7 +25,9 @@ export type MysqlFixture = {
 
 const loopback = new Set(["localhost", "127.0.0.1", "::1"]);
 
-export const startMysqlFixture = async (): Promise<MysqlFixture | undefined> => {
+export const startMysqlFixture = async (
+  options: { readonly bootstrap?: boolean } = {},
+): Promise<MysqlFixture | undefined> => {
   const configured = process.env.TEST_MYSQL_URL?.trim();
 
   if (!configured) return undefined;
@@ -49,7 +51,9 @@ export const startMysqlFixture = async (): Promise<MysqlFixture | undefined> => 
   await admin.query(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`);
   await admin.query(`USE \`${database}\``);
 
-  await admin.query(`CREATE TABLE step_up_totp_state (
+  // Replay suites start from an empty database; every migration owns its DDL.
+  if (options.bootstrap !== false) {
+    await admin.query(`CREATE TABLE step_up_totp_state (
     subject_id varchar(255) PRIMARY KEY,
     last_accepted_step int NOT NULL DEFAULT 0,
     failures int NOT NULL DEFAULT 0,
@@ -131,6 +135,7 @@ export const startMysqlFixture = async (): Promise<MysqlFixture | undefined> => 
     created_at datetime(3) NOT NULL,
     updated_at datetime(3) NOT NULL
   ) ENGINE=InnoDB`);
+  }
 
   return {
     database,

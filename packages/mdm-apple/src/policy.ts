@@ -20,6 +20,8 @@ import type { VerifiedAppleAssetToken } from "@mattrax/dm-apple";
 import {
   APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND,
   APPLE_LOCK_SCREEN_MESSAGE_MAX_LENGTH,
+  appProtectionConfigurationProblem,
+  appleAppProtectionPayload,
   AppleMailConfiguration,
   WindowsUpdateSettingsSchema,
   PkcsCertificateConfiguration,
@@ -475,6 +477,8 @@ export const configurationPayloadTypes = async (
 
     case "lockScreenMessage":
       return ["com.apple.shareddeviceconfiguration"];
+    case "appProtection":
+      return appleAppProtectionPayload(record) ? ["com.apple.applicationaccess"] : [];
     case "certificate":
       return ["com.apple.configuration.security.certificate"];
     case "declaration": {
@@ -614,7 +618,7 @@ export const validateConfiguration = (
     switch (parsed.type) {
       case "unknown":
         return yield* Effect.fail(
-          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.update, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
+          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.appProtection, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.update, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
         );
       case "application": {
         if (scope === "user")
@@ -627,6 +631,14 @@ export const validateConfiguration = (
           return yield* Effect.fail(
             `"${kind}" must reference an applicationId or describe an installable Apple app: either a policy-uploaded .pkg (source "upload" with sha256, fileName, bundleId and version), an HTTPS manifest (source "manifest" with manifestUrl, bundleId and version) or a numeric App Store id (source "store" with storeId).`,
           );
+
+        return;
+      }
+
+      case "appProtection": {
+        const problem = appProtectionConfigurationProblem(data, scope);
+
+        if (problem) return yield* Effect.fail(problem);
 
         return;
       }
@@ -1113,6 +1125,8 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
     case "device":
     case "custom":
       return "com.apple.configuration.legacy";
+    case "appProtection":
+      return appleAppProtectionPayload(row.data) ? "com.apple.configuration.legacy" : null;
     case "certificate":
       return "com.apple.configuration.security.certificate";
     case "pkcs":
@@ -1306,6 +1320,7 @@ export const buildConfigurationDeclaration = async (
   switch (parseConfigurationKind(row.kind).type) {
     case "device":
     case "custom":
+    case "appProtection":
       return {
         Type: type,
         Identifier: identifier,
@@ -1607,6 +1622,40 @@ export const buildLegacyProfile = async (
 
   if (parsed.type === "device") {
     const plist = await Effect.runPromise(serializePlist(await legacyDeviceProfile(row)));
+
+    return {
+      content: encoder.encode(plist),
+      contentType: "application/x-apple-aspen-config",
+    };
+  }
+
+  if (parsed.type === "appProtection") {
+    const payload = appleAppProtectionPayload(row.data);
+
+    // Android-only settings (a work profile lock, for example) must not become
+    // an empty Apple profile the device would install for no reason.
+    if (!payload) return null;
+
+    const plist = await Effect.runPromise(
+      serializePlist({
+        PayloadContent: [
+          {
+            ...payload,
+            PayloadDisplayName: "Mattrax app protection",
+            PayloadIdentifier: `app.mattrax.p.${row.policyId}.${row.kind}.applicationaccess`,
+            PayloadType: "com.apple.applicationaccess",
+            PayloadUUID: await stableUuid(`mattrax:${row.policyId}:${row.kind}:payload`),
+            PayloadVersion: 1,
+          },
+        ],
+        PayloadDisplayName: `Mattrax app protection ${row.policyId}`,
+        PayloadIdentifier: `app.mattrax.p.${row.policyId}.${row.kind}.legacy`,
+        PayloadOrganization: "Mattrax",
+        PayloadType: "Configuration",
+        PayloadUUID: await stableUuid(`mattrax:${row.policyId}:${row.kind}:legacy`),
+        PayloadVersion: 1,
+      }),
+    );
 
     return {
       content: encoder.encode(plist),

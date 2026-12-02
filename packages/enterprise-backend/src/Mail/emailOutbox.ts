@@ -37,6 +37,8 @@ export const EMAIL_OUTBOX_TEMPLATES = [
   "dashboard_report",
   "approval_request",
   "restricted_software_violation",
+  "security_threat_detected",
+  "security_agent_unhealthy",
 ] as const;
 
 export type EmailOutboxTemplate = (typeof EMAIL_OUTBOX_TEMPLATES)[number];
@@ -530,9 +532,7 @@ const deliverOutboxRow = (
     // message forever (bad credentials, invalid recipient). Do not burn the
     // remaining backoff schedule on it.
     const nonRetryable =
-      !delivery.ok &&
-      delivery.error instanceof EmailFailure &&
-      delivery.error.retryable === false;
+      !delivery.ok && delivery.error instanceof EmailFailure && delivery.error.retryable === false;
 
     if (failure === null) {
       yield* db

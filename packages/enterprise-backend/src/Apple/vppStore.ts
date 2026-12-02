@@ -1,9 +1,14 @@
-import { and, eq, gt, gte, inArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { ApplicationId } from "@mattrax/crypto";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import type { VppAssetInsert, VppStore, VppSyncCheckpoint } from "@mattrax/apple-business-manager";
+import type {
+  VppAssetInsert,
+  VppSeatReleaseInsert,
+  VppStore,
+  VppSyncCheckpoint,
+} from "@mattrax/apple-business-manager";
 
 /**
  * Drizzle adapter for the Apps and Books persistence port.
@@ -380,6 +385,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           email: schema.user.email,
           name: schema.user.name,
           disabled: schema.user.disabled,
+          appleAccount: schema.user.appleAccount,
         })
         .from(schema.user)
         .where(and(eq(schema.user.organizationId, organizationId), eq(schema.user.id, userId)))
@@ -398,6 +404,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           email: schema.user.email,
           name: schema.user.name,
           disabled: schema.user.disabled,
+          appleAccount: schema.user.appleAccount,
         })
         .from(schema.user)
         .where(
@@ -437,6 +444,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           adamId: schema.userVppAssignment.adamId,
           clientUserId: schema.userVppAssignment.clientUserId,
           pricingParam: schema.userVppAssignment.pricingParam,
+          scopeGroupIds: schema.userVppAssignment.scopeGroupIds,
           state: schema.userVppAssignment.state,
           eventId: schema.userVppAssignment.eventId,
           lastError: schema.userVppAssignment.lastError,
@@ -463,6 +471,38 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           and(
             eq(schema.userVppAssignment.organizationId, organizationId),
             eq(schema.userVppAssignment.state, "pending"),
+          ),
+        );
+    }),
+
+  listActiveUserAssignments: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.userVppAssignment)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
+          ),
+        );
+    }),
+
+  listUserGroupMemberships: (organizationId, userIds) =>
+    Effect.gen(function* () {
+      if (userIds.length === 0) return [];
+
+      return yield* db
+        .select({
+          groupId: schema.userGroupMember.groupId,
+          userId: schema.userGroupMember.userId,
+        })
+        .from(schema.userGroupMember)
+        .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+        .where(
+          and(
+            eq(schema.userGroup.organizationId, organizationId),
+            inArray(schema.userGroupMember.userId, [...userIds]),
           ),
         );
     }),
@@ -531,6 +571,273 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
         );
     }),
 
+  claimUserAssignmentRelease: (organizationId, userId, adamId) =>
+    Effect.gen(function* () {
+      const [row] = yield* db
+        .select({ state: schema.userVppAssignment.state })
+        .from(schema.userVppAssignment)
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.userId, userId),
+            eq(schema.userVppAssignment.adamId, adamId),
+            inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
+          ),
+        )
+        .limit(1);
+
+      if (!row) return undefined;
+
+      const result = yield* db
+        .update(schema.userVppAssignment)
+        .set({ state: "releasing", updatedAt: now() })
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.userId, userId),
+            eq(schema.userVppAssignment.adamId, adamId),
+            eq(schema.userVppAssignment.state, row.state),
+          ),
+        );
+
+      return Number(result.affectedRows) > 0 ? (row.state as "assigned" | "pending") : undefined;
+    }),
+
+  completeUserAssignmentRelease: (organizationId, userId, adamId, state, eventId) =>
+    Effect.map(
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          const result = yield* tx
+            .update(schema.userVppAssignment)
+            .set({
+              state: "revoked",
+              lastError: null,
+              eventId,
+              updatedAt: now(),
+            })
+            .where(
+              and(
+                eq(schema.userVppAssignment.organizationId, organizationId),
+                eq(schema.userVppAssignment.userId, userId),
+                eq(schema.userVppAssignment.adamId, adamId),
+                eq(schema.userVppAssignment.state, "releasing"),
+              ),
+            );
+
+          if (Number(result.affectedRows) === 0) return false;
+
+          const [asset] = yield* tx
+            .select({
+              availableLicenses: schema.vppAsset.availableLicenses,
+              assignedLicenses: schema.vppAsset.assignedLicenses,
+            })
+            .from(schema.vppAsset)
+            .where(
+              and(
+                eq(schema.vppAsset.organizationId, organizationId),
+                eq(schema.vppAsset.adamId, adamId),
+              ),
+            )
+            .limit(1);
+
+          if (asset)
+            yield* tx
+              .update(schema.vppAsset)
+              .set(
+                state === "assigned"
+                  ? {
+                      availableLicenses: asset.availableLicenses + 1,
+                      assignedLicenses: Math.max(0, asset.assignedLicenses - 1),
+                    }
+                  : { availableLicenses: asset.availableLicenses + 1 },
+              )
+              .where(
+                and(
+                  eq(schema.vppAsset.organizationId, organizationId),
+                  eq(schema.vppAsset.adamId, adamId),
+                ),
+              );
+
+          return true;
+        }),
+      ),
+      (result) => result,
+    ),
+
+  failUserAssignmentRelease: (organizationId, userId, adamId, state, message) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(schema.userVppAssignment)
+        .set({ state, lastError: message, updatedAt: now() })
+        .where(
+          and(
+            eq(schema.userVppAssignment.organizationId, organizationId),
+            eq(schema.userVppAssignment.userId, userId),
+            eq(schema.userVppAssignment.adamId, adamId),
+            eq(schema.userVppAssignment.state, "releasing"),
+          ),
+        );
+    }),
+
+  insertUserSeatReleases: (organizationId, releases) =>
+    Effect.gen(function* () {
+      if (releases.length === 0) return;
+      const timestamp = now();
+
+      yield* db
+        .insert(schema.userVppSeatRelease)
+        .ignore()
+        .values(
+          releases.map((release: VppSeatReleaseInsert) => ({
+            id: crypto.randomUUID(),
+            organizationId,
+            userId: release.userId,
+            adamId: release.adamId,
+            clientUserId: release.clientUserId,
+            state: release.state,
+            reason: release.reason,
+            attempts: 0,
+            lastError: null,
+            claimedAt: null,
+            releasedAt: null,
+            createdAt: release.createdAt ?? timestamp,
+            updatedAt: timestamp,
+          })),
+        );
+    }),
+
+  listPendingUserSeatReleases: (organizationId) =>
+    Effect.gen(function* () {
+      return yield* db
+        .select()
+        .from(schema.userVppSeatRelease)
+        .where(
+          and(
+            eq(schema.userVppSeatRelease.organizationId, organizationId),
+            isNull(schema.userVppSeatRelease.releasedAt),
+          ),
+        );
+    }),
+
+  claimUserSeatRelease: (organizationId, id, staleBefore) =>
+    Effect.gen(function* () {
+      const timestamp = now();
+
+      const result = yield* db
+        .update(schema.userVppSeatRelease)
+        .set({ claimedAt: timestamp, updatedAt: timestamp })
+        .where(
+          and(
+            eq(schema.userVppSeatRelease.organizationId, organizationId),
+            eq(schema.userVppSeatRelease.id, id),
+            isNull(schema.userVppSeatRelease.releasedAt),
+            or(
+              isNull(schema.userVppSeatRelease.claimedAt),
+              lt(schema.userVppSeatRelease.claimedAt, staleBefore),
+            ),
+          ),
+        );
+
+      if (Number(result.affectedRows) === 0) return undefined;
+
+      const [row] = yield* db
+        .select()
+        .from(schema.userVppSeatRelease)
+        .where(eq(schema.userVppSeatRelease.id, id))
+        .limit(1);
+
+      return row;
+    }),
+
+  completeUserSeatRelease: (organizationId, id) =>
+    Effect.map(
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          const [row] = yield* tx
+            .select()
+            .from(schema.userVppSeatRelease)
+            .where(
+              and(
+                eq(schema.userVppSeatRelease.organizationId, organizationId),
+                eq(schema.userVppSeatRelease.id, id),
+                isNull(schema.userVppSeatRelease.releasedAt),
+              ),
+            )
+            .limit(1);
+
+          if (!row) return false;
+
+          const result = yield* tx
+            .update(schema.userVppSeatRelease)
+            .set({ releasedAt: now(), claimedAt: null, updatedAt: now() })
+            .where(
+              and(
+                eq(schema.userVppSeatRelease.organizationId, organizationId),
+                eq(schema.userVppSeatRelease.id, id),
+                isNull(schema.userVppSeatRelease.releasedAt),
+              ),
+            );
+
+          if (Number(result.affectedRows) === 0) return false;
+
+          const [asset] = yield* tx
+            .select({
+              availableLicenses: schema.vppAsset.availableLicenses,
+              assignedLicenses: schema.vppAsset.assignedLicenses,
+            })
+            .from(schema.vppAsset)
+            .where(
+              and(
+                eq(schema.vppAsset.organizationId, organizationId),
+                eq(schema.vppAsset.adamId, row.adamId),
+              ),
+            )
+            .limit(1);
+
+          if (asset)
+            yield* tx
+              .update(schema.vppAsset)
+              .set(
+                row.state === "assigned"
+                  ? {
+                      availableLicenses: asset.availableLicenses + 1,
+                      assignedLicenses: Math.max(0, asset.assignedLicenses - 1),
+                    }
+                  : { availableLicenses: asset.availableLicenses + 1 },
+              )
+              .where(
+                and(
+                  eq(schema.vppAsset.organizationId, organizationId),
+                  eq(schema.vppAsset.adamId, row.adamId),
+                ),
+              );
+
+          return true;
+        }),
+      ),
+      (result) => result,
+    ),
+
+  failUserSeatRelease: (organizationId, id, message) =>
+    Effect.gen(function* () {
+      const timestamp = now();
+
+      yield* db
+        .update(schema.userVppSeatRelease)
+        .set({
+          attempts: sql`${schema.userVppSeatRelease.attempts} + 1`,
+          lastError: message,
+          claimedAt: null,
+          updatedAt: timestamp,
+        })
+        .where(
+          and(
+            eq(schema.userVppSeatRelease.organizationId, organizationId),
+            eq(schema.userVppSeatRelease.id, id),
+          ),
+        );
+    }),
+
   insertUserAssignment: (organizationId, assignment) =>
     Effect.gen(function* () {
       const values: typeof schema.userVppAssignment.$inferInsert = {
@@ -539,6 +846,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
         adamId: assignment.adamId,
         clientUserId: assignment.clientUserId,
         pricingParam: assignment.pricingParam ?? null,
+        scopeGroupIds: assignment.scopeGroupIds ?? null,
         state: assignment.state ?? "assigned",
         eventId: assignment.eventId ?? null,
         lastError: assignment.lastError ?? null,
@@ -560,6 +868,7 @@ export const makeVppStore = (db: EnterpriseDb): VppStore => ({
           adamId: assignment.adamId,
           clientUserId: assignment.clientUserId,
           pricingParam: assignment.pricingParam ?? null,
+          scopeGroupIds: assignment.scopeGroupIds ?? null,
           state: assignment.state ?? "assigned",
           eventId: assignment.eventId ?? null,
           lastError: assignment.lastError ?? null,

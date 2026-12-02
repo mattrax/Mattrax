@@ -27,6 +27,8 @@ function fakeGraph(overrides: Partial<AzureGraphService> = {}): AzureGraphServic
     createAutopilotProfile: unused,
     updateAutopilotProfile: unused,
     assignAutopilotProfile: unused,
+    findEntraDeviceByAzureAdDeviceId: unused,
+    setEntraDeviceCompliance: unused,
     ...overrides,
   };
 }

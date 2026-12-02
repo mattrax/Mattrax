@@ -31,6 +31,16 @@ export const APPLE_ASSET_TOKEN_TTL_SECONDS = 60 * 60;
 /** How often an asset declaration's `ServerToken` (and therefore URL) changes. */
 export const APPLE_ASSET_TOKEN_REFRESH_SECONDS = 30 * 60;
 
+/**
+ * How often the watch enrollment profile URL rotates.
+ *
+ * The URL is a pairing credential, not a long-lived profile subscription: it
+ * is single-use and valid for the 24–48 hour window that covers an iPhone's
+ * normal check-in interval. The declaration's ServerToken changes with this
+ * bucket, so the next check-in rotates an expired link.
+ */
+export const APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS = 24 * 60 * 60;
+
 const fromBase64Url = (value: string): string | null => {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) return null;
 
@@ -282,9 +292,7 @@ export const signAppleWatchPairingToken = (
 
   const payload = bytesToBase64Url(encoder.encode(JSON.stringify(context)));
 
-  return sign(secret, watchPairingMessage(context)).then(
-    (signature) => `${payload}.${signature}`,
-  );
+  return sign(secret, watchPairingMessage(context)).then((signature) => `${payload}.${signature}`);
 };
 
 export const signAppleWatchPairingTokenEffect = (
@@ -314,8 +322,7 @@ export const verifyAppleWatchPairingToken = async (
   const encodedPayload = separator === -1 ? token : token.slice(0, separator);
   const signature = separator === -1 ? "" : token.slice(separator + 1);
 
-  if (encodedPayload.length === 0 || signature.length === 0 || signature.includes("."))
-    return null;
+  if (encodedPayload.length === 0 || signature.length === 0 || signature.includes(".")) return null;
 
   const payload = fromBase64Url(encodedPayload);
 
@@ -340,6 +347,82 @@ export const verifyAppleWatchPairingToken = async (
   if (expected.phoneUdid !== undefined && context.phoneUdid !== expected.phoneUdid) return null;
 
   return (await verify(secret, watchPairingMessage(context), signature)) ? context : null;
+};
+
+/**
+ * Signed URL for `com.apple.configuration.watch.enrollment`.
+ *
+ * Apple's declaration requires a `https` `EnrollmentProfileURL` that the watch
+ * fetches without the iPhone's MDM identity. The token names one tenant device
+ * and rotates on a short bucket; the serve path additionally consumes it once,
+ * so a copied URL is not a durable credential.
+ */
+export type AppleWatchProfileTokenContext = {
+  readonly deviceId: string;
+  /** Unix seconds after which the profile URL is rejected. */
+  readonly expiresAt: number;
+};
+
+const AppleWatchProfileTokenSchema = Schema.Struct({
+  deviceId: Schema.String,
+  expiresAt: Schema.Number,
+});
+
+const watchProfileMessage = (context: AppleWatchProfileTokenContext): string =>
+  ["watch-profile", "v1", context.deviceId, String(context.expiresAt)].join(" ");
+
+/** Expiry for a token minted in the current refresh bucket. */
+export const appleWatchProfileTokenExpiresAt = (now: number = Date.now()): number =>
+  (Math.floor(now / 1000 / APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS) + 2) *
+  APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS;
+
+export const signAppleWatchProfileToken = (
+  secret: string,
+  context: AppleWatchProfileTokenContext,
+): Promise<string> => {
+  if (!Number.isSafeInteger(context.expiresAt) || context.expiresAt <= 0)
+    throw new Error("Watch profile token expiry must be a positive Unix timestamp");
+
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(context)));
+
+  return sign(secret, watchProfileMessage(context)).then((signature) => `${payload}.${signature}`);
+};
+
+/** Verify a watch profile token, returning the covered context or null. */
+export const verifyAppleWatchProfileToken = async (
+  secret: string,
+  token: string,
+  expected: { readonly deviceId?: string } = {},
+  now: number = Date.now(),
+): Promise<AppleWatchProfileTokenContext | null> => {
+  const separator = token.indexOf(".");
+  const encodedPayload = separator === -1 ? token : token.slice(0, separator);
+  const signature = separator === -1 ? "" : token.slice(separator + 1);
+
+  if (encodedPayload.length === 0 || signature.length === 0 || signature.includes(".")) return null;
+
+  const payload = fromBase64Url(encodedPayload);
+
+  if (payload === null) return null;
+
+  let decoded: unknown;
+
+  try {
+    decoded = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+
+  const context = Option.getOrUndefined(
+    Schema.decodeUnknownOption(AppleWatchProfileTokenSchema)(decoded),
+  );
+
+  if (!context) return null;
+
+  if (!Number.isSafeInteger(context.expiresAt) || context.expiresAt * 1000 <= now) return null;
+  if (expected.deviceId !== undefined && context.deviceId !== expected.deviceId) return null;
+
+  return (await verify(secret, watchProfileMessage(context), signature)) ? context : null;
 };
 
 export const verifyAppleAssetTokenEffect = (

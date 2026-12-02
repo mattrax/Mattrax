@@ -1,5 +1,6 @@
 //! The daemon loop and one-shot tick.
 
+use crate::endpoint_protection::EndpointReporter;
 use crate::exec;
 use crate::host::{self, HostContext};
 use crate::logging::Logger;
@@ -39,6 +40,7 @@ pub struct Agent {
     pub logger: Logger,
     runner: Box<dyn ScriptRunner>,
     restricted_results: RestrictedResultQueue,
+    endpoint_reporter: EndpointReporter,
 }
 
 impl Agent {
@@ -51,6 +53,7 @@ impl Agent {
             logger: Logger::system(),
             runner: Box::new(LiveRunner),
             restricted_results,
+            endpoint_reporter: EndpointReporter::new(),
         }
     }
 
@@ -67,6 +70,7 @@ impl Agent {
             logger,
             runner,
             restricted_results,
+            endpoint_reporter: EndpointReporter::new(),
         }
     }
 
@@ -106,13 +110,20 @@ impl Agent {
         host: HostContext,
         restricted_runner: &dyn restricted::RestrictedRunner,
     ) {
+        // A one-shot run always reports: there is no previous digest to compare
+        // and the process is about to exit.
+        self.endpoint_reporter
+            .tick(&profile_snapshot, &self.logger, true);
         self.run_tick(profile_snapshot, host, restricted_runner);
         self.restricted_results.drain_ready();
     }
 
     fn run_live_tick(&self) {
+        let profile_snapshot = profiles::installed_profile_values();
+        self.endpoint_reporter
+            .tick(&profile_snapshot, &self.logger, false);
         self.run_tick(
-            profiles::installed_profile_values(),
+            profile_snapshot,
             host::collect(),
             &LiveRestrictedRunner::new(self.restricted_results.clone()),
         );
@@ -160,6 +171,10 @@ impl Agent {
 
         let _restricted_result_worker = self.restricted_results.start_worker();
         let _usage_worker = usage::start_system_worker(&self.state_path);
+        // Win32 installs run through the agent because Windows MDM has no
+        // installer CSP. Off Windows, or without a provisioned server URL and
+        // device token, this is an idle thread.
+        let _win32_worker = crate::win32::start_worker(crate::win32::config_from_env());
 
         loop {
             self.run_live_tick();
@@ -456,6 +471,7 @@ mod tests {
             logger: Logger::stderr_only(),
             runner: Box::new(Recorder::default()),
             restricted_results: queue.clone(),
+            endpoint_reporter: EndpointReporter::new(),
         };
         let runner = QueueingRestrictedRunner {
             queue: queue.clone(),

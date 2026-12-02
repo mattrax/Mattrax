@@ -43,7 +43,7 @@ export type DashboardUserStatus = typeof DashboardUserStatus.Type;
 
 export const DashboardUserFilter = Schema.Struct({
   status: Schema.optional(DashboardUserStatus),
-  source: Schema.optional(Schema.Literals(["manual", "entra", "scim"])),
+  source: Schema.optional(Schema.Literals(["manual", "entra", "google", "asm", "scim"])),
 });
 
 export type DashboardUserFilter = typeof DashboardUserFilter.Type;

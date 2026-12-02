@@ -336,7 +336,9 @@ export const WindowsPlatformIndex = Schema.Struct({
   collections: Schema.Array(WindowsCollectionSummary),
 });
 
-export const loadPlatformIndexEffect = (platform: PlatformId) =>
+export const loadPlatformIndexEffect = (
+  platform: PlatformId,
+): Effect.Effect<PlatformIndex, CatalogueError, CatalogueService> =>
   platform === "windows"
     ? fetchJsonEffect(
         WindowsPlatformIndex,

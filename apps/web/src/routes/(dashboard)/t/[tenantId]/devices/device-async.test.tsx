@@ -276,6 +276,30 @@ const makeDeps = (): DevicePageDeps =>
       Option.getOrUndefined(Schema.decodeUnknownOption(DeviceRow)(data)),
     enterpriseQueries: {
       ...realEnterpriseQueries,
+      deviceSecurity: (tenantId: string | undefined, id: string | undefined) =>
+        settled(enterpriseKeys.deviceSecurity(tenantId, id), {
+          deviceId: id ?? "",
+          deviceName: "Test device",
+          platform: "apple",
+          capability: "unsupported",
+          capabilityDetail: "Fixture has no endpoint-protection report.",
+          required: false,
+          posture: "unprotected" as const,
+          postureDetail: "No endpoint-protection agent has reported.",
+          agent: null,
+          products: [],
+          events: [],
+        }),
+      entraCompliancePreview: (
+        tenantId: string | undefined,
+        deviceId?: string,
+        page?: { readonly limit?: number; readonly offset?: number },
+      ) =>
+        settled(enterpriseKeys.entraCompliancePreview(tenantId, deviceId, page), {
+          generatedAt: at,
+          truncated: false,
+          devices: [],
+        }),
       searchDevices: (
         tenantId: string | undefined,
         query: Parameters<typeof realEnterpriseQueries.searchDevices>[1] = {},

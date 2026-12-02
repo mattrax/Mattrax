@@ -9,9 +9,11 @@ import { createEnrollmentClient } from "./enrollment";
 import { createGroupsClient } from "./groups";
 import { createPoliciesClient } from "./policies";
 import { createSearchClient } from "./search";
+import { createSecurityClient } from "./security";
 import { createSidebarClient } from "./sidebar";
 import { createSoftwareClient } from "./software";
 import { createTenantsClient } from "./tenants";
+import { createSelfServiceClient } from "./self-service";
 import { createWebhooksClient } from "./webhooks";
 
 /**
@@ -29,12 +31,14 @@ const clientFactories = {
   groups: createGroupsClient,
   policies: createPoliciesClient,
   software: createSoftwareClient,
+  security: createSecurityClient,
   directory: createDirectoryClient,
   applications: createApplicationsClient,
   enrollment: createEnrollmentClient,
   access: createAccessClient,
   webhooks: createWebhooksClient,
   billing: createBillingClient,
+  selfService: createSelfServiceClient,
 } as const;
 
 export type EnterpriseClients = {
@@ -71,12 +75,14 @@ export const createEnterpriseClients = (
   groups: merge(createGroupsClient(), overrides.groups),
   policies: merge(createPoliciesClient(), overrides.policies),
   software: merge(createSoftwareClient(), overrides.software),
+  security: merge(createSecurityClient(), overrides.security),
   directory: merge(createDirectoryClient(), overrides.directory),
   applications: merge(createApplicationsClient(), overrides.applications),
   enrollment: merge(createEnrollmentClient(), overrides.enrollment),
   access: merge(createAccessClient(), overrides.access),
   webhooks: merge(createWebhooksClient(), overrides.webhooks),
   billing: merge(createBillingClient(), overrides.billing),
+  selfService: merge(createSelfServiceClient(), overrides.selfService),
 });
 
 /**
@@ -107,12 +113,14 @@ export const composeEnterprise = (clients: EnterpriseClients): Enterprise => ({
   ...clients.groups,
   ...clients.policies,
   ...clients.software,
+  ...clients.security,
   ...clients.directory,
   ...clients.applications,
   ...clients.enrollment,
   ...clients.access,
   ...clients.webhooks,
   ...clients.billing,
+  ...clients.selfService,
 });
 
 export const defaultEnterpriseClients = createEnterpriseClients();
