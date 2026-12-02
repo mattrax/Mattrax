@@ -6,7 +6,7 @@ import {
   SECURITY_POSTURE_LABELS,
 } from "@mattrax/enterprise-domain/client";
 import type { SecurityPosture } from "@mattrax/enterprise-domain/client";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import TimeHoverCard from "~/components/time-hover-card";
 import { useDevicePageDeps } from "../../device-page-deps";
 import { Chip, DetailCard, MetaRow } from "../device-detail-ui";

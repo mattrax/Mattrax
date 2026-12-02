@@ -3,9 +3,10 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clientCacheBuilds } from "./enterprise/client-cache";
 import { installGlobal } from "../../../../packages/config/testing/globals.ts";
-import { deviceExportPath, enterprise } from "./enterprise";
+import { deviceExportPath } from "~/lib/enterprise/transport";
+import { enterprise } from "~/lib/enterprise/clients";
 import { ApprovalRequiredError, approvalRetryFor, clearApprovalRetry } from "./approval-retry";
-import type { EnterpriseRequestContext } from "./enterprise";
+import type { EnterpriseRequestContext } from "~/lib/enterprise/transport";
 import { createTenantDirectory } from "./tenant";
 
 type CapturedRequest = {

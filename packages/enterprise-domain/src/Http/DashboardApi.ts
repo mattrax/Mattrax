@@ -12,6 +12,7 @@ import {
   PatchDashboardReportRequest,
 } from "../dashboard.js";
 import { TenantOverviewResponse } from "../overview.js";
+import { SidebarPreference, SidebarPreferenceResponse } from "../Sidebar.js";
 import { EnterpriseTenantReadErrors, EnterpriseTenantWriteErrors } from "../Errors.js";
 
 const OkResponse = Schema.Struct({ status: Schema.Literal("ok") });
@@ -42,6 +43,21 @@ export const enterpriseDashboardApi = HttpApiGroup.make("EnterpriseDashboard")
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
       success: TenantOverviewResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("getSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: SidebarPreferenceResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("saveSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      payload: SidebarPreference,
+      success: SidebarPreferenceResponse,
     }),
   )
   .add(

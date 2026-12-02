@@ -4,7 +4,7 @@ import type {
   DeviceHealthCounts,
   DeviceHealthLevel,
   DeviceHealthReason,
-} from "./enterprise.ts";
+} from "./Device.js";
 import { deriveDevicePresence } from "./devicePresence.ts";
 import { SECURITY_LIMITS } from "./endpointSecurity.ts";
 

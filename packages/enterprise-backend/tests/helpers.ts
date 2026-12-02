@@ -25,9 +25,12 @@ export const makeOrganization = (
     requireMfa: false,
     scriptsEnabled: true,
     localAccountHealthEnabled: true,
+    appleWatchEnrollmentEnabled: false,
     localAdminRotationDays: null,
     appStoreRegion: null,
     autoUnlinkUnavailableApplications: false,
+    applicationUsageEnabled: true,
+    applicationUsageRetentionDays: 365,
     billingPlan: null,
     billingStatus: null,
     billingEntitlementRevision: 0,
@@ -445,7 +448,29 @@ const aggregateValue = (field: any, rows: Row[]): RowValue | undefined => {
   if (distinct)
     return new Set(rows.map((row) => comparable(rowValue(row, distinct[1], distinct[2])))).size;
 
-  return undefined;
+  // Grouped summaries also use max() for a name/last-day and sum() for active
+  // seconds. Evaluate them over the bucket so the fake matches production.
+  const aggregate = /^(max|min|sum)\(\s*"([^"]+)"\."([^"]+)"\s*\)$/i.exec(sql);
+
+  if (!aggregate) return undefined;
+
+  const values = rows.flatMap((row) => {
+    const value = rowValue(row, aggregate[2]!, aggregate[3]!);
+
+    return value === undefined || value === null ? [] : [value];
+  });
+
+  if (aggregate[1]!.toLowerCase() === "sum") {
+    if (values.length === 0) return 0;
+
+    return values.reduce<number>((total, value) => total + Number(value ?? 0), 0);
+  }
+
+  if (values.length === 0) return undefined;
+
+  const sorted = values.map(comparable).sort();
+
+  return aggregate[1]!.toLowerCase() === "max" ? sorted.at(-1) : sorted[0];
 };
 
 const prefix = (table: string, row: Row) =>

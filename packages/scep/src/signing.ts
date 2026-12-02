@@ -8,8 +8,8 @@ import { randomCertificateSerial } from "./crypto.js";
 import { certToPem, createDeviceCertificate, pemToCert } from "./pkcs7.js";
 
 /**
- * Microsoft client-authentication certificate extension. Windows MDM (MS-MDE2)
- * issues the identity certificate used by the DM client with this EKU.
+ * Standard IETF client-authentication EKU. Windows MDM (MS-MDE2) issues the
+ * identity certificate used by the DM client with this EKU.
  */
 export const CLIENT_AUTH_EKU_OID = "1.3.6.1.5.5.7.3.2";
 

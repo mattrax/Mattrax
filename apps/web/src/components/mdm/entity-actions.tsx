@@ -16,8 +16,10 @@ import { Input } from "@mattrax/ui";
 import { ErrorText } from "./common";
 import { DeviceHandoverDialog } from "./device-handover-dialog";
 import { useCan } from "~/lib/permissions";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DeviceRow, Entity, GroupRow, PolicyRow } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DeviceRow, Entity, GroupRow, PolicyRow } from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import {
   bulkEntityNoun,

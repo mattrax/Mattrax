@@ -5,7 +5,9 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { authClient } from "~/lib/auth";
 import { Badge } from "@mattrax/ui";
 import { BookOpen, Check, ChevronRight, Sparkles, X } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   deriveOnboardingSteps,
   markOnboardingDismissed,
@@ -38,7 +40,6 @@ import { Button } from "@mattrax/ui";
  * aggregate query stays disabled until membership permissions are known and
  * remains disabled for a dismissed checklist.
  */
-/** Read secondary query data only after success so pending async values never throw or suspend during render. */
 /**
  * Test seam for the account, permissions and enterprise calls. Production
  * callers omit it; tests inject fakes instead of replacing modules.

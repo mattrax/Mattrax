@@ -8,7 +8,8 @@ import { ErrorText, Field, Page, PageHeader, Panel } from "~/components/mdm/comm
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { routes } from "~/lib/routes";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { policyToConfigurations } from "~/lib/policy-designer/build";
@@ -68,9 +69,9 @@ export default function NewPolicyPage() {
           description="Create a policy, then configure payloads in the editor or start from a CIS benchmark."
         />
         <div
-      class="grid max-w-3xl gap-5 lg:grid-cols-(--policy-cols) lg:items-start"
-      style={{ "--policy-cols": "minmax(0,1fr) 260px" }}
-    >
+          class="grid max-w-3xl gap-5 lg:grid-cols-(--policy-cols) lg:items-start"
+          style={{ "--policy-cols": "minmax(0,1fr) 260px" }}
+        >
           <Panel
             title="Policy details"
             description="Name and internal notes are required metadata."

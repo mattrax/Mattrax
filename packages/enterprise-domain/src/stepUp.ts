@@ -31,6 +31,7 @@ export const STEP_UP_ACTIONS = [
   "restricted-software-change",
   "security-settings",
   "security-provider-change",
+  "patch-policy-change",
   "billing-portal",
   "sso-policy",
   "tenant-mfa-policy",

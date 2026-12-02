@@ -103,6 +103,12 @@ export const DISPATCH_DESCRIPTORS = {
   downloadApplicationInstaller: tenant("applications.read"),
   getApplication: tenant("applications.read"),
   getApplicationInventory: tenant("applications.read"),
+  getApplicationCompliance: tenant("applications.read"),
+  getDevicePatchStatus: tenant("applications.read"),
+  getPatchPolicy: tenant("applications.read"),
+  getSoftwareCompliance: tenant("applications.read"),
+  exportSoftwareCompliance: tenant("applications.read"),
+  listPatchPolicies: tenant("applications.read"),
   getSoftwareCatalogueTitle: tenant("applications.read"),
   listApplications: tenant("applications.read"),
   searchApplications: tenant("applications.read"),
@@ -111,6 +117,9 @@ export const DISPATCH_DESCRIPTORS = {
   // applications.write --------------------------------------------
   addSoftwareCatalogueTitle: tenant("applications.write"),
   createApplication: tenant("applications.write"),
+  createLicensedSoftware: tenant("applications.write"),
+  patchLicensedSoftware: tenant("applications.write"),
+  deleteLicensedSoftware: tenant("applications.write"),
   deleteApplications: tenant("applications.write"),
   installApplication: tenant("applications.write"),
   patchApplicationStorefronts: tenant("applications.write"),
@@ -120,6 +129,10 @@ export const DISPATCH_DESCRIPTORS = {
   unlinkApplicationAssignments: tenant("applications.write"),
   uploadApplication: tenant("applications.write"),
   uploadApplicationInstaller: tenant("applications.write"),
+  createPatchPolicy: tenant("applications.write"),
+  deletePatchPolicy: tenant("applications.write"),
+  patchPatchPolicy: tenant("applications.write"),
+  queuePatchPolicyUpdates: tenant("applications.write"),
 
   // approvals.read ------------------------------------------------
   // Four-eyes approvals. Reading the queue exposes destructive intent and who
@@ -223,6 +236,7 @@ export const DISPATCH_DESCRIPTORS = {
   getPolicyVariables: tenant("devices.read"),
   getSoftwareUpdateSummary: tenant("devices.read"),
   getTenantOsPolicy: tenant("devices.read"),
+  getWindowsUpdatePolicy: tenant("devices.read"),
   listAttributes: tenant("devices.read"),
   listDeviceAppleUsers: tenant("devices.read"),
   listDeviceApplications: tenant("devices.read"),
@@ -270,6 +284,7 @@ export const DISPATCH_DESCRIPTORS = {
   patchAttribute: tenant("devices.write"),
   patchDevice: tenant("devices.write"),
   patchTenantOsPolicy: tenant("devices.write"),
+  patchWindowsUpdatePolicy: tenant("devices.write"),
   revokeDeviceIdentity: tenant("devices.write"),
   setDeviceAttributes: tenant("devices.write"),
   setDeviceUsers: tenant("devices.write"),
@@ -351,6 +366,7 @@ export const DISPATCH_DESCRIPTORS = {
 
   // management.write ----------------------------------------------
   assignAppleBusinessManagerDevice: tenant("management.write"),
+  assignVppUsers: tenant("management.write"),
   assignAutopilotProfile: tenant("management.write"),
   createAndroidSignup: tenant("management.write"),
   createAutopilotProfile: tenant("management.write"),
@@ -364,6 +380,7 @@ export const DISPATCH_DESCRIPTORS = {
   installVppAsset: tenant("management.write"),
   patchTenantAndroid: tenant("management.write"),
   releaseVppAsset: tenant("management.write"),
+  releaseVppUsers: tenant("management.write"),
   syncAppleBusinessManager: tenant("management.write"),
   syncAutopilotDevices: tenant("management.write"),
   syncTenantAndroid: tenant("management.write"),
@@ -637,6 +654,7 @@ export const DISPATCH_DESCRIPTORS = {
   previewInvitation: publicRoute,
   previewTenantOwnershipTransfer: publicRoute,
   ingestSecurityWebhook: publicRoute,
+  reportApplicationUsage: publicRoute,
   reportRestrictedSoftwareAgentResult: publicRoute,
   reportScriptAgentResult: publicRoute,
   reportSecurityAgent: publicRoute,

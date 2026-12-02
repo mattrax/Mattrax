@@ -3,7 +3,7 @@ import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useTenantParam } from "~/lib/route-params";
 import { useNavigate } from "~/lib/navigation";
 import { Option, Schema } from "effect";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useMutation, useQuery } from "@tanstack/solid-query";
 import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { defaultOverviewWidgets } from "@mattrax/enterprise-domain/client";
 import type {
@@ -37,7 +37,8 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Star } from "~/components/ui/app-icons";
 import { cn } from "~/lib/utils";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { overviewState } from "~/components/dashboard/overview-state";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
@@ -310,9 +311,7 @@ function LoadedOverview(props: {
                 <Show when={can("dashboards.write")}>
                   <Button
                     as="a"
-                    href={routes
-                      .tenant(props.tenantId)
-                      .dashboard(dashboard().id, { edit: "1" })}
+                    href={routes.tenant(props.tenantId).dashboard(dashboard().id, { edit: "1" })}
                     size="sm"
                   >
                     Edit dashboard
@@ -431,7 +430,6 @@ export const route = {
 export default function TenantOverviewPage() {
   const tenant = useTenantParam();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const tenantId = () => tenant()!;
   const overview = useQuery(() => enterpriseQueries.overview(tenantId()));
 
@@ -440,11 +438,12 @@ export default function TenantOverviewPage() {
     mutationFn: () =>
       enterprise.createDashboard(tenantId(), { name: "Overview", template: "overview" }),
     onSuccess: (result) => {
-      // Navigate before the refresh settles: awaiting the invalidation keeps
-      // the mutation pending and the route never changes.
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(tenantId()) });
-      void queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(tenantId()) });
-      navigate(routes.tenant(tenantId()).dashboard(result.id, { edit: "1" }));
+      // The destination page refreshes the overview and dashboard list once it
+      // has landed: invalidating them from this action holds the router's
+      // transition open, so the destination renders once and then never updates.
+      navigate(routes.tenant(tenantId()).dashboard(result.id, { edit: "1" }), {
+        state: { refreshDashboardCaches: true },
+      });
     },
   }));
 

@@ -530,6 +530,26 @@ export const RecoveryId = {
   is: (value: unknown): value is RecoveryId => Schema.is(RecoveryIdSchema)(value),
 };
 
+export const PatchPolicyIdSchema = Schema.String.pipe(Schema.brand("PatchPolicyId"));
+export type PatchPolicyId = typeof PatchPolicyIdSchema.Type;
+export const PatchPolicyId = {
+  prefix: "pp_" as const,
+  schema: PatchPolicyIdSchema,
+  make: (): PatchPolicyId => `pp_${newId()}` as PatchPolicyId,
+  fromParam: (value: string): PatchPolicyId => value as PatchPolicyId,
+  is: (value: unknown): value is PatchPolicyId => Schema.is(PatchPolicyIdSchema)(value),
+};
+
+export const PatchUpdateIdSchema = Schema.String.pipe(Schema.brand("PatchUpdateId"));
+export type PatchUpdateId = typeof PatchUpdateIdSchema.Type;
+export const PatchUpdateId = {
+  prefix: "pu_" as const,
+  schema: PatchUpdateIdSchema,
+  make: (): PatchUpdateId => `pu_${newId()}` as PatchUpdateId,
+  fromParam: (value: string): PatchUpdateId => value as PatchUpdateId,
+  is: (value: unknown): value is PatchUpdateId => Schema.is(PatchUpdateIdSchema)(value),
+};
+
 export const ViolationIdSchema = Schema.String.pipe(Schema.brand("ViolationId"));
 export type ViolationId = typeof ViolationIdSchema.Type;
 export const ViolationId = {

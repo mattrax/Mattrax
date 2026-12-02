@@ -1,4 +1,5 @@
-import { DEPLOYMENT_HEADER, DEPLOYMENT_ID } from "~/lib/deployment";
+import { DEPLOYMENT_HEADER } from "~/lib/deployment-meta";
+import { DEPLOYMENT_ID } from "~/lib/deployment";
 
 /**
  * The build serving this origin, for tabs that outlived their deployment.

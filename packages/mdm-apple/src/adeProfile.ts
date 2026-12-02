@@ -70,6 +70,8 @@ export const enterpriseEnrollmentProfile = (config: {
   displayName?: string;
   identifier?: string;
   profileUuid?: string;
+  /** Advertise Apple Watch pairing tokens for a tenant with ABM configured. */
+  watchEnrollment?: boolean;
 }) =>
   buildAppleEnrollmentProfile({
     origin: config.origin,
@@ -81,6 +83,7 @@ export const enterpriseEnrollmentProfile = (config: {
     displayName: config.displayName,
     identifier: config.identifier,
     profileUuid: config.profileUuid,
+    watchEnrollment: config.watchEnrollment,
   });
 
 export type BuildAdeEnrollmentProfileInput<SignError> = {
@@ -111,6 +114,29 @@ export const buildAdeEnrollmentProfile = <SignError>(
   Effect.gen(function* () {
     const enrollment = yield* getOrCreateEnterpriseEnrollment(input.db, input.organizationId);
 
+    // Watch pairing is gated on Apple Business Manager: the capability makes
+    // Managed Apple Account sign-in ask for a MAID token Mattrax does not issue,
+    // so only tenants with the ABM configuration Apple expects receive it.
+    const [organization] = yield* input.db
+      .select({ enabled: s.organization.appleWatchEnrollmentEnabled })
+      .from(s.organization)
+      .where(eq(s.organization.id, input.organizationId))
+      .limit(1)
+      .pipe(Effect.orElseSucceed(() => []));
+
+    // ABM is necessary but not sufficient: the capability also triggers a
+    // Managed Apple Account token request, so the tenant must opt in.
+    const abmRows =
+      organization?.enabled === true
+        ? yield* input.db
+            .select({ organizationId: s.appleBusinessManager.organizationId })
+            .from(s.appleBusinessManager)
+            .where(eq(s.appleBusinessManager.organizationId, input.organizationId))
+            .limit(1)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
+    const abm = abmRows[0];
+
     const { challenge } = yield* issueScepChallenge(input.db, {
       enrollmentId: enrollment.id,
       organizationId: input.organizationId,
@@ -132,6 +158,7 @@ export const buildAdeEnrollmentProfile = <SignError>(
           displayName: input.displayName,
           identifier: `com.mattrax.ade.${input.profileUuid}`,
           profileUuid: input.profileUuid,
+          watchEnrollment: Boolean(abm),
         }),
       ),
     );

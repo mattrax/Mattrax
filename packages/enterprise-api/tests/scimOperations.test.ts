@@ -252,6 +252,29 @@ describe("ScimOperations users", () => {
     });
   });
 
+  it("refuses to delete a directory person holding an Apple user licence", async () => {
+    const db = makeDb();
+    const ops = operations(db);
+    const user = await createUser(db);
+
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: user.id,
+      adamId: "361309726",
+      clientUserId: "ada@example.com",
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    });
+
+    const error = await fail(ops.deleteUser({ organizationId, userId: user.id }));
+
+    expect(error).toMatchObject({ _tag: "ScimOperationError", status: 409 });
+    expect(db.store.user).toHaveLength(1);
+  });
+
   it("reports devices that were linked before deletion", async () => {
     const db = makeDb();
     const ops = operations(db);

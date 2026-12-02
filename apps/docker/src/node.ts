@@ -96,8 +96,6 @@ const env = {
   EMAIL: runtimeBindings.EMAIL,
 } as Env;
 
-export type { RuntimeContext } from "./runtimeBundle.js";
-
 // SAFETY: `RuntimeContext` is exactly the two `ExecutionContext` members the
 // runtime calls, plus the Node-only abort signal.
 export const fetch = (request: Request, context: RuntimeContext): Promise<Response> =>

@@ -32,6 +32,7 @@ import {
   enterpriseAdeHandlers,
   enterpriseAttributeHandlers,
   enterpriseDashboardHandlers,
+  enterpriseVppUserHandlers,
   enterpriseDeviceViewHandlers,
   enterpriseDeviceHandoverHandlers,
   enterpriseGroupHandlers,
@@ -53,10 +54,13 @@ import {
   realtimeRoutes,
   scriptAgentHandlers,
   scriptHandlers,
+  patchPolicyHandlers,
   restrictedSoftwareHandlers,
   restrictedSoftwareAgentHandlers,
   securityHandlers,
   securityIngestHandlers,
+  softwareComplianceHandlers,
+  applicationUsageAgentHandlers,
   scimRoutes,
   ScimMembershipNotifier,
   appleBusinessManager,
@@ -92,6 +96,7 @@ import {
   drainEmailOutbox,
   notifyRestrictedSoftwareViolations,
   notifySecuritySignals,
+  refreshCatalogueReleases,
   sendTransactionalEmail,
   loadTrustedScepCaCertificates,
   runServerCertificateCheck,
@@ -170,9 +175,9 @@ import {
   hostedBackgroundDeliveryRuntime,
   loginAttemptBackground,
 } from "./runtimeWiring.js";
-import type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+import type { CloudflareExecutionContext, RuntimeExecutionContext } from "@mattrax/cloud-services";
 
-export type { CloudflareExecutionContext, RuntimeExecutionContext } from "./runtimeWiring.js";
+export type { CloudflareExecutionContext, RuntimeExecutionContext } from "@mattrax/cloud-services";
 
 /**
  * Compile-time proof that the shared platform-context type is exactly the two
@@ -444,6 +449,7 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "EnterpriseAde", enterpriseAdeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseAttribute", enterpriseAttributeHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDashboard", enterpriseDashboardHandlers),
+  HttpApiBuilder.group(apiRoot, "EnterpriseVppUser", enterpriseVppUserHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceView", enterpriseDeviceViewHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseDeviceHandover", enterpriseDeviceHandoverHandlers),
   HttpApiBuilder.group(apiRoot, "EnterpriseIdentity", enterpriseIdentityHandlers),
@@ -460,9 +466,12 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "ScriptApi", scriptHandlers),
   HttpApiBuilder.group(apiRoot, "ScriptAgentApi", scriptAgentHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
+  HttpApiBuilder.group(apiRoot, "PatchPolicyApi", patchPolicyHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
   HttpApiBuilder.group(apiRoot, "SecurityApi", securityHandlers),
   HttpApiBuilder.group(apiRoot, "SecurityIngestApi", securityIngestHandlers),
+  HttpApiBuilder.group(apiRoot, "SoftwareComplianceApi", softwareComplianceHandlers),
+  HttpApiBuilder.group(apiRoot, "ApplicationUsageAgentApi", applicationUsageAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
 ).pipe(authMiddleware);
 
@@ -1367,6 +1376,9 @@ const makeAppLayer = (
   const servicesLayer = Layer.mergeAll(
     OnboardingEmailWarnings.layer,
     enterpriseServiceLayer,
+    // The check-in route verifies Apple Watch pairing tokens itself, so the
+    // request context needs the same config the MDM service layer consumes.
+    appleMdmConfigLayer,
     appleMdmServicesLayer,
     windowsMdmServicesLayer,
     ScepService,
@@ -2407,6 +2419,28 @@ export const createApiRuntime = (
         if (Exit.isFailure(consentCleanup))
           console.error("Entra consent reconciliation failed", consentCleanup.cause);
 
+        // Refresh the versioned software-catalogue feed. This is independent of
+        // maintenance: a failed Homebrew/Installomator fetch keeps the last
+        // known releases and is recorded as a failed run, so the dashboard can
+        // show them as stale rather than claiming they are current.
+        const catalogueFeed = yield* Effect.exit(
+          Effect.gen(function* () {
+            const client = yield* HttpClient.HttpClient;
+
+            return yield* refreshCatalogueReleases({ db, httpClient: client });
+          }),
+        );
+
+        if (Exit.isFailure(catalogueFeed))
+          console.error("Scheduled catalogue feed refresh failed", catalogueFeed.cause);
+        else
+          console.log("Scheduled catalogue feed refresh complete", {
+            status: catalogueFeed.value.status,
+            titles: catalogueFeed.value.titles,
+            releases: catalogueFeed.value.releases,
+            failures: catalogueFeed.value.failures,
+          });
+
         // Onboarding email runs after maintenance. The welcome sweep is a
         // bounded backstop for a lost verification hook; the one-week follow-up
         // is disabled by `MAINTENANCE_ONBOARDING_EMAILS=false`. Neither can
@@ -2471,7 +2505,7 @@ export const createApiRuntime = (
           googleSyncEffect(db, env, apiEnv.MAINTENANCE_GOOGLE_SYNC_CONCURRENCY, refreshMemberships),
         );
 
-        return { maintenance, onboarding, backups, entra, google };
+        return { maintenance, onboarding, catalogueFeed, backups, entra, google };
       }).pipe(Effect.provide(scheduledRuntimeLayer(databaseLayerFor(env), httpClientLayer)));
 
       if (!graphConfigured)

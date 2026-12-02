@@ -44,14 +44,20 @@ export type MetricOptions = {
   readonly maxSeries?: number;
 };
 
-type Series = {
+type SeriesBase = {
   readonly labels: ReadonlyArray<string>;
   value: number;
-  /** Histogram only. */
-  buckets?: Array<number>;
-  sum?: number;
-  count?: number;
 };
+
+type CounterSeries = SeriesBase;
+
+type HistogramSeries = SeriesBase & {
+  buckets: Array<number>;
+  sum: number;
+  count: number;
+};
+
+type Series = CounterSeries | HistogramSeries;
 
 const boundLabelValue = (value: string | number | boolean | undefined): string => {
   const text = value === undefined ? "" : String(value);
@@ -101,12 +107,12 @@ const assertLabelNames = (labels: ReadonlyArray<string>): void => {
     throw new Error(`Metric labels "${labels.join(",")}" are not unique`);
 };
 
-abstract class Metric {
+abstract class Metric<S extends Series = Series> {
   readonly name: string;
   readonly help: string;
   readonly labelNames: ReadonlyArray<string>;
   protected readonly maxSeries: number;
-  protected readonly series = new Map<string, Series>();
+  protected readonly series = new Map<string, S>();
   private dropped = 0;
 
   constructor(name: string, options: MetricOptions, defaultMaxSeries: number) {
@@ -126,7 +132,7 @@ abstract class Metric {
 
   abstract readonly type: "counter" | "histogram";
 
-  protected seriesFor(labels: MetricLabels): Series | undefined {
+  protected seriesFor(labels: MetricLabels): S | undefined {
     const values = this.labelNames.map((label) => boundLabelValue(labels[label]));
     const key = values.join("\u0000");
     const existing = this.series.get(key);
@@ -149,7 +155,7 @@ abstract class Metric {
     return created;
   }
 
-  protected abstract createSeries(labels: ReadonlyArray<string>): Series;
+  protected abstract createSeries(labels: ReadonlyArray<string>): S;
 
   render(): string {
     const lines = [`# HELP ${this.name} ${this.help}`, `# TYPE ${this.name} ${this.type}`];
@@ -164,10 +170,10 @@ abstract class Metric {
     return lines.join("\n");
   }
 
-  protected abstract renderSeries(series: Series): ReadonlyArray<string>;
+  protected abstract renderSeries(series: S): ReadonlyArray<string>;
 }
 
-export class Counter extends Metric {
+export class Counter extends Metric<CounterSeries> {
   readonly type = "counter" as const;
 
   increment(labels: MetricLabels = {}, amount = 1): void {
@@ -179,18 +185,18 @@ export class Counter extends Metric {
     if (series) series.value += amount;
   }
 
-  protected createSeries(labels: ReadonlyArray<string>): Series {
+  protected createSeries(labels: ReadonlyArray<string>): CounterSeries {
     return { labels, value: 0 };
   }
 
-  protected renderSeries(series: Series): ReadonlyArray<string> {
+  protected renderSeries(series: CounterSeries): ReadonlyArray<string> {
     return [
       `${this.name}${renderLabels(this.labelNames, series.labels)} ${formatNumber(series.value)}`,
     ];
   }
 }
 
-export class Histogram extends Metric {
+export class Histogram extends Metric<HistogramSeries> {
   readonly type = "histogram" as const;
 
   /** Ascending, finite upper bounds in the metric's unit. */
@@ -223,8 +229,6 @@ export class Histogram extends Metric {
 
     const buckets = series.buckets;
 
-    if (!buckets) return;
-
     // Non-cumulative counts per bucket; `renderSeries` accumulates them, so
     // one observation must only increment the first bucket it fits.
     for (let index = 0; index < this.bucketBounds.length; index++)
@@ -233,11 +237,11 @@ export class Histogram extends Metric {
         break;
       }
 
-    series.count = (series.count ?? 0) + 1;
-    series.sum = (series.sum ?? 0) + value;
+    series.count += 1;
+    series.sum += value;
   }
 
-  protected createSeries(labels: ReadonlyArray<string>): Series {
+  protected createSeries(labels: ReadonlyArray<string>): HistogramSeries {
     return {
       labels,
       value: 0,
@@ -247,14 +251,14 @@ export class Histogram extends Metric {
     };
   }
 
-  protected renderSeries(series: Series): ReadonlyArray<string> {
+  protected renderSeries(series: HistogramSeries): ReadonlyArray<string> {
     const lines: Array<string> = [];
 
     // Buckets are cumulative, matching the Prometheus exposition format.
     let cumulative = 0;
 
     for (let index = 0; index < this.bucketBounds.length; index++) {
-      cumulative += series.buckets?.[index] ?? 0;
+      cumulative += series.buckets[index] ?? 0;
       const bound = formatNumber(this.bucketBounds[index]);
 
       lines.push(
@@ -263,9 +267,9 @@ export class Histogram extends Metric {
     }
 
     lines.push(
-      `${this.name}_bucket${renderLabels(this.labelNames, series.labels, ["le", "+Inf"])} ${series.count ?? 0}`,
-      `${this.name}_sum${renderLabels(this.labelNames, series.labels)} ${formatNumber(series.sum ?? 0)}`,
-      `${this.name}_count${renderLabels(this.labelNames, series.labels)} ${series.count ?? 0}`,
+      `${this.name}_bucket${renderLabels(this.labelNames, series.labels, ["le", "+Inf"])} ${series.count}`,
+      `${this.name}_sum${renderLabels(this.labelNames, series.labels)} ${formatNumber(series.sum)}`,
+      `${this.name}_count${renderLabels(this.labelNames, series.labels)} ${series.count}`,
     );
 
     return lines;

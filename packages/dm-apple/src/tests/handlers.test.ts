@@ -15,6 +15,7 @@ import { ManagementManifest, UnknownDevice } from "@mattrax/management-backend";
 import { appleMdmRoutesWith } from "../handlers.js";
 import { HttpClientTest } from "./httpClient.js";
 import { buildAuthenticatePlist, mockManagementBackend } from "./helpers.js";
+import { signAppleWatchPairingToken } from "../tokens.js";
 
 const TEST_CONFIG = { origin: "https://test.mattrax.app", topic: "com.apple.mgmt.External.test" };
 
@@ -31,7 +32,9 @@ async function makeMdmHandler(
   const serviceLayer = AppleMdmServicesLive.pipe(
     Layer.provideMerge(AppleMdmTrustDisabled),
     Layer.provideMerge(backendLayer),
-    Layer.provideMerge(AppleMdmConfig.layer({ origin: TEST_CONFIG.origin })),
+    Layer.provideMerge(
+      AppleMdmConfig.layer({ origin: TEST_CONFIG.origin, authSecret: "watch-pairing-secret" }),
+    ),
     Layer.provideMerge(
       Layer.succeed(AppleMdmTopic, AppleMdmTopic.of({ get: Effect.succeed(TEST_CONFIG.topic) })),
     ),
@@ -343,6 +346,129 @@ describe("Apple MDM handlers", () => {
       );
 
       expect(response.status).toBe(400);
+    });
+
+    it("returns an Apple Watch pairing token for the watch service", async () => {
+      let received: AppleDeviceEvent | undefined;
+      const backend = mockManagementBackend({
+        appleDeviceEvent: (_scope: CheckinScope, event: AppleDeviceEvent) =>
+          Effect.sync(() => {
+            received = event;
+            return { pairingToken: "signed-watch-pairing-token" };
+          }),
+      });
+      const handler = await makeMdmHandler(backend);
+
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>MessageType</key><string>GetToken</string>
+  <key>TokenServiceType</key><string>com.apple.watch.pairing</string>
+  <key>UDID</key><string>phone-udid</string>
+  <key>TokenParameters</key>
+  <dict>
+    <key>SecurityToken</key><string>11111111-2222-3333-4444-555555555555</string>
+    <key>PhoneUDID</key><string>phone-udid</string>
+    <key>WatchUDID</key><string>watch-udid</string>
+  </dict>
+</dict>
+</plist>`;
+
+      const response = await handler(
+        new Request("http://localhost/mdm/apple/mdm", {
+          method: "PUT",
+          body: plist,
+          headers: { "Content-Type": "application/x-apple-aspen-mdm-checkin" },
+        }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("TokenData");
+      expect(received).toMatchObject({
+        _tag: "WatchPairing",
+        phoneUdid: "phone-udid",
+        watchUdid: "watch-udid",
+        securityToken: "11111111-2222-3333-4444-555555555555",
+      });
+    });
+  });
+
+  describe("PUT /mdm/apple/mdm - Apple Watch authenticate", () => {
+    it("answers a watch without a pairing token with Apple's 403 error and a security token", async () => {
+      const backend = mockManagementBackend();
+      const handler = await makeMdmHandler(backend);
+
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>MessageType</key><string>Authenticate</string>
+  <key>Topic</key><string>com.apple.mgmt.External.test</string>
+  <key>UDID</key><string>watch-udid</string>
+  <key>Model</key><string>Watch6,1</string>
+  <key>OSVersion</key><string>10.0</string>
+</dict>
+</plist>`;
+
+      const response = await handler(
+        new Request("http://localhost/mdm/apple/mdm", {
+          method: "PUT",
+          body: plist,
+          headers: { "Content-Type": "application/x-apple-aspen-mdm-checkin" },
+        }),
+      );
+
+      expect(response.status).toBe(403);
+      const body = await response.json();
+      expect(body).toMatchObject({
+        code: "com.apple.watch.pairing.token.missing",
+        details: { "security-token": expect.any(String) },
+      });
+    });
+
+    it("passes the verified phone relationship to the backend", async () => {
+      let received: AppleDeviceEvent | undefined;
+      const backend = mockManagementBackend({
+        appleDeviceEvent: (_scope: CheckinScope, event: AppleDeviceEvent) =>
+          Effect.sync(() => {
+            received = event;
+          }),
+      });
+      const handler = await makeMdmHandler(backend);
+      const token = await signAppleWatchPairingToken("watch-pairing-secret", {
+        phoneUdid: "phone-udid",
+        watchUdid: "watch-udid",
+        securityToken: "11111111-2222-3333-4444-555555555555",
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      });
+
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>MessageType</key><string>Authenticate</string>
+  <key>Topic</key><string>com.apple.mgmt.External.test</string>
+  <key>UDID</key><string>watch-udid</string>
+  <key>Model</key><string>Watch6,1</string>
+  <key>OSVersion</key><string>10.0</string>
+  <key>PAIRING_TOKEN</key><string>__TOKEN__</string>
+</dict>
+</plist>`.replace("__TOKEN__", token);
+
+      const response = await handler(
+        new Request("http://localhost/mdm/apple/mdm", {
+          method: "PUT",
+          body: plist,
+          headers: { "Content-Type": "application/x-apple-aspen-mdm-checkin" },
+        }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(received).toMatchObject({
+        _tag: "Authenticate",
+        watchPairing: { phoneUdid: "phone-udid", watchUdid: "watch-udid" },
+      });
     });
   });
 

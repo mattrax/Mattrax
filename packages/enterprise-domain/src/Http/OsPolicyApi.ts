@@ -8,6 +8,8 @@ import {
   OsFleetResponse,
   TenantOsPolicyResponse,
   UpdateTenantOsPolicyRequest,
+  UpdateWindowsUpdatePolicyRequest,
+  WindowsUpdatePolicyResponse,
 } from "../osPolicy.js";
 import { TenantParam } from "./Params.js";
 
@@ -42,5 +44,30 @@ export const enterpriseOsPolicyApi = HttpApiGroup.make("EnterpriseOsPolicy")
       params: TenantParam,
       success: OsFleetResponse,
     }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getWindowsUpdatePolicy",
+      "/v1/tenants/:tenantId/windows-update-policy",
+      {
+        error: EnterpriseTenantReadErrors,
+        params: TenantParam,
+        success: WindowsUpdatePolicyResponse,
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.patch(
+      "patchWindowsUpdatePolicy",
+      "/v1/tenants/:tenantId/windows-update-policy",
+      {
+        // Changing the ring can restart every Windows device, so it uses the
+        // same step-up as a device command.
+        error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
+        params: TenantParam,
+        payload: UpdateWindowsUpdatePolicyRequest,
+        success: WindowsUpdatePolicyResponse,
+      },
+    ),
   )
   .prefix("/api");

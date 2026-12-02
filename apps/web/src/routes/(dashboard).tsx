@@ -4,6 +4,7 @@ import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/solid-q
 import { isServer } from "@solidjs/web";
 import { createEffect, createSignal, Errored, lazy, onSettled, Show } from "solid-js";
 import type { ParentProps } from "solid-js";
+import { createEventListener } from "@solid-primitives/event-listener";
 import { LoadingState } from "@mattrax/ui";
 import { AppShell } from "~/components/app-shell";
 import { PageErrorFallback } from "~/components/error-boundary";
@@ -12,7 +13,7 @@ import StepUpDialog from "~/components/step-up-dialog";
 import { authClient } from "~/lib/auth";
 import { queryClient } from "~/lib/query-client";
 import { broadcastCacheReset, setCrossTabTenant } from "~/lib/cross-tab-sync";
-import { meQueryOptions } from "~/lib/enterprise";
+import { meQueryOptions } from "~/lib/enterprise/queries";
 import { emailVerificationGate } from "~/lib/me-query";
 import { errorTag, raisedFailure } from "~/lib/errors";
 import { clearMeCache } from "~/lib/me-cache";
@@ -41,9 +42,7 @@ function DashboardBootScreen() {
  * settles: its global shortcuts (Cmd/Ctrl+K, `g d`, …) belong to the shell, so
  * leaving it unmounted until the first keypress would break keyboard users.
  */
-const LazyCommandPalette = lazy(() =>
-  import("~/components/command-palette"),
-);
+const LazyCommandPalette = lazy(() => import("~/components/command-palette"));
 
 const loadCommandPalette = () => import("~/components/command-palette");
 
@@ -94,16 +93,12 @@ function DashboardLayout(props: ParentProps) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const [presenceTick, setPresenceTick] = createSignal(0);
-  onSettled(() => {
-    const recheck = () => setPresenceTick((value) => value + 1);
-    window.addEventListener("focus", recheck);
-    document.addEventListener("visibilitychange", recheck);
+  const recheckPresence = () => setPresenceTick((value) => value + 1);
 
-    return () => {
-      window.removeEventListener("focus", recheck);
-      document.removeEventListener("visibilitychange", recheck);
-    };
-  });
+  // Re-evaluate the presence cookie when the tab becomes active again. The
+  // primitive owns the listeners, so they are removed with the layout.
+  createEventListener(() => (isServer ? undefined : window), "focus", recheckPresence);
+  createEventListener(() => (isServer ? undefined : document), "visibilitychange", recheckPresence);
 
   const presenceState = () => {
     presenceTick();

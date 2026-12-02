@@ -230,20 +230,22 @@ Webhooks stream selected events to your HTTPS endpoint.
 
 ### Events
 
-| Event                           | Fires when                                              |
-| ------------------------------- | ------------------------------------------------------- |
-| `device.enrolled`               | Apple device completes its first authenticated check-in |
-| `device.unenrolled`             | Check-out, admin deletion or stale unenrollment         |
-| `device.command_failed`         | A command first moves to failed                         |
-| `device.declaration_invalid`    | A declaration first reports invalid                     |
-| `device.push_invalid_token`     | APNs rejects a token for the first time since success   |
-| `device.compliance_changed`     | Derived health level changes                            |
-| `policy.deployment_failed`      | A policy applied but at least one APNs wake-up failed   |
-| `enrollment.attempt_failed`     | A public enrollment attempt failed                      |
-| `restricted_software.violation` | A deny-listed application is detected                   |
-| `security.threat_detected`      | A new endpoint-protection detection is ingested         |
-| `security.agent_unhealthy`      | An endpoint agent is missing, stopped or stale          |
-| `webhook.test`                  | Sent by the test button                                 |
+| Event                             | Fires when                                              |
+| --------------------------------- | ------------------------------------------------------- |
+| `device.enrolled`                 | Apple device completes its first authenticated check-in |
+| `device.unenrolled`               | Check-out, admin deletion or stale unenrollment         |
+| `device.command_failed`           | A command first moves to failed                         |
+| `device.declaration_invalid`      | A declaration first reports invalid                     |
+| `device.push_invalid_token`       | APNs rejects a token for the first time since success   |
+| `device.compliance_changed`       | Derived health level changes                            |
+| `policy.deployment_failed`        | A policy applied but at least one APNs wake-up failed   |
+| `enrollment.attempt_failed`       | A public enrollment attempt failed                      |
+| `restricted_software.violation`   | A deny-listed application is detected                   |
+| `software.licence_over_allocated` | Installed devices exceed a licence's seats              |
+| `software.licence_unused`         | A licensed title has no reported use for the window     |
+| `security.threat_detected`        | A new endpoint-protection detection is ingested         |
+| `security.agent_unhealthy`        | An endpoint agent is missing, stopped or stale          |
+| `webhook.test`                    | Sent by the test button                                 |
 
 An empty event filter subscribes to all events, including future ones.
 
@@ -781,15 +783,19 @@ time: report mail carries tenant data and must not land in an unverified mailbox
 | Active devices                           | Devices dataset (status, health, check-in age)    |
 | OS versions                              | Devices dataset (group by OS version)             |
 | Installed/outdated software              | Software dataset (managed/update state, versions) |
+| Application usage and licence compliance | Usage dataset (top apps by foreground time, unused titles, over-allocated licences, seats and renewals) |
 | Device inventory                         | Devices dataset (table with model, serial, dates) |
 | User inventory and active/inactive users | Users dataset (name, email, status, source)       |
 
 Two gaps are deliberate rather than accidental:
 
-- **Patch state.** A macOS device's SOFA update status is derived on the device page and
-  is not part of the dashboard query row, so a dashboard can filter and group by OS
-  version but cannot ask "which Macs are behind on patches". Adding it means extending
-  the shared device projection, not inventing a report-only query.
+- **OS patch state.** A macOS device's SOFA update status is derived on the device page
+  and is not part of the dashboard query row, so a dashboard can filter and group by OS
+  version but cannot ask "which Macs are behind on OS updates". Third-party application
+  patch compliance has its own page and API (see
+  [Patch management](../manage/patch-management.md)), but it is not yet a dashboard
+  dataset or a dynamic-group criterion. Adding either means extending the shared device
+  projection, not inventing a report-only query.
 - **Spending.** Mattrax and app spending live behind the billing service and Stripe,
   which the dashboard query layer does not read. A spending widget would need a new
   dataset (and a tenant-scoped billing read) rather than a query on the device snapshot.

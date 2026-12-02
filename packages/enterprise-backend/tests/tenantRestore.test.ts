@@ -9,7 +9,7 @@ import {
   restoreTenantFromBackup,
   restoreTenantFromUploadedBundle,
 } from "../src/Tenant/tenantRestore.ts";
-import type { TenantRestoreError } from "../src/Tenant/tenantRestore.ts";
+import type { TenantRestoreError } from "../src/Tenant/restoreError.ts";
 import { buildTenantExport } from "../src/Tenant/tenantExport.ts";
 import { makeDb, makeOrganization, runEffect, runWithBucket } from "./helpers.js";
 

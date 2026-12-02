@@ -1,0 +1,2 @@
+-- Merge migration: every branch's DDL is already in its own migration file.
+-- This snapshot joins the three heads; no DDL is repeated here.

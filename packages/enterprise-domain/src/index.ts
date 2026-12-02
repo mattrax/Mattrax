@@ -1,18 +1,34 @@
-export {
-  EnterpriseBadRequest,
-  EnterpriseDbError,
-  EnterpriseForbidden,
-  EnterpriseLastTenantAccount,
-  EnterpriseNotFound,
-  EnterpriseR2FileNotFound,
-  EnterpriseR2InternalError,
-  EnterpriseStripeError,
-  EnterpriseTenantHasMembers,
-  EnterpriseUnauthorized,
-  enterpriseApi,
-} from "./enterprise.ts";
-
-export * from "./enterprise.ts";
+export * from "./Http/Params.ts";
+export * from "./Errors.ts";
+export * from "./Tenant.ts";
+export * from "./Autopilot.ts";
+export * from "./Scim.ts";
+export * from "./Audit.ts";
+export * from "./Account.ts";
+export * from "./Device.ts";
+export * from "./softwareUpdates.ts";
+export * from "./osPolicy.ts";
+export * from "./Group.ts";
+export * from "./Policy.ts";
+export * from "./PolicyDeployment.ts";
+export * from "./PolicyDocument.ts";
+export * from "./PolicyScope.ts";
+export * from "./Application.ts";
+export * from "./SoftwareCatalogue.ts";
+export * from "./Backup.ts";
+export * from "./Job.ts";
+export * from "./Common.ts";
+export * from "./Directory.ts";
+export * from "./User.ts";
+export * from "./Search.ts";
+export * from "./entityQuery.ts";
+export * from "./Android.ts";
+export * from "./Apple.ts";
+export * from "./Enrollment.ts";
+export * from "./Credential.ts";
+export * from "./Billing.ts";
+export * from "./sso.ts";
+export * from "./Http/index.ts";
 
 export * from "./Email.ts";
 
@@ -36,9 +52,13 @@ export * from "./softwareUpdates.ts";
 
 export * from "./osPolicy.ts";
 
+export * from "./softwareCompliance.ts";
+
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+
+export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
 export * from "./scripts.ts";
@@ -83,6 +103,8 @@ export * from "./accountRecoveryLifecycle.js";
 
 export * from "./restrictedSoftware.ts";
 
+export * from "./patchPolicy.ts";
+
 export * from "./fleetMigration.ts";
 
 export * from "./deviceInventory.ts";
@@ -90,6 +112,7 @@ export * from "./deviceInventory.ts";
 export * from "./dynamicGroups.ts";
 
 export * from "./deviceQuery.ts";
+export * from "./catalogueState.ts";
 
 export * from "./storageUsage.ts";
 
@@ -148,6 +171,9 @@ export * from "./approvals.ts";
 export * from "./stepUpServer.ts";
 
 export * from "./ssr.ts";
+
+// auth.ts imports the passkey registration schema but no longer re-exports it.
+export * from "./registration.ts";
 
 export * from "./paths.ts";
 

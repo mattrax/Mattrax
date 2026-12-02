@@ -22,6 +22,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "restricted_software.violation",
   "security.threat_detected",
   "security.agent_unhealthy",
+  "software.licence_over_allocated",
+  "software.licence_unused",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -41,6 +43,8 @@ export const WEBHOOK_EVENT_LABELS: Record<WebhookEventType, string> = {
   "restricted_software.violation": "Restricted software violation",
   "security.threat_detected": "Malware detected",
   "security.agent_unhealthy": "Endpoint agent unhealthy",
+  "software.licence_over_allocated": "Software licence over-allocated",
+  "software.licence_unused": "Software licence unused",
 };
 
 /**

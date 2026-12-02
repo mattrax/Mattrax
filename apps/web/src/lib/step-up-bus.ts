@@ -198,6 +198,7 @@ const STEP_UP_ACTION_LABELS = {
   "restricted-software-change": "change this restricted software rule",
   "security-settings": "change endpoint-protection policy",
   "security-provider-change": "change an endpoint-security provider",
+  "patch-policy-change": "change this patch policy",
   "billing-portal": "open the billing portal",
   "sso-policy": "change the tenant sign-in policy",
   "tenant-mfa-policy": "change the tenant MFA requirement",

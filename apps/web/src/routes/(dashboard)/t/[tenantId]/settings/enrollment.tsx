@@ -13,8 +13,10 @@ import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ChevronDown, Info } from "~/components/ui/app-icons";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { PasswordInput } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { TenantEnrollmentInfo } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { TenantEnrollmentInfo } from "@mattrax/enterprise-domain/client";
 import { optimisticallyUpdateCollection, optimisticUpdate } from "~/lib/optimistic";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
@@ -510,14 +512,13 @@ export default function EnrollmentSettingsPage() {
         <div class="mt-5 border-t border-border pt-4">
           <p class="text-xs font-medium text-foreground">Who can enroll</p>
           <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-            Choose how a person proves they may enroll a device. This applies to the enrollment
-            page for every platform, including the Apple profile download.
+            Choose how a person proves they may enroll a device. This applies to the enrollment page
+            for every platform, including the Apple profile download.
           </p>
           <fieldset disabled={!edit()} class="mt-3 grid gap-2 disabled:opacity-70">
             <For each={accessOptions}>
               {(option) => {
-                const unavailable = () =>
-                  option.value === "directory" && !directoryAvailable();
+                const unavailable = () => option.value === "directory" && !directoryAvailable();
 
                 return (
                   <label
