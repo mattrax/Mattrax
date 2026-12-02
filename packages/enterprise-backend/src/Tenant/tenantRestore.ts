@@ -277,9 +277,7 @@ type RestoredDetectionRule =
   | { type: "registry"; key: string; valueName?: string; equals?: string; exists?: boolean }
   | { type: "msi"; productCode: string };
 
-const normaliseDetectionRules = (
-  rules: unknown,
-): ReadonlyArray<RestoredDetectionRule> | null => {
+const normaliseDetectionRules = (rules: unknown): ReadonlyArray<RestoredDetectionRule> | null => {
   if (!Array.isArray(rules)) return null;
 
   const normalised: RestoredDetectionRule[] = [];
@@ -291,10 +289,7 @@ const normaliseDetectionRules = (
 
     if (rule.type === "file") {
       const path = text(typeof rule.path === "string" ? rule.path : null, 4096);
-      const version = text(
-        typeof rule.version === "string" ? rule.version : null,
-        64,
-      );
+      const version = text(typeof rule.version === "string" ? rule.version : null, 64);
 
       if (!path) continue;
 
@@ -309,14 +304,8 @@ const normaliseDetectionRules = (
 
     if (rule.type === "registry") {
       const key = text(typeof rule.key === "string" ? rule.key : null, 4096);
-      const valueName = text(
-        typeof rule.valueName === "string" ? rule.valueName : null,
-        255,
-      );
-      const equals = text(
-        typeof rule.equals === "string" ? rule.equals : null,
-        4096,
-      );
+      const valueName = text(typeof rule.valueName === "string" ? rule.valueName : null, 255);
+      const equals = text(typeof rule.equals === "string" ? rule.equals : null, 4096);
 
       if (!key) continue;
 
@@ -331,10 +320,7 @@ const normaliseDetectionRules = (
     }
 
     if (rule.type === "msi") {
-      const productCode = text(
-        typeof rule.productCode === "string" ? rule.productCode : null,
-        64,
-      );
+      const productCode = text(typeof rule.productCode === "string" ? rule.productCode : null, 64);
 
       if (!productCode || !GUID.test(productCode)) continue;
 
@@ -350,9 +336,7 @@ const normaliseSuccessCodes = (codes: ReadonlyArray<number> | null | undefined) 
 
   const normalised = [
     ...new Set(
-      codes.filter(
-        (code) => Number.isSafeInteger(code) && code >= 0 && code <= 1_000_000,
-      ),
+      codes.filter((code) => Number.isSafeInteger(code) && code >= 0 && code <= 1_000_000),
     ),
   ].slice(0, 32);
 

@@ -550,22 +550,17 @@ describe("software catalogue API", () => {
     });
 
     const result = await runEffect(
-      service.installApplication(
-        request(headers),
-        organizationId,
-        created.applications[0]!.id,
-      ),
+      service.installApplication(request(headers), organizationId, created.applications[0]!.id),
     );
 
     expect(result).toMatchObject({ queued: 1, skipped: 0 });
     expect(
-      db.store.device_command.find(
-        (row: any) => row.requestType === "WindowsAddApplication",
-      )?.payload.locURI,
+      db.store.device_command.find((row: any) => row.requestType === "WindowsAddApplication")
+        ?.payload.locURI,
     ).toContain(packageFamilyName);
     expect(
-      db.store.device_command.find((row: any) => row.requestType === "InstallApplication")
-        ?.payload.locURI,
+      db.store.device_command.find((row: any) => row.requestType === "InstallApplication")?.payload
+        .locURI,
     ).toMatch(/\/HostedInstall$/);
   });
 
@@ -679,7 +674,6 @@ describe("software catalogue API", () => {
     );
     expect(other.additions).toEqual([]);
   });
-
 
   it("returns the versioned release feed on a title", async () => {
     const { service, headers } = makeContext();
@@ -851,7 +845,6 @@ describe("software catalogue API", () => {
     ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
-
   it("re-adding a feed method advances or rolls back the existing installer", async () => {
     const { db, service, headers } = makeContext();
     const detail = await runEffect(
@@ -928,7 +921,6 @@ describe("software catalogue API", () => {
       sha256: current.sha256,
     });
   });
-
 
   it("derives per-device catalogue state on the application and device pages", async () => {
     const { db, service, headers } = makeContext();

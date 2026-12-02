@@ -552,9 +552,7 @@ describe("Apple Business Manager API flow", () => {
       deviceId: "device-1",
     });
 
-    const listed = await runEffect(
-      service.listVppAssignments(request(headers), organizationId),
-    );
+    const listed = await runEffect(service.listVppAssignments(request(headers), organizationId));
     expect(listed.userAssignments).toEqual([
       expect.objectContaining({
         userId: "user-directory-1",

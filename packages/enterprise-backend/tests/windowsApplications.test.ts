@@ -267,9 +267,7 @@ describe("Windows Win32 agent delivery", () => {
       sha256: "ab".repeat(32),
       fileName: "tool.exe",
       command: "tool.exe /S",
-      detectionRules: [
-        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
-      ],
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
     });
 
   const commandRow = (
@@ -360,9 +358,9 @@ describe("Windows Win32 agent delivery", () => {
       version: "3.2.1",
       isManaged: true,
     });
-    expect(
-      db.store.audit_log!.filter((row) => row.action === "mdm.command_result"),
-    ).toHaveLength(1);
+    expect(db.store.audit_log!.filter((row) => row.action === "mdm.command_result")).toHaveLength(
+      1,
+    );
   });
 
   it("is idempotent: a replayed result does not double-write", async () => {
@@ -387,9 +385,9 @@ describe("Windows Win32 agent delivery", () => {
 
     expect(second).toMatchObject({ status: "ok", duplicate: true, outcome: "installed" });
     expect(db.store.application_install).toHaveLength(1);
-    expect(
-      db.store.audit_log!.filter((row) => row.action === "mdm.command_result"),
-    ).toHaveLength(1);
+    expect(db.store.audit_log!.filter((row) => row.action === "mdm.command_result")).toHaveLength(
+      1,
+    );
   });
 
   it("defers 1618 so the agent retries another install in progress", async () => {
@@ -424,7 +422,7 @@ describe("Windows Win32 agent delivery", () => {
     ).toHaveLength(1);
   });
 
-  it("defers a pending-reboot result instead of failing it", async () => {
+  it("accepts a pending-reboot result without re-running the installer", async () => {
     const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
 
     const result = await runEffect(
@@ -447,13 +445,110 @@ describe("Windows Win32 agent delivery", () => {
 
     expect(result).toMatchObject({ status: "ok", outcome: "pending-reboot" });
     expect(db.store.device_command![0]).toMatchObject({
-      status: "deferred",
+      status: "succeeded",
       resultStatus: "pending_reboot",
     });
+    expect(db.store.application_install).toHaveLength(1);
+
+    // The command must not be handed back to the agent: a deferred row would
+    // re-run the installer every retry window until the reboot.
+    const sync = await runEffect(
+      windowsAgentApplicationCommands(db, organizationId, deviceId, now),
+    );
+    expect(sync.commands).toHaveLength(0);
+
+    expect(db.store.audit_log!.filter((row) => row.action === "mdm.command_result")).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps an older install's provenance when an upgrade fails", async () => {
+    const db = makeDb({
+      device_command: [
+        commandRow({ status: "sent", payload: { ...installPayload(), version: "4.0" } }),
+      ],
+      application_install: [
+        {
+          id: "install-v1",
+          organizationId,
+          deviceId,
+          applicationId: "app-1",
+          installerId: "installer-1",
+          platform: "win",
+          bundleId: "Vendor.Tool",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      device_application: [
+        {
+          deviceId,
+          organizationId,
+          bundleId: "Vendor.Tool",
+          name: "Vendor Tool",
+          version: "3.2",
+          isManaged: true,
+          hasUpdateAvailable: false,
+          lastReportedAt: now,
+        },
+      ],
+    });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "failed",
+          exitCode: 1,
+          detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false }],
+          detail: "The v2 installer exited 1.",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", outcome: "failed" });
+    // v1 is still installed, so the failed v2 attempt must not erase the
+    // provenance that lets an uninstall remove the real app.
+    expect(db.store.application_install).toHaveLength(1);
+    expect(db.store.device_application![0]).toMatchObject({ version: "3.2" });
+  });
+
+  it("records an unsupported install result without claiming provenance", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "unsupported",
+          detection: [
+            {
+              rule: String.raw`registry:HKLM\Software\Vendor\Version`,
+              detected: false,
+              detail: "The environment variable %Missing% is not set.",
+            },
+          ],
+          detail: "The detection rules cannot be evaluated.",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", outcome: "unsupported" });
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "failed",
+      resultStatus: "unsupported",
+    });
     expect(db.store.application_install ?? []).toHaveLength(0);
-    expect(
-      db.store.audit_log!.filter((row) => row.action === "device.command_not_now"),
-    ).toHaveLength(1);
   });
 
   it("never deletes provenance for an unsupported uninstall result", async () => {
@@ -464,9 +559,7 @@ describe("Windows Win32 agent delivery", () => {
       name: "Vendor Tool",
       bundleId: "Vendor.Tool",
       command: "tool.exe /uninstall",
-      detectionRules: [
-        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
-      ],
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
     });
 
     const db = makeDb({
@@ -530,9 +623,7 @@ describe("Windows Win32 agent delivery", () => {
           kind: "install",
           outcome: "not-detected",
           exitCode: 0,
-          detection: [
-            { rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false },
-          ],
+          detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false }],
           detail: "The detection rules still report the app as absent.",
         },
         now,
@@ -556,9 +647,7 @@ describe("Windows Win32 agent delivery", () => {
       name: "Vendor Tool",
       bundleId: "Vendor.Tool",
       command: "tool.exe /uninstall",
-      detectionRules: [
-        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
-      ],
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
     });
 
     const db = makeDb({
@@ -625,9 +714,7 @@ describe("Windows Win32 agent delivery", () => {
           kind: "uninstall",
           outcome: "removed",
           exitCode: 0,
-          detection: [
-            { rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false },
-          ],
+          detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false }],
         },
         now,
       ),

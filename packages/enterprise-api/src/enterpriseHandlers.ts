@@ -6060,8 +6060,7 @@ const createEnterpriseServiceImpl = ({
             return {
               queued: false,
               failed: true,
-              reason:
-                "A Win32 package needs an uninstall command before the agent can remove it.",
+              reason: "A Win32 package needs an uninstall command before the agent can remove it.",
             };
 
           if ((input.installer?.installContext ?? "system") !== "system")
@@ -9183,7 +9182,10 @@ const createEnterpriseServiceImpl = ({
       // A vendor manifest and a Win32 package are both fetched by the client,
       // so both need a digest to verify what arrived. Uploaded packages get
       // theirs from the upload record instead.
-      if (sha256 && !((input.platform === "apple" && source === "manifest") || windowsKind === "win32"))
+      if (
+        sha256 &&
+        !((input.platform === "apple" && source === "manifest") || windowsKind === "win32")
+      )
         return yield* Effect.fail(
           new EnterpriseBadRequest({
             message: "Only a vendor manifest or Win32 installer can carry a SHA-256",
@@ -27026,9 +27028,7 @@ const createEnterpriseServiceImpl = ({
         // The first poll proves the agent is installed and provisioned.
         // Persist that so installs can refuse devices that cannot run Win32.
         const capabilities = Array.isArray(device.capabilities)
-          ? device.capabilities.filter(
-              (value): value is string => typeof value === "string",
-            )
+          ? device.capabilities.filter((value): value is string => typeof value === "string")
           : [];
 
         if (!capabilities.includes(WINDOWS_AGENT_CAPABILITY)) {
@@ -27038,15 +27038,9 @@ const createEnterpriseServiceImpl = ({
               capabilities: [...capabilities, WINDOWS_AGENT_CAPABILITY],
             })
             .where(eq(schema.device.id, device.id));
-
         }
 
-        return yield* windowsAgentApplicationCommands(
-          db,
-          device.organizationId,
-          device.id,
-          now(),
-        );
+        return yield* windowsAgentApplicationCommands(db, device.organizationId, device.id, now());
       }),
     reportWindowsAgentAppResult: (request, payload) =>
       Effect.gen(function* () {

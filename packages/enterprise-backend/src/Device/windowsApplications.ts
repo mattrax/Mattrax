@@ -393,7 +393,6 @@ export const windowsMsiUninstallPayload = (input: {
   format: "chr",
 });
 
-
 /**
  * Capability the agent records on a device when it first polls. Without it the
  * server does not queue Win32 work: a device with no provisioned agent would
@@ -401,9 +400,7 @@ export const windowsMsiUninstallPayload = (input: {
  */
 export const WINDOWS_AGENT_CAPABILITY = "mattraxd";
 
-export const deviceHasWindowsAgent = (device: {
-  readonly capabilities?: unknown;
-}): boolean =>
+export const deviceHasWindowsAgent = (device: { readonly capabilities?: unknown }): boolean =>
   Array.isArray(device.capabilities) &&
   device.capabilities.some(
     (value) => typeof value === "string" && value === WINDOWS_AGENT_CAPABILITY,
@@ -466,9 +463,7 @@ export const windowsWin32CommandPayload = (input: {
   });
 
   const success = (input.successReturnCodes ?? [0]).filter((code) => Number.isSafeInteger(code));
-  const reboot = (input.rebootReturnCodes ?? [3010]).filter((code) =>
-    Number.isSafeInteger(code),
-  );
+  const reboot = (input.rebootReturnCodes ?? [3010]).filter((code) => Number.isSafeInteger(code));
 
   return {
     kind: input.kind,
@@ -510,8 +505,7 @@ export const windowsWin32PayloadProblem = (input: {
   if (!input.command.trim()) return "A Win32 command needs a command line.";
 
   for (const rule of input.detectionRules ?? []) {
-    if (rule.type === "file" && !rule.path?.trim())
-      return "A file detection rule needs a path.";
+    if (rule.type === "file" && !rule.path?.trim()) return "A file detection rule needs a path.";
 
     if (rule.type === "registry" && !rule.key?.trim())
       return "A registry detection rule needs a registry key.";
@@ -547,9 +541,7 @@ const boundedDetail = (value: string | null | undefined): string | null => {
   return trimmed ? trimmed.slice(0, WIN32_RESULT_DETAIL_LIMIT) : null;
 };
 
-const payloadOf = (
-  value: Schema.Json | null | undefined,
-): WindowsAppCommandPayload | undefined => {
+const payloadOf = (value: Schema.Json | null | undefined): WindowsAppCommandPayload | undefined => {
   const decoded = Schema.decodeUnknownOption(WindowsAppCommandPayload)(value);
 
   return Option.isSome(decoded) ? decoded.value : undefined;
@@ -601,9 +593,7 @@ export const windowsAgentApplicationCommands = (
           inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
           // Filter in SQL so a busy device's unrelated commands cannot push a
           // Win32 command past the 100-row active limit.
-          inArray(schema.deviceCommand.requestType, [
-            ...WINDOWS_AGENT_APPLICATION_REQUEST_TYPES,
-          ]),
+          inArray(schema.deviceCommand.requestType, [...WINDOWS_AGENT_APPLICATION_REQUEST_TYPES]),
         ),
       )
       .orderBy(asc(schema.deviceCommand.createdAt))
@@ -660,11 +650,13 @@ export const windowsAgentApplicationCommands = (
   });
 
 /** The terminal outcome a duplicate report should echo back. */
-const terminalOutcome = (
-  row: { readonly requestType: string; readonly resultStatus: string | null },
-): WindowsAppOutcome => {
+const terminalOutcome = (row: {
+  readonly requestType: string;
+  readonly resultStatus: string | null;
+}): WindowsAppOutcome => {
   if (row.resultStatus === "installed") return "installed";
   if (row.resultStatus === "removed") return "removed";
+  if (row.resultStatus === "pending_reboot") return "pending-reboot";
 
   return "failed";
 };
@@ -683,10 +675,10 @@ export const recordWindowsAgentApplicationResult = (
   input: WindowsAppResultRequest,
   now: Date,
 ): Effect.Effect<
-    WindowsAppResultResponse | { readonly problem: string },
-    unknown,
-    HttpClient.HttpClient
-  > =>
+  WindowsAppResultResponse | { readonly problem: string },
+  unknown,
+  HttpClient.HttpClient
+> =>
   Effect.gen(function* () {
     const [row] = yield* db
       .select()
@@ -700,8 +692,7 @@ export const recordWindowsAgentApplicationResult = (
       )
       .limit(1);
 
-    if (!row)
-      return { problem: "The command does not belong to this device." };
+    if (!row) return { problem: "The command does not belong to this device." };
 
     if (!isWindowsAgentApplicationRequest(row.requestType))
       return { problem: "This command is not a Windows application command." };
@@ -724,27 +715,77 @@ export const recordWindowsAgentApplicationResult = (
     const detail = resultDetailFor(input);
     const detection = detectionSummary(input);
 
-    // A reboot code before the detection rules can observe the install is not
-    // a failure: defer it so the command is retried after the reboot.
+    // A reboot code before the detection rules can observe the install is an
+    // accepted success, not a failure and not a retry: 3010 means the installer
+    // finished its work. Marking it succeeded keeps the command out of the
+    // delivery planner (a deferred row would re-run the installer every retry
+    // window) and records provenance; a later inventory reconciles the version.
     if (input.outcome === "pending-reboot") {
       yield* db
         .update(schema.deviceCommand)
         .set({
-          status: "deferred",
+          status: "succeeded",
           dedupeKey: null,
           resultStatus: "pending_reboot",
           resultDetail:
             detail ??
-            "The installer requested a reboot; the agent will verify the install after it.",
+            "The installer requested a reboot. The command is accepted; detection and version are reconciled after the reboot.",
           updatedAt: now,
         })
         .where(eq(schema.deviceCommand.id, row.id));
+
+      yield* recordApplicationInstall(db, {
+        organizationId: device.organizationId,
+        deviceId: device.id,
+        applicationId: payload.applicationId,
+        installerId: payload.installerId ?? null,
+        platform: "win",
+        bundleId: payload.bundleId,
+        at: now,
+      });
+
+      const version = input.version?.trim() || payload.version;
+
+      yield* db
+        .insert(schema.deviceApplication)
+        .values({
+          deviceId: device.id,
+          organizationId: device.organizationId,
+          bundleId: payload.bundleId,
+          name: payload.name,
+          version,
+          shortVersion: null,
+          publisher: null,
+          bundleSize: null,
+          dynamicSize: null,
+          hasUpdateAvailable: false,
+          isManaged: true,
+          lastReportedAt: now,
+        })
+        .onDuplicateKeyUpdate({
+          set: {
+            name: payload.name,
+            version,
+            isManaged: true,
+            lastReportedAt: now,
+          },
+        });
+
+      yield* db
+        .delete(schema.applicationUninstall)
+        .where(
+          and(
+            eq(schema.applicationUninstall.deviceId, device.id),
+            eq(schema.applicationUninstall.applicationId, payload.applicationId),
+            eq(schema.applicationUninstall.status, "queued"),
+          ),
+        );
 
       yield* writeSystemAudit(
         db,
         {
           organizationId: device.organizationId,
-          action: SYSTEM_AUDIT_ACTIONS.commandNotNow,
+          action: SYSTEM_AUDIT_ACTIONS.mdmCommandResult,
           targetType: "device_command",
           targetId: row.id,
           deviceId: device.id,
@@ -752,7 +793,7 @@ export const recordWindowsAgentApplicationResult = (
           metadata: {
             platform: "win",
             bundleId: payload.bundleId,
-            reason: "The installer requested a reboot; detection is retried after it.",
+            rebootRequired: true,
           },
         },
         {},
@@ -887,18 +928,30 @@ export const recordWindowsAgentApplicationResult = (
         );
     }
 
-    // The row is written when the command is queued as "attempted". A
-    // terminal failure must not leave it looking like an installed app that a
-    // later uninstall is allowed to remove.
+    // A failed install may be a failed upgrade: if the device still has an
+    // installed copy of this bundle, its provenance is the older version and
+    // must survive so a later uninstall can remove the real app.
     if (!succeeded && payload.kind === "install") {
-      yield* db
-        .delete(schema.applicationInstall)
+      const [installed] = yield* db
+        .select({ bundleId: schema.deviceApplication.bundleId })
+        .from(schema.deviceApplication)
         .where(
           and(
-            eq(schema.applicationInstall.deviceId, device.id),
-            eq(schema.applicationInstall.applicationId, payload.applicationId),
+            eq(schema.deviceApplication.deviceId, device.id),
+            eq(schema.deviceApplication.bundleId, payload.bundleId),
           ),
-        );
+        )
+        .limit(1);
+
+      if (!installed)
+        yield* db
+          .delete(schema.applicationInstall)
+          .where(
+            and(
+              eq(schema.applicationInstall.deviceId, device.id),
+              eq(schema.applicationInstall.applicationId, payload.applicationId),
+            ),
+          );
     }
 
     if (succeeded && payload.kind === "uninstall") {
@@ -959,7 +1012,9 @@ export const recordWindowsAgentApplicationResult = (
       db,
       {
         organizationId: device.organizationId,
-        action: succeeded ? SYSTEM_AUDIT_ACTIONS.mdmCommandResult : SYSTEM_AUDIT_ACTIONS.commandFailed,
+        action: succeeded
+          ? SYSTEM_AUDIT_ACTIONS.mdmCommandResult
+          : SYSTEM_AUDIT_ACTIONS.commandFailed,
         targetType: "device_command",
         targetId: row.id,
         deviceId: device.id,
@@ -969,9 +1024,7 @@ export const recordWindowsAgentApplicationResult = (
           bundleId: payload.bundleId,
           ...(input.version?.trim() ? { version: input.version.trim() } : {}),
           ...(input.rebootRequired ? { rebootRequired: true } : {}),
-          ...(succeeded
-            ? {}
-            : { reason: boundedDetail(detail) ?? input.outcome }),
+          ...(succeeded ? {} : { reason: boundedDetail(detail) ?? input.outcome }),
         },
       },
       {},

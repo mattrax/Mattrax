@@ -210,17 +210,20 @@ never "absent".
 
 Exit `3010` (or any configured reboot code) is a success with `rebootRequired` when
 detection matches; if the reboot comes before detection can observe the install, the result
-is `pending-reboot` and the command stays deferred. `1618` is a retryable failure and the
-command stays deferred; every other code not in the accepted list fails. A command
+is `pending-reboot`. The server records that as an accepted success with `rebootRequired`
+and provenance; the command is never redelivered, so the installer does not run again every
+retry window. A later inventory reconciles the version. `1618` is a retryable failure and
+the command stays deferred; every other code not in the accepted list fails. A command
 is idempotent: before running it the agent evaluates the detection rules, so a check-in does
 not reinstall an app that is already present.
 
 Win32 is **SYSTEM context only** in this release. A per-user installer is rejected, and
 `.intunewin` archives are not unpacked — upload the installer the command expects or host
 a vendor `.exe` URL with its SHA-256. Package bytes land in
-`%ProgramData%\Mattrax\win32\<random nonce>`, a directory created for the run and
-restricted to SYSTEM with an explicit DACL; a pre-existing path is refused, so a local user
-cannot plant an executable in the installer's working directory. Downloads are capped
+`%ProgramData%\Mattrax\win32\<random nonce>`. The `Mattrax` and `win32` parent
+levels and the run directory are created with SYSTEM-only DACLs (taking ownership of any
+existing level); a pre-existing run directory or reparse point is refused. This relies on
+the platform ACL of `%ProgramData%` and on the agent running as SYSTEM. Downloads are capped
 (8 GiB), stdout/stderr are capped while reading, and the agent's own `MATTRAX_*` environment
 is removed from the installer process so the device token cannot leak into captured output.
 See [Applications](/manage/applications#windows).

@@ -502,6 +502,155 @@ describe("application uninstall", () => {
     expect(command!.payload.data).toBe("/quiet /norestart");
   });
 
+  it("queues a Win32 uninstall only for a device with the agent capability", async () => {
+    const { db, service, headers } = makeContext();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      windowsKind: "win32",
+      installCommand: "tool.exe /S",
+      uninstallCommand: "tool.exe /uninstall",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+    db.store.application_install.push({
+      id: "install-win32",
+      organizationId,
+      deviceId: "win-1",
+      applicationId: "win-win32",
+      installerId: "installer-win32",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const result = await runEffect(
+      service.uninstallApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, failed: 0 });
+    const command = db.store.device_command.find(
+      (row) => row.requestType === "WindowsWin32Uninstall",
+    );
+
+    expect(command).toBeTruthy();
+    expect(command!.payload).toMatchObject({
+      kind: "uninstall",
+      applicationId: "win-win32",
+      bundleId: "Vendor.Tool",
+      command: "tool.exe /uninstall",
+      context: "system",
+    });
+    expect(db.store.application_uninstall[0]).toMatchObject({
+      verification: "command",
+      status: "queued",
+    });
+  });
+
+  it("refuses a Win32 uninstall when the device has not reported the agent", async () => {
+    const { db, service, headers } = makeContext();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      windowsKind: "win32",
+      installCommand: "tool.exe /S",
+      uninstallCommand: "tool.exe /uninstall",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+    db.store.application_install.push({
+      id: "install-win32",
+      organizationId,
+      deviceId: "win-1",
+      applicationId: "win-win32",
+      installerId: "installer-win32",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const result = await runEffect(
+      service.uninstallApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 0, failed: 1 });
+    expect(result.message).toContain("mattraxd");
+    expect(db.store.device_command.some((row) => row.requestType === "WindowsWin32Uninstall")).toBe(
+      false,
+    );
+  });
+
   it("queues a packaged-app removal and records command verification", async () => {
     const { db, service, headers } = makeContext();
     const packageFamilyName = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
@@ -787,10 +936,29 @@ describe("application uninstall", () => {
         updatedAt: now,
       },
       {
-        id: "not-due",
+        id: "overdue-command",
         organizationId,
         deviceId: "device-1",
         applicationId: "app-2",
+        installerId: null,
+        platform: "win",
+        bundleId: "Vendor.Tool",
+        adamId: null,
+        commandId: "command-win32",
+        status: "queued",
+        verification: "command",
+        requestedAt: new Date(now.getTime() - 48 * 60 * 60 * 1000),
+        deadline: new Date(now.getTime() - 24 * 60 * 60 * 1000),
+        observedVersion: null,
+        resultDetail: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "not-due",
+        organizationId,
+        deviceId: "device-1",
+        applicationId: "app-3",
         installerId: null,
         platform: "apple",
         bundleId: "com.example.other",
@@ -808,9 +976,16 @@ describe("application uninstall", () => {
 
     const result = await runEffect(sweepDeviceCommands(db as any, { now, retentionDays: 0 }));
 
-    expect(result.failedUninstalls).toBe(1);
+    expect(result.failedUninstalls).toBe(2);
     expect(db.store.application_uninstall.find((row) => row.id === "overdue")).toMatchObject({
       status: "failed",
+      resultDetail: expect.stringContaining("fresh application inventory"),
+    });
+    expect(
+      db.store.application_uninstall.find((row) => row.id === "overdue-command"),
+    ).toMatchObject({
+      status: "failed",
+      resultDetail: expect.stringContaining("command result"),
     });
     expect(db.store.application_uninstall.find((row) => row.id === "not-due")).toMatchObject({
       status: "queued",

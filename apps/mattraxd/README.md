@@ -44,15 +44,15 @@ collected on any other platform.
 The server has shipped two vocabularies for the trigger field. Both are
 accepted and behave identically:
 
-| Logical trigger | Profile `Type` values |
-| --- | --- |
-| `install` | `install` |
-| `startup` | `startup` |
-| `login` / `logout` | `login` / `logout` |
-| `network-change` | `network-change`, `networkstatechange` |
-| `interval` | `interval`, `timer` with `TimerInterval` |
-| `cron` | `cron`, `timer` with `CronExpression` |
-| `manual` | `manual` |
+| Logical trigger    | Profile `Type` values                    |
+| ------------------ | ---------------------------------------- |
+| `install`          | `install`                                |
+| `startup`          | `startup`                                |
+| `login` / `logout` | `login` / `logout`                       |
+| `network-change`   | `network-change`, `networkstatechange`   |
+| `interval`         | `interval`, `timer` with `TimerInterval` |
+| `cron`             | `cron`, `timer` with `CronExpression`    |
+| `manual`           | `manual`                                 |
 
 The raw profile value is still part of the script digest, so upgrading from the
 Swift agent does not re-fire an install trigger. Environment entries are hashed
@@ -85,8 +85,9 @@ and reboot exit codes, detection rules and a timeout. The agent:
 2. streams the package with `curl.exe` into a per-app temp directory;
 3. hashes the file and refuses to execute it when the digest does not match;
    the download is capped at 8 GiB and the package lives under
-   `%ProgramData%\Mattrax\win32\<nonce>`, a SYSTEM-only directory the agent
-   refuses to reuse;
+   `%ProgramData%\Mattrax\win32\<nonce>`. The parent levels and the run
+   directory are reset to a SYSTEM-only DACL, a reparse point is refused, and a
+   pre-existing run directory is never reused;
 4. runs the command with `cmd.exe /D /S /C` and a verbatim (raw) command
    line in that directory, as SYSTEM, under the timeout, capturing bounded
    stdout/stderr while reading and killing the whole process tree at the
@@ -104,8 +105,9 @@ Before running an install the detection rules are evaluated, so the command is
 idempotent and a check-in does not reinstall an app that is already present.
 The agent's `MATTRAX_*` environment is removed from the installer process. A
 `3010` (or configured reboot code) before detection can observe the change is
-reported as `pending-reboot` and the server defers the command; it is not a
-failure.
+reported as `pending-reboot`; the server records an accepted success with
+`rebootRequired` and provenance, so the installer is not redelivered every retry
+window. A later inventory reconciles the version.
 `.intunewin` archives are not unpacked: the command must target a file the
 agent can execute or an installer it can invoke.
 
@@ -143,16 +145,16 @@ runtime command explicitly:
 
 ## Command surface
 
-| Command | Visibility | Purpose |
-| --- | --- | --- |
-| `mattraxd version` | public | Print `mattraxd <version>`; the same string is embedded via `--version`. |
-| `mattraxd update --channel stable\|latest [--check] [--restart] [--force]` | public | Self-update from a signed release manifest. |
-| `mattraxd agent run` | hidden | The daemon loop (30 second ticks). The launchd invocation. |
-| `mattraxd agent once` | hidden | Evaluate every script trigger once and exit. |
-| `mattraxd agent js` | hidden | Run a compiled TypeScript body from stdin. The daemon re-executes itself for a `typescript` script so the normal timeout, output cap and run-as path apply. |
-| `mattraxd agent win32` | hidden | Run one Win32 application command JSON from stdin and print the result JSON. |
-| `mattraxd run`, `mattraxd once` | hidden | 1.0 compatibility aliases. A device updated in place keeps its old plist until the next pkg install, so these must keep working. |
-| `mattraxd` (no command) | hidden default | Same as `agent run`, kept so an old plist or operator habit keeps working. |
+| Command                                                                    | Visibility     | Purpose                                                                                                                                                     |
+| -------------------------------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mattraxd version`                                                         | public         | Print `mattraxd <version>`; the same string is embedded via `--version`.                                                                                    |
+| `mattraxd update --channel stable\|latest [--check] [--restart] [--force]` | public         | Self-update from a signed release manifest.                                                                                                                 |
+| `mattraxd agent run`                                                       | hidden         | The daemon loop (30 second ticks). The launchd invocation.                                                                                                  |
+| `mattraxd agent once`                                                      | hidden         | Evaluate every script trigger once and exit.                                                                                                                |
+| `mattraxd agent js`                                                        | hidden         | Run a compiled TypeScript body from stdin. The daemon re-executes itself for a `typescript` script so the normal timeout, output cap and run-as path apply. |
+| `mattraxd agent win32`                                                     | hidden         | Run one Win32 application command JSON from stdin and print the result JSON.                                                                                |
+| `mattraxd run`, `mattraxd once`                                            | hidden         | 1.0 compatibility aliases. A device updated in place keeps its old plist until the next pkg install, so these must keep working.                            |
+| `mattraxd` (no command)                                                    | hidden default | Same as `agent run`, kept so an old plist or operator habit keeps working.                                                                                  |
 
 `update` is public because it is a supported, idempotent operator action, not a
 debug hook; the top level stays free for the admin commands planned for enrolled
@@ -318,13 +320,13 @@ the pkg's CFBundleVersion is the numeric prefix.
 A Mac refuses to load an unsigned LaunchDaemon in a normal security posture, so
 shipping requires:
 
-| Step | Credential |
-| --- | --- |
+| Step                                      | Credential                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Sign the binary with the hardened runtime | `DEVELOPER_ID_APPLICATION` + `DEVELOPER_ID_APPLICATION_P12` + `DEVELOPER_ID_APPLICATION_PASSWORD` |
-| Sign the `.pkg` | `DEVELOPER_ID_INSTALLER` + `DEVELOPER_ID_INSTALLER_P12` + `DEVELOPER_ID_INSTALLER_PASSWORD` |
-| Notarize and staple | `NOTARY_PROFILE` + `NOTARY_APPLE_ID` + `NOTARY_TEAM_ID` + `NOTARY_PASSWORD` |
-| Sign `mattraxd.exe` (Authenticode) | `WINDOWS_CERTIFICATE` (base64 PFX) + `WINDOWS_CERTIFICATE_PASSWORD` |
-| Sign the update manifest | `MATTRAXD_UPDATE_SIGNING_KEY` (+ variable `MATTRAXD_UPDATE_PUBLIC_KEY`) |
+| Sign the `.pkg`                           | `DEVELOPER_ID_INSTALLER` + `DEVELOPER_ID_INSTALLER_P12` + `DEVELOPER_ID_INSTALLER_PASSWORD`       |
+| Notarize and staple                       | `NOTARY_PROFILE` + `NOTARY_APPLE_ID` + `NOTARY_TEAM_ID` + `NOTARY_PASSWORD`                       |
+| Sign `mattraxd.exe` (Authenticode)        | `WINDOWS_CERTIFICATE` (base64 PFX) + `WINDOWS_CERTIFICATE_PASSWORD`                               |
+| Sign the update manifest                  | `MATTRAXD_UPDATE_SIGNING_KEY` (+ variable `MATTRAXD_UPDATE_PUBLIC_KEY`)                           |
 
 The `*_P12` values are base64-encoded PKCS#12 files; the identity values are the
 full keychain identity strings, for example
@@ -421,6 +423,7 @@ one-shot copy of itself for a sample through
 `launchctl asuser <console-uid> ... agent usage-sample`. That helper re-checks
 idle and screen state in the user's domain and prints one JSON object. Off
 macOS it reports nothing and the daemon still builds and runs.
+
 ## TypeScript scripts
 
 A `typescript` script is one file. The server parses it with the TypeScript
@@ -443,13 +446,13 @@ The embedded runtime is Boa. The daemon runs it as a short-lived child process
 
 The host surface is deliberately small:
 
-| Global | Behaviour |
-| --- | --- |
-| `console.log/info/debug` | Append a line to stdout. |
-| `console.warn/error` | Append a line to stderr. |
-| `mattrax.env` | Read-only map of the script environment plus `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`. |
-| `mattrax.scriptId`, `mattrax.trigger`, `mattrax.runAs` | Metadata about the run. |
-| `mattrax.exit(code)` | Finish with that exit code (masked to 8 bits, like an OS exit status). |
+| Global                                                 | Behaviour                                                                                                      |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `console.log/info/debug`                               | Append a line to stdout.                                                                                       |
+| `console.warn/error`                                   | Append a line to stderr.                                                                                       |
+| `mattrax.env`                                          | Read-only map of the script environment plus `MATTRAX_TRIGGER_TYPE`, `MATTRAX_SCRIPT_ID` and `MATTRAX_RUN_AS`. |
+| `mattrax.scriptId`, `mattrax.trigger`, `mattrax.runAs` | Metadata about the run.                                                                                        |
+| `mattrax.exit(code)`                                   | Finish with that exit code (masked to 8 bits, like an OS exit status).                                         |
 
 There is no `fetch`, filesystem, process-spawning, timer or module API, and the
 body cannot import modules. A script that throws exits 1 and the exception text

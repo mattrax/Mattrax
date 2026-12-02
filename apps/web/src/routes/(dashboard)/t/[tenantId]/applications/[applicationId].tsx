@@ -1134,7 +1134,11 @@ export default function ApplicationDetailPage() {
                     {(row) => (
                       <div class="rounded-lg border border-border bg-surface p-3">
                         <div class="flex flex-wrap items-center gap-2">
-                          <Badge variant={row().licence?.status === "over-allocated" ? "warning" : "outline"}>
+                          <Badge
+                            variant={
+                              row().licence?.status === "over-allocated" ? "warning" : "outline"
+                            }
+                          >
                             {row().licence ? "Licensed" : "No licence record"}
                           </Badge>
                           <span class="font-mono text-xs text-muted-foreground">
@@ -1142,10 +1146,11 @@ export default function ApplicationDetailPage() {
                           </span>
                         </div>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          {row().installedDevices} installed · {row().usedLast30Days} used in 30 days ·{" "}
-                          {row().usedLast90Days} used in 90 days
+                          {row().installedDevices} installed · {row().usedLast30Days} used in 30
+                          days · {row().usedLast90Days} used in 90 days
                           <Show when={!row().usageReported}>
-                            {" "}· usage is not reported on this platform
+                            {" "}
+                            · usage is not reported on this platform
                           </Show>
                         </p>
                         <Show when={row().licence}>
@@ -1158,7 +1163,10 @@ export default function ApplicationDetailPage() {
                           )}
                         </Show>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          <a class="underline" href={routes.tenant(params.tenantId).softwareLicences()}>
+                          <a
+                            class="underline"
+                            href={routes.tenant(params.tenantId).softwareLicences()}
+                          >
                             Manage licence records
                           </a>
                         </p>
@@ -1466,7 +1474,10 @@ export default function ApplicationDetailPage() {
                                     }
                                   >
                                     <option value="system">Device (system)</option>
-                                    <option value="user" disabled={installer.windowsKind === "win32"}>
+                                    <option
+                                      value="user"
+                                      disabled={installer.windowsKind === "win32"}
+                                    >
                                       User (MSIX/Store only)
                                     </option>
                                   </NativeSelect>
@@ -1658,9 +1669,10 @@ export default function ApplicationDetailPage() {
                       <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
                         When this app's assignment is removed, Mattrax queues a removal on devices
                         where it recorded installing it. Apple devices also apply the rule at every
-                        check-in, covering group membership changes. The device is only reported
-                        removed once its next application inventory confirms the app is gone.
-                        Android removes the package from the compiled Managed Google Play policy.
+                        check-in, covering group membership changes. Packaged Windows apps and Win32
+                        installs are reported removed when the agent's command result confirms it;
+                        everything else waits for the next application inventory. Android removes
+                        the package from the compiled Managed Google Play policy.
                       </span>
                     </span>
                   </label>

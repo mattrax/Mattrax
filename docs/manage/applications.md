@@ -3,11 +3,11 @@
 The application catalogue stores app metadata, installer sources and assignments. Each
 platform has a real delivery path:
 
-| Platform | Delivery                                                                                                          |
-| -------- | ----------------------------------------------------------------------------------------------------------------- |
-| Apple    | `InstallApplication` (manifest, App Store or uploaded `.ipa`) or `InstallEnterpriseApplication` (uploaded `.pkg`) |
+| Platform | Delivery                                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Apple    | `InstallApplication` (manifest, App Store or uploaded `.ipa`) or `InstallEnterpriseApplication` (uploaded `.pkg`)                        |
 | Windows  | `EnterpriseDesktopAppManagement` MSI, `EnterpriseModernAppManagement` MSIX/AppX/Store over SyncML, or a Win32 command through `mattraxd` |
-| Android  | Assigned apps are merged into the Managed Google Play policy                                                      |
+| Android  | Assigned apps are merged into the Managed Google Play policy                                                                             |
 
 Apps can also be attached to a policy (`mttx.apple.application.<id>`), which installs them
 on every device in the policy's scope without a separate assignment.
@@ -206,7 +206,7 @@ Windows package types are selected per installer and validated before the app is
 | `msi`           | `EnterpriseDesktopAppManagement`                                    |
 | `msix` / `appx` | `EnterpriseModernAppManagement/AppInstallation/{PFN}/HostedInstall` |
 | `store`         | `EnterpriseModernAppManagement/AppInstallation/{PFN}/StoreInstall`  |
-| `win32`         | **Not over OMA-DM** — a queued command for the `mattraxd` agent    |
+| `win32`         | **Not over OMA-DM** — a queued command for the `mattraxd` agent     |
 
 **MSI.** The entry must be an MSI (`.msi` file name, MSI content type, or an `.msi`
 installer URL) with the ProductCode in `bundleId`. The install endpoint queues a SyncML
@@ -261,8 +261,10 @@ matches on a 64-bit device.
 Exit `1618` ("another installation is in progress") is a retryable failure and the server
 leaves the command deferred. `3010` (or any configured reboot code) succeeds with
 `rebootRequired` when detection already matches. If the installer requests a reboot before
-the app can be observed, the agent reports `pending-reboot` and the command stays deferred
-until it is checked again, rather than failing. A rule the agent cannot evaluate (unsupported
+the app can be observed, the agent reports `pending-reboot`. The server treats `3010` as
+an accepted success: it records provenance and the command is marked succeeded with
+`rebootRequired`, so the installer is not run again on the next check-in. A later
+inventory report reconciles the installed version. A rule the agent cannot evaluate (unsupported
 type, unset variable, unreadable version) makes the result `unsupported`: it is never
 treated as installed and never allows an uninstall to delete provenance.
 

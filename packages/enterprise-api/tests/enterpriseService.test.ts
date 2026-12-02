@@ -8186,7 +8186,10 @@ describe("enterprise policy validation and enrollment", () => {
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "apple" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "no_apns" });
 
-    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledWindows: false });
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
+      enabledWindows: false,
+    });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({
       outcome: "disabled",
@@ -8285,7 +8288,7 @@ describe("Apple enrollment profile download", () => {
     );
 
     Object.assign(context.db.store.enterprise_enrollment[0], {
-        enrollmentAccess: "open",
+      enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -8415,7 +8418,10 @@ describe("Apple enrollment profile download", () => {
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
-    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledApple: false });
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
+      enabledApple: false,
+    });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "secret", { ip: "profile-disabled" }),
@@ -9834,9 +9840,7 @@ describe("tenant ownership error mapping", () => {
       _tag: "EnterpriseBadRequest",
       message: "A disabled directory user cannot be linked to a device.",
     });
-    expect(db.store.device_user).toEqual([
-      expect.objectContaining({ userId: "user-enabled" }),
-    ]);
+    expect(db.store.device_user).toEqual([expect.objectContaining({ userId: "user-enabled" })]);
   });
 
   it("prunes disabled ids from a mixed link write and clears on an empty one", async () => {
@@ -10006,9 +10010,9 @@ describe("Windows Win32 application agent", () => {
       context: "system",
     });
     expect(db.store.device_command[0]).toMatchObject({ status: "sent" });
-    expect(
-      db.store.device.find((device: any) => device.id === "win-1")?.capabilities,
-    ).toContain("mattraxd");
+    expect(db.store.device.find((device: any) => device.id === "win-1")?.capabilities).toContain(
+      "mattraxd",
+    );
   });
 
   it("records the reported install result against the command", async () => {

@@ -68,10 +68,11 @@ export type WindowsAppAgentSyncResponse = typeof WindowsAppAgentSyncResponse.Typ
 /**
  * `installed` and `removed` are the success outcomes for an install and an
  * uninstall. `pending-reboot` means a reboot code (3010) was returned before
- * detection could observe the change; the command is deferred. `not-detected`
- * means the command ran but the detection rules still (install) or no longer
- * (uninstall) disagree; it is a failure. `unsupported` means the rules could
- * not be evaluated at all and is never treated as success.
+ * detection could observe the change; it is an accepted success with
+ * `rebootRequired` and is not retried. `not-detected` means the command ran
+ * but the detection rules still (install) or no longer (uninstall) disagree; it
+ * is a failure. `unsupported` means the rules could not be evaluated at all
+ * and is never treated as success.
  */
 export const WindowsAppOutcome = Schema.Literals([
   "installed",

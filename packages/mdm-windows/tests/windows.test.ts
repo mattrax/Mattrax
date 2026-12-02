@@ -972,9 +972,7 @@ describe("Windows enterprise backend", () => {
 
     expect(
       response.commands.some(
-        (command) =>
-          command.locURI?.includes("Win32") ||
-          command.cmdID === "win32-command-1",
+        (command) => command.locURI?.includes("Win32") || command.cmdID === "win32-command-1",
       ),
     ).toBe(false);
 

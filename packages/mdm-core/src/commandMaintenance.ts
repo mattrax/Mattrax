@@ -69,31 +69,45 @@ export const sweepDeviceCommands = (
     // Only a reported inventory can confirm removal (and release a VPP seat),
     // so a missing report is a failure rather than an assumed success.
     const overdueUninstalls = yield* db
-      .select({ id: s.applicationUninstall.id })
+      .select({
+        id: s.applicationUninstall.id,
+        verification: s.applicationUninstall.verification,
+      })
       .from(s.applicationUninstall)
       .where(
         and(eq(s.applicationUninstall.status, "queued"), lt(s.applicationUninstall.deadline, now)),
       )
       .limit(SWEEP_LIMIT);
 
-    if (overdueUninstalls.length > 0)
-      yield* db
-        .update(s.applicationUninstall)
-        .set({
-          status: "failed",
-          resultDetail:
-            "The uninstall deadline passed before the device reported a fresh application inventory.",
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(s.applicationUninstall.status, "queued"),
-            inArray(
-              s.applicationUninstall.id,
-              overdueUninstalls.map((row) => row.id),
-            ),
-          ),
-        );
+    // Packaged Windows apps and Win32 installs are confirmed by the agent's
+    // command result, not by an application inventory that never lists them.
+    const commandVerified = overdueUninstalls.filter((row) => row.verification === "command");
+    const inventoryVerified = overdueUninstalls.filter((row) => row.verification !== "command");
+
+    const failOverdue = (rows: typeof overdueUninstalls, resultDetail: string) =>
+      rows.length === 0
+        ? Effect.void
+        : db
+            .update(s.applicationUninstall)
+            .set({ status: "failed", resultDetail, updatedAt: now })
+            .where(
+              and(
+                eq(s.applicationUninstall.status, "queued"),
+                inArray(
+                  s.applicationUninstall.id,
+                  rows.map((row) => row.id),
+                ),
+              ),
+            );
+
+    yield* failOverdue(
+      inventoryVerified,
+      "The uninstall deadline passed before the device reported a fresh application inventory.",
+    );
+    yield* failOverdue(
+      commandVerified,
+      "The uninstall deadline passed before the device reported the command result.",
+    );
 
     if (retentionDays <= 0)
       return {

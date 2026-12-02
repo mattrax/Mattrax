@@ -1274,9 +1274,12 @@ mod platform {
             // raw_arg appends the command line verbatim. Passing it through the
             // normal argument encoder applies MSVCRT quoting and turns
             // "C:\Program Files\...\setup.exe" /S into broken quoting.
+            // cmd /S /C strips the first and last quote on the line. Wrap the
+            // whole command in the canonical extra pair so a quoted executable
+            // path plus quoted arguments survives intact.
             command
                 .args(["/D", "/S", "/C"])
-                .raw_arg(command_line)
+                .raw_arg(format!("\"{command_line}\""))
                 .current_dir(directory)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -1365,46 +1368,82 @@ mod platform {
         }
     }
 
-    /// Create the unique per-run base directory, refusing a pre-existing path,
-    /// and restrict it to SYSTEM. A predictable directory under %TEMP% lets a
-    /// local user plant an executable in the installer's cwd.
-    pub fn prepare_temp_root(root: &Path) -> Result<(), String> {
-        if let Some(parent) = root.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("could not create the package root: {error}"))?;
-        }
-
-        match fs::create_dir(root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(
-                    "The package temp directory already exists; refusing to reuse it.".into(),
-                );
-            }
-            Err(error) => {
-                return Err(format!(
-                    "could not create the package temp directory: {error}"
-                ));
-            }
-        }
-
+    fn icacls(path: &Path, extra: &[&str]) -> Result<(), String> {
         let output = Command::new("icacls")
-            .arg(root)
-            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F"])
+            .arg(path)
+            .args(extra)
             .output()
-            .map_err(|error| format!("could not restrict the package directory: {error}"))?;
+            .map_err(|error| format!("could not restrict {}: {error}", path.display()))?;
 
-        if !output.status.success() {
-            let _ = fs::remove_dir_all(root);
-
-            return Err(String::from_utf8_lossy(&output.stderr)
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr)
                 .trim()
                 .chars()
                 .take(500)
-                .collect());
+                .collect())
+        }
+    }
+
+    fn ensure_system_directory(path: &Path, allow_existing: bool) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                use std::os::windows::fs::MetadataExt;
+
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+                if !allow_existing {
+                    return Err(format!(
+                        "The package temp directory {} already exists; refusing to reuse it.",
+                        path.display()
+                    ));
+                }
+
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    || metadata.file_type().is_symlink()
+                {
+                    return Err(format!(
+                        "{} is a reparse point; refusing to use it for package downloads.",
+                        path.display()
+                    ));
+                }
+
+                if !metadata.is_dir() {
+                    return Err(format!("{} is not a directory.", path.display()));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(path)
+                    .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+            }
+            Err(error) => {
+                return Err(format!("could not inspect {}: {error}", path.display()));
+            }
         }
 
-        Ok(())
+        // Take ownership and replace the inherited ACE with SYSTEM-only. The
+        // parent levels may have been created by a previous run (or a standard
+        // user); both are reset before the nonce directory is created.
+        icacls(path, &["/setowner", "*S-1-5-18"])?;
+        icacls(path, &["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F"])
+    }
+
+    /// Create the unique per-run base directory, refusing a pre-existing path,
+    /// and restrict it and its Mattrax parent levels to SYSTEM. A predictable
+    /// directory under ProgramData that inherits the Users-create-subfolders
+    /// ACE lets a local user replace or junction it between runs.
+    pub fn prepare_temp_root(root: &Path) -> Result<(), String> {
+        let win32 = root
+            .parent()
+            .ok_or_else(|| "The package temp directory has no parent.".to_owned())?;
+        let mattrax = win32
+            .parent()
+            .ok_or_else(|| "The package root has no parent.".to_owned())?;
+
+        ensure_system_directory(mattrax, true)?;
+        ensure_system_directory(win32, true)?;
+        ensure_system_directory(root, false)
     }
 
     pub fn agent_temp_root() -> PathBuf {
@@ -2049,17 +2088,26 @@ mod tests {
     #[test]
     fn a_quoted_command_line_reaches_cmd_verbatim() {
         let directory = tempfile::tempdir().expect("temp dir");
-        let output = SystemRunner.run(
-            "echo \"C:\\Program Files\\Vendor\\tool.exe\"",
-            directory.path(),
-            Duration::from_secs(10),
+        let subdirectory = directory.path().join("space dir");
+        fs::create_dir(&subdirectory).expect("space dir");
+        let script = subdirectory.join("probe.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\nif \"%~1\"==\"C:\\Program Files\\Y\" exit /b 7\r\nexit /b 3\r\n",
+        )
+        .expect("script");
+        let command_line = format!("\"{}\" \"C:\\Program Files\\Y\"", script.display());
+        let output = SystemRunner.run(&command_line, directory.path(), Duration::from_secs(10));
+
+        // The old argument encoder escaped the quotes and returned a command
+        // that did not match the expected argument, so the script exits 3.
+        assert_eq!(
+            output.exit_code,
+            Some(7),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        let text = String::from_utf8_lossy(&output.stdout);
-
-        assert!(text.contains(r"C:\Program Files\Vendor\tool.exe"), "{text}");
-        assert!(!output.timed_out);
     }
-
     #[cfg(windows)]
     #[test]
     fn a_hung_installer_tree_is_killed_at_the_deadline() {
