@@ -252,7 +252,7 @@ describe("ScimOperations users", () => {
     });
   });
 
-  it("refuses to delete a directory person holding an Apple user licence", async () => {
+  it("queues an Apple user licence for release when the person is deleted", async () => {
     const db = makeDb();
     const ops = operations(db);
     const user = await createUser(db);
@@ -269,10 +269,20 @@ describe("ScimOperations users", () => {
       updatedAt: new Date(0),
     });
 
-    const error = await fail(ops.deleteUser({ organizationId, userId: user.id }));
+    await run(ops.deleteUser({ organizationId, userId: user.id }));
 
-    expect(error).toMatchObject({ _tag: "ScimOperationError", status: 409 });
-    expect(db.store.user).toHaveLength(1);
+    expect(db.store.user).toEqual([]);
+    expect(db.store.user_vpp_seat_release).toEqual([
+      expect.objectContaining({
+        organizationId,
+        userId: user.id,
+        adamId: "361309726",
+        clientUserId: "ada@example.com",
+        state: "assigned",
+        reason: "user-deleted",
+        releasedAt: null,
+      }),
+    ]);
   });
 
   it("reports devices that were linked before deletion", async () => {

@@ -775,7 +775,9 @@ const watchEnrollmentDeclarationForDevice = (
 
     if (appleOsFamily(device.osEdition) !== "iOS") return null;
 
-    if (device.osVersion && compareOsVersion(device.osVersion, "17.0") < 0) return null;
+    // An unknown iOS version cannot prove the 17+ requirement; omit the
+    // declaration rather than send one Apple may reject.
+    if (!device.osVersion || compareOsVersion(device.osVersion, "17.0") < 0) return null;
 
     const db = yield* Db;
 

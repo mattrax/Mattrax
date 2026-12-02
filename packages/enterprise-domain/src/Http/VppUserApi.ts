@@ -2,6 +2,7 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
   VppAssignUsersRequest,
   VppAssignUsersResponse,
+  VppFleetQuery,
   VppFleetResponse,
   VppReleaseUsersRequest,
   VppReleaseUsersResponse,
@@ -22,6 +23,7 @@ export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
     HttpApiEndpoint.get("listVppFleet", "/v1/tenants/:tenantId/vpp/fleet", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: VppFleetQuery,
       success: VppFleetResponse,
     }),
   )

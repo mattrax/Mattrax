@@ -8,7 +8,7 @@
  * the product must recognise a watch instead of treating it as an iPhone.
  */
 
-const APPLE_WATCH_MODEL = /^Watch\d+,\d+$/i;
+const APPLE_WATCH_MODEL = /^(Watch\d+,\d+|Apple Watch.*)$/i;
 
 /** Whether an Apple model identifier names an Apple Watch (for example `Watch6,1`). */
 export const isAppleWatchModel = (model: string | null | undefined): boolean =>

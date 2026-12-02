@@ -187,19 +187,38 @@ export type VppAssetInfo = typeof VppAssetInfo.Type;
  * view therefore uses the larger of the two as "assigned" and exposes the
  * excess instead of hiding it by clamping availability.
  */
+export const VPP_UNLIMITED_LICENCES = 2_147_483_647;
+
 export const vppSeatCounts = (input: {
   readonly totalLicenses: number;
   readonly reportedAssigned: number;
   readonly deviceSeats: number;
-  readonly userSeats: number;
+  readonly userAssignedSeats: number;
+  readonly pendingSeats: number;
+  readonly appleAvailableLicenses: number;
+  readonly retiredLicenses: number;
 }) => {
-  const localSeats = Math.max(0, input.deviceSeats) + Math.max(0, input.userSeats);
-  const assignedSeats = Math.max(input.reportedAssigned, localSeats);
+  const unlimited = input.totalLicenses >= VPP_UNLIMITED_LICENCES;
+  const settledSeats = Math.max(0, input.reportedAssigned);
+  const localSettled =
+    Math.max(0, input.deviceSeats) + Math.max(0, input.userAssignedSeats);
+  const assignedSeats = Math.max(settledSeats, localSettled) + Math.max(0, input.pendingSeats);
+  const appleAvailableAfterPending = Math.max(
+    0,
+    input.appleAvailableLicenses - Math.max(0, input.pendingSeats),
+  );
+  const reservationAwareAvailable = unlimited
+    ? VPP_UNLIMITED_LICENCES
+    : Math.max(0, input.totalLicenses - assignedSeats);
 
   return {
     assignedSeats,
-    availableSeats: Math.max(0, input.totalLicenses - assignedSeats),
-    overAllocatedSeats: Math.max(0, assignedSeats - input.totalLicenses),
+    availableSeats: unlimited
+      ? VPP_UNLIMITED_LICENCES
+      : Math.min(reservationAwareAvailable, appleAvailableAfterPending),
+    overAllocatedSeats: unlimited ? 0 : Math.max(0, assignedSeats - input.totalLicenses),
+    unlimited,
+    retiredLicenses: Math.max(0, input.retiredLicenses),
   };
 };
 
@@ -228,8 +247,14 @@ export const VppFleetAsset = Schema.Struct({
   assignedSeats: Schema.Number,
   availableSeats: Schema.Number,
   overAllocatedSeats: Schema.Number,
+  retiredLicenses: Schema.Number,
+  /** Apple reports INT_MAX for an unlimited pool. */
+  unlimited: Schema.Boolean,
   deviceAssignable: Schema.Boolean,
   revocable: Schema.Boolean,
+  /** Number of holders before the page window. */
+  userCount: Schema.Number,
+  usersTruncated: Schema.Boolean,
   users: Schema.Array(VppFleetHolder),
 });
 
@@ -246,6 +271,14 @@ export const VppFleetResponse = Schema.Struct({
 });
 
 export type VppFleetResponse = typeof VppFleetResponse.Type;
+
+/** Bounds the per-asset holder page in the fleet response. */
+export const VppFleetQuery = Schema.Struct({
+  holdersLimit: Schema.optional(Schema.Number),
+  holdersOffset: Schema.optional(Schema.Number),
+});
+
+export type VppFleetQuery = typeof VppFleetQuery.Type;
 
 export const VppInstallRequest = Schema.Struct({
   /** Device ids (not serials) to install on. */

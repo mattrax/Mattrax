@@ -66,6 +66,8 @@ export type AppleBusinessManagerAccess = Pick<
   | "assignVppUserLicences"
   | "releaseVppLicence"
   | "releaseVppUserLicence"
+  | "reconcilePendingVppUserLicences"
+  | "releaseQueuedVppUserLicences"
 > & {
   /** Run against the Apple Business Manager client after loading it. */
   readonly withAppleBusinessManager: <A, E>(
@@ -131,6 +133,10 @@ export const makeAppleBusinessManagerAccess = (
     releaseVppLicence: (...args) => withVpp((module) => module.releaseVppLicence(...args)),
     releaseVppUserLicence: (...args) =>
       withVpp((module) => module.releaseVppUserLicence(...args)),
+    reconcilePendingVppUserLicences: (...args) =>
+      withVpp((module) => module.reconcilePendingVppUserLicences(...args)),
+    releaseQueuedVppUserLicences: (...args) =>
+      withVpp((module) => module.releaseQueuedVppUserLicences(...args)),
   };
 };
 

@@ -112,8 +112,13 @@ export const createEnrollmentClient = () => ({
     endpoint((api) => api.syncVpp({ params: { tenantId: required(tenantId, "tenantId") } })),
   listVppAssets: (tenantId: RouteParam): EndpointPromise<VppAssetsResponse, unknown> =>
     endpoint((api) => api.listVppAssets({ params: { tenantId: required(tenantId, "tenantId") } })),
-  listVppFleet: (tenantId: RouteParam): EndpointPromise<VppFleetResponse, unknown> =>
-    endpoint((api) => api.listVppFleet({ params: { tenantId: required(tenantId, "tenantId") } })),
+  listVppFleet: (
+    tenantId: RouteParam,
+    query: { holdersLimit?: number; holdersOffset?: number } = {},
+  ): EndpointPromise<VppFleetResponse, unknown> =>
+    endpoint((api) =>
+      api.listVppFleet({ params: { tenantId: required(tenantId, "tenantId") }, query }),
+    ),
   listVppAssignments: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.listVppAssignments({ params: { tenantId: required(tenantId, "tenantId") } }),

@@ -90,10 +90,10 @@ export const runVppSyncSweep = (
         yield* writeSystemAudit(db, {
           organizationId: seat.organizationId,
           action: SYSTEM_AUDIT_ACTIONS.vppUserLicenceReleased,
-          targetType: "directoryUser",
-          targetId: seat.userId,
+          targetType: "vpp_asset",
+          targetId: seat.adamId,
           metadata: {
-            adamId: seat.adamId,
+            userId: seat.userId,
             clientUserId: seat.clientUserId,
             reason: seat.reason,
           },

@@ -115,13 +115,20 @@ as that seat's scope, so leaving every granting group returns the seat automatic
 direct `users` assignment has no group scope and is only released when explicitly
 requested, disabled, or deleted.
 
+Seat assignment has no per-group exclusion list: selecting a directory group includes
+every enabled member of that group. Exclude a person by removing their seat explicitly
+(or by disabling them) rather than by adding a policy-style exclusion, which does not
+affect Apps & Books scope.
+
 ### Fleet seat view
 
 Applications → **Apps & Books** shows every licence pool for the tenant's location with
 purchased, assigned, available and over-allocated seat counts, the directory people who
 hold user seats, and a warning when local assignments exceed the purchased total. Apple's
-reported assigned count can lag the local rows, so the view uses the larger of the two;
-it never hides an over-allocation by clamping availability to zero.
+reported assigned count can lag the local rows, so the view uses the larger of the two and
+reports the excess separately. Availability is bounded by both the reservation-aware pool
+and Apple's last synced availability, and retired licences are shown rather than counted
+as free seats.
 Apple's documented event statuses are `PENDING`, `COMPLETE` and `FAILED`. A `PENDING`
 seat keeps its reservation and is settled by the scheduled Apps & Books sync; only a
 terminal `FAILED` event returns it to the pool.

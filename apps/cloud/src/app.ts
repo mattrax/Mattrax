@@ -62,7 +62,6 @@ import {
   applicationUsageAgentHandlers,
   scimRoutes,
   ScimMembershipNotifier,
-  ScimSeatReleaser,
   appleBusinessManager,
 } from "@mattrax/enterprise-api";
 import {
@@ -1350,47 +1349,9 @@ const makeAppLayer = (
     authSecret: env.AUTH_SECRET,
   }).pipe(Layer.provide(Db.layer));
 
-  /**
-   * SCIM DELETE cascades the directory row and its local seat records, so the
-   * Apple Account must be disassociated first. A failed release aborts the
-   * delete rather than stranding a licence with no local record.
-   */
-  const scimSeatReleaserLayer = Layer.succeed(ScimSeatReleaser, (db, organizationId, userId) =>
-    Effect.tryPromise({
-      try: () =>
-        Effect.runPromise(
-          Effect.gen(function* () {
-            const assignments = (yield* db.query.userVppAssignment.findMany({
-              where: { organizationId, userId },
-              columns: { adamId: true, clientUserId: true, state: true },
-            })).filter(
-              (assignment) => assignment.state === "assigned" || assignment.state === "pending",
-            );
-
-            const released: Array<{ adamId: string; clientUserId: string | null }> = [];
-
-            for (const assignment of assignments) {
-              yield* appleBusinessManager.releaseVppUserLicence({
-                store: makeVppStore(db),
-                organizationId,
-                userId,
-                adamId: assignment.adamId,
-                authSecret: env.AUTH_SECRET,
-              });
-              released.push(assignment);
-            }
-
-            return released;
-          }),
-        ),
-      catch: (cause) => cause,
-    }),
-  );
-
   const servicesLayer = Layer.mergeAll(
     OnboardingEmailWarnings.layer,
     enterpriseServiceLayer,
-    scimSeatReleaserLayer,
     // The check-in route verifies Apple Watch pairing tokens itself, so the
     // request context needs the same config the MDM service layer consumes.
     appleMdmConfigLayer,

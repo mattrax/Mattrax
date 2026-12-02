@@ -785,11 +785,24 @@ export const mergeDirectoryUsers = (
             }),
           );
 
+        const plan = yield* planMerge(tx, {
+          organizationId: input.organizationId,
+          targetId: input.targetId,
+          sourceIds: sources.map((source) => source.id),
+        });
+
         // A user VPP seat follows the Apple Account, not the directory row.
-        // Deleting a source would cascade the local assignment and lose the
-        // only record of a seat Apple still holds.
-        const activeLicences = yield* tx
-          .select({ userId: schema.userVppAssignment.userId })
+        // Queue it in the same transaction that deletes the source; the
+        // scheduled sweep performs Apple's disassociation and can retry a
+        // transient outage without blocking the merge. A rejected merge never
+        // reaches this point, so its seats stay untouched.
+        const seats = yield* tx
+          .select({
+            userId: schema.userVppAssignment.userId,
+            adamId: schema.userVppAssignment.adamId,
+            clientUserId: schema.userVppAssignment.clientUserId,
+            state: schema.userVppAssignment.state,
+          })
           .from(schema.userVppAssignment)
           .where(
             and(
@@ -798,24 +811,40 @@ export const mergeDirectoryUsers = (
                 schema.userVppAssignment.userId,
                 sources.map((source) => source.id),
               ),
-              eq(schema.userVppAssignment.state, "assigned"),
+              inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
             ),
-          )
-          .limit(1);
-
-        if (activeLicences.length > 0)
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message:
-                "Release the Apps & Books user licence for the source directory person before merging. The seat belongs to the Apple Account and cannot be transferred automatically.",
-            }),
           );
 
-        const plan = yield* planMerge(tx, {
-          organizationId: input.organizationId,
-          targetId: input.targetId,
-          sourceIds: sources.map((source) => source.id),
-        });
+        if (seats.length > 0) {
+          const timestamp = new Date();
+
+          yield* tx
+            .insert(schema.userVppSeatRelease)
+            .ignore()
+            .values(
+              seats.flatMap((seat) =>
+                seat.clientUserId
+                  ? [
+                      {
+                        id: crypto.randomUUID(),
+                        organizationId: input.organizationId,
+                        userId: seat.userId,
+                        adamId: seat.adamId,
+                        clientUserId: seat.clientUserId,
+                        state: seat.state as "assigned" | "pending",
+                        reason: "user-merged" as const,
+                        attempts: 0,
+                        lastError: null,
+                        claimedAt: null,
+                        releasedAt: null,
+                        createdAt: timestamp,
+                        updatedAt: timestamp,
+                      },
+                    ]
+                  : [],
+              ),
+            );
+        }
 
         yield* writePlan(tx, plan, {
           organizationId: input.organizationId,

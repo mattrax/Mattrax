@@ -4558,7 +4558,7 @@ export const userVppAssignment = mysqlTable(
      * later assignment of the same Apple Account.
      */
     activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
-      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      sql`case when \`state\` in ('assigned', 'pending', 'releasing') then \`client_user_id\` else null end`,
       { mode: "stored" },
     ),
     pricingParam: shortText("pricing_param"),
@@ -4568,9 +4568,15 @@ export const userVppAssignment = mysqlTable(
      * the person no longer belongs to any of these groups.
      */
     scopeGroupIds: json("scope_group_ids").$type<ReadonlyArray<string>>(),
+    /**
+     * When the last out-of-scope sweep first observed this seat outside every
+     * granting group. A second sweep after the grace window releases it, so a
+     * partial directory-sync membership page cannot revoke a still-scoped seat.
+     */
+    scopeMissingAt: timestamp("scope_missing_at"),
     state: varchar("state", {
       length: 16,
-      enum: ["assigned", "pending", "revoked", "failed"],
+      enum: ["assigned", "pending", "releasing", "revoked", "failed"],
     })
       .notNull()
       .default("assigned"),
@@ -4593,6 +4599,68 @@ export const userVppAssignment = mysqlTable(
     // MySQL needs a leading index for the user foreign key.
     index("user_vpp_assignment_user_idx").on(table.userId),
   ],
+);
+
+/**
+ * A user seat whose directory row was removed before Apple confirmed the
+ * disassociation. The scheduled sweep retries it, so an Apps & Books outage
+ * never blocks offboarding or silently strands a licence.
+ */
+export const userVppSeatRelease = mysqlTable(
+  "user_vpp_seat_release",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Directory id at the time of removal, for the audit trail. */
+    userId: shortText("user_id"),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    clientUserId: varchar("client_user_id", { length: 320 }).notNull(),
+    /** Whether the removed row held a settled or merely reserved seat. */
+    state: varchar("state", { length: 16, enum: ["assigned", "pending"] }).notNull(),
+    reason: varchar("reason", {
+      length: 16,
+      enum: ["user-deleted", "user-merged"],
+    }).notNull(),
+    attempts: int("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    /** Set while one sweep owns the row, so concurrent sweeps cannot race. */
+    claimedAt: timestamp("claimed_at"),
+    releasedAt: timestamp("released_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_vpp_seat_release_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.clientUserId,
+    ),
+    index("user_vpp_seat_release_pending_idx").on(table.organizationId, table.releasedAt),
+  ],
+);
+
+/**
+ * One device's consumed Apple Watch enrollment URL.
+ *
+ * The `com.apple.configuration.watch.enrollment` URL is a pairing credential,
+ * not a profile subscription: the watch fetches it once while pairing. Storing
+ * the token hash and its consumption makes a replay fail even while the signed
+ * token is still inside its short expiry window.
+ */
+export const appleWatchProfileUse = mysqlTable(
+  "apple_watch_profile_use",
+  {
+    deviceId: id("device_id")
+      .primaryKey()
+      .references(() => device.id, { onDelete: "cascade" }),
+    tokenHash: shortText("token_hash").notNull(),
+    consumedAt: timestamp("consumed_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [index("apple_watch_profile_use_consumed_idx").on(table.consumedAt)],
 );
 
 export const enterpriseGroup = mysqlTable(
@@ -6334,6 +6402,8 @@ export const relations = defineRelations(
     vppAsset,
     deviceVppAssignment,
     userVppAssignment,
+    userVppSeatRelease,
+    appleWatchProfileUse,
     enterpriseGroup,
     dashboard,
     dashboardWidget,

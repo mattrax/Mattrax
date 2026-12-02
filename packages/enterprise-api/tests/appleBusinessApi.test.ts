@@ -3,13 +3,16 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   EnterpriseBadRequest,
+  EnterpriseForbidden,
   EnterpriseNotConfigured,
   EnterpriseNotFound,
   EnterpriseUnauthorized,
 } from "@mattrax/enterprise-domain";
 import { sealVppToken } from "@mattrax/apple-business-manager";
+import { signAppleWatchProfileToken } from "@mattrax/dm-apple";
 import {
   APPLICATION_UPLOAD_MAX_BYTES,
+  appleEnrollmentProfileResponse,
   applicationUploadLimitProblem,
   createEnterpriseService,
 } from "@mattrax/enterprise-api";
@@ -681,7 +684,9 @@ describe("Apple Business Manager API flow", () => {
     db.store.vpp_asset[0]!.totalLicenses = 1;
     db.store.vpp_asset[0]!.assignedLicenses = 2;
 
-    const listed = await runEffect(service.listVppFleet(request(headers), organizationId));
+    const listed = await runEffect(
+      service.listVppFleet(request(headers), organizationId, { holdersLimit: 1 }),
+    );
 
     expect(listed).toMatchObject({
       location: "ORG12345",
@@ -697,9 +702,9 @@ describe("Apple Business Manager API flow", () => {
       availableSeats: 0,
       overAllocatedSeats: 1,
     });
+    expect(listed.assets[0]).toMatchObject({ userCount: 2, usersTruncated: true });
     expect(listed.assets[0]?.users).toEqual([
       expect.objectContaining({ userId: "user-alice", clientUserId: "alice@managed.example" }),
-      expect.objectContaining({ userId: "user-bob", clientUserId: "bob@directory.example" }),
     ]);
   });
 
@@ -1246,6 +1251,98 @@ describe("Apple Business Manager API flow", () => {
     expect(result).toMatchObject({ queued: 0 });
     expect(result.message).toContain("Upload the installer");
     expect(db.store.device_command).toHaveLength(0);
+  });
+
+  it("serves a short-lived, single-use Apple Watch profile and re-checks every gate", async () => {
+    const setupWatch = async (overrides: {
+      watchEnabled?: boolean;
+      abm?: boolean;
+      model?: string;
+      osVersion?: string | null;
+      enrollmentMode?: "device" | "user";
+    } = {}) => {
+      const context = await makeContext();
+      const at = new Date();
+
+      Object.assign(context.db.store.organization[0]!, {
+        appleWatchEnrollmentEnabled: overrides.watchEnabled ?? true,
+      });
+      Object.assign(context.db.store.device[0]!, {
+        model: overrides.model ?? "iPhone16,1",
+        osEdition: "iOS",
+        osVersion: overrides.osVersion === undefined ? "18.0" : overrides.osVersion,
+        status: "enrolled",
+      });
+      context.db.store.device_apple.push({
+        deviceId: "device-1",
+        enrollmentMode: overrides.enrollmentMode ?? "device",
+        declarationMode: "ddm",
+      });
+
+      if (overrides.abm !== false)
+        context.db.store.apple_business_manager.push({
+          organizationId,
+          credentialType: "abm_api",
+          encryptedToken: "sealed",
+          status: "active",
+          createdAt: at,
+          updatedAt: at,
+        });
+
+      return context;
+    };
+
+    const tokenFor = (deviceId = "device-1", expiresAt = Math.floor(Date.now() / 1000) + 600) =>
+      signAppleWatchProfileToken(authSecret, { deviceId, expiresAt });
+
+    const first = await setupWatch();
+    const token = await tokenFor();
+    const profile = await runEffect(first.service.getAppleWatchEnrollmentProfile(token));
+    expect(profile.profile.byteLength).toBeGreaterThan(0);
+    expect(profile.filename).toContain("mobileconfig");
+    expect(appleEnrollmentProfileResponse(profile).headers["cache-control"]).toBe("no-store");
+
+    await expect(
+      runEffect(first.service.getAppleWatchEnrollmentProfile(token)),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
+
+    const expired = await setupWatch();
+    await expect(
+      runEffect(
+        expired.service.getAppleWatchEnrollmentProfile(
+          await tokenFor("device-1", Math.floor(Date.now() / 1000) - 1),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    const wrongSecret = await setupWatch();
+    const forged = await signAppleWatchProfileToken("a-different-secret", {
+      deviceId: "device-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    });
+    await expect(
+      runEffect(wrongSecret.service.getAppleWatchEnrollmentProfile(forged)),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
+    const tamperedContext = await setupWatch();
+    await expect(
+      runEffect(tamperedContext.service.getAppleWatchEnrollmentProfile(tampered)),
+    ).rejects.toBeInstanceOf(EnterpriseNotFound);
+
+    for (const [overrides, error] of [
+      [{ watchEnabled: false }, EnterpriseForbidden],
+      [{ abm: false }, EnterpriseForbidden],
+      [{ model: "iPad14,1" }, EnterpriseNotFound],
+      [{ osVersion: null }, EnterpriseNotFound],
+      [{ osVersion: "16.7" }, EnterpriseNotFound],
+      [{ enrollmentMode: "user" }, EnterpriseForbidden],
+    ] as const) {
+      const context = await setupWatch(overrides);
+      await expect(
+        runEffect(context.service.getAppleWatchEnrollmentProfile(await tokenFor())),
+      ).rejects.toBeInstanceOf(error);
+    }
   });
 
   it("fails VPP installs closed when the token is inactive and reports no licence", async () => {

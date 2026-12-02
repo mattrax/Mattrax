@@ -445,6 +445,7 @@ export const runRestoreStep = (
               organizationId,
               name: user.name,
               email: user.email,
+              appleAccount: user.appleAccount ?? null,
               externalId: user.externalId,
               source: user.source,
               disabled: user.disabled,

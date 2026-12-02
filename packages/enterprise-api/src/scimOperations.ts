@@ -4,11 +4,7 @@ import { Context, Data, DateTime, Effect, Layer, Option } from "effect";
 import type { HttpClient } from "effect/http";
 import { Db, schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
-import {
-  SYSTEM_AUDIT_ACTIONS,
-  syncDirectoryGroupsForUsers,
-  writeSystemAudit,
-} from "@mattrax/mdm-core";
+import { syncDirectoryGroupsForUsers } from "@mattrax/mdm-core";
 
 /**
  * Optional hook invoked after a SCIM mutation that changes a directory user or
@@ -27,24 +23,6 @@ export class ScimMembershipNotifier extends Context.Service<
   ScimMembershipNotifier,
   ScimMembershipNotifierHandler
 >()("@mattrax/enterprise-backend/ScimMembershipNotifier") {}
-
-/**
- * Return the Apps & Books user seats a directory person holds before SCIM
- * deletes the row. Provided by the host because the release needs the tenant's
- * sealed Apps & Books token and Apple client; absent in offline tests.
- */
-export type ScimSeatReleaserHandler = (
-  db: EnterpriseDb,
-  organizationId: string,
-  userId: string,
-) => Effect.Effect<
-  ReadonlyArray<{ readonly adamId: string; readonly clientUserId: string | null }>,
-  unknown
->;
-
-export class ScimSeatReleaser extends Context.Service<ScimSeatReleaser, ScimSeatReleaserHandler>()(
-  "@mattrax/enterprise-api/ScimSeatReleaser",
-) {}
 
 type ScimDb = Pick<EnterpriseDb, "select" | "insert" | "update" | "delete" | "query">;
 
@@ -466,67 +444,61 @@ const patchUser = (
 
 const deleteUser = (db: EnterpriseDb, organizationId: string, userId: string) =>
   Effect.gen(function* () {
-    // Delete is permanent and cascades the local seat rows, so any seat Apple
-    // still holds must be disassociated first. A failed release aborts the
-    // delete instead of stranding a licence that no longer has a local record.
-    const releaser = yield* Effect.serviceOption(ScimSeatReleaser);
-
-    if (Option.isSome(releaser)) {
-      const released = yield* releaser.value(db, organizationId, userId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ScimInfrastructureError({
-              cause:
-                cause instanceof Error
-                  ? cause
-                  : new Error(
-                      "The Apps & Books seat could not be released before deleting the person.",
-                    ),
-            }),
-        ),
-      );
-
-      for (const seat of released)
-        yield* writeSystemAudit(db, {
-          organizationId,
-          action: SYSTEM_AUDIT_ACTIONS.vppUserLicenceReleased,
-          targetType: "directoryUser",
-          targetId: userId,
-          metadata: {
-            adamId: seat.adamId,
-            clientUserId: seat.clientUserId,
-            reason: "user-deleted",
-          },
-        }).pipe(Effect.catch(() => Effect.void));
-    }
-
     const outcome = yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const current = yield* findUser(tx, organizationId, userId);
 
         if (!current) return yield* Effect.fail(failure(404, "User not found"));
 
-        // A user VPP seat is held by the Apple Account, not the directory row.
-        // Deleting the person would cascade the only local record of it.
-        const [activeLicence] = yield* tx
-          .select({ userId: schema.userVppAssignment.userId })
+        // A user VPP seat is keyed by Apple Account and the local row is the
+        // only record of it. Queue the release in the same transaction, then
+        // let the sweep disassociate it. An Apps & Books outage therefore never
+        // blocks offboarding or strands the seat.
+        const seats = yield* tx
+          .select({
+            adamId: schema.userVppAssignment.adamId,
+            clientUserId: schema.userVppAssignment.clientUserId,
+            state: schema.userVppAssignment.state,
+          })
           .from(schema.userVppAssignment)
           .where(
             and(
               eq(schema.userVppAssignment.organizationId, organizationId),
               eq(schema.userVppAssignment.userId, userId),
-              eq(schema.userVppAssignment.state, "assigned"),
-            ),
-          )
-          .limit(1);
-
-        if (activeLicence)
-          return yield* Effect.fail(
-            failure(
-              409,
-              "Release the Apps & Books user licence before deleting this directory person.",
+              inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
             ),
           );
+
+        if (seats.length > 0) {
+          const timestamp = new Date();
+
+          yield* tx
+            .insert(schema.userVppSeatRelease)
+            .ignore()
+            .values(
+              seats.flatMap((seat) =>
+                seat.clientUserId
+                  ? [
+                      {
+                        id: crypto.randomUUID(),
+                        organizationId,
+                        userId,
+                        adamId: seat.adamId,
+                        clientUserId: seat.clientUserId,
+                        state: seat.state as "assigned" | "pending",
+                        reason: "user-deleted" as const,
+                        attempts: 0,
+                        lastError: null,
+                        claimedAt: null,
+                        releasedAt: null,
+                        createdAt: timestamp,
+                        updatedAt: timestamp,
+                      },
+                    ]
+                  : [],
+              ),
+            );
+        }
 
         // Capture linked devices before the cascade removes device_user.
         const linkedDevices = yield* tx

@@ -15,7 +15,7 @@ export const route = {
   preload: (args: RoutePreloadFuncArgs) =>
     preloadPageWithPermissions(args, [
       {
-        permission: "applications.read",
+        permission: "management.read",
         load: () =>
           Promise.all([
             queryClient.ensureQueryData(enterpriseQueries.vpp(args.params.tenantId!)),
@@ -155,8 +155,12 @@ export default function VppFleetPage() {
                       </Show>
                     </div>
                     <p class="mt-2 text-xs text-muted-foreground">
-                      {asset.totalLicenses} purchased · {asset.assignedSeats} assigned ·{" "}
-                      {asset.availableSeats} available
+                      {asset.unlimited ? "Unlimited" : asset.totalLicenses} purchased ·{" "}
+                      {asset.assignedSeats} assigned ·{" "}
+                      {asset.unlimited ? "Unlimited" : asset.availableSeats} available
+                      <Show when={asset.retiredLicenses > 0}>
+                        {" "}· {asset.retiredLicenses} retired
+                      </Show>
                     </p>
                     <Show when={over() > 0}>
                       <p
@@ -175,7 +179,13 @@ export default function VppFleetPage() {
                         </p>
                       }
                     >
-                      <ul class="mt-3 divide-y divide-border rounded-lg border border-border">
+                      <p class="mt-3 text-xs text-muted-foreground">
+                        {asset.userCount} holder{asset.userCount === 1 ? "" : "s"}
+                        <Show when={asset.usersTruncated}>
+                          {" "}· showing the first {assetHolders().length}
+                        </Show>
+                      </p>
+                      <ul class="mt-1 divide-y divide-border rounded-lg border border-border">
                         <For each={assetHolders()}>
                           {(holder) => (
                             <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">

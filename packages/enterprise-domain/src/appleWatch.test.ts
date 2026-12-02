@@ -11,6 +11,7 @@ describe("Apple Watch recognition", () => {
   it("recognises Watch model identifiers and watchOS inventory", () => {
     expect(isAppleWatchModel("Watch6,1")).toBe(true);
     expect(isAppleWatchModel("Watch7,4")).toBe(true);
+    expect(isAppleWatchModel("Apple Watch Series 9")).toBe(true);
     expect(isAppleWatchModel("iPhone16,1")).toBe(false);
     expect(isAppleWatchModel("MacBookPro18,2")).toBe(false);
     expect(isAppleWatchModel(null)).toBe(false);

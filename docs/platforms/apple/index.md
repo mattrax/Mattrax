@@ -379,12 +379,12 @@ sync. Its payload is:
 ```
 
 The key names and the iOS 17/supervised/system-scope contract match Apple's
-`watch.enrollment.yaml` schema. The URL is HMAC-signed, device-bound and rotated on a
-seven-day bucket; it serves the same signed tenant MDM profile the iPhone installs, which
-is what Apple requires for the watch to complete SCEP and MDM check-in. A paired watch
-must be unpaired and paired again to pick up the configuration. Turning off the tenant
-flag or disconnecting ABM removes the declaration on the next iPhone sync (and the profile
-URL also re-checks both gates, so an outstanding link stops working). This flow is
+`watch.enrollment.yaml` schema. The URL is a short-lived HMAC token bound to one iPhone,
+rotated every ten minutes and consumed once; it serves the same signed tenant MDM profile
+the iPhone installs, which is what Apple requires for the watch to complete SCEP and MDM
+check-in. The serve path re-checks the tenant flag, ABM, supervised/DDM iPhone and iOS 17+
+gate before burning the token, so disabling any gate invalidates an outstanding link. A
+paired watch must be unpaired and paired again to pick up the configuration. This flow is
 validated against Apple's documented contract, not on real paired hardware.
 
 **Limitations.** Apple exposes no command to install, remove or update watch apps, and

@@ -229,6 +229,8 @@ export type TenantExportUserAssignment = typeof TenantExportUserAssignment.Type;
 export const TenantExportDirectoryUser = Schema.Struct({
   email: Schema.String,
   name: Schema.String,
+  /** Explicit Apple Account used for Apps & Books user assignment. */
+  appleAccount: Schema.optional(NullableString),
   externalId: Schema.optional(NullableString),
   source: Schema.Literals(["manual", "entra", "google", "scim"]),
   disabled: Schema.Boolean,

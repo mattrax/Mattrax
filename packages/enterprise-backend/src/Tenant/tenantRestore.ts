@@ -201,6 +201,7 @@ export type ParsedBundle = {
   directoryUsers: ReadonlyArray<{
     email: string;
     name: string;
+    appleAccount: string | null;
     externalId: string | null;
     source: "manual" | "entra" | "google" | "scim";
     disabled: boolean;
@@ -527,9 +528,15 @@ export const parseTenantRestoreBundle = (
       if (!email || !email.includes("@"))
         return yield* Effect.fail(invalid("Every directory user needs a valid email"));
 
+      const appleAccount = text(row.appleAccount, 320)?.toLowerCase() ?? null;
+
+      if (appleAccount && (!appleAccount.includes("@") || /\s/.test(appleAccount)))
+        return yield* Effect.fail(invalid("A directory user has an invalid Apple Account"));
+
       parsedDirectoryUsers.push({
         email,
         name: text(row.name, 255) ?? email,
+        appleAccount,
         externalId: text(row.externalId, 255),
         source: row.source,
         disabled: row.disabled,

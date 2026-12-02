@@ -67,6 +67,7 @@ export const QUERY_FIELDS: ReadonlyArray<FieldDefinition> = [
     defaultValue: "apple",
     options: [
       { value: "apple", label: "Apple" },
+      { value: "watch", label: "Apple Watch" },
       { value: "win", label: "Windows" },
       { value: "android", label: "Android" },
     ],

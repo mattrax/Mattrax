@@ -32,6 +32,9 @@ const toolEndpoints = {
   // and policy administration themselves stay human-only (blocked below).
   ...HttpGroups.enterpriseApprovalApi.endpoints,
   ...HttpGroups.enterpriseAttributeApi.endpoints,
+  // Device search and saved views. Search was moved here to keep the main
+  // group under the declaration-size limit; MCP still exposes it.
+  ...HttpGroups.enterpriseDeviceViewApi.endpoints,
 } satisfies McpToolEndpoints;
 
 /** The merged catalogue routes, without emitting the huge endpoint map in .d.ts. */
@@ -45,6 +48,7 @@ const CATALOGUE_GROUPS = new Set([
   "EnterpriseApplication",
   "EnterpriseApproval",
   "EnterpriseAttribute",
+  "EnterpriseDeviceView",
 ]);
 
 const isApiGroup = (value: unknown): value is ApiGroupLike =>

@@ -784,6 +784,7 @@ export type EnterpriseServiceContract<R> = {
   >;
   getAppleWatchEnrollmentProfile: (
     token: ParamOf<"getAppleWatchEnrollmentProfile", "token">,
+    options?: { readonly ip?: string | null },
   ) => Effect.Effect<
     { readonly profile: Uint8Array; readonly filename: string },
     ErrorOf<"getAppleWatchEnrollmentProfile">,
@@ -1314,6 +1315,7 @@ export type EnterpriseServiceContract<R> = {
   listVppFleet: (
     request: HttpServerRequest,
     tenantId: ParamOf<"listVppFleet", "tenantId">,
+    query?: QueryOf<"listVppFleet">,
   ) => ServiceEffect<"listVppFleet", R>;
   listWebhookDeliveries: (
     request: HttpServerRequest,

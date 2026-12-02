@@ -34,13 +34,11 @@ export const APPLE_ASSET_TOKEN_REFRESH_SECONDS = 30 * 60;
 /**
  * How often the watch enrollment profile URL rotates.
  *
- * A watch fetches this URL while pairing, which may happen days after the
- * iPhone last synced its declarations. A short asset-sized window would make a
- * cached declaration fail; a week keeps the link usable while still bounding
- * a leaked URL. The declaration's ServerToken changes with the bucket, so a
- * checking-in iPhone receives the current link before it can go stale.
+ * The URL is a pairing credential, not a long-lived profile subscription: it
+ * is single-use and short-lived. The declaration's ServerToken changes with
+ * this bucket, so a checking-in iPhone refreshes the link before it expires.
  */
-export const APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS = 7 * 24 * 60 * 60;
+export const APPLE_WATCH_PROFILE_TOKEN_REFRESH_SECONDS = 10 * 60;
 
 const fromBase64Url = (value: string): string | null => {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) return null;
@@ -354,9 +352,9 @@ export const verifyAppleWatchPairingToken = async (
  * Signed URL for `com.apple.configuration.watch.enrollment`.
  *
  * Apple's declaration requires a `https` `EnrollmentProfileURL` that the watch
- * fetches without the iPhone's MDM identity. The token binds that download to
- * one tenant device and rotates on a fixed bucket, so a device receives a fresh
- * link as part of the declaration sync and a leaked URL stops working.
+ * fetches without the iPhone's MDM identity. The token names one tenant device
+ * and rotates on a short bucket; the serve path additionally consumes it once,
+ * so a copied URL is not a durable credential.
  */
 export type AppleWatchProfileTokenContext = {
   readonly deviceId: string;
