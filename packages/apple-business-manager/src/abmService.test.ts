@@ -100,6 +100,10 @@ const makeFakeAbmStore = () => {
     tenant: undefined as AbmTenantRecord | undefined,
     devices: [] as AbmDeviceRecord[],
     deviceIds: new Map<string, string>(),
+    /** Row counts of each chunk written, so tests can assert batching. */
+    chunks: [] as number[],
+    /** Fail every chunk write once this many chunks have been written. */
+    failAfterChunks: null as number | null,
   };
 
   const store: AbmStore = {
@@ -119,6 +123,7 @@ const makeFakeAbmStore = () => {
           status: "unconfigured",
           lastSyncedAt: null,
           lastError: null,
+          syncCheckpoint: null,
           createdAt: timestamp,
           updatedAt: timestamp,
           ...patch,
@@ -171,6 +176,57 @@ const makeFakeAbmStore = () => {
             ...patch,
             updatedAt: patch.updatedAt ?? new Date(),
           };
+      }),
+    // Mirrors MySQL's INSERT ... ON DUPLICATE KEY UPDATE on (organization, serial):
+    // the existing row keeps createdAt and takes the incoming values.
+    writeDeviceChunk: (_organizationId, devices, checkpoint) =>
+      Effect.gen(function* () {
+        if (state.failAfterChunks !== null && state.chunks.length >= state.failAfterChunks)
+          return yield* Effect.fail(new Error("simulated chunk write failure"));
+
+        state.chunks.push(devices.length);
+
+        for (const device of devices) {
+          const existing = state.devices.find((row) => row.serial === device.serial);
+
+          const row: AbmDeviceRecord = {
+            organizationId,
+            serial: device.serial,
+            abmDeviceId: device.abmDeviceId ?? null,
+            model: device.model ?? null,
+            deviceFamily: device.deviceFamily ?? null,
+            os: device.os ?? null,
+            profileStatus: device.profileStatus ?? "unknown",
+            assignedProfileUuid: device.assignedProfileUuid ?? null,
+            enrollmentState: device.enrollmentState ?? "UNASSIGNED",
+            assignedServerId: device.assignedServerId ?? null,
+            deviceId: device.deviceId ?? null,
+            lastSeenAt: device.lastSeenAt ?? null,
+            raw: device.raw ?? null,
+            createdAt: existing?.createdAt ?? device.createdAt,
+            updatedAt: device.updatedAt ?? device.createdAt,
+          };
+
+          if (existing) state.devices[state.devices.indexOf(existing)] = row;
+          else state.devices.push(row);
+        }
+
+        if (state.tenant) state.tenant = { ...state.tenant, syncCheckpoint: checkpoint };
+      }),
+    markDevicesRemoved: (_organizationId, serials) =>
+      Effect.sync(() => {
+        const removed = new Set(serials);
+
+        state.devices = state.devices.map((device) =>
+          removed.has(device.serial) && device.enrollmentState !== "REMOVED"
+            ? {
+                ...device,
+                profileStatus: "removed",
+                enrollmentState: "REMOVED",
+                assignedProfileUuid: null,
+              }
+            : device,
+        );
       }),
     deviceIdsBySerial: (_organizationId, serials) =>
       Effect.succeed(
@@ -318,5 +374,127 @@ describe("ABM service with a fake store", () => {
       enrollmentState: "ASSIGNED",
       assignedServerId: "mdm-server-1",
     });
+  });
+});
+
+describe("ABM inventory batching", () => {
+  const inventory = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `SERIAL-${index}`,
+      attributes: {
+        serialNumber: `SERIAL-${String(index).padStart(3, "0")}`,
+        productFamily: "Mac",
+        status: "ASSIGNED",
+      },
+    }));
+
+  const runSync = (store: AbmStore, fetchImpl: typeof globalThis.fetch) =>
+    Effect.runPromise(
+      syncAppleBusinessManagerDevices({
+        store,
+        organizationId,
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+  const saveToken = async (store: AbmStore, fetchImpl: typeof globalThis.fetch) => {
+    await Effect.runPromise(
+      saveAppleBusinessManagerToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: JSON.stringify(await credentialJson()) },
+        config: { fetch: fetchImpl },
+      }),
+    );
+  };
+
+  it("writes a large inventory in bounded chunks", async () => {
+    const { store, state } = makeFakeAbmStore();
+    const { fetchImpl } = makeFetch({ devices: inventory(450) });
+
+    await saveToken(store, fetchImpl);
+    const result = await runSync(store, fetchImpl);
+
+    expect(result).toMatchObject({ devices: 450, assigned: 450 });
+    expect(state.chunks).toEqual([200, 200, 50]);
+    expect(state.devices).toHaveLength(450);
+    expect(state.tenant?.syncCheckpoint).toBeNull();
+  });
+
+  it("resumes an interrupted sync after the last committed chunk", async () => {
+    const { store, state } = makeFakeAbmStore();
+    const { fetchImpl } = makeFetch({ devices: inventory(450) });
+
+    await saveToken(store, fetchImpl);
+
+    state.failAfterChunks = 1;
+    await expect(runSync(store, fetchImpl)).rejects.toThrow();
+
+    expect(state.chunks).toEqual([200]);
+    expect(state.tenant?.syncCheckpoint).toEqual(expect.objectContaining({ completed: 1 }));
+
+    state.failAfterChunks = null;
+    const result = await runSync(store, fetchImpl);
+
+    expect(result).toMatchObject({ devices: 450 });
+    // The resumed run writes only the chunks the failed run had not reached.
+    expect(state.chunks).toEqual([200, 200, 50]);
+    expect(state.devices).toHaveLength(450);
+    expect(state.tenant?.syncCheckpoint).toBeNull();
+  });
+
+  it("restarts when the inventory changed between attempts", async () => {
+    const { store, state } = makeFakeAbmStore();
+    const first = makeFetch({ devices: inventory(450) });
+
+    await saveToken(store, first.fetchImpl);
+
+    state.failAfterChunks = 1;
+    await expect(runSync(store, first.fetchImpl)).rejects.toThrow();
+    expect(state.chunks).toEqual([200]);
+
+    // One device left the organisation, so the chunks are no longer aligned
+    // with the checkpoint and the whole inventory is written again.
+    state.failAfterChunks = null;
+    const second = makeFetch({ devices: inventory(450).slice(1) });
+    await runSync(store, second.fetchImpl);
+
+    expect(state.chunks).toEqual([200, 200, 200, 49]);
+    // The device that left is kept as a removed row, so the history survives.
+    expect(state.devices).toHaveLength(450);
+    expect(state.devices.filter((device) => device.enrollmentState === "REMOVED")).toHaveLength(1);
+  });
+
+  it("marks devices Apple no longer reports as removed in one set", async () => {
+    const { store, state } = makeFakeAbmStore();
+    const { fetchImpl } = makeFetch({ devices: inventory(3) });
+
+    await saveToken(store, fetchImpl);
+    state.devices.push(
+      ...Array.from({ length: 4 }, (_, index) => ({
+        organizationId,
+        serial: `STALE-${index}`,
+        abmDeviceId: null,
+        model: null,
+        deviceFamily: null,
+        os: null,
+        profileStatus: "assigned" as const,
+        assignedProfileUuid: null,
+        enrollmentState: "ASSIGNED" as const,
+        assignedServerId: null,
+        deviceId: null,
+        lastSeenAt: null,
+        raw: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })),
+    );
+
+    const result = await runSync(store, fetchImpl);
+
+    expect(result).toMatchObject({ devices: 3, removed: 4 });
+    expect(state.devices.filter((device) => device.profileStatus === "removed")).toHaveLength(4);
   });
 });

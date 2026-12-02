@@ -22,7 +22,7 @@ import type {
   RealtimeEventKind,
   RealtimeInvalidationScope,
 } from "@mattrax/enterprise-domain/client";
-import { enterpriseKeys } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 
 /**
  * Tenant realtime invalidation.

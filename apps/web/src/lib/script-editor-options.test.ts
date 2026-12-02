@@ -21,7 +21,7 @@ describe("script editor selects", () => {
     expect(componentSource).toContain("SelectTrigger");
     expect(componentSource).toContain("SelectContent");
     expect(componentSource).toContain("SelectItem");
-    expect(componentSource).toContain('aria-label="Shell"');
+    expect(componentSource).toContain('aria-label="Language"');
     expect(componentSource).toContain('aria-label="Run as"');
     expect(componentSource).toContain('aria-label="Schedule"');
   });
@@ -38,6 +38,7 @@ describe("script editor selects", () => {
       "zsh",
       "sh",
       "pwsh",
+      "typescript",
     ]);
     expect(SCRIPT_LANGUAGE_OPTIONS.every((option) => option.label.trim().length > 0)).toBe(true);
   });

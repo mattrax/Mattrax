@@ -368,6 +368,23 @@ export const isAppleLostModeDevice = (input: DeviceActionInput): boolean => {
   return true;
 };
 
+/**
+ * Apple's `Settings` command is implemented for supervised iOS, iPadOS and
+ * macOS. watchOS, tvOS and visionOS have no rename command Mattrax can verify,
+ * so they are not advertised even though they share the Apple transport.
+ */
+export const isAppleSetDeviceNameDevice = (input: DeviceActionInput): boolean => {
+  if (input.proto !== "apple") return false;
+  if (input.enrollmentMode === "user") return false;
+
+  const identity = `${input.osEdition ?? ""} ${input.model ?? ""}`;
+  const lower = identity.toLowerCase();
+
+  if (/watchos|audioos|visionos|apple\s*vision|tvos|apple\s*tv/.test(lower)) return false;
+
+  return isMacOsDevice(input) || /ios|ipados/.test(lower);
+};
+
 /** Longest Lost Mode message or footnote Mattrax sends. */
 export const APPLE_LOST_MODE_MESSAGE_MAX_LENGTH = 500;
 
@@ -434,6 +451,11 @@ export const appleLostModePayload = (input: AppleLostModeDetails) => {
  * stays advertised and the handler gives the precise error.
  */
 const supportsReturnToService = (input: DeviceActionInput): boolean => {
+  // Return to Service is an EraseDevice option. A User Enrollment (BYOD)
+  // device must never be offered an erase-shaped action: selective wipe is the
+  // only destructive control there.
+  if (input.enrollmentMode === "user") return false;
+
   // Only exclude macOS when the device identifies as a Mac. An unknown Apple
   // device stays advertised; the command handler reports the precise limit.
   if (/mac/i.test(input.osEdition ?? "") || /mac/i.test(input.model ?? "")) return false;
@@ -483,8 +505,15 @@ const fullWipeSupported = (input: DeviceActionInput): boolean => {
 export const selectiveWipeSupported = (input: DeviceActionInput): boolean => {
   if (input.proto === "apple") return input.enrollmentMode === "user";
 
-  if (input.proto === "android")
-    return input.ownership?.trim().toUpperCase() === "PERSONALLY_OWNED";
+  if (input.proto === "android") {
+    const ownership = input.ownership?.trim().toUpperCase();
+    const managementMode = input.managementMode?.trim().toUpperCase();
+
+    // Deleting the work profile only makes sense on a personally-owned,
+    // profile-owner device. A Device Owner (fully managed or provisioned)
+    // device has no work profile to delete and must use a device wipe instead.
+    return ownership === "PERSONALLY_OWNED" && managementMode !== "DEVICE_OWNER";
+  }
 
   return false;
 };
@@ -535,9 +564,7 @@ export const deviceAvailableActions = (
     // Apple's `Settings` command is supervised-only. A User Enrollment is a
     // BYOD device we know is not supervised, so never advertise the rename.
     .filter(
-      (action) =>
-        action !== "set-device-name" ||
-        (input.proto === "apple" && input.enrollmentMode !== "user"),
+      (action) => action !== "set-device-name" || isAppleSetDeviceNameDevice(input),
     )
     // Apple's LockScreenMessage exists only for supervised iPhone and iPadOS.
     // macOS, tvOS and visionOS have no such command.
@@ -649,8 +676,18 @@ export const deviceActionUnavailableReason = (
   if (action === "selective-wipe" && input.proto === "apple")
     return "Selective wipe is only available on Apple User Enrollment (BYOD) devices. Supervised devices leave management with Unenroll or Erase.";
 
+  if (
+    action === "selective-wipe" &&
+    input.proto === "android" &&
+    input.managementMode?.trim().toUpperCase() === "DEVICE_OWNER"
+  )
+    return "Selective wipe deletes a work profile, but this Android device is Device Owner (fully managed or provisioned). Use a device wipe instead.";
+
   if (action === "selective-wipe")
     return "Selective wipe is only available on a personally-owned Android work profile.";
+
+  if (action === "return-to-service" && input.proto === "apple" && input.enrollmentMode === "user")
+    return "Return to Service erases the device and is not available on an Apple User Enrollment (BYOD) device. Use selective wipe to remove work data instead.";
 
   if (action === "fresh-start" && input.proto !== "win")
     return "Fresh Start is a Windows CleanPC action and is not available on this platform.";
@@ -734,6 +771,9 @@ export const deviceActionUnavailableReason = (
 
   if (action === "set-device-name" && input.enrollmentMode === "user")
     return "Apple User Enrollment (BYOD) devices cannot be renamed by the server. Only supervised devices accept the Settings command.";
+
+  if (action === "set-device-name" && input.proto === "apple" && !isAppleSetDeviceNameDevice(input))
+    return "Applying a name to the device is available on supervised iOS, iPadOS and macOS. watchOS, tvOS and visionOS have no verified rename command.";
 
   if (action === "set-lock-screen-message" && input.proto !== "apple")
     return "Lock screen messages are only available on supervised iPhone and iPad devices. macOS, tvOS, Windows and Android do not accept Apple's LockScreenMessage command.";

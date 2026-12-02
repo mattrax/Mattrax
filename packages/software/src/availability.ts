@@ -12,6 +12,7 @@ export type CatalogueMethodAvailability =
   | { readonly status: "ready"; readonly label: string }
   | { readonly status: "needs-product-code"; readonly label: string }
   | { readonly status: "needs-upload"; readonly label: string }
+  | { readonly status: "needs-release"; readonly label: string }
   | { readonly status: "unsupported"; readonly label: string; readonly reason: string };
 
 /**
@@ -70,12 +71,22 @@ export const catalogueMethodAvailability = (
             reason: "The catalogue entry is missing its App Store id or bundle identifier.",
           };
     case "apple-pkg":
-      return method.url && method.bundleId
+      if (!method.bundleId)
+        return {
+          status: "unsupported",
+          label: "Vendor PKG install",
+          reason: "The catalogue entry is missing its bundle identifier.",
+        };
+
+      if (method.requiresRelease && !method.url)
+        return { status: "needs-release", label: "Versioned catalogue feed" };
+
+      return method.url
         ? { status: "ready", label: "Vendor PKG install" }
         : {
             status: "unsupported",
             label: "Vendor PKG install",
-            reason: "The catalogue entry is missing its PKG URL or bundle identifier.",
+            reason: "The catalogue entry is missing its PKG URL.",
           };
     case "apple-upload":
       return method.bundleId

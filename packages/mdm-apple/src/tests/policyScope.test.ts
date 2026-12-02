@@ -595,6 +595,10 @@ describe("derivePolicyPlatformSupport", () => {
     ]);
 
     expect(both.platforms).toEqual(["android", "apple"]);
+    // The Apple projection is BYOD-only, so it advertises iOS/iPadOS (User
+    // Enrollment) and no other Apple family.
+    expect(both.apple).toEqual([{ family: "iOS", minimum: "13.0" }]);
+    expect(both.apple).not.toContainEqual({ family: "macOS", minimum: "10.7" });
 
     const androidOnly = await derivePolicyPlatformSupport([
       configuration("policy-a", "mttx.appProtection", {
@@ -603,6 +607,7 @@ describe("derivePolicyPlatformSupport", () => {
     ]);
 
     expect(androidOnly.platforms).toEqual(["android"]);
+    expect(androidOnly.apple).toEqual([]);
   });
 
   it("does not advertise a family whose payload was removed", async () => {

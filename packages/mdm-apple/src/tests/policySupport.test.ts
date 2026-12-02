@@ -134,6 +134,29 @@ describe("scopeConfigurationsToDevice", () => {
     expect(unsupported.skipped[0]?.reason).toContain("only available on supervised iPhone");
   });
 
+  it("scopes app protection to iOS/iPadOS and reports macOS as unsupported", async () => {
+    const data = { blockCopyPaste: true, blockSaveAs: true };
+    const iphone = { proto: "apple", osEdition: "iOS", osVersion: "18.1" };
+
+    const supported = await scopeConfigurationsToDevice(
+      [configuration("mttx.appProtection", data)],
+      iphone,
+      "ddm",
+    );
+
+    expect(supported.delivered.map((row) => row.kind)).toEqual(["mttx.appProtection"]);
+    expect(supported.skipped).toHaveLength(0);
+
+    const unsupported = await scopeConfigurationsToDevice(
+      [configuration("mttx.appProtection", data)],
+      mac,
+      "ddm",
+    );
+
+    expect(unsupported.delivered).toHaveLength(0);
+    expect(unsupported.skipped[0]?.reason).toContain("only available on iOS/iPadOS User Enrollment");
+  });
+
   it("passes macOS-native payloads through and reports nothing", async () => {
     const result = await scopeConfigurationsToDevice(
       [configuration("mttx.apple.device", { camera: false })],

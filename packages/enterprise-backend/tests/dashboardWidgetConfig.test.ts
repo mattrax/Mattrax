@@ -62,6 +62,6 @@ describe("normalizeWidgetConfig", () => {
   it("still rejects a dataset outside the contract", () => {
     expect(() =>
       normalizeWidgetConfig("stat", { dataset: "policies", query: { all: [] } }),
-    ).toThrow(/Choose a devices, software or users dataset/);
+    ).toThrow(/Choose a devices, software, users or usage dataset/);
   });
 });

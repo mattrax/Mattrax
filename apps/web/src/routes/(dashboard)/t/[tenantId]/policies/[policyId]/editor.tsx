@@ -1,6 +1,6 @@
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import PolicyConfigurationEditor from "~/components/mdm/editor";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
 

@@ -7,6 +7,7 @@ import type { Sessions } from "@yielded/auth";
 import { Schema as AuthSchema } from "@yielded/auth";
 import {
   AuthDefinition,
+  DEVICE_STATUSES,
   LOGIN_ATTEMPT_FACTORS,
   LOGIN_ATTEMPT_METHODS,
   PASSKEY_MANAGEMENT_POLICY,
@@ -863,6 +864,15 @@ export const organization = mysqlTable(
      */
     localAccountHealthEnabled: boolean("local_account_health_enabled").notNull().default(true),
     /**
+     * Advertise the Apple Watch pairing capability in enrollment profiles.
+     * Default off: the same `com.apple.mdm.token` capability also makes Managed
+     * Apple Account sign-in ask for a MAID token, and that flow has not been
+     * validated for every ABM tenant.
+     */
+    appleWatchEnrollmentEnabled: boolean("apple_watch_enrollment_enabled")
+      .notNull()
+      .default(false),
+    /**
      * Days between automatic rotations of the managed local administrator
      * password. Null disables the schedule; the manual action still works.
      */
@@ -880,6 +890,20 @@ export const organization = mysqlTable(
     autoUnlinkUnavailableApplications: boolean("auto_unlink_unavailable_applications")
       .notNull()
       .default(false),
+    /**
+     * Tenant opt-out for per-application usage telemetry. Off rejects new
+     * usage reports and hides usage figures; installed inventory is unaffected
+     * because it is MDM data, not agent telemetry.
+     */
+    applicationUsageEnabled: boolean("application_usage_enabled").notNull().default(true),
+    /**
+     * Days per-application usage rows are kept, clamped to 30–730 by the API.
+     * Retention is published on the licence report so an operator can answer a
+     * privacy question.
+     */
+    applicationUsageRetentionDays: int("application_usage_retention_days")
+      .notNull()
+      .default(365),
     /**
      * Cached billing entitlement pushed by the services deployment. The
      * billing database is the authority; these columns exist only so device
@@ -1220,9 +1244,8 @@ export const accountSessionContext = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     lastUsedAt: timestamp("last_used_at").notNull(),
   },
-  // Sessions are only ever read for one account (the session list), so the
-  // account is the leading column. There is no deployment-wide `last_used_at`
-  // sweep: expired rows are removed by session id after the auth sweep.
+  // Sessions are read for one account at a time (the session list), so the
+  // account is the leading column; the primary key serves the per-session read.
   (table) => [index("account_session_context_account_idx").on(table.accountId, table.lastUsedAt)],
 );
 
@@ -2390,7 +2413,17 @@ export const enrollmentAttempt = mysqlTable(
       .default("unknown"),
     outcome: varchar("outcome", {
       length: 16,
-      enum: ["ok", "bad_code", "disabled", "limit", "no_apns", "scep_error", "other"],
+      enum: [
+        "ok",
+        "unauthorized",
+        "reauth_required",
+        "bad_code",
+        "disabled",
+        "limit",
+        "no_apns",
+        "scep_error",
+        "other",
+      ],
     }).notNull(),
     /** Short, secret-free explanation suitable for the activity list. */
     detail: shortText("detail"),
@@ -2412,6 +2445,21 @@ export const enterpriseEnrollment = mysqlTable("enterprise_enrollment", {
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" }),
   code: shortText("code"),
+  /**
+   * Who may start an enrollment: open self-service, a signed-in tenant member,
+   * or a member linked to the tenant's directory provider. New tenants require
+   * an authenticated member by default; `open` is an explicit opt-in. The
+   * migration keeps existing rows on `open` so an upgrade does not break a
+   * running deployment's enrollment link.
+   */
+  enrollmentAccess: varchar("enrollment_access", {
+    length: 16,
+    enum: ["open", "account", "directory"],
+  })
+    .notNull()
+    .default("account"),
+  /** Admins can withdraw directory sign-in even while directory sync is on. */
+  directoryEnrollmentEnabled: boolean("directory_enrollment_enabled").notNull().default(true),
   enabledApple: boolean("enabled_apple").notNull().default(true),
   enabledWindows: boolean("enabled_windows").notNull().default(true),
   enabledAndroid: boolean("enabled_android").notNull().default(false),
@@ -2518,6 +2566,99 @@ export const softwareUpdateFeed = mysqlTable("software_update_feed", {
 });
 
 /**
+ * One concrete release of a catalogue title, refreshed from upstream metadata.
+ *
+ * The row is global rather than tenant-scoped: versions, URLs and digests are
+ * facts about the vendor's package, and every tenant reads the same feed. A
+ * tenant still chooses whether to add a method, so the table carries no
+ * organization column and no per-tenant state.
+ *
+ * A release is never overwritten by a newer version. When a refresh stops
+ * seeing it, "missingAt" is set instead of deleting the row so an audit can
+ * still explain an install and a pinned application keeps its provenance.
+ */
+export const catalogueRelease = mysqlTable(
+  "catalogue_release",
+  {
+    /** Stable derived id: title + method + version. */
+    id: varchar("id", { length: 255 }).primaryKey(),
+    titleId: varchar("title_id", { length: 128 }).notNull(),
+    methodId: varchar("method_id", { length: 64 }).notNull(),
+    /** Upstream that supplied the release, for example "homebrew-cask". */
+    source: varchar("source", { length: 32 }).notNull(),
+    /** Homebrew cask token; lets an operator re-check the same upstream row. */
+    caskToken: varchar("cask_token", { length: 128 }).notNull(),
+    version: varchar("version", { length: 128 }).notNull(),
+    downloadUrl: text("download_url").notNull(),
+    /** Lower-case SHA-256 hex, or null when upstream publishes no digest. */
+    sha256: varchar("sha256", { length: 64 }),
+    bundleId: varchar("bundle_id", { length: 255 }).notNull(),
+    minOsVersion: varchar("min_os_version", { length: 32 }),
+    /** Expected Developer ID team, from the Installomator label. */
+    signingTeamId: varchar("signing_team_id", { length: 32 }),
+    signingTeamIdSource: text("signing_team_id_source"),
+    artifact: varchar("artifact", {
+      length: 16,
+      enum: ["pkg", "dmg", "zip", "unknown"],
+    }).notNull(),
+    /** The app updates itself outside Mattrax; never report it as current. */
+    autoUpdates: boolean("auto_updates").notNull().default(false),
+    deprecated: boolean("deprecated").notNull().default(false),
+    disabled: boolean("disabled").notNull().default(false),
+    deprecationReason: text("deprecation_reason"),
+    /** Normalised uninstall hints, retained for #562 and never claimed as live. */
+    uninstall: json("uninstall"),
+    releaseNotesUrl: text("release_notes_url"),
+    homepage: text("homepage"),
+    /** Upstream revision (Homebrew tap commit) at refresh time. */
+    sourceRevision: varchar("source_revision", { length: 64 }),
+    firstSeenAt: timestamp("first_seen_at").notNull(),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    /** Set when a successful refresh no longer lists this version. */
+    missingAt: timestamp("missing_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("catalogue_release_version_unique").on(
+      table.titleId,
+      table.methodId,
+      table.version,
+    ),
+    index("catalogue_release_source_last_seen_idx").on(table.source, table.lastSeenAt),
+  ],
+);
+
+/**
+ * The audit trail for catalogue feed refreshes.
+ *
+ * Each scheduled (or manual) refresh appends one row. A failed refresh is kept
+ * so the dashboard can explain why a release is stale instead of showing an
+ * older version as if it were current. Rows are global, like the feed itself.
+ */
+export const catalogueFeedRun = mysqlTable(
+  "catalogue_feed_run",
+  {
+    id: id().primaryKey(),
+    source: varchar("source", { length: 32 }).notNull(),
+    /** "ok" when every curated cask refreshed, "partial" when some failed. */
+    status: varchar("status", { length: 16, enum: ["ok", "partial", "failed"] }).notNull(),
+    startedAt: timestamp("started_at").notNull(),
+    finishedAt: timestamp("finished_at"),
+    titlesSeen: int("titles_seen").notNull().default(0),
+    releasesSeen: int("releases_seen").notNull().default(0),
+    failures: int("failures").notNull().default(0),
+    revision: varchar("revision", { length: 64 }),
+    /** Sanitised failure summary; never an upstream body or stack trace. */
+    error: varchar("error", { length: 255 }),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    index("catalogue_feed_run_source_started_idx").on(table.source, table.startedAt),
+  ],
+);
+
+/**
  * Tenant OS update policy, one row per platform family.
  *
  * `minimum_version` is the operator's target, `enforcement` says whether it is
@@ -2551,6 +2692,63 @@ export const tenantOsPolicy = mysqlTable(
   (table) => [primaryKey({ columns: [table.organizationId, table.platform] })],
 );
 
+/**
+ * Windows Update for Business policy, separate from the tenant minimum-version
+ * rule in `tenant_os_policy`.
+ *
+ * The minimum is a compliance signal; this row says what Windows Update
+ * actually does: the quality ring, a feature-update target, driver handling and
+ * an optional expedited quality-update window. It is tenant-wide because
+ * Mattrax has no Windows update-policy assignment model yet; group targeting
+ * would arrive as a per-policy table, not as more columns on the tenant rule.
+ *
+ * Timestamps are optional because a setting can be switched off without
+ * forgetting when it was last configured.
+ */
+export const windowsUpdatePolicy = mysqlTable("windows_update_policy", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Quality-update deferral in days, 0-30. */
+  qualityDeferralDays: int("quality_deferral_days").notNull().default(0),
+  /** Quality-update deadline in days, 0-30. Zero means install immediately. */
+  qualityDeadlineDays: int("quality_deadline_days").notNull().default(0),
+  /** Quality-update restart grace in days, 0-7. */
+  qualityGraceDays: int("quality_grace_days").notNull().default(0),
+  /** Pause quality updates until this instant (at most 35 days from now). */
+  qualityPauseUntil: timestamp("quality_pause_until"),
+  /** Feature-update target release marker, for example `24H2`. */
+  featureTargetVersion: shortText("feature_target_version"),
+  /** Feature-update target product, for example `Windows 11`. */
+  featureTargetProduct: shortText("feature_target_product"),
+  /** Feature-update deferral in days, 0-365. */
+  featureDeferralDays: int("feature_deferral_days").notNull().default(0),
+  /** Feature-update deadline in days, 0-30. */
+  featureDeadlineDays: int("feature_deadline_days").notNull().default(0),
+  /** Feature-update restart grace in days, 0-7. */
+  featureGraceDays: int("feature_grace_days").notNull().default(0),
+  /** Hold feature updates until this instant, then let the target apply. */
+  featureRolloutStartAt: timestamp("feature_rollout_start_at"),
+  /** Pause feature updates until this instant (at most 60 days from now). */
+  featurePauseUntil: timestamp("feature_pause_until"),
+  /**
+   * Driver handling. `automatic` includes drivers in quality updates;
+   * `defer` excludes them. Manual approval needs the Windows Update for
+   * Business deployment service, which Mattrax does not integrate.
+   */
+  driverMode: varchar("driver_mode", { length: 16, enum: ["automatic", "defer"] })
+    .notNull()
+    .default("automatic"),
+  /** KB id recorded for the expedited window; Windows MDM cannot target one KB. */
+  expediteKbId: shortText("expedite_kb_id"),
+  expediteStartsAt: timestamp("expedite_starts_at"),
+  expediteEndsAt: timestamp("expedite_ends_at"),
+  /** Quality deadline during the expedited window, 0-30 days. */
+  expediteDeadlineDays: int("expedite_deadline_days"),
+  createdAt: timestamp("created_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
 export const device = mysqlTable(
   "device",
   {
@@ -2561,7 +2759,7 @@ export const device = mysqlTable(
     proto: varchar("proto", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
     status: varchar("status", {
       length: 32,
-      enum: ["enrolling", "enrolled", "unenrolling", "unenrolled"],
+      enum: [...DEVICE_STATUSES],
     })
       .notNull()
       .default("enrolling"),
@@ -2763,6 +2961,10 @@ export const device = mysqlTable(
     // identifier. The per-tenant indexes cannot serve that lookup, so this is
     // the single most important index on the table.
     index("device_dm_identifier_idx").on(table.dmIdentifier),
+    // Tenant-scoped prefix search on the protocol identifier. The global index
+    // above serves check-ins; this one keeps `dmIdentifier LIKE 'x%'` a
+    // tenant-leading range instead of a fleet-wide range filtered afterwards.
+    index("device_organization_dm_identifier_idx").on(table.organizationId, table.dmIdentifier),
     // Enrollment proves a departing device by protocol and serial across
     // tenants (a serial is only unique inside one tenant).
     index("device_proto_serial_idx").on(table.proto, table.serial),
@@ -3185,6 +3387,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * and the enrollment belongs to exactly one user.
    */
   enrollmentMode: varchar("enrollment_mode", { length: 16, enum: ["device", "user"] }),
+  /**
+   * For an Apple Watch, the UDID of the paired iPhone that requested its
+   * pairing token (`com.apple.watch.pairing`). Null for every other device and
+   * for a watch that has not completed the pairing flow.
+   */
+  pairedPhoneUdid: shortText("paired_phone_udid"),
+  /** When the pairing token was verified and the watch enrolled. */
+  pairedAt: timestamp("paired_at"),
   token: text("token"),
   pushMagic: shortText("push_magic"),
   topic: shortText("topic"),
@@ -3304,12 +3514,14 @@ export const deviceApple = mysqlTable("device_apple", {
    * null means the record is unknown (never written, or a command was queued
    * and its outcome is not confirmed yet), so the next sync replays once.
    */
-  restrictedSoftwareProfiles: json("restricted_software_profiles").$type<RestrictedSoftwareProfileState>(),
+  restrictedSoftwareProfiles: json(
+    "restricted_software_profiles",
+  ).$type<RestrictedSoftwareProfileState>(),
   /** When a `UserList` answer last replaced the local-account inventory. */
   localAccountsUpdatedAt: timestamp("local_accounts_updated_at"),
   /** When Mattrax last queued `UserList`; throttles the daily refresh. */
   localAccountsRequestedAt: timestamp("local_accounts_requested_at"),
-});
+}, (table) => [index("device_apple_paired_phone_idx").on(table.pairedPhoneUdid)]);
 
 /**
  * One local account reported by macOS `UserList`.
@@ -3685,6 +3897,106 @@ export const deviceApplication = mysqlTable(
 );
 
 /**
+ * Per-application foreground time, aggregated by device and UTC day.
+ *
+ * The endpoint agent reports active seconds only. It never sends window
+ * titles, document names, URLs or per-session samples, and the server caps a
+ * day at 86,400 seconds. A retry for the same day replaces the row rather than
+ * adding to it, so a re-sent report cannot double-count usage.
+ */
+export const applicationUsageDaily = mysqlTable(
+  "application_usage_daily",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Apple bundle id, Windows ProductCode or Android package name. */
+    bundleId: shortText("bundle_id").notNull(),
+    name: shortText("name"),
+    /** Device platform, so an id aggregation cannot mix Apple and Windows. */
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] })
+      .notNull()
+      .default("apple"),
+    /** UTC calendar day, `YYYY-MM-DD`. */
+    day: varchar("day", { length: 10 }).notNull(),
+    activeSeconds: int("active_seconds").notNull().default(0),
+    lastReportedAt: timestamp("last_reported_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.bundleId, table.day] }),
+    // The report aggregates one tenant over a 30/90-day window by bundle.
+    index("application_usage_org_day_bundle_idx").on(
+      table.organizationId,
+      table.day,
+      table.bundleId,
+    ),
+    // Per-device retry-replace and per-device compliance lookups.
+    index("application_usage_org_device_day_idx").on(
+      table.organizationId,
+      table.deviceId,
+      table.day,
+    ),
+    // Retention deletes by tenant and day; the first index already serves the
+    // prefix, so no extra index is needed.
+  ],
+);
+
+/**
+ * A software licence the tenant owns, for comparing entitlement with actual
+ * installation and use.
+ *
+ * `identifier` is optional because a title may not be catalogued by an id yet;
+ * the report then matches a display name. Per-user and per-seat metrics are
+ * compared with installed devices and marked `countBasis: device` because
+ * Mattrax has no entitled-user link.
+ */
+export const licensedSoftware = mysqlTable(
+  "licensed_software",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    name: shortText("name").notNull(),
+    vendor: shortText("vendor"),
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    /** Bundle id, MSI ProductCode or Android package; null matches by name. */
+    identifier: shortText("identifier"),
+    licenseMetric: varchar("license_metric", {
+      length: 16,
+      enum: ["per-device", "per-user", "per-seat"],
+    })
+      .notNull()
+      .default("per-device"),
+    seatsOwned: int("seats_owned").notNull().default(0),
+    renewalAt: timestamp("renewal_at"),
+    annualCostCents: int("annual_cost_cents"),
+    currency: varchar("currency", { length: 3 }),
+    notes: text("notes"),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    // One licence record per title identifier in a tenant. Null identifiers are
+    // allowed more than once because MySQL treats NULLs as distinct.
+    uniqueIndex("licensed_software_tenant_title_unique").on(
+      table.organizationId,
+      table.platform,
+      table.identifier,
+    ),
+    index("licensed_software_tenant_idx").on(table.organizationId, table.name),
+    // MySQL requires a leading index for the account foreign key.
+    index("licensed_software_created_by_idx").on(table.createdByAccountId),
+  ],
+);
+
+/**
  * One tenant deny-list entry for an application that must not be installed or
  * run. Unlike `application`, which is an install catalogue, a restricted
  * software record is independent of installation policy: the same title can
@@ -3909,6 +4221,13 @@ export const appleBusinessManager = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight inventory sync: the inventory fingerprint and
+     * the number of chunks already written. Cleared when a sync completes, so
+     * an interrupted run resumes writing where it stopped instead of replaying
+     * every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4076,6 +4395,34 @@ export const autopilotDevice = mysqlTable(
   ],
 );
 
+/**
+ * Progress of an in-flight Autopilot inventory sync.
+ *
+ * Graph pages the inventory with an opaque next link. Persisting the next link
+ * after every applied page lets an interrupted sync continue from the last
+ * committed page instead of walking the whole inventory again. The row is
+ * deleted when the sync completes; an expired or rejected link restarts the
+ * sync from the first page.
+ */
+export const autopilotSync = mysqlTable("autopilot_sync", {
+  organizationId: id("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  /** Graph next-page link for the page that has not been applied yet. */
+  nextLink: text("next_link").notNull(),
+  /** When the interrupted run started, for diagnostics. */
+  startedAt: timestamp("started_at").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+  /**
+   * Devices, linked devices and pages the interrupted run had already applied.
+   * A resumed run adds these back to its own counters so the reported totals
+   * describe the whole inventory, not just the resumed tail.
+   */
+  synced: int("synced").notNull().default(0),
+  linked: int("linked").notNull().default(0),
+  pages: int("pages").notNull().default(0),
+});
+
 /** Volume Purchase Program content token and sync state for one tenant. */
 export const vppToken = mysqlTable(
   "vpp_token",
@@ -4096,6 +4443,12 @@ export const vppToken = mysqlTable(
       .default("unconfigured"),
     lastSyncedAt: timestamp("last_synced_at"),
     lastError: text("last_error"),
+    /**
+     * Progress of an in-flight licence sync: the inventory fingerprint and the
+     * number of chunks already written. Cleared when a sync completes so an
+     * interrupted run resumes instead of replaying every chunk.
+     */
+    syncCheckpoint: json("sync_checkpoint"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
@@ -4164,6 +4517,68 @@ export const deviceVppAssignment = mysqlTable(
     // organisation scope; no asset-leading index is needed because no query
     // filters by asset alone.
     primaryKey({ columns: [table.organizationId, table.deviceId, table.adamId] }),
+  ],
+);
+
+/**
+ * A VPP licence associated with a directory person's Apple Account.
+ *
+ * Apple identifies a user assignment by `clientUserId` (the Managed Apple
+ * Account, or the personal Apple Account registered for volume purchasing).
+ * `clientUserId` is stored with the assignment so a later directory rename
+ * cannot orphan the seat, and a unique index keeps two directory people from
+ * claiming the same Apple Account for one asset.
+ */
+export const userVppAssignment = mysqlTable(
+  "user_vpp_assignment",
+  {
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: id("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    adamId: varchar("adam_id", { length: 32 }).notNull(),
+    /**
+     * Apple Account the licence is associated with (normally the user email).
+     * Null on a failed attempt with no email; only an active row contributes
+     * to the account uniqueness check.
+     */
+    clientUserId: varchar("client_user_id", { length: 320 }),
+    /**
+     * Active rows only. MySQL has no partial unique index, so a generated
+     * column lets a revoked or failed row keep its history without blocking a
+     * later assignment of the same Apple Account.
+     */
+    activeClientUserId: varchar("active_client_user_id", { length: 320 }).generatedAlwaysAs(
+      sql`case when \`state\` in ('assigned', 'pending') then \`client_user_id\` else null end`,
+      { mode: "stored" },
+    ),
+    pricingParam: shortText("pricing_param"),
+    state: varchar("state", {
+      length: 16,
+      enum: ["assigned", "pending", "revoked", "failed"],
+    })
+      .notNull()
+      .default("assigned"),
+    eventId: shortText("event_id"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId, table.adamId] }),
+    // One Apple Account can only receive one seat of an asset. Two directory
+    // rows with the same email (for example after a provider recreated the
+    // person) must not each consume a licence. Pending rows reserve the
+    // account too, so a retry cannot start a second association.
+    uniqueIndex("user_vpp_assignment_apple_account_unique").on(
+      table.organizationId,
+      table.adamId,
+      table.activeClientUserId,
+    ),
+    // MySQL needs a leading index for the user foreign key.
+    index("user_vpp_assignment_user_idx").on(table.userId),
   ],
 );
 
@@ -4495,6 +4910,13 @@ export const policy = mysqlTable(
      */
     priority: int("priority").notNull().default(0),
     /**
+     * Reserved key for a system-owned policy the product edits directly.
+     * `os-updates` is the default OS-update policy behind the settings page.
+     * Null for ordinary policies; the unique index still allows many of those
+     * because MySQL treats NULLs as distinct.
+     */
+    systemKey: varchar("system_key", { length: 64 }),
+    /**
      * Disabled policies keep their configuration and assignments but
      * contribute nothing to resolution, so their settings are withdrawn from
      * devices. Enabling one deploys it again exactly like an edit.
@@ -4503,7 +4925,12 @@ export const policy = mysqlTable(
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
-  (table) => [index("policy_organization_id_idx").on(table.organizationId)],
+  // The unique (organization, systemKey) index already serves tenant reads:
+  // systemKey is nullable, so ordinary policies keep their NULL row while the
+  // index still leads with organizationId.
+  (table) => [
+    uniqueIndex("policy_organization_system_key_unique").on(table.organizationId, table.systemKey),
+  ],
 );
 
 export const configuration = mysqlTable(
@@ -5057,6 +5484,154 @@ export const applicationUninstall = mysqlTable(
   ],
 );
 
+/**
+ * One tenant patch policy for a catalogue application.
+ *
+ * Patch management reuses the application catalogue and installer pipeline
+ * rather than storing a second copy of vendor metadata. A policy names the
+ * version the fleet should run, how long a device may defer, and whether an
+ * outdated device is notified, deferred or updated immediately. Scope lives in
+ * `patch_policy_assignment`; priority resolves conflicts when two policies
+ * target the same application.
+ */
+export const patchPolicy = mysqlTable(
+  "patch_policy",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    applicationId: id("application_id")
+      .notNull()
+      .references(() => application.id, { onDelete: "cascade" }),
+    name: shortText("name").notNull(),
+    /** Mirrors the application platform so list queries avoid a join. */
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    /** Lowest acceptable version; below this is an explicit policy breach. */
+    minimumVersion: shortText("minimum_version"),
+    /**
+     * Version the fleet should converge on. Null means the newest catalogue
+     * installer version, resolved when compliance is computed.
+     */
+    targetVersion: shortText("target_version"),
+    /** Allow installing the target over a newer installed build. */
+    allowDowngrade: boolean("allow_downgrade").notNull().default(false),
+    /** Treat a device with no reported version as needing the update. */
+    patchUnknown: boolean("patch_unknown").notNull().default(false),
+    /** automatic queues work; self-service leaves the update for the user. */
+    delivery: varchar("delivery", { length: 16, enum: ["automatic", "self-service"] })
+      .notNull()
+      .default("automatic"),
+    /** notify, defer (then update) or enforce immediately. */
+    action: varchar("action", { length: 16, enum: ["notify", "defer", "enforce"] })
+      .notNull()
+      .default("enforce"),
+    /** Days a device may defer before an update is queued. */
+    deferralDays: int("deferral_days").notNull().default(0),
+    /** Days from a queue request until the update is overdue. */
+    deadlineDays: int("deadline_days").notNull().default(7),
+    /** Retries after a failed or non-converging attempt. */
+    retryLimit: int("retry_limit").notNull().default(2),
+    enabled: boolean("enabled").notNull().default(true),
+    /** Higher wins when two policies target the same application. */
+    priority: int("priority").notNull().default(0),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("patch_policy_organization_idx").on(table.organizationId, table.name),
+    index("patch_policy_application_idx").on(table.applicationId),
+    index("patch_policy_created_by_idx").on(table.createdByAccountId),
+  ],
+);
+
+/**
+ * Device or group scope for a patch policy.
+ *
+ * Include adds a target; exclude vetoes group delivery. A direct device
+ * include wins over a group exclude, matching policy and restricted-software
+ * resolution so an administrator can carve one device back in.
+ */
+export const patchPolicyAssignment = mysqlTable(
+  "patch_policy_assignment",
+  {
+    patchPolicyId: id("patch_policy_id")
+      .notNull()
+      .references(() => patchPolicy.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    targetType: varchar("target_type", { length: 16, enum: ["device", "group"] }).notNull(),
+    targetId: id("target_id").notNull(),
+    mode: varchar("mode", { length: 16, enum: ["include", "exclude"] })
+      .notNull()
+      .default("include"),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.patchPolicyId, table.targetType, table.targetId] }),
+    index("patch_policy_assignment_target_idx").on(table.targetType, table.targetId),
+    index("patch_policy_assignment_organization_idx").on(table.organizationId),
+  ],
+);
+
+/**
+ * One queued or completed patch attempt for a device.
+ *
+ * The unique `(policy, device)` key is the idempotency boundary: a repeated
+ * queue request refreshes the attempt instead of sending a second command. The
+ * row stays until the device reports a compliant version, which is the only
+ * evidence that the patch actually landed.
+ */
+export const patchUpdate = mysqlTable(
+  "patch_update",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    patchPolicyId: id("patch_policy_id")
+      .notNull()
+      .references(() => patchPolicy.id, { onDelete: "cascade" }),
+    applicationId: id("application_id")
+      .notNull()
+      .references(() => application.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    /** Bundle id, MSI ProductCode or Android package the inventory uses. */
+    bundleId: shortText("bundle_id").notNull(),
+    /** Version reported when the update was queued. */
+    fromVersion: shortText("from_version"),
+    targetVersion: shortText("target_version"),
+    status: varchar("status", {
+      length: 16,
+      enum: ["notified", "deferred", "queued", "succeeded", "failed", "skipped"],
+    })
+      .notNull()
+      .default("queued"),
+    /** Set for a deferred update; the next queue request may deliver it. */
+    deferUntil: timestamp("defer_until"),
+    /** Inventory reported after this instant must show a compliant version. */
+    deadline: timestamp("deadline").notNull(),
+    attemptCount: int("attempt_count").notNull().default(1),
+    lastAttemptAt: timestamp("last_attempt_at"),
+    completedAt: timestamp("completed_at"),
+    detail: text("detail"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("patch_update_policy_device_unique").on(table.patchPolicyId, table.deviceId),
+    index("patch_update_organization_status_idx").on(table.organizationId, table.status),
+    index("patch_update_device_idx").on(table.deviceId),
+    index("patch_update_application_idx").on(table.applicationId),
+  ],
+);
+
 /** Direct device-to-policy assignment in addition to group membership. */
 export const devicePolicy = mysqlTable(
   "device_policy",
@@ -5390,9 +5965,23 @@ export const script = mysqlTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: shortText("name").notNull(),
     description: text("description"),
-    /** Interpreter the agent invokes. `pwsh` is the Windows agent's shell. */
-    language: varchar("language", { length: 8, enum: ["bash", "zsh", "sh", "pwsh"] }).notNull(),
+    /**
+     * Interpreter the agent invokes. `pwsh` is the Windows agent's shell;
+     * `typescript` is compiled to JavaScript at save time and run by the
+     * agent's embedded runtime.
+     */
+    language: varchar("language", {
+      length: 16,
+      enum: ["bash", "zsh", "sh", "pwsh", "typescript"],
+    }).notNull(),
+    /** The body an operator wrote and edits. */
     body: text("body").notNull(),
+    /**
+     * Compiled JavaScript for `typescript` scripts, produced and validated at
+     * save time. Null for shell languages. Delivery sends this instead of the
+     * original body, so the agent never needs a TypeScript parser.
+     */
+    compiledBody: text("compiled_body"),
     /** `root` runs elevated; `user` runs as the logged-in console user. */
     runAs: varchar("run_as", { length: 8, enum: ["root", "user"] })
       .notNull()
@@ -5731,6 +6320,7 @@ export const relations = defineRelations(
     vppToken,
     vppAsset,
     deviceVppAssignment,
+    userVppAssignment,
     enterpriseGroup,
     dashboard,
     dashboardWidget,
@@ -5775,6 +6365,10 @@ export const relations = defineRelations(
       }),
       devices: r.many.deviceUser({ from: r.user.id, to: r.deviceUser.userId }),
       policies: r.many.userPolicy({ from: r.user.id, to: r.userPolicy.userId }),
+      vppAssignments: r.many.userVppAssignment({
+        from: r.user.id,
+        to: r.userVppAssignment.userId,
+      }),
     },
     organization: {
       members: r.many.member({ from: r.organization.id, to: r.member.organizationId }),

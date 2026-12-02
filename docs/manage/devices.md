@@ -13,9 +13,19 @@ filters, sorting, pagination, CSV export and bulk delete.
 - Sort by name, health, last seen, enrollment date or status.
 - API pagination up to 200 rows per page; the dashboard shows 50.
 
+The table itself is windowed. The paged fleet table always mounts only the rows
+in and around the viewport (at most 40), and a client table starts windowing above
+60 rows. More than 12 visible columns are windowed to at most 12 mounted columns.
+Dashboard table widgets window above 20 rows and mount at most 24, measuring the
+card and each row so wrapped cells stay aligned. Scrolling, keyboard navigation,
+selection and the row-move animation all operate on the full row set, not just the
+mounted window.
+
 ### What search matches
 
-Search is case-insensitive and substring-based (`LIKE '%text%'`), across:
+Search is case-insensitive and substring-based by default, across the columns
+below. The **Contains / Starts with** control beside the search box switches to
+the index-backed prefix mode described after the table.
 
 | Column            | Examples                                     |
 | ----------------- | -------------------------------------------- |
@@ -29,6 +39,69 @@ Search is case-insensitive and substring-based (`LIKE '%text%'`), across:
 | Notes             | device notes                                 |
 | Attributes        | values of registered attributes              |
 | Timestamps        | enrollment and last seen (UTC)               |
+
+The API exposes two matching modes for `q` through the `match` parameter.
+`substring` is the default for the API and the dashboard. `prefix` is an
+opt-in index-backed mode, selected with **Starts with** beside the search box: the
+management name (not the device-reported name), serial (not asset tag) and
+`dmIdentifier` are separate `LIKE 'text%'` ranges on their own tenant-leading
+B-tree index, combined with `UNION ALL` so the outer query only reads the matched
+ids. It is the right choice for selective as-you-type lookups on very large
+fleets; a broad prefix still materialises every match before ordering, which can
+cost more than Contains, so switch back when a term is short or common. Prefix
+mode deliberately does not search status, model, notes, OS, groups, attributes,
+local accounts, timestamps or the platform label. Those columns have no
+tenant-leading prefix index (or, for status, a broad prefix makes MySQL abandon
+the index), and adding any of them makes the optimizer scan the tenant. Use the
+**Status** filter for status, and **Contains** (`substring`) for the other columns.
+**Upgrade note:** **Starts with** searches only the management name, serial and
+`dmIdentifier`; the status label moved to the **Status** filter, and
+model/notes/OS/group/attribute/local-account text remains available through
+**Contains**.
+
+Substring mode (the default) is index-backed for selective terms. The device
+table keeps a generated, normalised `search_document` column (the eleven
+searchable device columns, lower-cased and stripped to `[a-z0-9]`) and a
+normalised `search_org` token, covered by one ngram FULLTEXT index. A bounded
+probe decides the plan:
+
+- Fewer than 1,024 FULLTEXT matches: the query materialises the small union of
+  the FULLTEXT branch and the group/attribute/local-account/platform/status/
+  timestamp branches, then joins the ids back by primary key. The LIKE
+  predicates stay inside the FULLTEXT branch as the exact verifier, so
+  punctuation, cross-column adjacency and tokenisation can never change the
+  result set.
+- 1,024 or more matches: the broad term keeps the ordered-name-index LIKE plan,
+  which can stop once it has a page instead of materialising every match.
+- Terms shorter than 4 characters after normalisation, terms that normalise to
+  nothing, and terms with no device-text FULLTEXT match (for example a group or
+  attribute-only hit) use LIKE directly. Three-character ngram phrases are not a
+  reliable superset of LIKE.
+
+A trigger keeps a normalised organisation token in `search_org`; the ngram
+FULLTEXT index covers that column and the generated document, and the query
+requires the tenant token. A common word in another tenant therefore cannot
+inflate this tenant's FULLTEXT scan.
+
+Requirements: MySQL 8/26 with InnoDB FULLTEXT and the built-in `ngram`
+parser. PlanetScale/Vitess and other MySQL-compatible proxies without FULLTEXT
+or the ngram parser are not supported. `ngram_token_size` is startup-only: the
+self-host Compose file pins `--ngram-token-size=2`, and an existing container
+must be recreated to pick up a changed setting. The migration raises a warning
+(not an error) when the token size is not 2; the query also guards every term
+with `char_length(term) >= @@ngram_token_size`, so a different token size
+falls back to LIKE for shorter terms instead of silently losing rows. Keep the
+default 2 for the expected coverage; the 4-character threshold keeps token
+sizes up to 4 correct.
+
+Upgrade note: this migration adds a stored generated column, backfills
+`search_org` and builds a FULLTEXT index. MySQL uses a COPY/rebuild for this
+DDL, so a large fleet needs a maintenance window for the table rebuild and FTS
+build. Every step is guarded in `information_schema` and the triggers are
+installed before the backfill: if a step fails (for example disk space), fix the
+cause and re-run the same migration. The `search_org`, `search_document`,
+FULLTEXT index and triggers are intentionally outside the drizzle snapshot;
+`db:generate` does not manage them.
 
 Enrollment and last-seen timestamps are stored, searched and shown in **UTC**. A query is
 treated as a timestamp only when it is a real four-digit year (`2026`), an ISO-like date
@@ -74,6 +147,7 @@ Query parameters:
 | Parameter            | Values                                                                  |
 | -------------------- | ----------------------------------------------------------------------- |
 | `q`                  | Free text (see [What search matches](#what-search-matches))             |
+| `match`              | `substring` (default), `prefix` (opt-in index-backed mode)              |
 | `status`             | `enrolling`, `enrolled`, `unenrolling`, `unenrolled`                    |
 | `proto`              | `apple`, `win`, `android`                                               |
 | `groupId`            | Group id                                                                |
@@ -224,7 +298,10 @@ Tenants define their own device fields — cost centre, warranty end, loaner own
 else they track — instead of putting them in notes. A definition has a stable key, a label,
 a type (`text`, `number`, `boolean`, `date` or `select`), optional select options, a
 required flag and a visibility (`visible` attributes get table columns and CSV columns;
-`hidden` ones are API-only).
+`hidden` ones are API-only). The first four visible attributes are shown as fleet
+table columns by default; further attribute columns are declared and can be enabled
+from the table's **Columns** menu, so a tenant with dozens of attributes does not push
+the operational columns off the first screen.
 
 ### Sources
 

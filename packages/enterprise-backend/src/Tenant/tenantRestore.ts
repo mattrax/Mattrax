@@ -87,8 +87,6 @@ export const redactAuditObjectKeys = (value: unknown, depth = 0): AuditJson => {
   return output;
 };
 
-export { TenantRestoreError } from "./restoreError.ts";
-
 export type TenantRestoreResult = {
   readonly backupId: string;
   /** Pinned snapshot taken immediately before the restore, for rollback. */
@@ -135,6 +133,8 @@ export type ParsedBundle = {
   metadata: string | null;
   enrollment?: {
     code: string | null;
+    enrollmentAccess?: "open" | "account" | "directory";
+    directoryEnrollmentEnabled?: boolean;
     enabledApple?: boolean;
     enabledWindows?: boolean;
     enabledAndroid?: boolean;
@@ -708,6 +708,8 @@ export const parseTenantRestoreBundle = (
     if (enrollment)
       parsed.enrollment = {
         code: enrollment.code?.trim() || null,
+        enrollmentAccess: enrollment.enrollmentAccess,
+        directoryEnrollmentEnabled: enrollment.directoryEnrollmentEnabled,
         enabledApple: enrollment.enabledApple,
         enabledWindows: enrollment.enabledWindows,
         enabledAndroid: enrollment.enabledAndroid,
@@ -822,7 +824,6 @@ const applyBundle = (
 
     return toApplied(restoreApplied(bundle, cursor, seed));
   });
-
 
 type RestoreSource =
   | { readonly kind: "backup"; readonly backupId: string }
@@ -1075,9 +1076,7 @@ export const enqueueTenantRestore = (
       kind: "restore",
       input: {
         source: options.input.source,
-        ...(options.input.backupId === undefined
-          ? {}
-          : { backupId: options.input.backupId }),
+        ...(options.input.backupId === undefined ? {} : { backupId: options.input.backupId }),
         ...(options.input.inputKey === undefined ? {} : { inputKey: options.input.inputKey }),
         confirm: options.input.confirm,
       },
@@ -1115,10 +1114,11 @@ export const runTenantRestoreJob = (
       where: { id: job.organizationId },
     });
 
-    if (!organization) throw new TenantRestoreError({
-      reason: "write_failed",
-      message: "Tenant not found",
-    });
+    if (!organization)
+      throw new TenantRestoreError({
+        reason: "write_failed",
+        message: "Tenant not found",
+      });
 
     const input = (job.input ?? {}) as Partial<TenantRestoreJobInput>;
 
@@ -1147,21 +1147,22 @@ export const runTenantRestoreJob = (
 
     // Validate the source before the pinned snapshot: a missing backup id or a
     // malformed uploaded bundle must not burn a retention-exempt snapshot.
-    const text = input.source === "backup"
-      ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
-      : yield* Effect.gen(function* () {
-          if (!input.inputKey)
-            return yield* Effect.fail(
-              new TenantRestoreError({
-                reason: "invalid_bundle",
-                message: "The uploaded restore input is missing",
-              }),
-            );
+    const text =
+      input.source === "backup"
+        ? (yield* readTenantBackup(db, organization.id, input.backupId ?? "")).text
+        : yield* Effect.gen(function* () {
+            if (!input.inputKey)
+              return yield* Effect.fail(
+                new TenantRestoreError({
+                  reason: "invalid_bundle",
+                  message: "The uploaded restore input is missing",
+                }),
+              );
 
-          const r2 = yield* R2;
-          const object = yield* r2.get(input.inputKey);
-          return yield* Effect.tryPromise(() => object.text());
-        });
+            const r2 = yield* R2;
+            const object = yield* r2.get(input.inputKey);
+            return yield* Effect.tryPromise(() => object.text());
+          });
 
     const bundle = yield* parseBundleForTenant(db, organization, text);
 

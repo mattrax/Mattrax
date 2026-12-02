@@ -7,27 +7,26 @@ import type { OutboundEmailMessage } from "@mattrax/email";
 import { generateScepCa, sealCaPrivateKey } from "@mattrax/scep";
 import {
   CREDENTIAL_ALERT_ACTION,
-  runAppleInventorySweep,
-  runArchiveRetentionSweep,
-  runAuthSessionSweep,
-  runBillingUsageSweep,
-  runCommandSweep,
   runCredentialAlertSweep,
-  runCredentialIssuanceSweep,
-  runDashboardReportSweep,
-  runEmailOutboxSweep,
-  runFleetMigrationSweep,
-  runGroupMembershipSweep,
-  runInvitationExpirySweep,
-  runRetentionSweep,
-  runScepLifecycleSweep,
-  runServerCertificateSweep,
-  runStaleDeviceSweep,
-  runVppSyncSweep,
-  runWebhookSweep,
-  VPP_CLIENT_LOAD_FAILED,
-} from "../src/Tenant/sweeps/index.ts";
-import { makeDb, makeTestR2, runEffect } from "./helpers.js";
+} from "../src/Tenant/sweeps/credentialAlerts.ts";
+import { runAppleInventorySweep } from "../src/Tenant/sweeps/appleInventory.ts";
+import { runArchiveRetentionSweep } from "../src/Tenant/sweeps/archiveRetention.ts";
+import { runAuthSessionSweep } from "../src/Tenant/sweeps/authSessions.ts";
+import { runBillingUsageSweep } from "../src/Tenant/sweeps/billing.ts";
+import { runCommandSweep } from "../src/Tenant/sweeps/commands.ts";
+import { runCredentialIssuanceSweep } from "../src/Tenant/sweeps/credentialIssuance.ts";
+import { runDashboardReportSweep } from "../src/Tenant/sweeps/dashboardReports.ts";
+import { runEmailOutboxSweep } from "../src/Tenant/sweeps/emailOutbox.ts";
+import { runFleetMigrationSweep } from "../src/Tenant/sweeps/fleetMigrations.ts";
+import { runGroupMembershipSweep } from "../src/Tenant/sweeps/groupMembership.ts";
+import { runInvitationExpirySweep } from "../src/Tenant/sweeps/invitationExpiry.ts";
+import { runRetentionSweep } from "../src/Tenant/sweeps/retention.ts";
+import { runScepLifecycleSweep } from "../src/Tenant/sweeps/scepLifecycle.ts";
+import { runServerCertificateSweep } from "../src/Tenant/sweeps/serverCertificate.ts";
+import { runStaleDeviceSweep } from "../src/Tenant/sweeps/staleDevices.ts";
+import { runVppSyncSweep, VPP_CLIENT_LOAD_FAILED } from "../src/Tenant/sweeps/vpp.ts";
+import { runWebhookSweep } from "../src/Tenant/sweeps/webhooks.ts";
+import { makeDb, makeOrganization, makeTestR2, runEffect } from "./helpers.js";
 import type { HttpClient } from "effect/http";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -36,13 +35,7 @@ const now = new Date("2026-11-10T12:00:00.000Z");
 const run = <A, E>(
   db: ReturnType<typeof makeDb>,
   effect: Effect.Effect<A, E, Db | R2 | HttpClient.HttpClient>,
-) =>
-  runEffect(
-    effect.pipe(
-      Effect.provideService(Db, db),
-      Effect.provideService(R2, makeTestR2()),
-    ),
-  );
+) => runEffect(effect.pipe(Effect.provideService(Db, db), Effect.provideService(R2, makeTestR2())));
 
 const organization = (id = "org-1") => ({
   id,
@@ -251,6 +244,32 @@ describe("retention sweep", () => {
       { id: "failure-old", createdAt: new Date(now.getTime() - 40 * DAY) },
       { id: "failure-fresh", createdAt: fresh },
     );
+    db.store.organization.push(
+      makeOrganization({
+        id: "org-1",
+        name: "Acme",
+        slug: "acme",
+        applicationUsageRetentionDays: 90,
+      }),
+    );
+    db.store.application_usage_daily.push(
+      {
+        deviceId: "device-1",
+        organizationId: "org-1",
+        bundleId: "com.example.old",
+        day: "2026-06-01",
+        activeSeconds: 60,
+        lastReportedAt: old,
+      },
+      {
+        deviceId: "device-1",
+        organizationId: "org-1",
+        bundleId: "com.example.fresh",
+        day: "2026-11-01",
+        activeSeconds: 60,
+        lastReportedAt: fresh,
+      },
+    );
 
     const result = await run(
       db,
@@ -270,7 +289,11 @@ describe("retention sweep", () => {
       purgedEnrollmentAttempts: 1,
       purgedAndroidPubSubMessages: 1,
       purgedWindowsFailures: 1,
+      purgedApplicationUsageRows: 1,
     });
+    expect(db.store.application_usage_daily.map((row: any) => row.bundleId)).toEqual([
+      "com.example.fresh",
+    ]);
     expect(db.store.approval_request.map((row: any) => row.id).sort()).toEqual([
       "approval-fresh",
       "approval-pending",

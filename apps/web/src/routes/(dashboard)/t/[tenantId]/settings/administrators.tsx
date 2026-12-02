@@ -38,14 +38,16 @@ import {
 } from "~/lib/administrator-permissions";
 import { copyToClipboard } from "~/lib/clipboard";
 import type { RoleChoice } from "~/lib/role-choice";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   RequestTenantOwnershipTransferResponse,
   TenantAccount,
   TenantInvitation,
   TenantOwnershipTransfer,
   TenantRole,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import { ReadOnlyNotice, useTenantPermissions } from "~/lib/permissions";
 import {
   optimisticallyRemoveCollectionItems,
@@ -55,7 +57,6 @@ import {
 import Chip from "~/components/settings/status-chip";
 import { preloadSettingsPage } from "~/components/settings/preload";
 import { queryClient } from "~/lib/query-client";
-
 
 const roleValue = (account: { role: string; roleId?: string | null }) =>
   account.roleId ? `role:${account.roleId}` : `builtin:${account.role}`;

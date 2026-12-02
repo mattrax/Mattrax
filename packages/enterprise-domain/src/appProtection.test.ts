@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPLE_APP_PROTECTION_MINIMUM_OS,
   APP_PROTECTION_CONFIGURATION_KIND,
   APP_PROTECTION_PLATFORM_SUPPORT,
   androidAppProtectionPolicy,
@@ -8,6 +9,7 @@ import {
   appProtectionPlatformConfigured,
   appleAppProtectionPayload,
   describeAppProtection,
+  mergeAndroidAppProtectionPolicy,
   parseAppProtectionPolicy,
 } from "./appProtection.js";
 
@@ -97,6 +99,86 @@ describe("app protection policy", () => {
     );
     expect(appProtectionConfigurationProblem({}, "user")).toContain("device policy");
     expect(appProtectionConfigurationProblem({})).toContain("at least one");
+  });
+
+  it("rejects unknown settings instead of stripping them at save", () => {
+    const problem = appProtectionConfigurationProblem({
+      blockCopyPaste: true,
+      pin: "1234",
+      conditionalLaunch: true,
+    });
+
+    expect(problem).toContain('unknown settings "pin", "conditionalLaunch"');
+    expect(problem).toContain("need an app SDK");
+  });
+
+  it("uses the User Enrollment OS floor for the Apple projection", () => {
+    expect(APPLE_APP_PROTECTION_MINIMUM_OS).toBe("13.0");
+  });
+
+  describe("stricter-wins merge", () => {
+    const device = {
+      passwordRequirements: {
+        passwordScope: "SCOPE_DEVICE",
+        unifiedLockSettings: "ALLOW_UNIFIED_WORK_AND_PERSONAL_LOCK",
+        passwordQuality: "COMPLEX",
+        passwordMinimumLength: 12,
+      },
+      encryptionPolicy: "ENABLED_WITHOUT_PASSWORD",
+      crossProfilePolicies: {
+        crossProfileCopyPaste: "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED",
+        crossProfileDataSharing: "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED",
+        crossProfileIntentFilters: [],
+      },
+    };
+    const protection = androidAppProtectionPolicy({
+      blockCopyPaste: true,
+      blockSaveAs: true,
+      requireWorkProfileLock: true,
+      encryptWorkData: true,
+    })!;
+
+    it("keeps the stricter device password, encryption and sharing controls", () => {
+      expect(mergeAndroidAppProtectionPolicy(device, protection)).toMatchObject({
+        passwordRequirements: {
+          // The stricter device-wide passcode survives; the separate work lock
+          // and the stronger password quality survive alongside it.
+          passwordScope: "SCOPE_DEVICE",
+          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+          passwordQuality: "COMPLEX",
+          passwordMinimumLength: 12,
+        },
+        encryptionPolicy: "ENABLED_WITH_PASSWORD",
+        crossProfilePolicies: {
+          crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_DISALLOWED",
+          crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
+          crossProfileIntentFilters: [],
+        },
+      });
+    });
+
+    it("produces the same policy when the protection is applied first", () => {
+      const forward = mergeAndroidAppProtectionPolicy(device, protection);
+      const reverse = mergeAndroidAppProtectionPolicy(protection, device);
+
+      expect(reverse).toEqual(forward);
+    });
+
+    it("never disables a stricter control for a missing protection field", () => {
+      const merged = mergeAndroidAppProtectionPolicy(device, {
+        crossProfilePolicies: {
+          crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
+        },
+      });
+
+      expect(merged).toMatchObject({
+        passwordRequirements: device.passwordRequirements,
+        encryptionPolicy: "ENABLED_WITHOUT_PASSWORD",
+        crossProfilePolicies: {
+          crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_DISALLOWED",
+        },
+      });
+    });
   });
 
   it("reports only the enforceable platforms as receiving settings", () => {

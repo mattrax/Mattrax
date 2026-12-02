@@ -148,6 +148,9 @@ describe("deviceAvailableActions", () => {
 
     expect(appleByod).toContain("selective-wipe");
     expect(appleByod).not.toContain("wipe");
+    // Return to Service is an EraseDevice option, so it is never offered on a
+    // BYOD device either.
+    expect(appleByod).not.toContain("return-to-service");
 
     const androidByod = deviceAvailableActions({
       proto: "android",
@@ -158,6 +161,28 @@ describe("deviceAvailableActions", () => {
 
     expect(androidByod).toContain("selective-wipe");
     expect(androidByod).not.toContain("wipe");
+  });
+
+  it("refuses selective wipe on an Android Device Owner", () => {
+    const deviceOwner = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "PERSONALLY_OWNED",
+      managementMode: "DEVICE_OWNER",
+    });
+
+    expect(deviceOwner).not.toContain("selective-wipe");
+    expect(
+      deviceActionUnavailableReason(
+        {
+          proto: "android",
+          status: "enrolled",
+          ownership: "PERSONALLY_OWNED",
+          managementMode: "DEVICE_OWNER",
+        },
+        "selective-wipe",
+      ),
+    ).toContain("Device Owner");
   });
 
   it("keeps a full erase and does not offer selective wipe on managed hardware", () => {
@@ -207,6 +232,13 @@ describe("deviceAvailableActions", () => {
     expect(
       deviceActionUnavailableReason({ proto: "apple", status: "enrolled" }, "selective-wipe"),
     ).toContain("only available on Apple User Enrollment");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "apple", status: "enrolled", enrollmentMode: "user" },
+        "return-to-service",
+      ),
+    ).toContain("Use selective wipe");
   });
 
   it("explains why Windows sync is unavailable", () => {
@@ -297,6 +329,12 @@ describe("deviceAvailableActions", () => {
     expect(deviceAvailableActions({ proto: "apple", status: "unenrolled" })).not.toContain(
       "set-device-name",
     );
+    expect(
+      deviceAvailableActions({ proto: "apple", status: "enrolled", osEdition: "watchOS" }),
+    ).not.toContain("set-device-name");
+    expect(
+      deviceAvailableActions({ proto: "apple", status: "enrolled", osEdition: "visionOS" }),
+    ).not.toContain("set-device-name");
   });
 
   it("explains why set-device-name is unavailable", () => {
@@ -310,6 +348,13 @@ describe("deviceAvailableActions", () => {
         "set-device-name",
       ),
     ).toContain("User Enrollment");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "apple", status: "enrolled", osEdition: "watchOS" },
+        "set-device-name",
+      ),
+    ).toContain("watchOS");
   });
 
   it("offers ScheduleOSUpdate only where the DDM declaration is unavailable", () => {

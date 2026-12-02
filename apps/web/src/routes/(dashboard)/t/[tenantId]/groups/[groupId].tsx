@@ -22,13 +22,14 @@ import { Info } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@mattrax/ui";
 import { toast } from "~/components/toast";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import type {
   DeviceRow,
   DeviceSearchQuery,
   DynamicGroupKind,
   DynamicGroupRules,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
@@ -50,7 +51,7 @@ import { useCan } from "~/lib/permissions";
 import { useUnsavedChanges } from "~/lib/unsaved-changes";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 
 const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 
@@ -58,10 +59,6 @@ const decodeGroupNode = Schema.decodeUnknownOption(GroupNode);
 export const groupMembershipMode = (directoryMode: boolean, kind: DynamicGroupKind) =>
   directoryMode ? ("directory" as const) : kind;
 
-/**
- * The header field that links this group to a directory group, or an empty
- * patch when the link did not change. A null value clears the link.
- */
 /** Prefer the operator's choice, then the saved link, then the first page. */
 export const preferredDirectoryGroupId = (
   current: string | null,
@@ -69,6 +66,10 @@ export const preferredDirectoryGroupId = (
   first: string | undefined,
 ) => current ?? saved ?? first ?? null;
 
+/**
+ * The header field that links this group to a directory group, or an empty
+ * patch when the link did not change. A null value clears the link.
+ */
 export const directoryLinkPatch = (
   currentId: string | null | undefined,
   directoryMode: boolean,

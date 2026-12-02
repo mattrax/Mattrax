@@ -14,7 +14,7 @@ import { Input } from "@mattrax/ui";
 import { Textarea } from "@mattrax/ui";
 import { toast } from "~/components/toast";
 import { ErrorText } from "./common";
-import { enterprise } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
 import type { DeviceHandoverSecretKind } from "@mattrax/enterprise-domain/client";
 import { downloadBlob } from "~/lib/download";
 import { resolveTenantId } from "~/lib/tenant";

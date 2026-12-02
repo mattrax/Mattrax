@@ -207,6 +207,23 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
       continue;
     }
 
+    // App protection is a BYOD-only projection: only iOS/iPadOS User
+    // Enrollment has a managed open-in subset. macOS, watchOS, tvOS and
+    // visionOS must not be given an inert applicationaccess profile.
+    if (parsed.type === "appProtection") {
+      if (apple.family !== null && apple.family !== "iOS") {
+        skipped.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          reason: "app protection is only available on iOS/iPadOS User Enrollment",
+        });
+        continue;
+      }
+
+      delivered.push(configuration);
+      continue;
+    }
+
     if (
       (parsed.type === "certificate" ||
         parsed.type === "pkcs" ||

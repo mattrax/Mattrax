@@ -34,7 +34,12 @@ import { applyRangeSelection, shouldOfferAllMatching } from "~/lib/table-selecti
 import { cn } from "~/lib/utils";
 import { QueryError } from "./common";
 import { toggleVisibleColumnIds } from "./table-columns";
-import { readTableColumnVisibility } from "~/lib/table-column-visibility";
+import { createPersistedSignal } from "~/lib/persisted-signal";
+import {
+  decodeTableColumnVisibility,
+  readTableColumnVisibility,
+  tableColumnVisibilityKey,
+} from "~/lib/table-column-visibility";
 import { planRowMoveAnimation } from "./row-move-animation";
 import {
   TABLE_COLUMN_OVERSCAN,
@@ -50,8 +55,6 @@ import {
   shouldVirtualizeTableColumns,
   shouldVirtualizeTableRows,
 } from "./table-render-window";
-
-export { readTableColumnVisibility } from "~/lib/table-column-visibility";
 
 export type MdmColumn<T> = {
   id: string;
@@ -106,6 +109,12 @@ export type MdmBaseTableProps<T> = MdmColumnStateProps & {
   onRefresh?: () => void;
   error?: unknown;
   searchPlaceholder?: string;
+  /**
+   * Extra control rendered beside the search box (for example the fleet's
+   * starts-with/contains match mode). It shares the toolbar row so it stays
+   * adjacent to the input it modifies.
+   */
+  searchAdornment?: JSX.Element;
   /**
    * Controls rendered on the search row itself: a split FilterBar (its applied
    * chips wrap onto their own row) and the page's sort/view actions. Pages
@@ -257,9 +266,11 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
   const [modKey, setModKey] = createSignal("Ctrl");
   const [rowNumbersVisible, setRowNumbersVisible] = createSignal(true);
 
-  const [hidden, setHidden] = createSignal<Record<string, boolean>>(
-    readTableColumnVisibility(props.storageKey),
-  );
+  const [hidden, setHidden] = createPersistedSignal<Record<string, boolean>>({
+    key: props.storageKey ? tableColumnVisibilityKey(props.storageKey) : undefined,
+    initial: readTableColumnVisibility(props.storageKey),
+    decode: decodeTableColumnVisibility,
+  });
 
   const navigate = useNavigate();
   let searchRef: HTMLDivElement | undefined;
@@ -1294,9 +1305,6 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
 
     setHidden(next);
 
-    if (props.storageKey && typeof localStorage !== "undefined")
-      localStorage.setItem(`mattrax:table:${props.storageKey}:columns`, JSON.stringify(next));
-
     const current = sort();
 
     if (!current) return;
@@ -1426,6 +1434,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
               Clear
             </Button>
           </Show>
+          {props.searchAdornment}
         </div>
         {props.inlineToolbar}
         <div class="ml-auto flex items-center gap-1.5">

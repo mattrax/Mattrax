@@ -15,7 +15,6 @@ import { HttpApiSchema } from "effect/http-api";
 import { OpenApi } from "effect/http-api";
 import { PatchDashboardRequest } from "../dashboard.js";
 import { PatchDashboardWidgetRequest } from "../dashboard.js";
-import { SidebarPreference, SidebarPreferenceResponse } from "../Sidebar.js";
 import { PatchTenantRoleRequest } from "../rbac.js";
 import { PatchWebhookEndpointRequest } from "../webhooks.js";
 import { RotateWebhookSecretResponse } from "../webhooks.js";
@@ -91,6 +90,7 @@ import { DeviceHealthResponse } from "../Device.js";
 import { DeviceHealthSummaryResponse } from "../Device.js";
 import { DeviceIdentityRevokeResponse } from "../Device.js";
 import { DeviceListResponse } from "../Search.js";
+import { LegacyListQuery } from "../Search.js";
 import { DeviceLocalAdminResponse } from "../Device.js";
 import { DevicePreRegistrationImportRequest } from "../Search.js";
 import { DevicePreRegistrationImportResponse } from "../Search.js";
@@ -1185,6 +1185,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDevices", "/v1/tenants/:tenantId/devices", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DeviceListResponse,
     }),
   )
@@ -1201,21 +1202,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
       success: DashboardListResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("getSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantParam,
-      success: SidebarPreferenceResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.put("saveSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantParam,
-      payload: SidebarPreference,
-      success: SidebarPreferenceResponse,
     }),
   )
   .add(
@@ -1571,6 +1557,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDirectory", "/v1/tenants/:tenantId/directory", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DirectoryResponse,
     }),
   )
@@ -1600,6 +1587,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listPolicies", "/v1/tenants/:tenantId/policies", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: PolicyListResponse,
     }),
   )
@@ -1653,6 +1641,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listApplications", "/v1/tenants/:tenantId/applications", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: ApplicationListResponse,
     }),
   )

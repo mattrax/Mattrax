@@ -36,6 +36,8 @@ export {
   type ResolvedRestrictedSoftwareRule,
 } from "./restrictedSoftware.ts";
 
+export { loadPatchDeviceStates, type PatchDeviceState } from "./patchPolicies.ts";
+
 export {
   MAX_DEVICE_APPLICATIONS,
   clearDeviceApplications,
@@ -83,22 +85,23 @@ export {
 export { Env } from "./env.ts";
 
 export {
-  DEFAULT_PLAN_NAME,
-  UNLIMITED_PLAN_LIMITS,
   countOrganizationDevices,
   deviceLimitForOrganization,
   ownedTenantIds,
-  parsePlanLimits,
   planForOrganization,
-  planLimitsFor,
   tenantLimitForAccount,
   type DeviceLimitStatus,
-  type PlanLimit,
-  type PlanLimits,
-  type PlanLimitsConfig,
   type PlanResolutionInput,
   type TenantLimitStatus,
 } from "./planLimits.ts";
+
+export type { PlanLimit, PlanLimits, PlanLimitsConfig } from "./planLimitsConfig.ts";
+export {
+  DEFAULT_PLAN_NAME,
+  UNLIMITED_PLAN_LIMITS,
+  parsePlanLimits,
+  planLimitsFor,
+} from "./planLimitsConfig.ts";
 
 export {
   billableDeviceCount,

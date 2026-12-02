@@ -44,6 +44,7 @@ import {
   StepUpRequired,
   fleetMigrationHttpApi,
   makeEnterpriseClient,
+  patchPolicyHttpApi,
   restrictedSoftwareHttpApi,
   scriptHttpApi,
 } from "@mattrax/enterprise-domain/client";
@@ -103,10 +104,13 @@ const enterpriseClientCache = createClientCache();
 const scriptClientCache = createClientCache();
 const migrationClientCache = createClientCache();
 const restrictedSoftwareClientCache = createClientCache();
+const patchPolicyClientCache = createClientCache();
 
 type EndpointPromise<A, E> = Promise<A> & { readonly __error?: E };
 
 type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApi"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseDashboard"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseVppUser"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApplication"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSoftwareCatalogue"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseGroup"] &
@@ -146,6 +150,10 @@ type EnterpriseOsPolicyClient = Effect.Success<
 >["EnterpriseOsPolicy"];
 
 type EnterpriseCutoverClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseCutover"];
+
+type EnterpriseSoftwareComplianceClient = Effect.Success<
+  ReturnType<typeof clientEffect>
+>["SoftwareComplianceApi"];
 
 type ScriptApiClient = Effect.Success<ReturnType<typeof scriptClientEffect>>["ScriptApi"];
 
@@ -272,6 +280,22 @@ const scriptClientEffect = (context: EnterpriseRequestContext = {}) => {
         HttpApiClient.make(scriptHttpApi, { baseUrl, transformClient: withRequestHeaders }).pipe(
           Effect.provideService(HttpClient.HttpClient, transport),
         ),
+      ),
+    ),
+  );
+};
+
+/** Patch policies are their own contract for the same declaration-size reason. */
+const patchPolicyClientEffect = (context: EnterpriseRequestContext = {}) => {
+  const baseUrl = clientBaseUrl(context);
+
+  return Effect.map(HttpClient.HttpClient, (transport) =>
+    patchPolicyClientCache(transport, baseUrl, () =>
+      Effect.runSync(
+        HttpApiClient.make(patchPolicyHttpApi, {
+          baseUrl,
+          transformClient: withRequestHeaders,
+        }).pipe(Effect.provideService(HttpClient.HttpClient, transport)),
       ),
     ),
   );
@@ -442,6 +466,8 @@ function endpoint<A, E>(
     (context) =>
       Effect.map(clientEffect(context), (client) => ({
         ...client.EnterpriseApi,
+        ...client.EnterpriseDashboard,
+        ...client.EnterpriseVppUser,
         ...client.EnterpriseApplication,
         ...client.EnterpriseSoftwareCatalogue,
         ...client.EnterpriseGroup,
@@ -530,6 +556,15 @@ function osPolicyEndpoint<A, E>(
   );
 }
 
+function softwareComplianceEndpoint<A, E>(
+  call: (api: EnterpriseSoftwareComplianceClient) => Effect.Effect<A, E, never>,
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(clientEffect(context), (client) => client.SoftwareComplianceApi),
+    call,
+  );
+}
+
 function cutoverEndpoint<A, E>(
   call: (api: EnterpriseCutoverClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -574,6 +609,19 @@ type RestrictedSoftwareApiClient = Effect.Success<
   ReturnType<typeof restrictedSoftwareClientEffect>
 >["RestrictedSoftwareApi"];
 
+type PatchPolicyApiClient = Effect.Success<ReturnType<typeof patchPolicyClientEffect>>["PatchPolicyApi"];
+
+function patchPolicyEndpoint<A, E>(
+  call: (api: PatchPolicyApiClient) => Effect.Effect<A, E, never>,
+  options: EndpointStepUp = { stepUp: false },
+): EndpointPromise<A, E | EnterpriseBadRequest> {
+  return endpointWith(
+    (context) => Effect.map(patchPolicyClientEffect(context), (client) => client.PatchPolicyApi),
+    call,
+    options,
+  );
+}
+
 function restrictedSoftwareEndpoint<A, E>(
   call: (api: RestrictedSoftwareApiClient) => Effect.Effect<A, E, never>,
   options: EndpointStepUp = { stepUp: false },
@@ -614,6 +662,7 @@ export type {
   EnterpriseSoftwareUpdateClient,
   EnterpriseOsPolicyClient,
   EnterpriseCutoverClient,
+  EnterpriseSoftwareComplianceClient,
   FleetMigrationApiClient,
 };
 
@@ -628,10 +677,12 @@ export {
   identityEndpoint,
   softwareUpdateEndpoint,
   osPolicyEndpoint,
+  softwareComplianceEndpoint,
   cutoverEndpoint,
   listEndpoint,
   windowsEndpoint,
   migrationEndpoint,
+  patchPolicyEndpoint,
   restrictedSoftwareEndpoint,
   scriptEndpoint,
   download,

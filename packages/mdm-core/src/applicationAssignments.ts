@@ -13,7 +13,7 @@ import type { EnterpriseDb } from "@mattrax/enterprise-core";
  * a catalogue app cannot be delivered by one platform and skipped by another.
  */
 export const assignedApplicationIdsForDevice = (
-  db: EnterpriseDb,
+  db: Pick<EnterpriseDb, "select">,
   device: { readonly organizationId: string; readonly deviceId: string },
 ): Effect.Effect<ReadonlyArray<string>, unknown> =>
   Effect.gen(function* () {

@@ -381,3 +381,53 @@ describe("mobileconfig preview scope", () => {
     expect(preview.scope).toBe("user");
   });
 });
+
+describe("script policy configurations", () => {
+  it("rejects script kinds from the policy editor even when the script exists", async () => {
+    const context = makeContext();
+    const tenant = await makeTenant(context, "acme");
+
+    context.db.store.script.push({
+      id: "sc_one",
+      organizationId: tenant.id,
+      name: "Rotate logs",
+      description: null,
+      language: "bash",
+      body: "echo ok",
+      runAs: "root",
+      timeoutSeconds: 300,
+      environment: [],
+      triggerType: "manual",
+      intervalSeconds: null,
+      cronExpression: null,
+      enabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await expect(
+      runEffect(
+        context.service.createPolicy(request(headers), tenant.id, {
+          name: "Scripts",
+          configurations: { "mttx.apple.script.sc_one": {} },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: expect.stringContaining("assigned from the Scripts page"),
+    });
+
+    expect(context.db.store.policy.filter((row: any) => row.organizationId === tenant.id)).toEqual(
+      [],
+    );
+
+    await expect(
+      runEffect(
+        context.service.createPolicy(request(headers), tenant.id, {
+          name: "Missing script",
+          configurations: { "mttx.apple.script.sc_missing": {} },
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+});

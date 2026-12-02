@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
+import { configurationDeclarationIdentifier } from "@mattrax/mdm-core";
 import { createWindowsBackend } from "@mattrax/mdm-windows";
 import { appleIdentityCertificate, makeDb, tableName } from "./fake-db.js";
 
@@ -200,6 +201,69 @@ describe("Apple declaration delivery uses resolved policy", () => {
     expect(items.configurations.some((item) => item.identifier.startsWith("policy-a:"))).toBe(
       false,
     );
+  });
+});
+
+describe("Apple app protection delivery", () => {
+  const kind = "mttx.appProtection";
+
+  const make = (
+    osEdition: string,
+    enrollmentMode: "user" | "device",
+    data: Schema.Json = { blockSaveAs: true },
+  ) =>
+    makeDb({
+      [tableName(schema.organization)]: [organization("org-1")],
+      [tableName(schema.device)]: [
+        { ...device("device-1", "udid-1", "org-1"), osEdition },
+      ],
+      [tableName(schema.deviceApple)]: [
+        {
+          deviceId: "device-1",
+          organizationId: "org-1",
+          enrollmentMode,
+          declarationMode: "ddm",
+        },
+      ],
+      [tableName(schema.scepIssuedCertificate)]: [appleIdentityCertificate()],
+      [tableName(schema.policy)]: [policy("policy-1", "org-1", 0)],
+      [tableName(schema.devicePolicy)]: [
+        { deviceId: "device-1", policyId: "policy-1", mode: "include" },
+      ],
+      [tableName(schema.configuration)]: [
+        configuration("policy-1", kind, data, "app-protection-hash"),
+      ],
+    });
+
+  const identifiers = async (osEdition: string, enrollmentMode: "user" | "device") => {
+    const backend = ManagementBackendEnterpriseLive.make({
+      db: make(osEdition, enrollmentMode) as any,
+      origin,
+      authSecret,
+    });
+    const items = await run(backend.getAppleDeclarationItems(appleScope));
+
+    return items.configurations.map((item) => item.identifier);
+  };
+
+  it("delivers the Apple projection to an iOS User Enrollment device", async () => {
+    expect(await identifiers("iOS", "user")).toContain(
+      configurationDeclarationIdentifier("policy-1", kind),
+    );
+    expect(await identifiers("iPadOS", "user")).toContain(
+      configurationDeclarationIdentifier("policy-1", kind),
+    );
+  });
+
+  it("reports the policy as unsupported everywhere Apple has no BYOD subset", async () => {
+    const identifier = configurationDeclarationIdentifier("policy-1", kind);
+
+    for (const osEdition of ["macOS 15", "watchOS 11", "tvOS 18", "visionOS 2"]) {
+      expect(await identifiers(osEdition, "user")).not.toContain(identifier);
+    }
+
+    // A supervised iOS device is not BYOD and gets no inert profile either.
+    expect(await identifiers("iOS", "device")).not.toContain(identifier);
   });
 });
 

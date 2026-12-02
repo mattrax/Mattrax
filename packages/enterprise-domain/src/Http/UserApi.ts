@@ -14,6 +14,7 @@ import {
   UserDetail,
   UserListResponse,
 } from "../User.js";
+import { LegacyListQuery } from "../Search.js";
 import { TenantParam } from "./Params.js";
 import { TenantUserParam } from "./Params.js";
 
@@ -30,6 +31,7 @@ export const enterpriseUserApi = HttpApiGroup.make("EnterpriseUser")
     HttpApiEndpoint.get("listUsers", "/v1/tenants/:tenantId/users", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: UserListResponse,
     }),
   )

@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeApiHttpHandler } from "./httpBridge.js";
-import type { ApiRuntime, RuntimeContext } from "./httpBridge.js";
+import type { ApiRuntime, RuntimeContext } from "./runtimeBundle.js";
 
 const context: RuntimeContext = {
   waitUntil: () => {},

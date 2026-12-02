@@ -20,7 +20,9 @@ import type { MdmColumn } from "~/components/mdm/entity-table";
 import PolicyViewTabs from "~/components/mdm/policy-view-tabs";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   policyDeploymentDevicePresentation,
   policyDeploymentSegments,

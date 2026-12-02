@@ -29,7 +29,8 @@ import {
   ANDROID_OS_UPDATE_CONFIGURATION_KIND,
   ANDROID_PROVISIONING_MODES,
   androidSystemUpdatePolicy,
-  osPolicyRuleFromRow,
+  osPolicyRuleFromConfiguration,
+  osUpdateConfigurationKind,
   selectInstaller,
   shouldApplyReportedName,
 } from "@mattrax/enterprise-domain";
@@ -1575,38 +1576,20 @@ const compileEffectiveAndroidPolicy = (input: {
       }),
     );
 
-    // The tenant OS policy is rendered as a systemUpdate fragment rather than
-    // a stored policy, so it applies without the operator authoring one. It is
-    // appended last: the tenant-wide rule wins over a conflicting fragment,
-    // matching how the Windows check-in merges its generated nodes.
-    const osPolicyRows = yield* input.db
-      .select({
-        platform: schema.tenantOsPolicy.platform,
-        minimumVersion: schema.tenantOsPolicy.minimumVersion,
-        enforcement: schema.tenantOsPolicy.enforcement,
-        deferralDays: schema.tenantOsPolicy.deferralDays,
-        updatedAt: schema.tenantOsPolicy.updatedAt,
-      })
-      .from(schema.tenantOsPolicy)
-      .where(
-        and(
-          eq(schema.tenantOsPolicy.organizationId, input.organizationId),
-          eq(schema.tenantOsPolicy.platform, "android"),
-        ),
-      )
-      .limit(1)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new AndroidDeliveryError({
-              kind: "upstream",
-              message: `Could not load the Android OS policy: ${describeAndroidError(cause)}`,
-              cause,
-            }),
-        ),
-      );
-
-    const osPolicyRule = osPolicyRows[0] ? osPolicyRuleFromRow(osPolicyRows[0]) : null;
+    // An Android OS-update rule is a policy configuration, so it is resolved
+    // with the rest of the device's policy. Only an enforcing rule produces a
+    // systemUpdate fragment; a warn rule exists for compliance and changes no
+    // device.
+    const osUpdateConfiguration = effective.configurations.find(
+      (configuration) => configuration.kind === osUpdateConfigurationKind("android"),
+    );
+    const osPolicyRule = osUpdateConfiguration
+      ? osPolicyRuleFromConfiguration({
+          kind: osUpdateConfiguration.kind,
+          data: osUpdateConfiguration.data,
+          updatedAt: osUpdateConfiguration.updatedAt ?? new Date(0),
+        })
+      : null;
     const systemUpdate = androidSystemUpdatePolicy(osPolicyRule);
 
     if (systemUpdate)

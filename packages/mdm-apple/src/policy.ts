@@ -23,18 +23,25 @@ import {
   appProtectionConfigurationProblem,
   appleAppProtectionPayload,
   AppleMailConfiguration,
+  WindowsUpdateSettingsSchema,
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
+  APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE,
+  appleSoftwareUpdateEnforcementDeclaration,
   certificateKindPlatformSupport,
   isIdentityCertificateKind,
   normalizeAppleLockScreenMessage,
   parseAppleLockScreenMessageConfiguration,
+  parseOsUpdateConfiguration,
+  parseScriptConfigurationKind,
+  osPolicyRuleFromConfiguration,
   parseWindowsLapsPolicy,
   windowsLapsPolicyProblem,
+  windowsUpdatePayloadProblem,
+  windowsUpdatePolicyProblem,
+  windowsUpdateSettingsFromPayload,
 } from "@mattrax/enterprise-domain";
-import {
-  isAppleCertificateKind,
-} from "@mattrax/mdm-core";
+import { isAppleCertificateKind } from "@mattrax/mdm-core";
 import { isPlistObject, plistText } from "@mattrax/mdm-core";
 import type { PlistObject } from "@mattrax/mdm-core";
 import type { PolicyCertificateMaterial } from "@mattrax/mdm-core";
@@ -553,8 +560,7 @@ const pemProblem = (kind: string, record: Record<string, Schema.Json>): string |
   const begins = record.pem.match(/-----BEGIN CERTIFICATE-----/g)?.length ?? 0;
   const ends = record.pem.match(/-----END CERTIFICATE-----/g)?.length ?? 0;
 
-  if (begins !== 1 || ends !== 1)
-    return `"${kind}.pem" must contain exactly one PEM certificate`;
+  if (begins !== 1 || ends !== 1) return `"${kind}.pem" must contain exactly one PEM certificate`;
 
   return null;
 };
@@ -612,7 +618,7 @@ export const validateConfiguration = (
     switch (parsed.type) {
       case "unknown":
         return yield* Effect.fail(
-          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.appProtection, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.android.policy.<id> and mttx.android.certificate.<id>.`,
+          `Unknown configuration kind "${kind}". Supported kinds are mttx.apple.device, mttx.apple.custom.<id>, mttx.apple.certificate.<id>, mttx.apple.pkcs.<id>, mttx.apple.pfx.<id>, mttx.apple.mail.<id>, mttx.apple.declaration.<id>, mttx.apple.script.<id>, mttx.apple.osUpdate.<family>, mttx.appProtection, mttx.windows.custom.<id>, mttx.windows.laps, mttx.windows.update, mttx.windows.certificate.<id>, mttx.windows.pkcs.<id>, mttx.windows.pfx.<id>, mttx.windows.osUpdate, mttx.android.policy.<id>, mttx.android.certificate.<id> and mttx.android.osUpdate.`,
         );
       case "application": {
         if (scope === "user")
@@ -637,6 +643,39 @@ export const validateConfiguration = (
         return;
       }
 
+      case "windowsUpdate": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is a Windows update ring and cannot be user-scoped.`,
+          );
+
+        const payload = Option.getOrUndefined(
+          Schema.decodeUnknownOption(WindowsUpdateSettingsSchema)(data),
+        );
+
+        if (!payload)
+          return yield* Effect.fail(
+            `"${kind}" must contain the full Windows update settings shape: quality and feature deferrals, deadlines and grace, driver mode, an optional feature target, pause dates and an optional expedited window.`,
+          );
+
+        const partialExpedite = windowsUpdatePayloadProblem(payload);
+
+        if (partialExpedite) return yield* Effect.fail(`"${kind}": ${partialExpedite}`);
+
+        const settings = windowsUpdateSettingsFromPayload(payload);
+
+        if (!settings)
+          return yield* Effect.fail(
+            `"${kind}" contains an unparseable date. Clear the field or use a valid ISO timestamp.`,
+          );
+
+        const problem = windowsUpdatePolicyProblem(settings);
+
+        if (problem) return yield* Effect.fail(`"${kind}": ${problem}`);
+
+        return;
+      }
+
       case "device": {
         if (scope === "user")
           return yield* Effect.fail(`"${kind}" is a device restriction and cannot be user-scoped.`);
@@ -646,6 +685,38 @@ export const validateConfiguration = (
 
         if (record.camera !== undefined && !Schema.is(Schema.Boolean)(record.camera))
           return yield* Effect.fail(`"${kind}.camera" must be a boolean`);
+
+        return;
+      }
+
+      case "script": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is delivered by the device channel and cannot be user-scoped.`,
+          );
+
+        const scriptId = parseScriptConfigurationKind(kind);
+
+        if (!scriptId)
+          return yield* Effect.fail(
+            `"${kind}" must name a script, for example mttx.apple.script.<scriptId>.`,
+          );
+
+        return;
+      }
+
+      case "osUpdate": {
+        if (scope === "user")
+          return yield* Effect.fail(
+            `"${kind}" is a device-wide operating system rule and cannot be user-scoped.`,
+          );
+
+        const parsed = parseOsUpdateConfiguration(data);
+
+        if (!parsed.ok)
+          return yield* Effect.fail(
+            `"${kind}" must contain minimumVersion (null or a dotted version), enforcement ("off", "warn" or "enforce") and deferralDays (0-365). Enforcement other than "off" requires a minimum.`,
+          );
 
         return;
       }
@@ -956,9 +1027,7 @@ export const validateConfiguration = (
               configuration.renewalThresholdPercent < 1 ||
               configuration.renewalThresholdPercent > 90)
           )
-            return yield* Effect.fail(
-              `"${kind}.renewalThresholdPercent" must be between 1 and 90`,
-            );
+            return yield* Effect.fail(`"${kind}.renewalThresholdPercent" must be between 1 and 90`);
         }
 
         return;
@@ -992,7 +1061,10 @@ export const validateConfiguration = (
 
           const certificate = parseConfigurationKind(certificateKind);
 
-          if (!isAppleCertificateKind(certificateKind) || !isIdentityCertificateKind(certificateKind))
+          if (
+            !isAppleCertificateKind(certificateKind) ||
+            !isIdentityCertificateKind(certificateKind)
+          )
             return `"${kind}.smime.${direction}.certificateKind" must reference an Apple PKCS or PFX identity in this policy`;
 
           if (siblings.size > 0 && !siblings.has(certificateKind))
@@ -1066,6 +1138,7 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
     case "androidCertificate":
     case "windows":
     case "windows-laps":
+    case "windowsUpdate":
     case "android":
       return null;
     case "declaration": {
@@ -1074,6 +1147,8 @@ const declarationTypeFor = (row: PolicyConfigurationRow): string | null => {
 
       return Schema.is(Schema.String)(kind) ? kind : null;
     }
+    case "osUpdate":
+      return APPLE_SOFTWARE_UPDATE_ENFORCEMENT_TYPE;
 
     default:
       return null;
@@ -1095,6 +1170,9 @@ export const configurationServerToken = async (
   row: PolicyConfigurationRow,
   context: Pick<DeclarationContext, "origin" | "deviceToken">,
 ): Promise<string> => {
+  // The OS-update payload carries its own savedAtMs anchor, so the content
+  // hash already changes when a rule is re-saved. The token is therefore the
+  // stored hash, which is also what declaration reports are compared with.
   if (isLegacyKind(row.kind)) {
     return (
       await sha256Hex(
@@ -1288,6 +1366,27 @@ export const buildConfigurationDeclaration = async (
         Payload: isJsonObject(payload) ? payload : {},
       };
     }
+    case "osUpdate": {
+      const rule = osPolicyRuleFromConfiguration({
+        kind: row.kind,
+        data: row.data,
+        updatedAt: row.updatedAt ?? new Date(0),
+      });
+
+      // Only an enforcing Apple rule produces a declaration. A warn/off rule
+      // still exists so compliance and the policy page describe it, but it
+      // changes no device.
+      const declaration = appleSoftwareUpdateEnforcementDeclaration(rule);
+
+      if (!declaration) return null;
+
+      return {
+        Type: type,
+        Identifier: identifier,
+        ServerToken: serverToken,
+        Payload: declaration.Payload,
+      };
+    }
 
     default:
       return null;
@@ -1369,7 +1468,6 @@ const stableUuid = async (value: string): Promise<string> => {
 /** Reverse-DNS prefix of the per-device lock screen profile. */
 export const APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX = "app.mattrax.lockscreen.";
 
-/** Stable profile identifier for one device's lock screen message. */
 export const appleLockScreenProfileIdentifier = (deviceId: string) =>
   `${APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX}${deviceId}`;
 
@@ -1730,8 +1828,7 @@ export const buildLegacyProfile = async (
       if (signing) mailPayload.SMIMESigningCertificateUUID = signing.uuid;
 
       if (configuration.smime.signing.userOverrideable !== undefined)
-        mailPayload.SMIMESigningUserOverrideable =
-          configuration.smime.signing.userOverrideable;
+        mailPayload.SMIMESigningUserOverrideable = configuration.smime.signing.userOverrideable;
 
       if (configuration.smime.signing.identityUserOverrideable !== undefined)
         mailPayload.SMIMESigningCertificateUUIDUserOverrideable =
@@ -1917,4 +2014,3 @@ export const verifyAssetRequestToken = (
   token
     ? verifyAppleAssetToken(authSecret, token, { policyId: row.policyId, kind: row.kind }, now)
     : Promise.resolve(null);
-

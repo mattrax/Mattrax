@@ -1,7 +1,9 @@
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { webhookUrlProblem } from "@mattrax/enterprise-domain";
 import { WebhookUrlPolicy } from "./webhooks.js";
 import type { WebhookUrlPolicyService } from "./webhooks.js";
+import { WebhookDestinationPolicy } from "./webhookDestination.js";
+import type { WebhookDestinationPolicyService } from "./webhookDestination.js";
 
 const loopbackHost = (hostname: string): boolean =>
   hostname === "localhost" || hostname.startsWith("127.") || hostname === "::1" || hostname === "[::1]";
@@ -29,3 +31,18 @@ export const webhookUrlPolicyTest: WebhookUrlPolicyService = {
 };
 
 export const WebhookUrlPolicyTest = Layer.succeed(WebhookUrlPolicy, webhookUrlPolicyTest);
+
+/**
+ * Test-only resolved-address policy. A suite that has already replaced the
+ * transport with a fake should not also resolve real DNS, so this permits every
+ * URL the syntax policy accepted. Tests that exercise the resolver build a
+ * policy with `makeWebhookDestinationPolicy` and a fake lookup instead.
+ */
+export const webhookDestinationPolicyTest: WebhookDestinationPolicyService = {
+  check: () => Effect.succeed({ ok: true } as const),
+};
+
+export const WebhookDestinationPolicyTest = Layer.succeed(
+  WebhookDestinationPolicy,
+  webhookDestinationPolicyTest,
+);

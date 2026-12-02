@@ -4,11 +4,9 @@ import { describe, expect, it } from "vitest";
 import type { PolicyRow } from "@mattrax/enterprise-domain/client";
 import { applyPolicyDocuments, parsePolicyDocument } from "./policyDocument.ts";
 import type { PolicyApplyTarget, PolicyDocumentSource, PortablePolicy } from "./policyDocument.ts";
-import { CliFailure } from "./settings.ts";
+import { CliFailure } from "./failure.ts";
 
-const row = (
-  overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {},
-): PolicyRow => {
+const row = (overrides: Partial<Omit<PolicyRow, "id">> & { id?: string } = {}): PolicyRow => {
   const { id = "p1", ...rest } = overrides;
 
   return {
@@ -38,7 +36,7 @@ const makeTarget = (initial: ReadonlyArray<PolicyRow>) => {
   let sequence = policies.length;
 
   const target: PolicyApplyTarget = {
-    listPolicies: () => Effect.succeed({ rows: policies }),
+    listPolicies: () => Effect.succeed({ rows: policies, total: policies.length }),
     getPolicy: (id) => {
       const policy = policies.find((item) => item.id === id);
 

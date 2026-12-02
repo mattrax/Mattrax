@@ -288,15 +288,23 @@ The policy is device-scoped. Mattrax projects it per platform:
 | `encryptWorkData`        | Already provided; iOS encrypts managed app data under the user's passcode | `encryptionPolicy` = `ENABLED_WITH_PASSWORD`                   |
 
 Apple's settings are delivered as a `com.apple.applicationaccess` profile (through the
-DDM legacy declaration, or `InstallProfile` on a pre-DDM device). A policy whose settings
-only apply to Android is reported as skipped for Apple devices rather than installing an
-empty profile. Android settings are merged **after** the tenant's
-`mttx.android.policy.*` fragments, so the dedicated policy wins for the same AMAPI keys.
+DDM legacy declaration, or `InstallProfile` on a pre-DDM device) **only to iOS/iPadOS User
+Enrollment devices**. macOS, watchOS, tvOS and visionOS have no enforceable app-protection
+subset, so they report the policy as unsupported rather than installing an inert profile.
+A policy whose settings only apply to Android is reported as skipped for Apple devices
+rather than installing an empty profile.
+
+App protection combines with the tenant's `mttx.android.policy.*` fragments using
+**stricter-wins** semantics: a work-profile lock, encryption or cross-profile restriction
+in another policy is never lowered. A missing field means "leave the platform default",
+not "disable", and applying the app-protection policy before or after the device policy
+produces the same result.
 
 Windows app protection (MAM) needs Intune or a wrapped app. The Windows OMA-DM channel
 cannot protect data inside an application, so this policy delivers nothing to Windows and
 the dashboard says so. There is no per-app PIN, per-app encryption key or conditional
-launch on iOS without an app SDK.
+launch on iOS without an app SDK. Unknown keys are rejected when the policy is saved, so a
+MAM-WE setting cannot be stored as if Mattrax enforced it.
 
 Use [selective wipe](/manage/devices#selective-wipe-byod) to remove the work data when a
 person leaves; it is the only destructive control offered on a BYOD device.

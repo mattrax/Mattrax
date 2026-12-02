@@ -223,7 +223,9 @@ const trackedRow = (args: {
 export const resolvePolicyDeployment = (
   input: PolicyDeploymentInput,
 ): PolicyDeploymentResolution => {
-  const configurations = input.configurations.filter((row) => isDeclarableAppleKind(row.kind));
+  const configurations = input.configurations.filter((row) =>
+    isDeclarableAppleKind(row.kind, row.data),
+  );
   const scopedIds = new Set(input.devices.map((device) => device.id));
 
   const declarationsByDevice = new Map<string, Array<PolicyDeclarationReport>>();

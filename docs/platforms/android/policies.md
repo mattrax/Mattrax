@@ -96,8 +96,11 @@ those profiles; Android Wi-Fi trust can use the ONC CA above.
 
 ## App protection (BYOD)
 
-`mttx.appProtection` is the dedicated work-profile protection policy. It is merged after
-the tenant's `mttx.android.policy.*` fragments, so it wins for the keys it sets:
+`mttx.appProtection` is the dedicated work-profile protection policy. It combines with
+the tenant's `mttx.android.policy.*` fragments using **stricter-wins** semantics: it can
+raise a work-profile lock, encryption or cross-profile restriction, but it never lowers a
+stricter requirement from another policy. A missing field leaves the platform default
+alone, and applying the policies in either order produces the same result:
 
 | Setting                  | AMAPI field                                                             |
 | ------------------------ | ----------------------------------------------------------------------- |

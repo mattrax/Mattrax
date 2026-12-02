@@ -1,4 +1,5 @@
 import {
+  APPLE_APP_PROTECTION_MINIMUM_OS,
   WINDOWS_LAPS_MIN_BUILD,
   androidAppProtectionPolicy,
   appleAppProtectionPayload,
@@ -215,6 +216,7 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
       return "android";
     case "windows":
     case "windows-laps":
+    case "windowsUpdate":
       return "windows";
     case "application":
     case "certificate":
@@ -224,11 +226,18 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
     case "device":
     case "lockScreenMessage":
     case "appProtection":
+    case "script":
       return "apple";
     case "windowsCertificate":
       return "windows";
     case "androidCertificate":
       return "android";
+    case "osUpdate":
+      return kind.platform === "windows"
+        ? "windows"
+        : kind.platform === "android"
+          ? "android"
+          : "apple";
     case "pkcs":
     case "pfx":
       return kind.platform;
@@ -323,12 +332,24 @@ export const derivePolicyPlatformSupport = async (
     if (parsed.type === "appProtection") {
       // App protection is one policy with a per-platform projection: Apple
       // gets managed open-in restrictions, Android gets work-profile settings.
+      // The Apple projection is BYOD-only, so it advertises iOS/iPadOS (User
+      // Enrollment) and nothing else: macOS, watchOS, tvOS and visionOS have no
+      // enforceable subset and must not inherit the generic applicationaccess
+      // OS metadata.
       const apple = appleAppProtectionPayload(configuration.data);
       const android = androidAppProtectionPolicy(configuration.data);
 
-      if (apple) platforms.add("apple");
       if (android) platforms.add("android");
       if (!apple) continue;
+
+      platforms.add("apple");
+      appleFamilies.add("iOS");
+      const minimum = appleMinimums.get("iOS");
+
+      if (minimum === undefined || compareOsVersion(APPLE_APP_PROTECTION_MINIMUM_OS, minimum) > 0)
+        appleMinimums.set("iOS", APPLE_APP_PROTECTION_MINIMUM_OS);
+
+      continue;
     }
 
     const platform = platformOf(parsed);
@@ -605,6 +626,28 @@ const resolutionFor = (
   facts.results.set(key, result);
 
   return result;
+};
+
+/**
+ * Resolve one channel for a bounded set of devices from a tenant-wide input.
+ *
+ * The loader reads the assignment graph once; this keeps the cost linear in
+ * devices instead of one query round per device. It is the same
+ * resolveEffectivePolicy the delivery path runs, so a reporting view cannot
+ * drift from what a device receives.
+ */
+export const resolveEffectivePoliciesForDevices = (
+  input: PolicyScopeResolutionInput,
+  devices: ReadonlyArray<PolicyScopeDevice>,
+  channel: PolicyChannel = "device",
+): ReadonlyMap<string, EffectivePolicy> => {
+  const index = scopeIndex(input);
+  const results = new Map<string, EffectivePolicy>();
+
+  for (const device of devices)
+    results.set(device.id, resolutionFor(input, factsFor(index, device), channel));
+
+  return results;
 };
 
 const overrideReason = (reason: string): PolicyScopeReason => {

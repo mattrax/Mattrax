@@ -4,10 +4,15 @@ import type { HttpClient } from "effect/http";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { DN } from "./ldapjs-dn.js";
 import {
-  osPolicyRuleFromRow,
+  osPolicyRuleFromConfiguration,
+  osUpdateConfigurationKind,
   parseCertificateConfigurationKind,
+  resolveWindowsUpdateSettings,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   windowsOsUpdatePolicyNodes,
   windowsRotationTerminalOutcome,
+  windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsFromRow,
 } from "@mattrax/enterprise-domain";
 import {
   certificateMaterialKey,
@@ -114,8 +119,6 @@ import {
 } from "./tokens.js";
 import { WindowsTokenService, WindowsTokenServiceLive } from "./tokens.js";
 import type { WindowsTenantTokenEvaluation } from "./tokens.js";
-
-export * from "./tokens.js";
 
 /**
  * Identity values a SCEP certificate row may carry for a device.
@@ -2209,10 +2212,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           // A rejected ArchiveDefinition can never upload. Mark the archive
           // failed now so the device page explains the CSP status instead of
           // leaving it pending until the 24-hour deadline.
-          if (
-            row.requestType === "WindowsCollectDiagnostics" &&
-            outcome.status === "failed"
-          ) {
+          if (row.requestType === "WindowsCollectDiagnostics" && outcome.status === "failed") {
             const archiveId = payloadString(commandPayload(row.payload), "archiveId");
 
             if (archiveId)
@@ -2306,10 +2306,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
           }
 
           const uri = (alert.items ?? [])
-            .map(
-              (item) =>
-                (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim(),
-            )
+            .map((item) => (item.source?.locURI ?? "").trim() || (item.target?.locURI ?? "").trim())
             .find(Boolean);
           const row = uri ? replaceRowsByUri.get(uri) : undefined;
 
@@ -2470,10 +2467,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
               row.requestType === "WindowsLapsResetPasswordStatus") &&
             value !== undefined
           ) {
-            const execCommandId = payloadString(
-              commandPayload(row.payload),
-              "execCommandId",
-            );
+            const execCommandId = payloadString(commandPayload(row.payload), "execCommandId");
             const terminal = windowsRotationTerminalOutcome(
               row.requestType === "WindowsBitLockerRotateStatus" ? "bitlocker" : "laps",
               value,
@@ -2485,8 +2479,7 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
                 .set({
                   status: terminal,
                   resultStatus: "Status " + value.trim().slice(0, 200),
-                  resultDetail:
-                    "Rotation finished with status " + value.trim().slice(0, 200) + ".",
+                  resultDetail: "Rotation finished with status " + value.trim().slice(0, 200) + ".",
                   dedupeKey: null,
                   updatedAt: timestamp,
                 })
@@ -2681,31 +2674,65 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
             }
           }
 
-          // Tenant OS policy is an update ring, not a policy fragment: it is
-          // generated here so it applies to every Windows device without
-          // creating a policy the operator did not author. It deliberately
-          // overrides a fragment targeting the same OMA-URI, because the
-          // tenant-wide rule is the more specific statement of intent.
-          const osPolicyRows = yield* db
+          // An OS-update rule is a policy configuration, so it is resolved
+          // with the rest of the device's policy. It deliberately overrides a
+          // fragment targeting the same OMA-URI, because the structured rule
+          // is the more specific statement of intent.
+          const osUpdateConfiguration = effective.configurations.find(
+            (configuration) => configuration.kind === osUpdateConfigurationKind("windows"),
+          );
+          const osPolicyRule = osUpdateConfiguration
+            ? osPolicyRuleFromConfiguration({
+                kind: osUpdateConfiguration.kind,
+                data: osUpdateConfiguration.data,
+                updatedAt: osUpdateConfiguration.updatedAt ?? new Date(0),
+              })
+            : null;
+
+          // Feature, driver and expedite settings are separate from the
+          // minimum-version rule. A tenant that has never saved them keeps the
+          // legacy ring generated from the OS policy alone.
+          const windowsSettingsRows = yield* db
             .select({
-              platform: s.tenantOsPolicy.platform,
-              minimumVersion: s.tenantOsPolicy.minimumVersion,
-              enforcement: s.tenantOsPolicy.enforcement,
-              deferralDays: s.tenantOsPolicy.deferralDays,
-              updatedAt: s.tenantOsPolicy.updatedAt,
+              qualityDeferralDays: s.windowsUpdatePolicy.qualityDeferralDays,
+              qualityDeadlineDays: s.windowsUpdatePolicy.qualityDeadlineDays,
+              qualityGraceDays: s.windowsUpdatePolicy.qualityGraceDays,
+              qualityPauseUntil: s.windowsUpdatePolicy.qualityPauseUntil,
+              featureTargetVersion: s.windowsUpdatePolicy.featureTargetVersion,
+              featureTargetProduct: s.windowsUpdatePolicy.featureTargetProduct,
+              featureDeferralDays: s.windowsUpdatePolicy.featureDeferralDays,
+              featureDeadlineDays: s.windowsUpdatePolicy.featureDeadlineDays,
+              featureGraceDays: s.windowsUpdatePolicy.featureGraceDays,
+              featureRolloutStartAt: s.windowsUpdatePolicy.featureRolloutStartAt,
+              featurePauseUntil: s.windowsUpdatePolicy.featurePauseUntil,
+              driverMode: s.windowsUpdatePolicy.driverMode,
+              expediteKbId: s.windowsUpdatePolicy.expediteKbId,
+              expediteStartsAt: s.windowsUpdatePolicy.expediteStartsAt,
+              expediteEndsAt: s.windowsUpdatePolicy.expediteEndsAt,
+              expediteDeadlineDays: s.windowsUpdatePolicy.expediteDeadlineDays,
             })
-            .from(s.tenantOsPolicy)
-            .where(
-              and(
-                eq(s.tenantOsPolicy.organizationId, device.organizationId),
-                eq(s.tenantOsPolicy.platform, "windows"),
-              ),
-            )
+            .from(s.windowsUpdatePolicy)
+            .where(eq(s.windowsUpdatePolicy.organizationId, device.organizationId))
             .limit(1);
 
-          const osPolicyRule = osPolicyRows[0] ? osPolicyRuleFromRow(osPolicyRows[0]) : null;
+          const windowsSettings = windowsSettingsRows[0]
+            ? windowsUpdateSettingsFromRow(windowsSettingsRows[0])
+            : null;
 
-          for (const node of windowsOsUpdatePolicyNodes(osPolicyRule)) {
+          const scopedWindowsUpdate = sorted.some(
+            (configuration) => configuration.kind === WINDOWS_UPDATE_CONFIGURATION_KIND,
+          )
+            ? resolveWindowsUpdateSettings(
+                windowsSettings ?? windowsUpdateSettingsDefaultsForRule(osPolicyRule),
+                sorted,
+              )
+            : windowsSettings;
+
+          for (const node of windowsOsUpdatePolicyNodes(
+            osPolicyRule,
+            scopedWindowsUpdate,
+            timestamp,
+          )) {
             const hash = yield* Effect.promise(() =>
               windowsPolicyNodeHash(node.value, node.format),
             );
@@ -2775,7 +2802,8 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
 
           if (reverting.delete(uri)) policyStateChanged = true;
           if (parent && reverting.delete(parent)) policyStateChanged = true;
-          const deleteRow = deleteRowsByUri.get(uri) ?? (parent ? deleteRowsByUri.get(parent) : undefined);
+          const deleteRow =
+            deleteRowsByUri.get(uri) ?? (parent ? deleteRowsByUri.get(parent) : undefined);
 
           if (deleteRow && commandStatusIsActive(deleteRow.status)) {
             yield* db
@@ -2878,15 +2906,12 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
                     eq(s.deviceCommand.deviceId, device.id),
                   ),
                 );
-
           }
 
           const row = deleteRowsByUri.get(target);
           const commandId =
             row?.id ??
-            (yield* Effect.promise(() =>
-              windowsPolicyCommandId(device.id, "delete", target),
-            ));
+            (yield* Effect.promise(() => windowsPolicyCommandId(device.id, "delete", target)));
 
           yield* writeStateCommand({
             id: commandId,
@@ -3439,7 +3464,9 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
      * SyncML body). Tenant attribution is best effort: an unattributable
      * request is dropped rather than guessed.
      */
-    windowsRecordFailure: (report: WindowsFailureReport): Effect.Effect<void, never, HttpClient.HttpClient> =>
+    windowsRecordFailure: (
+      report: WindowsFailureReport,
+    ): Effect.Effect<void, never, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const organizationId = yield* resolveOrganization({
           tenantToken: report.tenantToken,
@@ -3491,4 +3518,3 @@ export const createWindowsBackend = (options: WindowsBackendOptions): WindowsBac
       ),
   };
 };
-

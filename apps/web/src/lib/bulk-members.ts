@@ -19,7 +19,6 @@ export function chunkIds(ids: ReadonlyArray<string>, limit: number): string[][] 
   return chunks;
 }
 
-/** Combine per-batch responses without losing any succeeded or failed row. */
 export function mergeBulkResults(results: ReadonlyArray<BulkResult>): BulkResult {
   return {
     updated: results.flatMap((result) => result.updated),

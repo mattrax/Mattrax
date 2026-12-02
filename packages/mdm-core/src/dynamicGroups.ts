@@ -1,9 +1,11 @@
 import { Effect } from "effect";
 import { and, eq, inArray } from "drizzle-orm";
-import { schema as s } from "@mattrax/enterprise-core";
-import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import { loadPatchDeviceStates, schema as s } from "@mattrax/enterprise-core";
+import type { EnterpriseDb, PatchDeviceState } from "@mattrax/enterprise-core";
 import {
   deriveDeviceHealth,
+  deviceQueryNeedsCatalogueReleases,
+  deviceQueryNeedsPatchStates,
   dynamicGroupDependentsOf,
   dynamicGroupRuleGroupIds,
   dynamicGroupRulesProblem,
@@ -12,11 +14,13 @@ import {
   planDynamicGroupDependencies,
 } from "@mattrax/enterprise-domain";
 import type {
+  CatalogueDeviceState,
   DeviceQueryGroupMembership,
   DeviceQueryUser,
   DynamicGroupDependencyPlan,
   DynamicGroupSkipReason,
 } from "@mattrax/enterprise-domain";
+import { loadCatalogueReleaseStates } from "./catalogueReleaseState.ts";
 import {
   groupIdsWithAncestors,
   loadGroupHierarchyEdges,
@@ -46,6 +50,16 @@ export type DynamicGroupSyncOptions = {
   readonly propagate?: boolean;
   /** Precomputed dependency plan. Internal to a multi-group pass. */
   readonly plan?: DynamicGroupDependencyPlan;
+  /**
+   * Preloaded catalogue release state. A multi-group pass loads it once and
+   * passes it to every group whose rules reference a catalogue title.
+   */
+  readonly catalogueReleases?: ReadonlyArray<CatalogueDeviceState>;
+  /**
+   * Preloaded patch compliance. A multi-group pass loads it once and passes it
+   * to every group whose rules reference a patch state.
+   */
+  readonly patchStates?: ReadonlyArray<PatchDeviceState>;
 };
 
 export type DynamicGroupSyncResult = {
@@ -109,6 +123,19 @@ const deviceSnapshot = (
   health: ReturnType<typeof deriveDeviceHealth>,
   applications: ReadonlyArray<{ bundleId: string; name: string | null }> = [],
   users: ReadonlyArray<DeviceQueryUser> = [],
+  catalogueReleases: ReadonlyArray<{
+    titleId: string;
+    bundleId: string | null;
+    state: CatalogueDeviceState["state"];
+    behind: boolean;
+  }> = [],
+  patchStates: ReadonlyArray<{
+    applicationId: string;
+    bundleId: string | null;
+    state: PatchDeviceState["state"];
+    installedVersion: string | null;
+    targetVersion: string | null;
+  }> = [],
 ) => ({
   name: device.name,
   proto: device.proto,
@@ -124,6 +151,8 @@ const deviceSnapshot = (
   fileVaultEnabled: device.fileVaultEnabled,
   windowsActivationStatus: device.windowsActivationStatus,
   applications,
+  catalogueReleases,
+  patchStates,
   // An empty array is a real answer ("no linked users") and makes positive user
   // conditions fail while `ne` ones hold. Passing `undefined` would mean the
   // data was never loaded.
@@ -194,8 +223,85 @@ const applicationsByDevice = (
   return map;
 };
 
+const catalogueReleasesByDevice = (
+  states: ReadonlyArray<CatalogueDeviceState>,
+): Map<
+  string,
+  Array<{
+    titleId: string;
+    bundleId: string | null;
+    state: CatalogueDeviceState["state"];
+    behind: boolean;
+  }>
+> => {
+  const map = new Map<
+    string,
+    Array<{
+      titleId: string;
+      bundleId: string | null;
+      state: CatalogueDeviceState["state"];
+      behind: boolean;
+    }>
+  >();
+
+  for (const state of states) {
+    if (!state.titleId) continue;
+
+    const list = map.get(state.deviceId) ?? [];
+
+    list.push({
+      titleId: state.titleId,
+      bundleId: state.bundleId,
+      state: state.state,
+      behind: state.behind,
+    });
+    map.set(state.deviceId, list);
+  }
+
+  return map;
+};
+
+const patchStatesByDevice = (
+  states: ReadonlyArray<PatchDeviceState>,
+): Map<
+  string,
+  Array<{
+    applicationId: string;
+    bundleId: string | null;
+    state: PatchDeviceState["state"];
+    installedVersion: string | null;
+    targetVersion: string | null;
+  }>
+> => {
+  const map = new Map<
+    string,
+    Array<{
+      applicationId: string;
+      bundleId: string | null;
+      state: PatchDeviceState["state"];
+      installedVersion: string | null;
+      targetVersion: string | null;
+    }>
+  >();
+
+  for (const state of states) {
+    const list = map.get(state.deviceId) ?? [];
+
+    list.push({
+      applicationId: state.applicationId,
+      bundleId: state.bundleId,
+      state: state.state,
+      installedVersion: state.installedVersion,
+      targetVersion: state.targetVersion,
+    });
+    map.set(state.deviceId, list);
+  }
+
+  return map;
+};
+
 /**
- * Directory users linked to devices, for `user*` conditions.
+ * Directory users linked to devices, for user conditions.
  *
  * Disabled users are omitted: a leaver keeps their row (directory sync marks
  * them disabled), but no longer represents the person using the device, and the
@@ -504,6 +610,20 @@ const syncDynamicGroupOnly = (
     const applications = applicationsByDevice(applicationRows);
     const users = usersByDevice(userRows);
 
+    const catalogueStates = deviceQueryNeedsCatalogueReleases(rules)
+      ? (options.catalogueReleases ??
+        (yield* loadCatalogueReleaseStates(db, { organizationId, now })))
+      : [];
+    const catalogueReleases = catalogueReleasesByDevice(catalogueStates);
+
+    const patchStates = deviceQueryNeedsPatchStates(rules)
+      ? (options.patchStates ??
+        (yield* loadPatchDeviceStates(db, organizationId, {
+          deviceIds: devices.map((device) => device.id),
+        })))
+      : [];
+    const patchReleases = patchStatesByDevice(patchStates);
+
     const matching = new Set<string>();
 
     for (const device of devices) {
@@ -525,6 +645,8 @@ const syncDynamicGroupOnly = (
             health,
             applications.get(device.id) ?? [],
             withoutExcludedUsers(users.get(device.id) ?? [], excludedUsers),
+            catalogueReleases.get(device.id) ?? [],
+            patchReleases.get(device.id) ?? [],
           ),
           { now, deviceId: device.id, groupMembership },
         )
@@ -725,6 +847,24 @@ export const syncDynamicGroupsForTenant = (
 
     const results: DynamicGroupSyncResult[] = [];
     const now = options.now ?? new Date();
+    const catalogueReleases =
+      options.catalogueReleases ??
+      (nodes.some(
+        (node) =>
+          node.kind === "dynamic" &&
+          node.rules !== null &&
+          deviceQueryNeedsCatalogueReleases(node.rules),
+      )
+        ? yield* loadCatalogueReleaseStates(db, { organizationId, now })
+        : []);
+    const patchStates =
+      options.patchStates ??
+      (nodes.some(
+        (node) =>
+          node.kind === "dynamic" && node.rules !== null && deviceQueryNeedsPatchStates(node.rules),
+      )
+        ? yield* loadPatchDeviceStates(db, organizationId)
+        : []);
 
     for (const groupId of plan.order)
       results.push(
@@ -732,6 +872,8 @@ export const syncDynamicGroupsForTenant = (
           ...options,
           plan,
           propagate: false,
+          catalogueReleases,
+          patchStates,
         }),
       );
 
@@ -856,6 +998,20 @@ export const syncDynamicGroupsForDevice = (
 
     const applications = applicationsByDevice(applicationRows);
     const users = usersByDevice(userRows);
+    const catalogueStates = scheduled.some(
+      (group) => group.rules !== null && deviceQueryNeedsCatalogueReleases(group.rules),
+    )
+      ? (options.catalogueReleases ??
+        (yield* loadCatalogueReleaseStates(db, { organizationId, deviceId, now })))
+      : [];
+    const catalogueReleases = catalogueReleasesByDevice(catalogueStates);
+    const patchStates = scheduled.some(
+      (group) => group.rules !== null && deviceQueryNeedsPatchStates(group.rules),
+    )
+      ? (options.patchStates ??
+        (yield* loadPatchDeviceStates(db, organizationId, { deviceIds: [deviceId] })))
+      : [];
+    const patchReleases = patchStatesByDevice(patchStates);
     const excludedGroups = new Set(exclusionRows.map((row) => row.groupId));
 
     const health = healthForDevice(device, declarations, now, options.staleAfterDays);
@@ -967,6 +1123,8 @@ export const syncDynamicGroupsForDevice = (
               users.get(device.id) ?? [],
               exclusionsByGroup.get(group.id) ?? new Set<string>(),
             ),
+            catalogueReleases.get(device.id) ?? [],
+            patchReleases.get(device.id) ?? [],
           ),
           { now, deviceId: device.id, groupMembership },
         );
@@ -1229,6 +1387,18 @@ export const previewDynamicGroup = (
 
     const applications = applicationsByDevice(applicationRows);
     const users = usersByDevice(userRows);
+    const catalogueStates = deviceQueryNeedsCatalogueReleases(rules)
+      ? (options.catalogueReleases ??
+        (yield* loadCatalogueReleaseStates(db, { organizationId, now })))
+      : [];
+    const catalogueReleases = catalogueReleasesByDevice(catalogueStates);
+    const patchStates = deviceQueryNeedsPatchStates(rules)
+      ? (options.patchStates ??
+        (yield* loadPatchDeviceStates(db, organizationId, {
+          deviceIds: devices.map((device) => device.id),
+        })))
+      : [];
+    const patchReleases = patchStatesByDevice(patchStates);
     const matched: Array<{ id: string; name: string }> = [];
 
     for (const device of devices) {
@@ -1249,6 +1419,8 @@ export const previewDynamicGroup = (
             health,
             applications.get(device.id) ?? [],
             withoutExcludedUsers(users.get(device.id) ?? [], excludedUsers),
+            catalogueReleases.get(device.id) ?? [],
+            patchReleases.get(device.id) ?? [],
           ),
           { now, deviceId: device.id, groupMembership },
         )

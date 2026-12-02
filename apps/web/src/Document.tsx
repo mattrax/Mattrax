@@ -6,7 +6,8 @@ import {
   appleStartupMedia,
 } from "~/lib/pwa";
 import type { JSX } from "@solidjs/web";
-import { DEPLOYMENT_ID, DEPLOYMENT_META_NAME, SERVER_VERSION } from "~/lib/deployment";
+import { DEPLOYMENT_ID, SERVER_VERSION } from "~/lib/deployment";
+import { DEPLOYMENT_META_NAME } from "~/lib/deployment-meta";
 import { getDeploymentConfig } from "~/lib/deployment-config-store";
 import { requiresJavaScript } from "~/lib/public-routes";
 import { getPreloadedSession } from "~/lib/session-store";

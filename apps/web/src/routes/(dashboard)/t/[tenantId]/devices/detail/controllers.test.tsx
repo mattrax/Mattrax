@@ -14,8 +14,9 @@ import { Button } from "@mattrax/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceId } from "@mattrax/crypto";
 import type { DeviceRow } from "@mattrax/enterprise-domain/client";
-import { enterpriseKeys } from "~/lib/enterprise";
-import type { enterprise, enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import type { enterprise } from "~/lib/enterprise/clients";
+import type { enterpriseQueries } from "~/lib/enterprise/queries";
 import { asFake, recorder } from "../../../../../../../../../packages/config/testing/recorder.ts";
 import {
   useDeviceActivity,

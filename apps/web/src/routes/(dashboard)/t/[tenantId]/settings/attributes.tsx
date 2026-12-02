@@ -15,7 +15,9 @@ import { Button } from "@mattrax/ui";
 import { Checkbox } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input, NativeSelect } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { responseFailure } from "~/components/settings/http-failure";
 import { downloadBlob } from "~/lib/download";
 import {
@@ -365,9 +367,7 @@ export default function AttributeSettingsPage() {
                   {(row) => (
                     <tr class="hover:bg-hover">
                       <td class="px-4 py-2.5 font-medium text-foreground sm:px-5">{row.label}</td>
-                      <td class="px-3 py-2.5 font-mono text-xs text-muted-foreground">
-                        {row.key}
-                      </td>
+                      <td class="px-3 py-2.5 font-mono text-xs text-muted-foreground">{row.key}</td>
                       <td class="px-3 py-2.5">{typeLabels[row.type]}</td>
                       <td class="px-3 py-2.5">
                         <Show when={row.source === "script"} fallback={sourceLabel(row.source)}>
@@ -393,11 +393,7 @@ export default function AttributeSettingsPage() {
                             >
                               Edit
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => setDeleteTarget(row)}
-                            >
+                            <Button variant="ghost" size="xs" onClick={() => setDeleteTarget(row)}>
                               <span class="text-destructive">Delete</span>
                             </Button>
                           </div>
@@ -567,10 +563,7 @@ export default function AttributeSettingsPage() {
       >
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <label
-              for="attribute-csv-file"
-              class="block text-xs font-medium text-foreground/90"
-            >
+            <label for="attribute-csv-file" class="block text-xs font-medium text-foreground/90">
               Import device values CSV
             </label>
             <input

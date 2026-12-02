@@ -23,6 +23,16 @@ import { Option, Schema } from "effect";
 /** Configuration kind carrying one policy's app protection settings. */
 export const APP_PROTECTION_CONFIGURATION_KIND = "mttx.appProtection";
 
+/**
+ * Oldest iOS/iPadOS release with Apple User Enrollment.
+ *
+ * Managed open-in is the only Apple projection this policy makes, and it is
+ * emitted only for a personally-owned User Enrollment device. Claiming an OS
+ * floor for macOS, watchOS or tvOS would advertise a payload Apple can install
+ * but that these features do not apply to.
+ */
+export const APPLE_APP_PROTECTION_MINIMUM_OS = "13.0";
+
 export const AppProtectionPlatform = Schema.Literals(["apple", "android", "windows"]);
 
 export type AppProtectionPlatform = typeof AppProtectionPlatform.Type;
@@ -206,6 +216,23 @@ export const appProtectionConfigurationProblem = (
   if (scope === "user")
     return "App protection is a device policy. Android has no per-user policy and Apple delivers it to the device; use device scope.";
 
+  const unknown = Object.keys(value).filter(
+    (key) => !APP_PROTECTION_FEATURES.includes(key as AppProtectionFeature),
+  );
+
+  if (unknown.length > 0)
+    return (
+      '"' +
+      APP_PROTECTION_CONFIGURATION_KIND +
+      '" has unknown setting' +
+      (unknown.length === 1 ? "" : "s") +
+      " " +
+      unknown.map((key) => '"' + key + '"').join(", ") +
+      ". Supported settings are " +
+      APP_PROTECTION_FEATURES.map((feature) => '"' + feature + '"').join(", ") +
+      ". Per-app PIN, save-as and conditional-launch controls need an app SDK and are not part of this policy."
+    );
+
   for (const feature of APP_PROTECTION_FEATURES) {
     const setting = value[feature];
 
@@ -288,6 +315,174 @@ export const androidAppProtectionPolicy = (value: unknown): Schema.JsonObject | 
   if (policy.encryptWorkData === true) fragment["encryptionPolicy"] = "ENABLED_WITH_PASSWORD";
 
   return Object.keys(fragment).length > 0 ? fragment : null;
+};
+
+type JsonObject = Schema.JsonObject;
+
+const asJsonObject = (value: Schema.Json | undefined): JsonObject | undefined =>
+  value !== undefined && Schema.is(Schema.JsonObject)(value) ? value : undefined;
+
+const asString = (value: Schema.Json | undefined): string | undefined =>
+  Schema.is(Schema.String)(value) ? value : undefined;
+
+/** Combine the two directional AMAPI copy/paste restrictions. */
+const stricterCopyPaste = (
+  left: Schema.Json | undefined,
+  right: Schema.Json | undefined,
+): string | undefined => {
+  const restrictions = new Set<"work-to-personal" | "personal-to-work">();
+
+  for (const value of [asString(left), asString(right)]) {
+    if (value === "CROSS_PROFILE_COPY_PASTE_DISALLOWED") return value;
+    if (value === "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED") restrictions.add("work-to-personal");
+    if (value === "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED") restrictions.add("personal-to-work");
+  }
+
+  if (restrictions.size === 2) return "CROSS_PROFILE_COPY_PASTE_DISALLOWED";
+  if (restrictions.has("work-to-personal")) return "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED";
+  if (restrictions.has("personal-to-work")) return "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED";
+
+  return asString(left) ?? asString(right);
+};
+
+/** Combine the two directional AMAPI data-sharing restrictions. */
+const stricterDataSharing = (
+  left: Schema.Json | undefined,
+  right: Schema.Json | undefined,
+): string | undefined => {
+  const restrictions = new Set<"work-to-personal" | "personal-to-work">();
+
+  for (const value of [asString(left), asString(right)]) {
+    if (value === "CROSS_PROFILE_DATA_SHARING_DISALLOWED") return value;
+    if (value === "DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED")
+      restrictions.add("work-to-personal");
+    if (value === "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED")
+      restrictions.add("personal-to-work");
+  }
+
+  if (restrictions.size === 2) return "CROSS_PROFILE_DATA_SHARING_DISALLOWED";
+  if (restrictions.has("work-to-personal")) return "DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED";
+  if (restrictions.has("personal-to-work"))
+    return "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED";
+
+  return asString(left) ?? asString(right);
+};
+
+const ANDROID_ENCRYPTION_STRICTNESS = new Map<string, number>([
+  ["ENCRYPTION_POLICY_UNSPECIFIED", 0],
+  ["ENABLED_WITHOUT_PASSWORD", 1],
+  ["ENABLED_WITH_PASSWORD", 2],
+]);
+
+/**
+ * AMAPI password qualities ordered by how much they constrain the person.
+ * A stricter device policy must survive an app-protection save that asks for
+ * only a basic work lock.
+ */
+const ANDROID_PASSWORD_QUALITY_STRICTNESS = new Map<string, number>([
+  ["PASSWORD_QUALITY_UNSPECIFIED", 0],
+  ["SOMETHING", 1],
+  ["NUMERIC", 2],
+  ["NUMERIC_COMPLEX", 3],
+  ["ALPHABETIC", 4],
+  ["ALPHANUMERIC", 5],
+  ["COMPLEX", 6],
+]);
+
+const ANDROID_PASSWORD_SCOPE_STRICTNESS = new Map<string, number>([
+  ["SCOPE_UNSPECIFIED", 0],
+  ["SCOPE_PROFILE", 1],
+  // A device-wide passcode constrains more than a work-profile-only lock, so
+  // it survives when an app-protection policy asks for the profile scope.
+  ["SCOPE_DEVICE", 2],
+]);
+
+const ANDROID_UNIFIED_LOCK_STRICTNESS = new Map<string, number>([
+  ["UNIFIED_LOCK_SETTINGS_UNSPECIFIED", 0],
+  ["ALLOW_UNIFIED_WORK_AND_PERSONAL_LOCK", 1],
+  ["REQUIRE_SEPARATE_WORK_LOCK", 2],
+]);
+
+const stricterString = (
+  left: Schema.Json | undefined,
+  right: Schema.Json | undefined,
+  strictness: ReadonlyMap<string, number>,
+): Schema.Json | undefined => {
+  const leftValue = asString(left);
+  const rightValue = asString(right);
+
+  if (leftValue === undefined) return rightValue;
+  if (rightValue === undefined) return leftValue;
+
+  return (strictness.get(leftValue) ?? 0) >= (strictness.get(rightValue) ?? 0)
+    ? leftValue
+    : rightValue;
+};
+
+/**
+ * Merge an app-protection fragment into a compiled Android policy without ever
+ * weakening a stricter requirement.
+ *
+ * The tenant's raw Android fragments keep their existing last-wins precedence
+ * among themselves. This combination is different: the projection only raises a
+ * protection, it never lowers one, so applying it before or after the device
+ * policy produces the same policy. A missing field in either document means
+ * "leave the platform default", not "disable".
+ */
+export const mergeAndroidAppProtectionPolicy = (
+  policy: JsonObject,
+  protection: JsonObject,
+): JsonObject => {
+  const result = { ...policy };
+
+  for (const [key, value] of Object.entries(protection))
+    if (result[key] === undefined) result[key] = value;
+
+  const baseCross = asJsonObject(policy["crossProfilePolicies"]) ?? {};
+  const protectionCross = asJsonObject(protection["crossProfilePolicies"]) ?? {};
+  const cross = { ...baseCross };
+
+  for (const [key, value] of Object.entries(protectionCross)) {
+    if (key === "crossProfileCopyPaste")
+      cross[key] = stricterCopyPaste(baseCross[key], value) ?? value;
+    else if (key === "crossProfileDataSharing")
+      cross[key] = stricterDataSharing(baseCross[key], value) ?? value;
+    else if (cross[key] === undefined) cross[key] = value;
+  }
+
+  if (Object.keys(cross).length > 0) result["crossProfilePolicies"] = cross;
+
+  const encryption = stricterString(
+    policy["encryptionPolicy"],
+    protection["encryptionPolicy"],
+    ANDROID_ENCRYPTION_STRICTNESS,
+  );
+
+  if (encryption !== undefined) result["encryptionPolicy"] = encryption;
+
+  const basePassword = asJsonObject(policy["passwordRequirements"]);
+  const protectionPassword = asJsonObject(protection["passwordRequirements"]);
+
+  if (basePassword || protectionPassword) {
+    const password = { ...(basePassword ?? {}) };
+
+    for (const [key, value] of Object.entries(protectionPassword ?? {})) {
+      if (key === "passwordQuality")
+        password[key] =
+          stricterString(password[key], value, ANDROID_PASSWORD_QUALITY_STRICTNESS) ?? value;
+      else if (key === "passwordScope")
+        password[key] =
+          stricterString(password[key], value, ANDROID_PASSWORD_SCOPE_STRICTNESS) ?? value;
+      else if (key === "unifiedLockSettings")
+        password[key] =
+          stricterString(password[key], value, ANDROID_UNIFIED_LOCK_STRICTNESS) ?? value;
+      else if (password[key] === undefined) password[key] = value;
+    }
+
+    result["passwordRequirements"] = password;
+  }
+
+  return result;
 };
 
 /** Human summary for the policy list card. */

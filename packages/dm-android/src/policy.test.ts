@@ -133,6 +133,52 @@ describe("Android app protection policy", () => {
     expect(policy.encryptionPolicy).toBe("ENABLED_WITH_PASSWORD");
   });
 
+  it("never weakens a stricter device policy, regardless of application order", () => {
+    const devicePolicy = {
+      kind: "mttx.android.policy.byod",
+      data: {
+        policy: {
+          crossProfilePolicies: {
+            crossProfileCopyPaste: "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED",
+            crossProfileDataSharing: "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED",
+          },
+          passwordRequirements: {
+            passwordScope: "SCOPE_DEVICE",
+            unifiedLockSettings: "ALLOW_UNIFIED_WORK_AND_PERSONAL_LOCK",
+            passwordQuality: "COMPLEX",
+          },
+          encryptionPolicy: "ENABLED_WITH_PASSWORD",
+        },
+      },
+    } as const;
+    const appProtection = {
+      kind: "mttx.appProtection",
+      data: {
+        blockCopyPaste: true,
+        blockSaveAs: true,
+        requireWorkProfileLock: true,
+        encryptWorkData: true,
+      },
+    } as const;
+
+    const forward = compile([devicePolicy, appProtection]);
+    const reverse = compile([appProtection, devicePolicy]);
+
+    expect(reverse).toEqual(forward);
+    expect(forward).toMatchObject({
+      crossProfilePolicies: {
+        crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_DISALLOWED",
+        crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
+      },
+      passwordRequirements: {
+        passwordScope: "SCOPE_DEVICE",
+        unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+        passwordQuality: "COMPLEX",
+      },
+      encryptionPolicy: "ENABLED_WITH_PASSWORD",
+    });
+  });
+
   it("adds no Android policy for Apple-only settings", () => {
     const policy = compile([]);
     expect(policy).toEqual({});

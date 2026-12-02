@@ -1,5 +1,6 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Accessor } from "solid-js";
+import { createDebounced } from "@solid-primitives/scheduled";
 import type { JSX } from "@solidjs/web";
 import { Badge, Button, Input } from "@mattrax/ui";
 import { Search } from "~/components/ui/app-icons";
@@ -15,19 +16,13 @@ export const PICKER_SEARCH_DEBOUNCE_MS = 250;
  * The initial value is available immediately; only later changes wait for the
  * debounce window, so opening a picker never pauses on the timer.
  */
-export function createDebouncedSignal(source: Accessor<string>, delay = PICKER_SEARCH_DEBOUNCE_MS) {
-  const [value, setValue] = createSignal<string>(source());
-
-  createEffect(
-    () => source(),
-    (next) => {
-      const timer = setTimeout(() => setValue(() => next), delay);
-
-      onCleanup(() => clearTimeout(timer));
-    },
-  );
-
-  return value;
+export function createDebouncedSignal(
+  source: Accessor<string>,
+  delay = PICKER_SEARCH_DEBOUNCE_MS,
+): Accessor<string> {
+  // The initial value is available synchronously; later values land after the
+  // trailing edge, and the timer is cleared with the component that owns it.
+  return createDebounced(source, delay);
 }
 
 /**

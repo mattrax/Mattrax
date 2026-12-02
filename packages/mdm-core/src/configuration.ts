@@ -6,11 +6,15 @@ import {
   PkcsCertificateConfiguration,
   PfxCertificateConfiguration,
   WINDOWS_LAPS_CONFIGURATION_KIND,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
   certificateKeyLocationValue,
   parseCertificateConfigurationKind,
+  parseOsUpdateConfigurationKind,
+  parseScriptConfigurationKind,
   parseWindowsLapsPolicy,
   windowsLapsPolicyNodes,
 } from "@mattrax/enterprise-domain";
+import type { OsPolicyPlatform } from "@mattrax/enterprise-domain";
 import type { PolicyCertificateMaterial } from "./certificateProfiles.js";
 
 export type PolicyConfigurationRow = {
@@ -21,6 +25,11 @@ export type PolicyConfigurationRow = {
   readonly hash: string;
   /** Owning tenant. Optional for older call sites. */
   readonly organizationId?: string;
+  /**
+   * When the providing policy was last saved. OS-update rules anchor their
+   * deferral window to it; other kinds ignore it.
+   */
+  readonly updatedAt?: Date | string;
 };
 
 export type ConfigurationKind =
@@ -46,8 +55,12 @@ export type ConfigurationKind =
   | { readonly type: "windows"; readonly id: string }
   | { readonly type: "windows-laps" }
   | { readonly type: "appProtection" }
+  /** A scoped Windows Update for Business ring stored as policy configuration. */
+  | { readonly type: "windowsUpdate" }
   | { readonly type: "android"; readonly id: string }
   | { readonly type: "lockScreenMessage" }
+  | { readonly type: "osUpdate"; readonly platform: OsPolicyPlatform }
+  | { readonly type: "script"; readonly id: string }
   | { readonly type: "unknown" };
 
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9]{1,20}$/;
@@ -56,6 +69,14 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
   if (kind === "mttx.apple.device") return { type: "device" };
   if (kind === APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND) return { type: "lockScreenMessage" };
   if (kind === APP_PROTECTION_CONFIGURATION_KIND) return { type: "appProtection" };
+
+  const osUpdate = parseOsUpdateConfigurationKind(kind);
+
+  if (osUpdate) return { type: "osUpdate", platform: osUpdate };
+
+  const script = parseScriptConfigurationKind(kind);
+
+  if (script) return { type: "script", id: script };
 
   const android = /^mttx\.android\.policy\.(.+)$/.exec(kind);
 
@@ -67,6 +88,7 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
   if (windows?.[1] && IDENTIFIER_PATTERN.test(windows[1]))
     return { type: "windows", id: windows[1] };
   if (kind === WINDOWS_LAPS_CONFIGURATION_KIND) return { type: "windows-laps" };
+  if (kind === WINDOWS_UPDATE_CONFIGURATION_KIND) return { type: "windowsUpdate" };
 
   // Certificate profiles share a parsed family across three platforms. Apple's
   // historical trusted-root kind keeps its name for compatibility.
@@ -92,8 +114,7 @@ export const parseConfigurationKind = (kind: string): ConfigurationKind => {
 
   const mail = /^mttx\.apple\.mail\.(.+)$/.exec(kind);
 
-  if (mail?.[1] && IDENTIFIER_PATTERN.test(mail[1]))
-    return { type: "appleMail", id: mail[1] };
+  if (mail?.[1] && IDENTIFIER_PATTERN.test(mail[1])) return { type: "appleMail", id: mail[1] };
   const match = /^mttx\.apple\.(custom|declaration|application)\.(.+)$/.exec(kind);
 
   if (!match) return { type: "unknown" };
@@ -170,6 +191,12 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
     case "appleMail":
     case "appProtection":
       return true;
+    case "osUpdate":
+      return kindPlatform(parsed.platform) === "apple";
+    // Scripts are delivered as imperative `com.mattrax.script` profiles, not
+    // DDM declarations, so they never enter the declaration set.
+    case "script":
+      return false;
     case "pkcs":
     case "pfx":
       return parsed.platform === "apple";
@@ -180,6 +207,20 @@ export const isAppleConfigurationKind = (kind: string): boolean => {
 
 export const isApplicationKind = (kind: string): boolean =>
   parseConfigurationKind(kind).type === "application";
+
+/** The delivery transport an OS-update kind targets. */
+const kindPlatform = (platform: OsPolicyPlatform): "apple" | "windows" | "android" => {
+  switch (platform) {
+    case "macos":
+    case "ios":
+    case "ipados":
+      return "apple";
+    case "windows":
+      return "windows";
+    case "android":
+      return "android";
+  }
+};
 
 export const CATALOGUE_APPLICATION_ASSET_KIND = "catalogue-application";
 
@@ -237,9 +278,10 @@ export type WindowsPolicyNode = {
  * under it; deleting a leaf leaves the private key and certificate behind.
  */
 export const windowsPfxCertInstallParent = (uri: string): string | null => {
-  const match = /^(\.\/(?:Device|User)\/Vendor\/MSFT\/ClientCertificateInstall\/PFXCertInstall\/[^/]+)(?:\/|$)/.exec(
-    uri,
-  );
+  const match =
+    /^(\.\/(?:Device|User)\/Vendor\/MSFT\/ClientCertificateInstall\/PFXCertInstall\/[^/]+)(?:\/|$)/.exec(
+      uri,
+    );
 
   return match?.[1] ?? null;
 };
@@ -250,9 +292,8 @@ export const windowsPfxCertInstallParent = (uri: string): string | null => {
  * SHA-1 here is an identifier, not a security decision.
  */
 const sha1Hex = async (bytes: Uint8Array): Promise<string> =>
-  Array.from(
-    new Uint8Array(await crypto.subtle.digest("SHA-1", bytes as BufferSource)),
-    (byte) => byte.toString(16).padStart(2, "0"),
+  Array.from(new Uint8Array(await crypto.subtle.digest("SHA-1", bytes as BufferSource)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
   )
     .join("")
     .toUpperCase();
@@ -384,6 +425,10 @@ export const windowsPolicyNodes = async (
     configuration.type === "pfx"
   )
     return windowsCertificateNodes(row, material);
+
+  // A scoped update ring is carried by the OS policy compiler, which overlays
+  // it on the tenant default. It is not an OMA-URI fragment of its own.
+  if (configuration.type === "windowsUpdate") return [];
 
   if (configuration.type !== "windows") return [];
 

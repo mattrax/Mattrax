@@ -1,7 +1,10 @@
 import { DeviceId, GroupId, PolicyId, PreRegistrationId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, deviceExportPath, endpoint, attributeEndpoint, softwareUpdateEndpoint, osPolicyEndpoint, windowsEndpoint, download } from "./transport";
-import type { UpdateTenantOsPolicyRequest } from "@mattrax/enterprise-domain/client";
+import type {
+  UpdateTenantOsPolicyRequest,
+  UpdateWindowsUpdatePolicyRequest,
+} from "@mattrax/enterprise-domain/client";
 import { Effect } from "effect";
 import { DeviceRow } from "@mattrax/enterprise-domain/client";
 import type { ApplicationInventoryQuery, CreateAttributeRequest, PatchAttributeRequest, PatchEnrollmentQuestionsRequest, SetDeviceAttributesRequest, DevicePreRegistrationImportRequest, DeviceHandoverRequest, DeviceSearchQuery, Entity, GroupNode, RowFor } from "@mattrax/enterprise-domain/client";
@@ -430,6 +433,19 @@ export const createDevicesClient = () => ({
   getOsFleet: (tenantId: RouteParam) =>
     osPolicyEndpoint((api) =>
       api.getOsFleet({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  getWindowsUpdatePolicy: (tenantId: RouteParam) =>
+    osPolicyEndpoint((api) =>
+      api.getWindowsUpdatePolicy({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  patchWindowsUpdatePolicy: (tenantId: RouteParam, payload: UpdateWindowsUpdatePolicyRequest) =>
+    osPolicyEndpoint(
+      (api) =>
+        api.patchWindowsUpdatePolicy({
+          params: { tenantId: required(tenantId, "tenantId") },
+          payload,
+        }),
+      { stepUp: "device-command" },
     ),
   getDevicePushHealth: (tenantId: RouteParam) =>
     endpoint((api) =>

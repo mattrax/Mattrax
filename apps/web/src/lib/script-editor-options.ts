@@ -25,6 +25,7 @@ export const SCRIPT_LANGUAGE_OPTIONS = [
   { value: "zsh", label: "zsh" },
   { value: "sh", label: "sh" },
   { value: "pwsh", label: "PowerShell" },
+  { value: "typescript", label: "TypeScript" },
 ] as const satisfies ReadonlyArray<ScriptSelectOption<ScriptLanguage>>;
 
 export const SCRIPT_RUN_AS_OPTIONS = [
