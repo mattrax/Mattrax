@@ -33,9 +33,11 @@ resolves the signed-in account to exactly one directory person in the tenant:
    identity provider, the stored `sso_identity` object id is matched against
    the directory person's external id. This is deterministic and takes
    precedence over any email match.
-2. **Verified email second.** With no SSO link, the account's verified email
-   address is matched against the directory person's email. An unverified
-   address is never used.
+2. **Mattrax-verified email second.** With no SSO link, the account is matched
+   by email only when Mattrax's *own* verification flow has stamped a verified
+   email identifier for it. An IdP-asserted address is not proof of ownership:
+   SSO auto-provisioning sets `emailVerified` from the IdP mail claim, so it
+   resolves through `sso_identity` only and never falls back to email.
 3. **Source precedence.** If several directory rows match, Entra wins over
    SCIM, then Google, then a manually created row.
 4. **Fail closed.** If the strongest match identifies two different people, or
@@ -88,7 +90,32 @@ addition, every action writes an audit entry:
 
 The acting account is the signed-in person and the audit metadata also carries
 the resolved directory person and source, so the device timeline and tenant
-audit log both show who requested the work.
+audit log both show who requested the work. Script runs write the standard
+`script.run_requested` event, so existing tenant filters see them.
+
+## Approvals, step-up and access changes
+
+Self-service script runs use the same `script.run` approval policy as the
+Scripts page: when the tenant requires approval, the portal creates a normal
+pending request instead of running the script. The member portal is deliberately
+**approval-gated but not step-up-gated** because directory people usually have
+no step-up factor; administrators publishing a script from the dashboard still
+take the usual `script-change` step-up.
+
+The entry route does not require the `self_service.use` permission: the
+directory person is the authorisation, and the item's publication, assignment
+and their own device bound the action. Removing an SSO link does **not** revoke
+portal access while the directory person still exists and the account can be
+matched by a Mattrax-verified email; remove or disable the directory person to
+revoke access.
+
+## End-user descriptions
+
+The application editor has a **Self Service description** field, separate from
+the administrator **Notes**. Only the description is shown in the portal;
+notes, installers, script bodies and raw storefront failure text never cross
+that boundary. An unavailable app shows a safe "ask your administrator"
+message rather than the vendor's internal reason.
 
 ## Platform support
 

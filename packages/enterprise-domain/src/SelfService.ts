@@ -41,6 +41,19 @@ export const SELF_SERVICE_CATEGORY_MAX_LENGTH = 48;
 /** An item with no category sits under "Other" in the portal. */
 export const SELF_SERVICE_DEFAULT_CATEGORY = "Other";
 
+/** Longest tenant slug the portal accepts in its URL. */
+export const SELF_SERVICE_SLUG_MAX_LENGTH = 63;
+
+/** The support column is a short text column, so the editor matches it. */
+export const SELF_SERVICE_SUPPORT_URL_MAX_LENGTH = 255;
+
+/** Longest bookmark URL copied into the portal. */
+export const SELF_SERVICE_URL_MAX_LENGTH = 2_048;
+
+/** End-user-safe wording for an item the vendor storefront no longer carries. */
+export const SELF_SERVICE_UNAVAILABLE_MESSAGE =
+  "This app is not currently available. Ask your administrator for help.";
+
 /** The administrator-owned portal configuration. */
 export const SelfServiceSettings = Schema.Struct({
   /** When false the portal renders a tidy "not enabled" state for members. */
@@ -93,8 +106,14 @@ export const SelfServiceApplication = Schema.Struct({
   category: Schema.String,
   platform: ApplicationPlatform,
   version: Schema.optional(NullableString),
-  /** Devices belonging to the caller on which this app is already installed. */
+  /** Devices whose inventory reports this app already installed. */
   installedDeviceIds: Schema.Array(DeviceId.schema),
+  /**
+   * Devices with a queued install that has not been reported as installed yet.
+   * Kept separate from `installedDeviceIds` so the portal never claims success
+   * at queue time.
+   */
+  pendingDeviceIds: Schema.Array(DeviceId.schema),
   /** Devices belonging to the caller this app can be installed on. */
   eligibleDeviceIds: Schema.Array(DeviceId.schema),
   /**
@@ -288,6 +307,23 @@ export const selectSelfServiceDirectoryMatch = (
   return { kind: "matched", user: best[0]! };
 };
 
+/**
+ * Normalise a tenant slug from a portal URL.
+ *
+ * Slugs are globally unique and published links are case-insensitive in
+ * practice, so the API lowercases, trims and rejects characters outside the
+ * conservative DNS-safe set before querying. Returning `undefined` keeps an
+ * unusable slug out of the database instead of turning it into a broad lookup.
+ */
+export const normaliseSelfServiceSlug = (value: string | null | undefined): string | undefined => {
+  const slug = (value ?? "").trim().toLowerCase();
+
+  if (!slug || slug.length > SELF_SERVICE_SLUG_MAX_LENGTH) return undefined;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(slug)) return undefined;
+
+  return slug;
+};
+
 /** Normalise an operator-entered category; blank becomes the default bucket. */
 export const normaliseSelfServiceCategory = (value: string | null | undefined): string => {
   const trimmed = (value ?? "").trim().replaceAll(/\s+/g, " ");
@@ -348,6 +384,9 @@ export const selfServiceSettingsProblem = (settings: SelfServiceSettings): strin
     }
   }
 
+  if (supportUrl && supportUrl.length > SELF_SERVICE_SUPPORT_URL_MAX_LENGTH)
+    return `The support link must be at most ${SELF_SERVICE_SUPPORT_URL_MAX_LENGTH} characters.`;
+
   if (settings.links.length > SELF_SERVICE_LINK_MAX)
     return `At most ${SELF_SERVICE_LINK_MAX} bookmarks can be published.`;
 
@@ -364,6 +403,10 @@ export const selfServiceSettingsProblem = (settings: SelfServiceSettings): strin
     const problem = selfServiceLinkProblem(link);
 
     if (problem) return problem;
+    if (link.url.trim().length > SELF_SERVICE_URL_MAX_LENGTH)
+      return `A bookmark URL must be at most ${SELF_SERVICE_URL_MAX_LENGTH} characters.`;
+    if ((link.description ?? "").length > SELF_SERVICE_DESCRIPTION_MAX_LENGTH)
+      return `A bookmark description must be at most ${SELF_SERVICE_DESCRIPTION_MAX_LENGTH} characters.`;
   }
 
   return null;

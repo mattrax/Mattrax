@@ -46,6 +46,18 @@ const member = {
   updatedAt: now,
 };
 
+const ssoVictim = {
+  id: "account-sso-victim",
+  name: "SSO Victim",
+  // The IdP asserted the member's address; Mattrax never verified it.
+  email: "member@example.com",
+  emailVerified: true,
+  source: "sso",
+  image: null,
+  createdAt: now,
+  updatedAt: now,
+};
+
 const unverified = {
   id: "account-unverified",
   name: "Unverified",
@@ -106,6 +118,8 @@ const winApp = (id: string, overrides: WinAppOverrides = {}) => ({
   fileName: "chrome.msi",
   sha256: "c".repeat(64),
   availability: "available",
+  notes: "INTERNAL: vendor licence and support notes.",
+  selfServiceDescription: "The public description for end users.",
   selfService: true,
   selfServiceCategory: "Browsers",
   removeOnUnassign: false,
@@ -116,7 +130,19 @@ const winApp = (id: string, overrides: WinAppOverrides = {}) => ({
 
 const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
   const db = makeDb({
-    account: [owner, member, unverified, outsider],
+    account: [owner, member, ssoVictim, unverified, outsider],
+    // Mattrax's own verification flow stamps these rows. An SSO-provisioned
+    // account has no such row even though `emailVerified` is true.
+    auth_identifiers: [owner, member].map((account) => ({
+      namespace: "email",
+      value: account.email,
+      moduleId: null,
+      credentialId: null,
+      subjectId: account.id,
+      revision: "revision-1",
+      verifiedAt: now.getTime(),
+      active: true,
+    })),
     organization: [
       { ...organization, selfServiceEnabled: options.enabled ?? true },
       otherOrganization,
@@ -282,6 +308,18 @@ const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
       if (session.includes("anonymous"))
         return Effect.fail(new EnterpriseUnauthorized({ message: "Sign in first" }));
 
+      if (session.includes("api-token"))
+        return Effect.succeed({
+          user: member,
+          apiToken: {
+            id: "token-1",
+            accountId: member.id,
+            name: "Other tenant token",
+            scopes: ["read", "write"],
+            tenantId: otherOrgId,
+          },
+        });
+
       return Effect.succeed({
         user: session.includes("member")
           ? member
@@ -289,7 +327,9 @@ const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
             ? outsider
             : session.includes("unverified")
               ? unverified
-              : owner,
+              : session.includes("sso-victim")
+                ? ssoVictim
+                : owner,
         apiToken: undefined,
       });
     },
@@ -326,6 +366,8 @@ const asMember = { cookie: "mattrax_session=member" };
 const asOwner = { cookie: "mattrax_session=owner" };
 const asOutsider = { cookie: "mattrax_session=outsider" };
 const asUnverified = { cookie: "mattrax_session=unverified" };
+const asSsoVictim = { cookie: "mattrax_session=sso-victim" };
+const asApiToken = { cookie: "mattrax_session=api-token" };
 
 const runAs = <A, E>(
   permission: "self_service.read" | "self_service.use" | "self_service.write",
@@ -544,7 +586,7 @@ describe("self-service actions", () => {
     expect(db.store.script_execution).toHaveLength(1);
     expect(
       db.store.audit_log.filter(
-        (row: { action: string }) => row.action === "self_service.script_run",
+        (row: { action: string }) => row.action === "script.run_requested",
       ),
     ).toHaveLength(1);
 
@@ -706,11 +748,9 @@ describe("self-service end-user route", () => {
       }),
     );
 
-    const entry = await runEntry(service.getSelfServiceEntry(request(asUnverified), "acme"));
-
-    expect(entry.state).toBe("unavailable");
-    expect(entry.devices).toEqual([]);
-    expect(entry.applications).toEqual([]);
+    await expect(
+      runEntry(service.getSelfServiceEntry(request(asUnverified), "acme")),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
   });
 
   it("fails closed when the strongest match identifies two people", async () => {
@@ -906,9 +946,358 @@ describe("self-service end-user route", () => {
     expect(db.store.script_execution).toHaveLength(1);
 
     const audit = db.store.audit_log.find(
-      (row: { action: string }) => row.action === "self_service.script_run",
+      (row: { action: string }) => row.action === "script.run_requested",
     );
 
     expect(audit?.metadata).toMatchObject({ directoryUserId: "directory-member" });
+  });
+});
+
+describe("self-service identity hardening", () => {
+  it("never falls back to email for an SSO-provisioned account with a victim email", async () => {
+    const { db, service } = seed();
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asSsoVictim), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+    expect(entry.applications).toEqual([]);
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asSsoVictim), "acme", "app-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asSsoVictim), "acme", "script-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    expect(db.store.device_command).toHaveLength(0);
+    expect(db.store.script_execution).toHaveLength(0);
+  });
+
+  it("does not fall back to email when an SSO link points at a removed person", async () => {
+    const { db, service } = seed();
+
+    db.store.sso_identity.push({
+      organizationId: orgId,
+      objectId: "removed-object",
+      accountId: member.id,
+      createdAt: now,
+    });
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+  });
+
+  it("fails closed when two SSO links resolve to different people", async () => {
+    const { db, service } = seed();
+
+    for (const suffix of ["a", "b"]) {
+      db.store.sso_identity.push({
+        organizationId: orgId,
+        objectId: `object-${suffix}`,
+        accountId: member.id,
+        createdAt: now,
+      });
+      db.store.user.push(
+        directoryPerson({
+          id: `directory-sso-${suffix}`,
+          email: `sso-${suffix}@example.test`,
+          externalId: `object-${suffix}`,
+        }),
+      );
+    }
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+  });
+
+  it("ignores an external id that belongs to another tenant", async () => {
+    const { db, service } = seed();
+
+    db.store.sso_identity.push({
+      organizationId: orgId,
+      objectId: "cross-org-object",
+      accountId: member.id,
+      createdAt: now,
+    });
+    db.store.user.push(
+      directoryPerson({
+        id: "directory-cross-org",
+        organizationId: otherOrgId,
+        email: "cross-org@example.test",
+        externalId: "cross-org-object",
+      }),
+    );
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+  });
+});
+
+describe("self-service entry hardening", () => {
+  it("rejects bearer credentials and requires a signed-in session", async () => {
+    const { service } = seed();
+
+    await expect(
+      runEntry(service.getSelfServiceEntry(request(asApiToken), "acme")),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asApiToken), "acme", "app-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    await expect(
+      runEntry(service.getSelfServiceEntry(request({ cookie: "mattrax_session=anonymous" }), "acme")),
+    ).rejects.toMatchObject({ _tag: "EnterpriseUnauthorized" });
+  });
+
+  it("honours the tenant MFA requirement", async () => {
+    const { db, service } = seed();
+
+    db.store.organization[0]!.requireMfa = true;
+
+    await expect(
+      runEntry(service.getSelfServiceEntry(request(asMember), "acme")),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+  });
+
+  it("normalises the slug and matches a case-changed email", async () => {
+    const { db, service } = seed();
+    const ownerRow = db.store.user.find(
+      (candidate: { id: string }) => candidate.id === "directory-owner",
+    );
+
+    ownerRow!.email = "OWNER@EXAMPLE.COM";
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asOwner), "ACME"));
+
+    expect(entry.state).toBe("ok");
+    expect(entry.tenantSlug).toBe("acme");
+    expect(entry.devices.map((device) => device.id)).toEqual(["device-owner"]);
+  });
+
+  it("hides unpublished apps and scripts from entry actions", async () => {
+    const { db, service } = seed();
+
+    db.store.script.push({
+      id: "script-hidden",
+      organizationId: orgId,
+      name: "Hidden",
+      description: "Not published",
+      language: "pwsh",
+      body: "Write-Host hidden",
+      runAs: "root",
+      timeoutSeconds: 300,
+      environment: [],
+      triggerType: "manual",
+      intervalSeconds: null,
+      cronExpression: null,
+      enabled: true,
+      selfService: false,
+      selfServiceCategory: null,
+      createdByAccountId: owner.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.script_assignment.push({
+      scriptId: "script-hidden",
+      organizationId: orgId,
+      targetType: "device",
+      targetId: "device-member",
+      createdAt: now,
+    });
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asMember), "acme", "app-2", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseNotFound" });
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-hidden", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseNotFound" });
+
+    expect(db.store.device_command).toHaveLength(0);
+    expect(db.store.script_execution).toHaveLength(0);
+  });
+
+  it("rejects a script run on a device linked to someone else", async () => {
+    const { db, service } = seed();
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+          deviceId: "device-owner",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseNotFound" });
+
+    expect(db.store.script_execution).toHaveLength(0);
+  });
+
+  it("hides scripts when the tenant disables them", async () => {
+    const { db, service } = seed();
+
+    db.store.organization[0]!.scriptsEnabled = false;
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("ok");
+    expect(entry.scripts).toEqual([]);
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+  });
+
+  it("returns only end-user fields and public copy", async () => {
+    const { service } = seed();
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+    const serialized = JSON.stringify(entry);
+
+    expect(entry.applications[0]).toMatchObject({
+      name: "Chrome",
+      description: "The public description for end users.",
+      pendingDeviceIds: [],
+      installedDeviceIds: [],
+    });
+    expect(serialized).not.toContain("INTERNAL");
+    expect(serialized).not.toContain("notes");
+    expect(serialized).not.toContain("installers");
+    expect(serialized).not.toContain("r2Key");
+    expect(serialized).not.toContain("body");
+    expect(serialized).not.toContain("availabilityReason");
+  });
+
+  it("separates a queued install from a reported one", async () => {
+    const { db, service } = seed();
+
+    await runEntry(
+      service.installSelfServiceEntryApplication(request(asMember), "acme", "app-1", {
+        deviceId: "device-member",
+      }),
+    );
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.applications[0]).toMatchObject({
+      installedDeviceIds: [],
+      pendingDeviceIds: ["device-member"],
+    });
+    expect(entry.devices[0]?.installedApplicationIds).toEqual([]);
+    expect(db.store.device_application).toEqual([]);
+  });
+});
+
+describe("self-service script approvals", () => {
+  it("enforces a script.run approval policy instead of bypassing the admin path", async () => {
+    const { db, service } = seed();
+
+    db.store.approval_policy.push({
+      id: "policy-script-run",
+      organizationId: orgId,
+      action: "script.run",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: owner.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "approval_required" });
+
+    expect(db.store.script_execution).toHaveLength(0);
+    expect(db.store.approval_request).toHaveLength(1);
+    expect(db.store.approval_request[0]).toMatchObject({
+      action: "script.run",
+      requestedByAccountId: member.id,
+      status: "pending",
+    });
+  });
+});
+
+describe("self-service presentation safety", () => {
+  it("disables an unavailable app and uses end-user-safe wording", async () => {
+    const { db, service } = seed();
+    const app = db.store.application.find((row: { id: string }) => row.id === "app-1");
+
+    app!.availability = "unavailable";
+    app!.availabilityReason = "VPP token inactive: vendor account suspended";
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.applications[0]).toMatchObject({
+      eligibleDeviceIds: [],
+      unavailableReason: "This app is not currently available. Ask your administrator for help.",
+    });
+    expect(JSON.stringify(entry)).not.toContain("VPP token");
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asMember), "acme", "app-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "This app is not currently available. Ask your administrator for help.",
+    });
+  });
+
+  it("does not report an unpublished app id as installed", async () => {
+    const { db, service } = seed();
+
+    db.store.device_application.push({
+      deviceId: "device-member",
+      organizationId: orgId,
+      bundleId: "com.example.hidden",
+      name: "Hidden",
+      lastReportedAt: now,
+    });
+    const hidden = db.store.application.find((row: { id: string }) => row.id === "app-2");
+    hidden!.bundleId = "com.example.hidden";
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.devices[0]?.installedApplicationIds).toEqual([]);
   });
 });

@@ -24,6 +24,8 @@ export const enterpriseQueryOptions = <
   /** Override the cache's stale window for a query that must reflect a just-made change. */
   staleTime?: number;
   refetchOnMount?: boolean | "always";
+  /** Drop a cache entry as soon as nothing observes it (per-identity data). */
+  gcTime?: number;
 }) =>
   queryOptions<EndpointData<T>, EndpointError<T>, EndpointData<T>, TQueryKey>({
     queryKey: options.queryKey,
@@ -43,6 +45,7 @@ export const enterpriseQueryOptions = <
     ...(options.refetchOnMount === undefined
       ? {}
       : { refetchOnMount: options.refetchOnMount }),
+    ...(options.gcTime === undefined ? {} : { gcTime: options.gcTime }),
     // The API Worker authenticates with the browser's cookie; a server render
     // has no reliable way to forward it through every endpoint. Keep all
     // endpoint queries idle during SSR and let hydration fetch them.

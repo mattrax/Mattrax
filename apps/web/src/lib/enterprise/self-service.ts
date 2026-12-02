@@ -65,6 +65,9 @@ export const createSelfServiceClient = () => ({
         },
         payload,
       }),
+      // Publishing makes an executable action available to end users, so the
+      // API takes the same step-up as a script edit.
+      { stepUp: "script-change" },
     ),
   installSelfServiceApplication: (tenantId: RouteParam, id: RouteParam, deviceId: RouteParam) =>
     endpoint((api) =>
@@ -109,11 +112,14 @@ export const createSelfServiceQueries = (api: Enterprise) => ({
       queryFn: () => api.getSelfServicePortal(tenantId),
       enabled: Boolean(tenantId) && !isServer,
     }),
-  selfServiceEntry: (tenantSlug: string) =>
+  selfServiceEntry: (tenantSlug: string, accountId?: string) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.selfServiceEntry(tenantSlug),
+      // Keyed by account so a shared browser can never paint the previous
+      // person's portal while the new session resolves.
+      queryKey: enterpriseKeys.selfServiceEntry(tenantSlug, accountId),
       queryFn: () => api.getSelfServiceEntry(tenantSlug),
       enabled: Boolean(tenantSlug) && !isServer,
+      gcTime: 0,
     }),
   selfServiceAdmin: (tenantId: RouteParam) =>
     enterpriseQueryOptions({

@@ -125,6 +125,7 @@ const SETTINGS_TABS = [
   "integrations",
   "audit",
   "os-updates",
+  "self-service",
   "billing",
   "storage",
   "about",

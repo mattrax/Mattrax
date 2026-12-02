@@ -10,6 +10,8 @@ import {
   selfServiceCategoryOrder,
   selfServiceItemPublishable,
   selectSelfServiceDirectoryMatch,
+  normaliseSelfServiceSlug,
+  SELF_SERVICE_URL_MAX_LENGTH,
 } from "./SelfService.js";
 
 describe("self-service categories", () => {
@@ -165,5 +167,41 @@ describe("directory identity resolution", () => {
 
   it("reports no match without inventing one", () => {
     expect(selectSelfServiceDirectoryMatch([])).toEqual({ kind: "not_found" });
+  });
+});
+
+describe("self-service slug", () => {
+  it("normalises the published URL value and rejects unsafe spellings", () => {
+    expect(normaliseSelfServiceSlug("  Acme  ")).toBe("acme");
+    expect(normaliseSelfServiceSlug("acme-labs")).toBe("acme-labs");
+    expect(normaliseSelfServiceSlug("")).toBeUndefined();
+    expect(normaliseSelfServiceSlug("../acme")).toBeUndefined();
+    expect(normaliseSelfServiceSlug("acme/labs")).toBeUndefined();
+    expect(normaliseSelfServiceSlug("-acme")).toBeUndefined();
+    expect(normaliseSelfServiceSlug("a".repeat(64))).toBeUndefined();
+  });
+});
+
+describe("self-service settings limits", () => {
+  it("rejects copy that would not fit the stored columns", () => {
+    expect(
+      selfServiceSettingsProblem({
+        ...emptySelfServiceSettings(),
+        supportUrl: `https://example.test/${"a".repeat(300)}`,
+      }),
+    ).toContain("at most 255");
+
+    expect(
+      selfServiceSettingsProblem({
+        ...emptySelfServiceSettings(),
+        links: [
+          {
+            id: "long",
+            label: "Long",
+            url: `https://example.test/${"a".repeat(SELF_SERVICE_URL_MAX_LENGTH)}`,
+          },
+        ],
+      }),
+    ).toContain("at most");
   });
 });

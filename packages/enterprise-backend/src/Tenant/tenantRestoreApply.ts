@@ -750,6 +750,7 @@ export const runRestoreStep = (
           sha256: application.sha256,
           r2Key: primaryR2Key,
           notes: application.notes,
+          selfServiceDescription: application.selfServiceDescription ?? null,
           catalogueTitleId: application.catalogueTitleId ?? null,
           catalogueMethodId: application.catalogueMethodId ?? null,
           catalogueTarget: application.catalogueTarget ?? null,

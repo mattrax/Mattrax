@@ -5350,15 +5350,48 @@ const createEnterpriseServiceImpl = ({
         return SelfService.selectSelfServiceDirectoryMatch(candidates);
       }
 
-      // The fallback is only honest when the address was verified: an
-      // unverified address proves nothing about who owns it.
-      if (!account.emailVerified) return { kind: "unverified" as const };
+      // `emailVerified` is not proof of ownership: SSO auto-provisioning sets
+      // it from an IdP's unverified mail claim, and `account.source` cannot be
+      // trusted either (older provisioning left it at the "manual" default).
+      // Only a Mattrax-owned auth identifier with a verification timestamp
+      // proves the address through our own flow. SSO and unverified accounts
+      // must resolve through sso_identity and never fall back to email.
+      const verifiedEmail = yield* exec
+        .select({ subjectId: authIdentifiers.subjectId })
+        .from(authIdentifiers)
+        .where(
+          and(
+            eq(authIdentifiers.subjectId, account.id),
+            eq(authIdentifiers.namespace, "email"),
+            eq(authIdentifiers.active, true),
+            isNotNull(authIdentifiers.verifiedAt),
+          ),
+        )
+        .limit(1);
 
-      const rows = yield* exec.query.user.findMany({
+      if (verifiedEmail.length === 0) return { kind: "unverified" as const };
+
+      const exact = yield* exec.query.user.findMany({
         where: { organizationId, email: account.email },
       });
 
-      return SelfService.selectSelfServiceDirectoryMatch(rows);
+      if (exact.length > 0)
+        return SelfService.selectSelfServiceDirectoryMatch(exact);
+
+      // Addresses are case-insensitive. The production collation normally does
+      // this, but the explicit lower() keeps a case-only mismatch from hiding a
+      // person on deployments with a binary collation.
+      const folded = yield* exec
+        .select()
+        .from(schema.user)
+        .where(
+          and(
+            eq(schema.user.organizationId, organizationId),
+            like(sql`lower(${schema.user.email})`, escapeLike(account.email.toLowerCase())),
+          ),
+        );
+
+      return SelfService.selectSelfServiceDirectoryMatch(folded);
     });
 
   /**
@@ -5501,10 +5534,12 @@ const createEnterpriseServiceImpl = ({
         inventoryByDevice.set(row.deviceId, set);
       }
 
-      const installedOn = (deviceId: string, app: { id: string; bundleId: string | null }) =>
-        installedByDevice.get(deviceId)?.has(app.id) === true ||
-        (app.bundleId != null &&
-          inventoryByDevice.get(deviceId)?.has(app.bundleId.toLowerCase()) === true);
+      // Provenance proves a queued install; only inventory proves it landed.
+      const queuedOn = (deviceId: string, app: { id: string }) =>
+        installedByDevice.get(deviceId)?.has(app.id) === true;
+      const reportedInstalledOn = (deviceId: string, app: { bundleId: string | null }) =>
+        app.bundleId != null &&
+        inventoryByDevice.get(deviceId)?.has(app.bundleId.toLowerCase()) === true;
 
       const applications = (yield* db.query.application.findMany({
         where: { organizationId: organization.id, selfService: true },
@@ -5532,31 +5567,38 @@ const createEnterpriseServiceImpl = ({
 
         if (callerDevices.length === 0) continue;
 
-        const eligibleDeviceIds = callerDevices
-          .filter((device) => device.status === "enrolled" && device.proto === app.platform)
-          .map((device) => device.id);
+        const unavailable = app.availability === "unavailable";
+        const eligibleDeviceIds = unavailable
+          ? []
+          : callerDevices
+              .filter((device) => device.status === "enrolled" && device.proto === app.platform)
+              .map((device) => device.id);
         const installedDeviceIds = callerDevices
-          .filter((device) => installedOn(device.id, app))
+          .filter((device) => reportedInstalledOn(device.id, app))
+          .map((device) => device.id);
+        const pendingDeviceIds = callerDevices
+          .filter((device) => queuedOn(device.id, app) && !reportedInstalledOn(device.id, app))
           .map((device) => device.id);
 
         visibleApplications.push({
           id: ApplicationId.fromParam(app.id),
           name: app.name,
-          description: app.notes,
+          // Administrator-authored end-user copy only. Internal notes and raw
+          // storefront failure text never cross this boundary.
+          description: app.selfServiceDescription,
           category: SelfService.normaliseSelfServiceCategory(app.selfServiceCategory),
           platform: app.platform,
           version: app.version,
           installedDeviceIds: installedDeviceIds.map((id) => DeviceId.fromParam(id)),
+          pendingDeviceIds: pendingDeviceIds.map((id) => DeviceId.fromParam(id)),
           eligibleDeviceIds: eligibleDeviceIds.map((id) => DeviceId.fromParam(id)),
-          unavailableReason:
-            eligibleDeviceIds.length > 0
+          unavailableReason: unavailable
+            ? SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE
+            : eligibleDeviceIds.length > 0
               ? null
-              : app.availability === "unavailable"
-                ? (app.availabilityReason ??
-                  "This app is not currently available from its vendor storefront.")
-                : callerDevices.every((device) => device.status !== "enrolled")
-                  ? "Your device is not enrolled yet, so Mattrax cannot install anything on it."
-                  : "This app has no installer for your device's platform.",
+              : callerDevices.every((device) => device.status !== "enrolled")
+                ? "Your device is not enrolled yet, so Mattrax cannot install anything on it."
+                : "This app has no installer for your device's platform.",
         });
       }
 
@@ -5630,9 +5672,11 @@ const createEnterpriseServiceImpl = ({
           proto: device.proto,
           status: device.status,
           lastSeenAt: iso(device.lastSeenAt),
-          installedApplicationIds: [...(installedByDevice.get(device.id) ?? new Set<string>())].map(
-            (id) => ApplicationId.fromParam(id),
-          ),
+          // Only published catalogue apps whose inventory is on this device:
+          // a queued install or an unpublished app id is not an installed app.
+          installedApplicationIds: applications
+            .filter((app) => reportedInstalledOn(device.id, app))
+            .map((app) => ApplicationId.fromParam(app.id)),
         })),
         applications: visibleApplications,
         scripts: visibleScripts,
@@ -5767,9 +5811,7 @@ const createEnterpriseServiceImpl = ({
 
       if (app.availability === "unavailable")
         return yield* Effect.fail(
-          new EnterpriseBadRequest({
-            message: app.availabilityReason ?? "This application is not currently available.",
-          }),
+          new EnterpriseBadRequest({ message: SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE }),
         );
 
       const devices = yield* selfServiceDevicesForPerson(ctx.organization.id, person.id);
@@ -5796,7 +5838,12 @@ const createEnterpriseServiceImpl = ({
 
       const result = yield* installApplicationForTenant(ctx, app.id, new Set([deviceId]));
 
+      // Alias of the catalogue's `application.install_queued` event, written
+      // separately because this row also names the directory person the
+      // install queue itself cannot know. Existing filters still see the queue
+      // event; this one explains who asked for it.
       yield* audit(ctx, "self_service.application_installed", "application", app.id, {
+        source: "self_service",
         deviceId,
         directoryUserId: person.id,
         directoryUserSource: person.source,
@@ -5809,10 +5856,11 @@ const createEnterpriseServiceImpl = ({
 
   /** Run one published script on the caller's own device; same guarantees. */
   const selfServiceRunFor = (
-    ctx: AuditContext & { readonly organization: { readonly id: string } },
+    ctx: ApprovalActor,
     person: SelfService.SelfServiceDirectoryCandidate,
     scriptId: string,
     deviceId: string,
+    request: HttpServerRequest,
   ) =>
     Effect.gen(function* () {
       const script = yield* db.query.script.findFirst({
@@ -5856,6 +5904,26 @@ const createEnterpriseServiceImpl = ({
           new EnterpriseForbidden({ message: "This action is not available for your device." }),
         );
 
+      // A run is the same operation the Scripts page performs, so the tenant's
+      // script.run approval policy must apply. Self-service members usually
+      // have no step-up factor, so this path is approval-gated but not
+      // step-up-gated; the dashboard and docs say so explicitly.
+      yield* requireApproval(ctx, request, {
+        action: "script.run",
+        target: { deviceIds: [deviceId], groupIds: [] },
+        resourceId: script.id,
+        details: {
+          operation: "self-service",
+          scriptId: script.id,
+          deviceId,
+        },
+        summary: {
+          operation: "self-service",
+          scriptId: script.id,
+          deviceId,
+        },
+      });
+
       const result = yield* runScript(
         db,
         ctx.organization.id,
@@ -5873,7 +5941,8 @@ const createEnterpriseServiceImpl = ({
         organizationId: ctx.organization.id,
       });
 
-      yield* audit(ctx, "self_service.script_run", "script", script.id, {
+      yield* audit(ctx, "script.run_requested", "script", script.id, {
+        source: "self_service",
         deviceId,
         directoryUserId: person.id,
         directoryUserSource: person.source,
@@ -5895,14 +5964,49 @@ const createEnterpriseServiceImpl = ({
     surface: "application" | "script",
   ) =>
     Effect.gen(function* () {
-      const { user } = yield* requireUser(auth, request, origin);
+      const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
+
+      // The portal is a browser-session surface. A tenant-bound token is not a
+      // person: it cannot be resolved to a directory row, and allowing one here
+      // would let a credential from another tenant read or act on this slug.
+      if (apiToken || oauth)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service requires a signed-in browser session.",
+          }),
+        );
+
+      if (!user.emailVerified)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Verify your email address before using Self Service.",
+          }),
+        );
+
+      const slug = SelfService.normaliseSelfServiceSlug(tenantSlug);
+
+      if (!slug)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
       const organization = yield* db.query.organization.findFirst({
-        where: { slug: tenantSlug },
+        where: { slug },
       });
 
       if (!organization)
         return yield* Effect.fail(
           new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      // Tenant-wide MFA applies to the portal too: a borrowed session must not
+      // reach devices just because the person is a directory row.
+      if (tenantMfaBlocked(user, organization))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message:
+              "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
+          }),
         );
 
       if (!organization.selfServiceEnabled)
@@ -5926,6 +6030,98 @@ const createEnterpriseServiceImpl = ({
 
       return { organization, account: user, person: person.user };
     });
+
+  /**
+   * An approval actor for a directory person who is not a tenant member.
+   *
+   * The person has no role; the approval queue only needs a stable requester
+   * (the account) and an organisation for notification/scoping. A policy that
+   * needs a second signature therefore creates a normal request, and only the
+   * same account can retry it. Break-glass stays owner-only.
+   */
+  const selfServiceApprovalActor = (
+    ctx: AuditContext,
+    organization: ApprovalActor["organization"],
+  ): ApprovalActor => ({
+    ...ctx,
+    organization,
+    member: { role: "member", customRoleId: null },
+    role: {
+      roleName: "Self Service",
+      roleKind: "built-in",
+      roleId: null,
+      permissions: new Set(),
+    },
+    permissions: new Set(),
+  });
+
+  /** Session-only, slug-scoped and MFA-gated; mirrors the action context. */
+  const selfServiceEntryReadContext = (request: HttpServerRequest, tenantSlug: string) =>
+    Effect.gen(function* () {
+      const { user, apiToken, oauth } = yield* requireUser(auth, request, origin);
+
+      if (apiToken || oauth)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service requires a signed-in browser session.",
+          }),
+        );
+
+      if (!user.emailVerified)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Verify your email address before using Self Service.",
+          }),
+        );
+
+      const slug = SelfService.normaliseSelfServiceSlug(tenantSlug);
+
+      if (!slug)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      const organization = yield* db.query.organization.findFirst({ where: { slug } });
+
+      if (!organization)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      if (tenantMfaBlocked(user, organization))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message:
+              "This tenant requires multi-factor authentication. Add a passkey or authenticator app to your account first.",
+          }),
+        );
+
+      return { organization, account: user };
+    });
+
+  /**
+   * Best-effort per-isolate throttle for end-user action spam. Deduplication
+   * still lives in the install/script queues; this only stops a double-click
+   * or a tiny loop from fanning out before the queue sees it.
+   */
+  const selfServiceActionTimes = new Map<string, number>();
+
+  const throttleSelfServiceAction = (accountId: string, kind: string, id: string) => {
+    const key = `${accountId}:${kind}:${id}`;
+    const at = Date.now();
+    const previous = selfServiceActionTimes.get(key);
+
+    if (previous !== undefined && at - previous < 2_000)
+      return Effect.fail(
+        new EnterpriseBadRequest({
+          message: "Please wait a moment before trying this action again.",
+        }),
+      );
+
+    selfServiceActionTimes.set(key, at);
+
+    return Effect.void;
+  };
 
   /** The administrator configuration view: every catalogue row plus its flag. */
   const selfServiceAdminFor = (
@@ -10272,6 +10468,7 @@ const createEnterpriseServiceImpl = ({
     size: row.size ?? undefined,
     sha256: row.sha256,
     notes: row.notes,
+    selfServiceDescription: row.selfServiceDescription,
     installers,
     groupsCount,
     userGroupsCount,
@@ -16947,6 +17144,13 @@ const createEnterpriseServiceImpl = ({
               }),
             );
 
+          if ((application.selfServiceDescription ?? "").length > 2_000)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: `Application "${applicationName}" has an end-user description longer than 2000 characters`,
+              }),
+            );
+
           if (
             application.platform !== "apple" &&
             application.platform !== "win" &&
@@ -17239,6 +17443,7 @@ const createEnterpriseServiceImpl = ({
                 // at the source tenant's R2 key.
                 r2Key: null,
                 notes: application.notes ?? null,
+                selfServiceDescription: importString(application.selfServiceDescription, 2_000),
                 catalogueTitleId: importString(application.catalogueTitleId, 255),
                 catalogueMethodId: importString(application.catalogueMethodId, 255),
                 catalogueTarget: importString(application.catalogueTarget, 32),
@@ -34497,6 +34702,7 @@ const createEnterpriseServiceImpl = ({
                   manifestUrl: planned.manifestUrl,
                   storeId: planned.storeId,
                   notes: planned.notes,
+                  selfServiceDescription: null,
                   catalogueTitleId: title.id,
                   catalogueMethodId: planned.methodId,
                   catalogueTarget: planned.target,
@@ -34725,12 +34931,24 @@ const createEnterpriseServiceImpl = ({
           manifestUrl?: string | null;
           storeId?: string | null;
           notes?: string | null;
+          selfServiceDescription?: string | null;
           removeOnUnassign?: boolean;
           installers?: ReadonlyArray<InstallerInput>;
         } = payload;
 
         if (!body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
+
+        if (
+          body.selfServiceDescription !== undefined &&
+          body.selfServiceDescription !== null &&
+          body.selfServiceDescription.length > SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The end-user description must be at most ${SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH} characters.`,
+            }),
+          );
 
         const inputs: ReadonlyArray<InstallerInput> = body.installers?.length
           ? body.installers
@@ -34767,6 +34985,7 @@ const createEnterpriseServiceImpl = ({
           manifestUrl: primary.manifestUrl,
           storeId: primary.storeId,
           notes: body.notes ?? null,
+          selfServiceDescription: body.selfServiceDescription ?? null,
           removeOnUnassign: body.removeOnUnassign ?? false,
           createdAt: at,
           updatedAt: at,
@@ -34812,6 +35031,17 @@ const createEnterpriseServiceImpl = ({
 
         if (body.name !== undefined && !body.name.trim())
           return yield* Effect.fail(new EnterpriseBadRequest({ message: "Name is required" }));
+
+        if (
+          body.selfServiceDescription !== undefined &&
+          body.selfServiceDescription !== null &&
+          body.selfServiceDescription.length > SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The end-user description must be at most ${SelfService.SELF_SERVICE_DESCRIPTION_MAX_LENGTH} characters.`,
+            }),
+          );
 
         if (body.installers !== undefined && body.installers.length === 0)
           return yield* Effect.fail(
@@ -34879,6 +35109,10 @@ const createEnterpriseServiceImpl = ({
                 .set({
                   name: body.name?.trim() ?? current.name,
                   notes: body.notes === undefined ? current.notes : body.notes,
+                  selfServiceDescription:
+                    body.selfServiceDescription === undefined
+                      ? current.selfServiceDescription
+                      : body.selfServiceDescription,
                   removeOnUnassign:
                     body.removeOnUnassign === undefined
                       ? current.removeOnUnassign
@@ -41057,6 +41291,17 @@ const createEnterpriseServiceImpl = ({
         if (!app)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
 
+        if (
+          payload.category !== undefined &&
+          payload.category !== null &&
+          payload.category.trim().length > SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The category must be at most ${SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH} characters.`,
+            }),
+          );
+
         const category =
           payload.category === undefined
             ? app.selfServiceCategory
@@ -41086,12 +41331,28 @@ const createEnterpriseServiceImpl = ({
     patchSelfServiceScript: (request, tenantId, scriptId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // Publishing a script makes an executable action available to end
+        // users, so it takes the same step-up as editing a script.
+        yield* requireStepUp(auth, request, origin, "script-change");
+
         const script = yield* db.query.script.findFirst({
           where: { id: scriptId, organizationId: ctx.organization.id },
         });
 
         if (!script)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Script not found" }));
+
+        if (
+          payload.category !== undefined &&
+          payload.category !== null &&
+          payload.category.trim().length > SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH
+        )
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: `The category must be at most ${SelfService.SELF_SERVICE_CATEGORY_MAX_LENGTH} characters.`,
+            }),
+          );
 
         const category =
           payload.category === undefined
@@ -41159,7 +41420,7 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        return yield* selfServiceRunFor(ctx, person.user, scriptId, payload.deviceId);
+        return yield* selfServiceRunFor(ctx, person.user, scriptId, payload.deviceId, request);
       }),
     /**
      * End-user portal: session-authenticated and slug-scoped, never membership.
@@ -41168,17 +41429,12 @@ const createEnterpriseServiceImpl = ({
      */
     getSelfServiceEntry: (request, tenantSlug) =>
       Effect.gen(function* () {
-        const { user } = yield* requireUser(auth, request, origin);
-        const organization = yield* db.query.organization.findFirst({
-          where: { slug: tenantSlug },
-        });
+        const { organization, account } = yield* selfServiceEntryReadContext(
+          request,
+          tenantSlug,
+        );
 
-        if (!organization)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
-          );
-
-        return yield* selfServiceEntryFor(organization, user);
+        return yield* selfServiceEntryFor(organization, account);
       }),
     installSelfServiceEntryApplication: (request, tenantSlug, applicationId, payload) =>
       Effect.gen(function* () {
@@ -41189,7 +41445,21 @@ const createEnterpriseServiceImpl = ({
         );
         const ctx = selfServiceAuditContext(request, organization, account);
 
-        return yield* selfServiceInstallFor(ctx, person, applicationId, payload.deviceId);
+        yield* throttleSelfServiceAction(account.id, "install", applicationId);
+
+        const result = yield* selfServiceInstallFor(
+          ctx,
+          person,
+          applicationId,
+          payload.deviceId,
+        );
+
+        // End users get a safe outcome, never a vendor/installer failure string.
+        return {
+          ...result,
+          message:
+            result.queued === 0 ? SelfService.SELF_SERVICE_UNAVAILABLE_MESSAGE : undefined,
+        };
       }),
     runSelfServiceEntryScript: (request, tenantSlug, scriptId, payload) =>
       Effect.gen(function* () {
@@ -41200,7 +41470,25 @@ const createEnterpriseServiceImpl = ({
         );
         const ctx = selfServiceAuditContext(request, organization, account);
 
-        return yield* selfServiceRunFor(ctx, person, scriptId, payload.deviceId);
+        yield* throttleSelfServiceAction(account.id, "run", scriptId);
+
+        const result = yield* selfServiceRunFor(
+          selfServiceApprovalActor(ctx, organization),
+          person,
+          scriptId,
+          payload.deviceId,
+          request,
+        );
+
+        return {
+          ...result,
+          targets: result.targets.map((target) => ({
+            ...target,
+            skippedReason: target.skippedReason
+              ? "This action could not run on the device. Ask your administrator for help."
+              : null,
+          })),
+        };
       }),
   } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
 

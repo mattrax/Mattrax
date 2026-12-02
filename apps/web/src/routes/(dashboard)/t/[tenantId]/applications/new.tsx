@@ -80,6 +80,7 @@ export default function NewApplicationPage() {
   const [manifestUrl, setManifestUrl] = createSignal("");
   const [storeId, setStoreId] = createSignal("");
   const [notes, setNotes] = createSignal("");
+  const [selfServiceDescription, setSelfServiceDescription] = createSignal("");
 
   const create = useMutation(() => ({
     meta: { inlineError: true },
@@ -93,6 +94,7 @@ export default function NewApplicationPage() {
         manifestUrl: manifestUrl() || null,
         storeId: storeId() || null,
         notes: notes() || null,
+        selfServiceDescription: selfServiceDescription() || null,
       }),
     onSuccess: async ({ id }) => {
       // Navigate immediately: the detail page is a cold load for the new id, and
@@ -221,6 +223,17 @@ export default function NewApplicationPage() {
                   value={notes()}
                   onInput={(e) => setNotes(e.currentTarget.value)}
                   placeholder="Where this app comes from, licensing notes, …"
+                />
+              </Field>
+              <Field
+                label="Self Service description"
+                hint="Optional. Shown to end users in the portal; internal notes are never shown."
+              >
+                <textarea
+                  class={textareaClass}
+                  value={selfServiceDescription()}
+                  onInput={(e) => setSelfServiceDescription(e.currentTarget.value)}
+                  placeholder="What this app is for, in end-user wording."
                 />
               </Field>
               <ErrorText error={create.error} />

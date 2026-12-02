@@ -248,7 +248,17 @@ export const resolveSsoAccount = (input: {
         id: accountId,
         name: input.name ?? input.email,
         email: input.email,
+        // The IdP asserted this address, but Mattrax has not verified it. The
+        // source records that provenance; Self Service additionally requires a
+        // Mattrax-owned verified email identifier before matching by email.
+        //
+        // Follow-up: this path still provisions for any domain the IdP asserts.
+        // The callback proves the tenant's Entra configuration, and adopting an
+        // *existing* account already requires a verified ssoDomain; requiring
+        // the same domain here may break tenants that onboard before proving
+        // DNS, so it stays a documented follow-up rather than a silent change.
         emailVerified: true,
+        source: "sso",
         image: null,
         disabled: false,
         authRevision: RevisionId.make(),

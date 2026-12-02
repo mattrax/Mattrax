@@ -5263,6 +5263,11 @@ export const application = mysqlTable(
     selfService: boolean("self_service").notNull().default(false),
     /** Heading used to group the app in the portal. */
     selfServiceCategory: shortText("self_service_category"),
+    /**
+     * Administrator-authored copy shown to end users. Kept separate from
+     * `notes` so internal sourcing/licensing notes never reach the portal.
+     */
+    selfServiceDescription: text("self_service_description"),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },

@@ -146,6 +146,8 @@ export const TenantExportApplication = Schema.Struct({
   /** Hint only. Object bytes are never part of a bundle. */
   r2Key: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
+  /** End-user Self Service copy; absent on bundles produced before it existed. */
+  selfServiceDescription: Schema.optional(NullableString),
   /** Curated catalogue provenance; absent on manual entries and older bundles. */
   catalogueTitleId: Schema.optional(NullableString),
   catalogueMethodId: Schema.optional(NullableString),

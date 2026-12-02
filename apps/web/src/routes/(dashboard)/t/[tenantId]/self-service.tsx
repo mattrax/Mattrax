@@ -94,6 +94,8 @@ export default function SelfServicePage() {
 
   const installedOnSelected = (app: SelfServiceApplication) =>
     selectedDevice() ? app.installedDeviceIds.includes(selectedDevice()!.id) : false;
+  const pendingOnSelected = (app: SelfServiceApplication) =>
+    selectedDevice() ? app.pendingDeviceIds.includes(selectedDevice()!.id) : false;
 
   const appEligible = (app: SelfServiceApplication) =>
     selectedDevice() ? app.eligibleDeviceIds.includes(selectedDevice()!.id) : false;
@@ -264,12 +266,15 @@ export default function SelfServicePage() {
                                   <Badge variant="outline">{platformLabel(app.platform)}</Badge>
                                 </div>
                                 <div class="mt-auto flex flex-wrap items-center gap-2">
+                                  <Show when={pendingOnSelected(app)}>
+                                    <Badge variant="outline">Installation pending</Badge>
+                                  </Show>
                                   <Show
                                     when={installedOnSelected(app)}
                                     fallback={
                                       <Button
                                         size="sm"
-                                        disabled={!appEligible(app) || install.isPending}
+                                        disabled={!appEligible(app) || pendingOnSelected(app) || install.isPending}
                                         onClick={() =>
                                           install.mutate({
                                             id: app.id,
@@ -285,7 +290,7 @@ export default function SelfServicePage() {
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      disabled={!appEligible(app) || install.isPending}
+                                      disabled={!appEligible(app) || pendingOnSelected(app) || install.isPending}
                                       onClick={() =>
                                         install.mutate({
                                           id: app.id,

@@ -45,14 +45,17 @@ function SelfServiceEntryPage() {
   const qc = useQueryClient();
   const signedIn = () => Boolean(session().data?.user);
   const tenantSlug = () => params.tenantSlug ?? "";
+  const accountId = () => session().data?.user?.id ?? "";
 
   // The query options are enabled on the client only: the session resolves
   // after hydration and this is not a shared-cache surface.
   const entry = useQuery(() =>
-    enterpriseQueries.selfServiceEntry(signedIn() ? tenantSlug() : ""),
+    enterpriseQueries.selfServiceEntry(signedIn() ? tenantSlug() : "", accountId()),
   );
   const refetch = () =>
-    qc.invalidateQueries({ queryKey: enterpriseKeys.selfServiceEntry(tenantSlug()) });
+    qc.invalidateQueries({
+      queryKey: enterpriseKeys.selfServiceEntry(tenantSlug(), accountId()),
+    });
 
   const [deviceId, setDeviceId] = createSignal("");
   const [pending, setPending] = createSignal<string | null>(null);
@@ -94,6 +97,8 @@ function SelfServiceEntryPage() {
 
   const installedOnSelected = (app: SelfServiceApplication) =>
     selectedDevice() ? app.installedDeviceIds.includes(selectedDevice()!.id) : false;
+  const pendingOnSelected = (app: SelfServiceApplication) =>
+    selectedDevice() ? app.pendingDeviceIds.includes(selectedDevice()!.id) : false;
   const appEligible = (app: SelfServiceApplication) =>
     selectedDevice() ? app.eligibleDeviceIds.includes(selectedDevice()!.id) : false;
   const scriptEligible = (script: SelfServiceScript) =>
@@ -291,10 +296,17 @@ function SelfServiceEntryPage() {
                                       <Show when={installedOnSelected(app)}>
                                         <Badge variant="success">Installed</Badge>
                                       </Show>
+                                      <Show when={!installedOnSelected(app) && pendingOnSelected(app)}>
+                                        <Badge variant="outline">Installation pending</Badge>
+                                      </Show>
                                       <Button
                                         size="sm"
                                         variant={installedOnSelected(app) ? "outline" : undefined}
-                                        disabled={!appEligible(app) || pending() !== null}
+                                        disabled={
+                                          !appEligible(app) ||
+                                          pendingOnSelected(app) ||
+                                          pending() !== null
+                                        }
                                         onClick={() => {
                                           const device = selectedDevice();
 
@@ -309,7 +321,11 @@ function SelfServiceEntryPage() {
                                           );
                                         }}
                                       >
-                                        {installedOnSelected(app) ? "Reinstall" : "Install"}
+                                        {installedOnSelected(app)
+                                          ? "Reinstall"
+                                          : pendingOnSelected(app)
+                                            ? "Queued"
+                                            : "Install"}
                                       </Button>
                                       <Show when={!appEligible(app) && app.unavailableReason}>
                                         {(reason) => (

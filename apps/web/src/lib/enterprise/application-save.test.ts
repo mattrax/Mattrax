@@ -6,6 +6,7 @@ import type { ApplicationSaveDraft } from "./application-save";
 const draft = (overrides: Partial<ApplicationSaveDraft> = {}): ApplicationSaveDraft => ({
   name: "Pages",
   notes: null,
+  selfServiceDescription: null,
   removeOnUnassign: false,
   expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
   installers: [],

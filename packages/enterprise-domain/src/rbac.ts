@@ -533,6 +533,16 @@ export const readPermissionFor = (permission: string): Permission | undefined =>
   return companion !== permission && isPermission(companion) ? companion : undefined;
 };
 
+/**
+ * Coarse "does this credential grant any mutation?" fallback for methods that
+ * do not map to a permission.
+ *
+ * `self_service.use` is deliberately excluded: it authorises one bounded
+ * self-service action, not general tenant writes. Tokens that hold it reach
+ * `installSelfServiceApplication`/`runSelfServiceScript` through their mapped
+ * required permission; treating it as a write grant here would let a narrowly
+ * scoped token fall through to an unmapped admin mutation.
+ */
 export const hasAnyWritePermission = (permissions: ReadonlySet<string>): boolean =>
   [...permissions].some(
     (permission) =>

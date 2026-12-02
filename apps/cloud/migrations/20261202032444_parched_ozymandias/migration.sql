@@ -1,0 +1,1 @@
+ALTER TABLE `application` ADD `self_service_description` text;

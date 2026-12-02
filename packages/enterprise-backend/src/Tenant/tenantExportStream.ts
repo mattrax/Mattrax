@@ -538,6 +538,7 @@ export const readExportSectionPage = (
         sha256: application.sha256,
         r2Key: application.r2Key,
         notes: application.notes,
+        selfServiceDescription: application.selfServiceDescription,
         catalogueTitleId: application.catalogueTitleId,
         catalogueMethodId: application.catalogueMethodId,
         catalogueTarget: application.catalogueTarget,
