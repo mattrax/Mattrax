@@ -310,6 +310,7 @@ jobs:
           npx vitest run \
             apps/cloud/src/osPolicyMigration.mysql.test.ts \
             apps/cloud/src/entraComplianceMigration.mysql.test.ts \
+            apps/cloud/src/migrationReplay.mysql.test.ts \
             apps/docker/src/cronLock.mysql.test.ts \
             packages/enterprise-api/tests/policySummaryMysql.test.ts \
             packages/enterprise-api/tests/policyDeploymentMysql.test.ts \
@@ -337,6 +338,7 @@ jobs:
             const expected = [
               "osPolicyMigration.mysql.test.ts",
               "entraComplianceMigration.mysql.test.ts",
+              "migrationReplay.mysql.test.ts",
               "cronLock.mysql.test.ts",
               "policySummaryMysql.test.ts",
               "policyDeploymentMysql.test.ts",

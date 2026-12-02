@@ -78,7 +78,7 @@ describe.skipIf(!enabled)("MySQL migration replay", () => {
   beforeAll(async () => {
     admin = await connect(false);
     await createDatabase();
-  });
+  }, 180_000);
 
   afterAll(async () => {
     await connection?.end();

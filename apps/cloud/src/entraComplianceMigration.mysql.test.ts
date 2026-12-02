@@ -58,7 +58,7 @@ describe.skipIf(!enabled)("entra compliance migration replay", () => {
 
       applied.push(directory);
     }
-  });
+  }, 180_000);
 
   afterAll(async () => {
     await fixture?.dispose();
