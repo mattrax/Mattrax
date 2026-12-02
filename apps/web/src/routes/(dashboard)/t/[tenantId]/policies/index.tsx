@@ -5,15 +5,16 @@ import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/commo
 import EntityHoverCard from "~/components/entity-hover-card";
 import TimeHoverCard from "~/components/time-hover-card";
 import EntityActions from "~/components/mdm/entity-actions";
-import { EntityQueryBar, formatEntityQuery, parseEntityQuery } from "~/components/mdm/entity-query";
-import type { EntityCondition, EntityField } from "~/components/mdm/entity-query";
+import EntityQueryBar from "~/components/mdm/entity-query";
+import { formatEntityQuery, parseEntityQuery } from "@mattrax/enterprise-domain/client";
+import type { EntityCondition, EntityField } from "@mattrax/enterprise-domain/client";
 import { MdmServerTable } from "~/components/mdm/entity-table";
 import type { MdmSortState } from "~/components/mdm/entity-table";
 import { Badge } from "@mattrax/ui";
 import { ShieldCheck } from "~/components/ui/app-icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@mattrax/ui";
-import { enterprise } from "~/lib/enterprise";
-import type { PolicyRow } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import type { PolicyRow } from "@mattrax/enterprise-domain/client";
 import {
   isPolicyEnabled,
   policyRowDeliveryPresentation,
@@ -24,7 +25,7 @@ import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 import { preloadPage } from "~/lib/page-data";
 import { queryClient } from "~/lib/query-client";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { collectAllMatching } from "~/lib/bulk-selection";
 
 const PAGE_SIZE = 50;

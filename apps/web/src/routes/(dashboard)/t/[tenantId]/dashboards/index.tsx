@@ -37,8 +37,10 @@ import {
   Search,
   Star,
 } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardSummary } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardSummary } from "@mattrax/enterprise-domain/client";
 import { errorMessage } from "~/lib/errors";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
@@ -153,8 +155,12 @@ export default function DashboardsPage() {
       setCreateOpen(false);
       setName("");
       setError(null);
-      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }));
-      void invalidate();
+      // The destination page refreshes the dashboard list once it has landed:
+      // invalidating from this action holds the router's transition open, so the
+      // destination renders once and then never updates.
+      navigate(routes.tenant(params.tenantId).dashboard(result.id, { edit: "1" }), {
+        state: { refreshDashboardCaches: true },
+      });
     },
     onError: (cause) => setError(errorMessage(cause, "Could not create the dashboard. Try again.")),
   }));

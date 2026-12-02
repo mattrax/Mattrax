@@ -12,10 +12,7 @@ import {
 } from "@mattrax/crypto";
 import { loadPkijs } from "@mattrax/mdm-pki";
 import type { Asn1jsModule, PkijsModule } from "@mattrax/mdm-pki";
-import {
-  APPLE_ROOT_CA,
-  APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
-} from "./appleCerts.js";
+import { APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES } from "./appleCerts.js";
 import { parseCertificateMetadata } from "./certificate.js";
 
 const RSA_ALGORITHM = {
@@ -157,6 +154,32 @@ export const sanitizeApnsVendorCertificate = async (
 };
 
 /**
+ * The WWDR intermediate and root that issued a vendor certificate.
+ *
+ * Apple has issued vendor certificates under G2–G6. The APNs plist must carry
+ * the matching chain, and the validator must accept any of them; assuming G3
+ * fails silently for a certificate Apple reissued under G4 or G5.
+ */
+export const apnsVendorCertificateAuthority = async (
+  certificatePem: string,
+): Promise<{ readonly certificatePem: string; readonly rootPem: string } | null> => {
+  const certificate = await sanitizeApnsVendorCertificate(certificatePem);
+  const pkijs = await loadPkijs();
+  const parsed = pkijs.Certificate.fromBER(certificate.der);
+
+  for (const authority of APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES) {
+    const intermediate = pkijs.Certificate.fromBER(
+      pemDecode("CERTIFICATE", authority.certificatePem),
+    );
+
+    if (await parsed.verify(intermediate).catch(() => false))
+      return { certificatePem: authority.certificatePem, rootPem: authority.rootPem };
+  }
+
+  return null;
+};
+
+/**
  * Build the Apple plist around an already-generated CSR.
  *
  * Splitting this from key generation lets a deployment generate and retain its
@@ -172,10 +195,15 @@ export async function buildApnsCsrPlist(
   if (vendor) {
     const certificate = await sanitizeApnsVendorCertificate(vendor.certificatePem);
 
+    const authority = await apnsVendorCertificateAuthority(certificate.certificatePem);
+
     certificateChain = [
       certificate.certificatePem.trim(),
-      APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY.trim(),
-      APPLE_ROOT_CA.trim(),
+      ...(authority
+        ? [authority.certificatePem.trim(), authority.rootPem.trim()]
+        : // A self-signed test fixture has no Apple chain. Production vendor
+          // certificates always match one of the authorities above.
+          []),
     ].join("\n");
     signature = arrayBufferToBase64(await signApnsCsr(csrDer, vendor.privateKeyPem));
   }
@@ -268,14 +296,18 @@ export const validateApnsVendorIdentity = async (
   const certificate = await sanitizeApnsVendorCertificate(vendor.certificatePem);
   const pkijs = await loadPkijs();
   const parsed = pkijs.Certificate.fromBER(certificate.der);
-  const wwdr = pkijs.Certificate.fromBER(
-    pemDecode(
-      "CERTIFICATE",
-      APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
-    ),
-  );
+  let appleIssued = false;
 
-  const appleIssued = await parsed.verify(wwdr).catch(() => false);
+  for (const authority of APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES) {
+    const intermediate = pkijs.Certificate.fromBER(
+      pemDecode("CERTIFICATE", authority.certificatePem),
+    );
+
+    if (await parsed.verify(intermediate).catch(() => false)) {
+      appleIssued = true;
+      break;
+    }
+  }
   const selfIssued =
     parsed.issuer.isEqual(parsed.subject) && (await parsed.verify(parsed).catch(() => false));
 

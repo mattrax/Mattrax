@@ -7,6 +7,7 @@ import { AutopilotDeviceInfo } from "./Autopilot.js";
 import { GroupMembershipKind } from "./Group.js";
 import { NullableString } from "./Errors.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
+import { CatalogueDeviceState } from "./catalogueState.js";
 import { SoftwareUpdateSummaryResponse } from "./softwareUpdates.js";
 import { WindowsFailurePhase } from "@mattrax/management-backend";
 import { canTransition, isTerminalState } from "./stateMachine.js";
@@ -516,6 +517,7 @@ export const DeviceRow = Schema.Struct({
    * current.
    */
   applicationsStale: Schema.optional(Schema.Boolean),
+
   /** Android Management API state; absent for Apple and Windows devices. */
   android: Schema.optional(Schema.NullOr(AndroidDeviceInfo)),
   /** Windows security inventory and policy delivery state. */
@@ -590,6 +592,8 @@ export type DeviceApplication = typeof DeviceApplication.Type;
 
 export const DeviceApplicationsResponse = Schema.Struct({
   applications: Schema.Array(DeviceApplication),
+  /** Catalogue titles assigned to or installed on this device. */
+  catalogue: Schema.Array(CatalogueDeviceState),
 });
 
 export type DeviceApplicationsResponse = typeof DeviceApplicationsResponse.Type;
@@ -1008,7 +1012,7 @@ export const DeviceManagedCertificateInfo = Schema.Struct({
 
 export type DeviceManagedCertificateInfo = typeof DeviceManagedCertificateInfo.Type;
 
-/** APNs delivery state for a single Apple device. */
+/** Error codes Apple reports when a push cannot be delivered. */
 export const DevicePushErrorCode = Schema.Literals(["invalid_token", "delivery_failed"]);
 
 export type DevicePushErrorCode = typeof DevicePushErrorCode.Type;

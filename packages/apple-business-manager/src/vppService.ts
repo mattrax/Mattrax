@@ -21,6 +21,7 @@ import type {
   VppStore,
   VppTenantPatch,
   VppTenantRecord,
+  VppUserAssignmentInsert,
   VppUserAssignmentPatch,
   VppUserAssignmentRecord,
   VppUserRecord,
@@ -1097,13 +1098,19 @@ export const assignVppUserLicences = (input: {
     }
 
     /** Persist one row without letting a collision abort the rest of the batch. */
-    const persistUser = (entry: {
-      readonly userId: string;
-      readonly clientUserId: string | null;
-      readonly state: "assigned" | "pending" | "failed";
-      readonly eventId?: string | null;
-      readonly lastError?: string | null;
-    }): Effect.Effect<boolean, never, never> =>
+    const persistUser = (
+      entry: {
+        readonly userId: string;
+        readonly eventId?: string | null;
+        readonly lastError?: string | null;
+      } & (
+        | {
+            readonly state: "assigned" | "pending" | "revoked";
+            readonly clientUserId: string;
+          }
+        | { readonly state: "failed"; readonly clientUserId: string | null }
+      ),
+    ): Effect.Effect<boolean, never, never> =>
       Effect.gen(function* () {
         const patch: VppUserAssignmentPatch = {
           clientUserId: entry.clientUserId,
@@ -1114,18 +1121,26 @@ export const assignVppUserLicences = (input: {
           updatedAt: timestamp,
         };
 
+        const insertFields = {
+          userId: entry.userId,
+          adamId: assetId,
+          pricingParam: asset.pricingParam,
+          eventId: entry.eventId ?? null,
+          lastError: entry.lastError ?? null,
+          updatedAt: timestamp,
+          createdAt: timestamp,
+        };
+        const insert: VppUserAssignmentInsert =
+          entry.state === "failed"
+            ? { ...insertFields, state: "failed", clientUserId: entry.clientUserId }
+            : { ...insertFields, state: entry.state, clientUserId: entry.clientUserId };
+
         const outcome = assignmentByUser.has(entry.userId)
           ? yield* input.store
               .updateUserAssignment(input.organizationId, entry.userId, assetId, patch)
               .pipe(Effect.result)
           : yield* input.store
-              .insertUserAssignment(input.organizationId, {
-                ...patch,
-                userId: entry.userId,
-                adamId: assetId,
-                clientUserId: entry.clientUserId,
-                createdAt: timestamp,
-              })
+              .insertUserAssignment(input.organizationId, insert)
               .pipe(Effect.result);
 
         return Predicate.isTagged(outcome, "Success");

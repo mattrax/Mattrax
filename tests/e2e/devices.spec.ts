@@ -227,6 +227,8 @@ async function mockDeviceDetail(
         });
       case "/diagnostics":
         return fulfillJson(route, { supported: true, archives: [] });
+      case "/patch-status":
+        return fulfillJson(route, { deviceId: id, deviceName: fixture.name, policies: [] });
       default:
         throw new Error(`Unmocked device detail endpoint: ${suffix}`);
     }
@@ -619,7 +621,23 @@ test.describe("device fleet management", () => {
     const { tenant } = await bootstrapSession(page, "Virtual Fleet");
     await mockFleetSearch(page, tenant.id, 200, 24);
 
-    await gotoHydrated(page, `/t/${tenant.slug}/devices?pageSize=200`);
+    // Only the first few custom attributes are visible by default now, so opt
+    // into every column: the case is about a genuinely wide table.
+    const columns = [
+      "name",
+      "status",
+      "health",
+      "osUpdate",
+      "platform",
+      "serial",
+      "model",
+      "lastSeen",
+      ...Array.from({ length: 24 }, (_, index) => `attribute:custom_${index}`),
+    ];
+    await gotoHydrated(
+      page,
+      `/t/${tenant.slug}/devices?pageSize=200&columns=${encodeURIComponent(columns.join(","))}`,
+    );
 
     const viewport = page.getByRole("region", { name: "Data table" });
     const table = page.getByRole("table", { name: "Data table" });

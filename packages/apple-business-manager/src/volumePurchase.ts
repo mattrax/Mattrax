@@ -275,31 +275,22 @@ export type VppAssignment = {
   readonly pricingParam?: string;
 };
 
+/** Apple takes device serials or user Apple Accounts, never both. */
+export type VppLicenceTarget =
+  | { readonly serialNumbers: ReadonlyArray<string>; readonly clientUserIds?: never }
+  | { readonly clientUserIds: ReadonlyArray<string>; readonly serialNumbers?: never };
+
 export type VppClient = {
   readonly listAssets: (contentToken: string) => Effect.Effect<VppAsset[], VppError>;
   readonly listAssignments: (contentToken: string) => Effect.Effect<VppAssignment[], VppError>;
-  /**
-   * Associate a licence with device serials or user Apple Accounts. Apple
-   * accepts exactly one of `serialNumbers` and `clientUserIds` in a request;
-   * the service always passes one non-empty list.
-   */
+  /** Associate a licence with device serials or user Apple Accounts. */
   readonly associateAssets: (
     contentToken: string,
-    input: {
-      readonly adamId: string;
-      readonly pricingParam?: string;
-      readonly serialNumbers?: ReadonlyArray<string>;
-      readonly clientUserIds?: ReadonlyArray<string>;
-    },
+    input: { readonly adamId: string; readonly pricingParam?: string } & VppLicenceTarget,
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly disassociateAssets: (
     contentToken: string,
-    input: {
-      readonly adamId: string;
-      readonly pricingParam?: string;
-      readonly serialNumbers?: ReadonlyArray<string>;
-      readonly clientUserIds?: ReadonlyArray<string>;
-    },
+    input: { readonly adamId: string; readonly pricingParam?: string } & VppLicenceTarget,
   ) => Effect.Effect<{ readonly eventId?: string }, VppError>;
   readonly revokeAssets: (
     contentToken: string,
@@ -601,27 +592,16 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
       });
     }).pipe(Effect.provide(clientLayer));
 
-  /**
-   * Apple's associate/disassociate body names the target list explicitly.
-   * Sending both lists is rejected by Apple, so only the populated one is
-   * included; the service validates that one exists before calling.
-   */
-  const licenceTarget = (input: {
-    readonly serialNumbers?: ReadonlyArray<string>;
-    readonly clientUserIds?: ReadonlyArray<string>;
-  }) =>
-    input.clientUserIds?.length
-      ? { clientUserIds: [...input.clientUserIds] }
-      : { serialNumbers: [...(input.serialNumbers ?? [])] };
+  /** Apple's associate/disassociate body names exactly one target list. */
+  const licenceTarget = (input: VppLicenceTarget) => {
+    if (input.clientUserIds !== undefined) return { clientUserIds: [...input.clientUserIds] };
+
+    return { serialNumbers: [...input.serialNumbers] };
+  };
 
   const associateAssets = (
     contentToken: string,
-    input: {
-      readonly adamId: string;
-      readonly pricingParam?: string;
-      readonly serialNumbers?: ReadonlyArray<string>;
-      readonly clientUserIds?: ReadonlyArray<string>;
-    },
+    input: { readonly adamId: string; readonly pricingParam?: string } & VppLicenceTarget,
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
       const response = yield* request(
@@ -642,12 +622,7 @@ export const makeVppClient = (config: VppApiConfig = {}): VppClient => {
 
   const disassociateAssets = (
     contentToken: string,
-    input: {
-      readonly adamId: string;
-      readonly pricingParam?: string;
-      readonly serialNumbers?: ReadonlyArray<string>;
-      readonly clientUserIds?: ReadonlyArray<string>;
-    },
+    input: { readonly adamId: string; readonly pricingParam?: string } & VppLicenceTarget,
   ): Effect.Effect<{ readonly eventId?: string }, VppError> =>
     Effect.gen(function* () {
       const response = yield* request(

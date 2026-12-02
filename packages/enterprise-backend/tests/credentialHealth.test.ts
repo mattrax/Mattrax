@@ -17,7 +17,7 @@ import {
   summarizeDeviceCertificates,
 } from "../src/Device/credentialHealth.ts";
 import { runMaintenance } from "../src/Tenant/maintenance.ts";
-import type { CredentialExpiryNotifier } from "../src/Tenant/maintenance.ts";
+import type { CredentialExpiryNotifier } from "../src/Tenant/sweeps/credentialAlerts.ts";
 import { makeDb, runEffect } from "./helpers.js";
 
 if (typeof crypto !== "undefined" && crypto.subtle !== undefined) {

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ENTRA_COMPLIANCE_CONFIG,
+  DEFAULT_ENTRA_COMPLIANCE_RULES,
   ENTRA_COMPLIANCE_CAPABILITIES,
   applyEntraComplianceGrace,
+  applyEntraComplianceRuleGrace,
   buildEntraComplianceReport,
   deriveEntraCompliance,
   entraComplianceConfigProblem,
+  entraComplianceRuleProblem,
+  entraComplianceRulesProblem,
   entraComplianceStateChanged,
   entraDeviceMapping,
   mergeEntraComplianceConfig,
@@ -13,6 +17,9 @@ import {
 import type {
   DeviceHealth,
   EntraComplianceConfig,
+  EntraComplianceEvidence,
+  EntraComplianceRule,
+  EntraComplianceRuleId,
   OsComplianceInfo,
   EntraComplianceDeviceInput,
 } from "./index.js";
@@ -337,5 +344,476 @@ describe("Entra compliance report and capability honesty", () => {
         directGraph: false,
         partnerRequired: true,
       });
+  });
+});
+
+const rule = (overrides: Partial<EntraComplianceRule> = {}): EntraComplianceRule => ({
+  id: "managed",
+  enabled: true,
+  graceMinutes: 0,
+  ...overrides,
+});
+
+const deriveWith = (input: {
+  config?: Partial<EntraComplianceConfig>;
+  device?: Partial<EntraComplianceDeviceInput>;
+  evidence?: EntraComplianceEvidence;
+  osCompliance?: OsComplianceInfo | null;
+  health?: Partial<DeviceHealth>;
+}) =>
+  deriveEntraCompliance({
+    device: windows(input.device),
+    health: healthy(input.health),
+    osCompliance: input.osCompliance ?? os(),
+    config: config({ rules: [], ...input.config }),
+    evidence: input.evidence ?? {},
+  });
+
+describe("Entra compliance ordered rules", () => {
+  it("reports managed enrollment and rejects BYOD or an unreleased ADE device", () => {
+    const rules = [rule({ id: "managed" })];
+
+    expect(deriveWith({ config: { rules } }).state).toBe("compliant");
+    expect(
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "iOS" },
+        evidence: { appleEnrollmentMode: "user" },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.managed.failed", severity: "error" }),
+      ]),
+    );
+    expect(
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "macOS" },
+        evidence: { awaitingConfiguration: true },
+      }).state,
+    ).toBe("non-compliant");
+    expect(
+      deriveWith({ config: { rules }, evidence: { supervised: false } }).reasons,
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ code: "rule.managed.failed" })]));
+  });
+
+  it("evaluates encryption only where the platform has FileVault, BitLocker or Android evidence", () => {
+    const rules = [rule({ id: "encryption" })];
+
+    expect(deriveWith({ config: { rules }, evidence: { encryption: "enabled" } }).state).toBe(
+      "compliant",
+    );
+    expect(
+      deriveWith({ config: { rules }, evidence: { encryption: "disabled" } }).reasons,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.encryption.failed", severity: "error" }),
+      ]),
+    );
+    expect(
+      deriveWith({ config: { rules }, evidence: { encryption: "unknown" } }).state,
+    ).toBe("unknown");
+    expect(
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "iOS" },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.encryption.not_applicable" }),
+      ]),
+    );
+  });
+
+  it("requires a passcode on iOS, iPadOS and Android only", () => {
+    const rules = [rule({ id: "passcode" })];
+    const ios = (evidence: EntraComplianceEvidence) =>
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "iOS" },
+        evidence,
+      });
+
+    expect(ios({ passcodeSet: true }).state).toBe("compliant");
+    expect(ios({ passcodeSet: false }).reasons).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.passcode.failed" })]),
+    );
+    expect(ios({ passcodeSet: null }).state).toBe("unknown");
+    expect(
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "macOS" },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.passcode.not_applicable" })]),
+    );
+  });
+
+  it("requires the platform firewall on macOS and Windows", () => {
+    const rules = [rule({ id: "firewall" })];
+    const macos = (evidence: EntraComplianceEvidence) =>
+      deriveWith({
+        config: { rules },
+        device: { proto: "apple", osEdition: "macOS" },
+        evidence,
+      });
+
+    expect(macos({ firewallEnabled: true }).state).toBe("compliant");
+    expect(macos({ firewallEnabled: false }).reasons).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.firewall.failed" })]),
+    );
+    expect(macos({}).state).toBe("unknown");
+    expect(
+      deriveWith({
+        config: { rules },
+        device: { proto: "android" },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.firewall.not_applicable" })]),
+    );
+  });
+
+  it("separates jailbreak (Apple) from root (Android)", () => {
+    const jailbreak = [rule({ id: "jailbreak" })];
+    const root = [rule({ id: "root" })];
+
+    expect(
+      deriveWith({
+        config: { rules: jailbreak },
+        device: { proto: "apple", osEdition: "iOS" },
+        evidence: { compromised: false },
+      }).state,
+    ).toBe("compliant");
+    expect(
+      deriveWith({
+        config: { rules: jailbreak },
+        device: { proto: "apple", osEdition: "iOS" },
+        evidence: { compromised: true },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.jailbreak.failed" })]),
+    );
+    expect(
+      deriveWith({
+        config: { rules: root },
+        device: { proto: "android" },
+        evidence: { compromised: true },
+      }).reasons,
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ code: "rule.root.failed" })]));
+    expect(
+      deriveWith({
+        config: { rules: jailbreak },
+        device: { proto: "android" },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.jailbreak.not_applicable" })]),
+    );
+  });
+
+  it("fails a stale check-in and an empty disk, and treats missing numbers as unknown", () => {
+    const stale = [rule({ id: "staleCheckIn", threshold: 7 })];
+    const disk = [rule({ id: "diskSpace", threshold: 10 })];
+
+    expect(deriveWith({ config: { rules: stale }, evidence: { daysSinceCheckIn: 3 } }).state).toBe(
+      "compliant",
+    );
+    expect(
+      deriveWith({ config: { rules: stale }, evidence: { daysSinceCheckIn: 8 } }).reasons,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.stale_check_in.failed" }),
+      ]),
+    );
+    expect(deriveWith({ config: { rules: stale }, evidence: {} }).state).toBe("unknown");
+    expect(deriveWith({ config: { rules: disk }, evidence: { freeDiskGb: 50 } }).state).toBe(
+      "compliant",
+    );
+    expect(
+      deriveWith({ config: { rules: disk }, evidence: { freeDiskGb: 1 } }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.disk_space.failed" })]),
+    );
+    expect(deriveWith({ config: { rules: disk }, evidence: {} }).state).toBe("unknown");
+  });
+
+  it("requires an installed app and an applied configuration kind", () => {
+    const app = [rule({ id: "requiredApp", target: "com.example.app" })];
+    const profile = [rule({ id: "requiredProfile", target: "mttx.apple.settings" })];
+
+    expect(
+      deriveWith({
+        config: { rules: app },
+        evidence: { installedAppIds: ["com.example.app"], appInventoryReported: true },
+      }).state,
+    ).toBe("compliant");
+    expect(
+      deriveWith({
+        config: { rules: app },
+        evidence: { installedAppIds: ["com.other.app"], appInventoryReported: true },
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.required_app.failed" })]),
+    );
+    expect(
+      deriveWith({
+        config: { rules: app },
+        evidence: { installedAppIds: [], appInventoryReported: false },
+      }).state,
+    ).toBe("unknown");
+    expect(
+      deriveWith({
+        config: { rules: profile },
+        evidence: { profileKinds: ["mttx.apple.settings"] },
+      }).state,
+    ).toBe("compliant");
+    expect(
+      deriveWith({ config: { rules: profile }, evidence: { profileKinds: [] } }).reasons,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.required_profile.failed" }),
+      ]),
+    );
+    expect(deriveWith({ config: { rules: profile }, evidence: {} }).state).toBe("unknown");
+  });
+
+  it("reuses the OS-policy evidence and keeps a feed outage non-blocking", () => {
+    const rules = [rule({ id: "osMinimum" })];
+
+    expect(
+      deriveWith({
+        config: { rules },
+        osCompliance: os({ status: "below-minimum", reason: "below_minimum" }),
+      }).reasons,
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ code: "os.below_minimum" })]));
+    expect(
+      deriveWith({
+        config: { rules },
+        osCompliance: os({
+          status: "unknown",
+          reason: "version_not_in_feed",
+          minimumVersion: "14.0",
+          platform: "macos",
+        }),
+        device: { proto: "apple", osEdition: "macOS" },
+      }).state,
+    ).toBe("unknown");
+    expect(
+      deriveWith({
+        config: { rules },
+        osCompliance: os({
+          status: "unknown",
+          reason: "feed_unavailable",
+          minimumVersion: "14.0",
+          platform: "macos",
+        }),
+        device: { proto: "apple", osEdition: "macOS" },
+      }).state,
+    ).toBe("compliant");
+    expect(
+      deriveWith({
+        config: { rules },
+        osCompliance: os({
+          minimumVersion: null,
+          status: "unknown",
+          reason: "platform_not_covered",
+        }),
+      }).reasons,
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "rule.os_minimum.not_applicable" })]),
+    );
+  });
+
+  it("emits rule reasons in the configured order", () => {
+    const result = deriveWith({
+      config: {
+        rules: [
+          rule({ id: "diskSpace", threshold: 100 }),
+          rule({ id: "managed" }),
+          rule({ id: "encryption" }),
+        ],
+      },
+      evidence: { freeDiskGb: 1, encryption: "disabled" },
+    });
+
+    expect(result.reasons.map((reason) => reason.code)).toEqual(
+      expect.arrayContaining([
+        "rule.disk_space.failed",
+        "rule.managed.ok",
+        "rule.encryption.failed",
+      ]),
+    );
+
+    const codes = result.reasons.map((reason) => reason.code);
+    const disk = codes.indexOf("rule.disk_space.failed");
+    const managed = codes.indexOf("rule.managed.ok");
+    const encryption = codes.indexOf("rule.encryption.failed");
+
+    expect(disk).toBeLessThan(managed);
+    expect(managed).toBeLessThan(encryption);
+  });
+
+  it("applies grace per rule and persists an independent clock", () => {
+    const start = new Date("2026-11-20T00:00:00.000Z");
+    const result = deriveEntraCompliance({
+      device: windows(),
+      health: healthy(),
+      config: config({
+        rules: [
+          rule({ id: "diskSpace", threshold: 10, graceMinutes: 60 }),
+          rule({ id: "encryption", graceMinutes: 0 }),
+        ],
+      }),
+      evidence: { freeDiskGb: 1, encryption: "disabled" },
+    });
+    const first = applyEntraComplianceRuleGrace({
+      result,
+      config: config({
+        rules: [
+          rule({ id: "diskSpace", threshold: 10, graceMinutes: 60 }),
+          rule({ id: "encryption", graceMinutes: 0 }),
+        ],
+      }),
+      nonCompliantSince: null,
+      ruleNonCompliantSince: null,
+      now: start,
+    });
+
+    expect(first.state).toBe("non-compliant");
+    expect(first.reasons.find((item) => item.code === "rule.disk_space.failed")).toMatchObject({
+      severity: "warning",
+      graceUntil: new Date(start.getTime() + 60 * 60_000).toISOString(),
+    });
+    expect(first.ruleNonCompliantSince.diskSpace).toBe(start.toISOString());
+    expect(first.ruleNonCompliantSince.encryption).toBe(start.toISOString());
+
+    const onlyDisk = deriveEntraCompliance({
+      device: windows(),
+      health: healthy(),
+      config: config({ rules: [rule({ id: "diskSpace", threshold: 10, graceMinutes: 60 })] }),
+      evidence: { freeDiskGb: 1 },
+    });
+    const inside = applyEntraComplianceRuleGrace({
+      result: onlyDisk,
+      config: config({ rules: [rule({ id: "diskSpace", threshold: 10, graceMinutes: 60 })] }),
+      nonCompliantSince: null,
+      ruleNonCompliantSince: { diskSpace: start.toISOString() },
+      now: new Date(start.getTime() + 30 * 60_000),
+    });
+
+    expect(inside.state).toBe("compliant");
+
+    const expired = applyEntraComplianceRuleGrace({
+      result: onlyDisk,
+      config: config({ rules: [rule({ id: "diskSpace", threshold: 10, graceMinutes: 60 })] }),
+      nonCompliantSince: null,
+      ruleNonCompliantSince: { diskSpace: start.toISOString() },
+      now: new Date(start.getTime() + 61 * 60_000),
+    });
+
+    expect(expired.state).toBe("non-compliant");
+
+    const recovered = applyEntraComplianceRuleGrace({
+      result: deriveWith({ config: { rules: [] } }),
+      config: config({ rules: [] }),
+      nonCompliantSince: null,
+      ruleNonCompliantSince: { diskSpace: start.toISOString() },
+      now: start,
+    });
+
+    expect(recovered.ruleNonCompliantSince).toEqual({});
+  });
+
+  it("treats missing evidence as unknown unless the tenant opts into blocking", () => {
+    const rules = [rule({ id: "firewall" })];
+    const unknown = deriveWith({ config: { rules } });
+
+    expect(unknown.state).toBe("unknown");
+    expect(unknown.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "rule.firewall.unknown", severity: "warning" }),
+      ]),
+    );
+
+    const blocked = deriveWith({ config: { rules, unknownIsNonCompliant: true } });
+    expect(blocked.state).toBe("non-compliant");
+    expect(blocked.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: "capability.unknown_evidence", severity: "error" }),
+      ]),
+    );
+
+    const graced = applyEntraComplianceRuleGrace({
+      result: deriveWith({
+        config: { rules: [rule({ id: "firewall", graceMinutes: 60 })], unknownIsNonCompliant: true },
+      }),
+      config: config({
+        rules: [rule({ id: "firewall", graceMinutes: 60 })],
+        unknownIsNonCompliant: true,
+      }),
+      nonCompliantSince: null,
+      ruleNonCompliantSince: null,
+      now: new Date("2026-11-20T00:00:00.000Z"),
+    });
+
+    expect(graced.state).toBe("unknown");
+  });
+});
+
+describe("Entra compliance rule validation and migration", () => {
+  it("rejects unknown ids, duplicates, out-of-range values and missing targets", () => {
+    expect(
+      entraComplianceRuleProblem(rule({ id: "not-a-rule" as EntraComplianceRuleId })),
+    ).toContain("not a recognised");
+    expect(
+      entraComplianceRulesProblem([rule({ id: "managed" }), rule({ id: "managed" })]),
+    ).toContain("more than once");
+    expect(entraComplianceRuleProblem(rule({ graceMinutes: -1 }))).toContain("grace");
+    expect(entraComplianceRuleProblem(rule({ graceMinutes: 1.5 }))).toContain("grace");
+    expect(
+      entraComplianceRuleProblem(rule({ id: "staleCheckIn", threshold: 0 })),
+    ).toContain("days");
+    expect(
+      entraComplianceRuleProblem(rule({ id: "staleCheckIn", threshold: 400 })),
+    ).toContain("days");
+    expect(entraComplianceRuleProblem(rule({ id: "diskSpace", threshold: 0 }))).toContain("GB");
+    expect(entraComplianceRuleProblem(rule({ id: "requiredApp" }))).toContain("bundle");
+    expect(
+      entraComplianceRuleProblem(rule({ id: "requiredProfile", target: "   " })),
+    ).toContain("configuration kind");
+    expect(
+      entraComplianceRuleProblem(rule({ id: "requiredApp", target: "x".repeat(256) })),
+    ).toContain("255");
+    expect(entraComplianceRulesProblem([rule(), rule({ id: "osMinimum" })])).toBeNull();
+    expect(entraComplianceConfigProblem({ rules: [rule({ id: "managed" })] })).toBeNull();
+    expect(
+      entraComplianceConfigProblem({
+        rules: [rule({ id: "managed" }), rule({ id: "managed" })],
+      }),
+    ).toContain("more than once");
+  });
+
+  it("migrates the OS toggle into the rule list and keeps the legacy default", () => {
+    expect(DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules).toEqual(DEFAULT_ENTRA_COMPLIANCE_RULES);
+    expect(DEFAULT_ENTRA_COMPLIANCE_RULES.map((entry) => entry.id)).toEqual([
+      "managed",
+      "osMinimum",
+    ]);
+
+    const disabled = mergeEntraComplianceConfig(config(), { includeOsPolicy: false });
+    expect(disabled.includeOsPolicy).toBe(false);
+    expect(disabled.rules.find((entry) => entry.id === "osMinimum")?.enabled).toBe(false);
+
+    const enabled = mergeEntraComplianceConfig(disabled, { includeOsPolicy: true });
+    expect(enabled.rules.find((entry) => entry.id === "osMinimum")?.enabled).toBe(true);
+
+    const replaced = mergeEntraComplianceConfig(config(), {
+      rules: [rule({ id: "managed" }), rule({ id: "osMinimum", enabled: false })],
+    });
+    expect(replaced.includeOsPolicy).toBe(false);
+
+    const completed = mergeEntraComplianceConfig(config(), {
+      rules: [rule({ id: "staleCheckIn" })],
+    });
+    expect(completed.rules[0]?.threshold).toBe(7);
   });
 });

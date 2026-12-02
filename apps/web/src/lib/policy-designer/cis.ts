@@ -645,7 +645,6 @@ export const applyCisTemplateToSelections = (options: {
   };
 };
 
-/** Unique catalogue collections a set of controls needs loaded. */
 export const cisRequiredCollections = (
   template: CompiledCisTemplate,
   controlIds: ReadonlyArray<string>,

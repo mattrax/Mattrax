@@ -149,8 +149,6 @@ import { EnterpriseTenantReadErrors } from "../Errors.js";
 import { EnterpriseTenantAccountRemoveErrors } from "../Errors.js";
 import { EnterpriseTenantValidatedReadErrors } from "../Errors.js";
 import { EnterpriseTenantWriteErrors } from "../Errors.js";
-import { EntraDirectorySyncResult } from "../Tenant.js";
-import { EntraDirectorySyncStatus } from "../Tenant.js";
 import { EntraDomainsResponse } from "../Tenant.js";
 import { GoogleDirectoryCredentialsRequest } from "../Tenant.js";
 import { GoogleDirectorySyncResult } from "../Tenant.js";
@@ -172,7 +170,7 @@ import { TenantOwnershipTransferResponse } from "../Tenant.js";
 
 import { SaveApplicationRequest } from "../Application.js";
 import { PatchDeviceRequest } from "../Device.js";
-import { PatchEntraDirectorySyncRequest } from "../Tenant.js";
+
 import { PatchGoogleDirectorySyncRequest } from "../Tenant.js";
 import { PatchPolicyRequest } from "../Policy.js";
 import { PatchSsoConfigRequest } from "../Tenant.js";
@@ -364,28 +362,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       params: TenantParam,
       payload: PatchSsoConfigRequest,
       success: SsoConfigResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("getEntraDirectorySync", "/v1/tenants/:tenantId/identity/directory", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantParam,
-      success: EntraDirectorySyncStatus,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.patch("patchEntraDirectorySync", "/v1/tenants/:tenantId/identity/directory", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantParam,
-      payload: PatchEntraDirectorySyncRequest,
-      success: OkResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("syncEntraDirectory", "/v1/tenants/:tenantId/identity/directory/sync", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantParam,
-      success: EntraDirectorySyncResult,
     }),
   )
   .add(

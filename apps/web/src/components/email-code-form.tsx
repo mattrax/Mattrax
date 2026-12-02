@@ -7,7 +7,6 @@ import { errorMessage, raisedFailure } from "~/lib/errors";
 /** Inline alerts arrive with a short rise so the state change is legible. */
 const feedbackEnter = "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150";
 
-/** Seconds before the address can ask for another code. */
 const RESEND_COOLDOWN_SECONDS = 30;
 
 /**

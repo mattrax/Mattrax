@@ -2,8 +2,30 @@ import { useParams } from "@solidjs/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { Button, Checkbox, Input, LoadingState, NativeSelect } from "@mattrax/ui";
+import {
+  ENTRA_COMPLIANCE_RULE_LABELS,
+  completeEntraComplianceRule,
+} from "@mattrax/enterprise-domain/client";
+import type {
+  EntraComplianceRule,
+  EntraComplianceRuleId,
+} from "@mattrax/enterprise-domain/client";
 import { ErrorText, Panel } from "~/components/mdm/common";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import {
+  addEntraComplianceRule,
+  availableEntraComplianceRuleIds,
+  entraComplianceRuleNeedsThreshold,
+  entraComplianceRuleThresholdUnit,
+  moveEntraComplianceRule,
+  removeEntraComplianceRule,
+  setEntraComplianceRuleGrace,
+  setEntraComplianceRuleTarget,
+  setEntraComplianceRuleThreshold,
+  toggleEntraComplianceRule,
+} from "~/lib/entra-compliance-rules";
 import { useCan } from "~/lib/permissions";
 import { toast } from "~/components/toast";
 
@@ -60,6 +82,8 @@ export default function EntraCompliancePage() {
   const [interval, setInterval] = createSignal(0);
   const [platforms, setPlatforms] = createSignal<ReadonlySet<Platform>>(new Set());
   const [healthLevels, setHealthLevels] = createSignal<ReadonlySet<HealthLevel>>(new Set());
+  const [rules, setRules] = createSignal<ReadonlyArray<EntraComplianceRule>>([]);
+  const [newRuleId, setNewRuleId] = createSignal<EntraComplianceRuleId | "">("");
 
   createEffect(
     () => status.data,
@@ -70,6 +94,7 @@ export default function EntraCompliancePage() {
       setInterval(data.syncIntervalMinutes);
       setPlatforms(new Set(data.platforms as ReadonlyArray<Platform>));
       setHealthLevels(new Set(data.compliantHealthLevels as ReadonlyArray<HealthLevel>));
+      setRules(data.rules.map(completeEntraComplianceRule));
     },
   );
 
@@ -304,6 +329,28 @@ export default function EntraCompliancePage() {
                 <label class="flex items-start gap-2 text-xs">
                   <Checkbox
                     class="mt-0.5"
+                    checked={value().windowsGraphAcknowledged}
+                    disabled={!writable() || save.isPending}
+                    onCheckedChange={(checked) =>
+                      save.mutate({ windowsGraphAcknowledged: checked === true })
+                    }
+                    aria-label="Confirm the Azure app is approved for Windows compliance writes"
+                  />
+                  <span>
+                    <span class="block font-medium text-foreground">
+                      Approved Windows MDM app confirmed
+                    </span>
+                    <span class="block text-muted-foreground">
+                      Microsoft only accepts isCompliant/isManaged writes from Intune or an
+                      approved MDM app. Tick this only after the tenant's Azure app has that
+                      approval; Graph writes stay off until it is ticked. Apple and Android never
+                      use this path.
+                    </span>
+                  </span>
+                </label>
+                <label class="flex items-start gap-2 text-xs">
+                  <Checkbox
+                    class="mt-0.5"
                     checked={value().reportWebhook}
                     disabled={!writable() || save.isPending}
                     onCheckedChange={(checked) => save.mutate({ reportWebhook: checked === true })}
@@ -379,6 +426,199 @@ export default function EntraCompliancePage() {
       </Panel>
 
       <Panel
+        title="Ordered compliance rules"
+        description="Each enabled rule is evaluated against the device's inventory in this order. A failing rule becomes an ordered reason; a rule that does not apply to a platform is not-applicable, never compliant."
+      >
+        <Show
+          when={status.data}
+          fallback={
+            <Show
+              when={status.isError}
+              fallback={<LoadingState label="Loading compliance rules…" size={16} />}
+            >
+              <ErrorText error={status.error} />
+            </Show>
+          }
+        >
+          {(value) => (
+            <div class="grid gap-3">
+              <For each={rules()}>
+                {(rule, index) => (
+                  <div class="rounded-lg border border-border p-3">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                      <label class="flex items-start gap-2 text-xs">
+                        <Checkbox
+                          class="mt-0.5"
+                          checked={rule.enabled}
+                          disabled={!writable() || save.isPending}
+                          onCheckedChange={(checked) =>
+                            setRules(toggleEntraComplianceRule(rules(), rule.id, checked === true))
+                          }
+                          aria-label={`Enable the ${ENTRA_COMPLIANCE_RULE_LABELS[rule.id]} rule`}
+                        />
+                        <span>
+                          <span class="block font-medium text-foreground">
+                            {ENTRA_COMPLIANCE_RULE_LABELS[rule.id]}
+                          </span>
+                          <code class="block text-muted-foreground">{rule.id}</code>
+                        </span>
+                      </label>
+                      <div class="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!writable() || save.isPending || index() === 0}
+                          onClick={() => setRules(moveEntraComplianceRule(rules(), index(), -1))}
+                          aria-label={`Move ${ENTRA_COMPLIANCE_RULE_LABELS[rule.id]} up`}
+                        >
+                          Up
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={
+                            !writable() || save.isPending || index() === rules().length - 1
+                          }
+                          onClick={() => setRules(moveEntraComplianceRule(rules(), index(), 1))}
+                          aria-label={`Move ${ENTRA_COMPLIANCE_RULE_LABELS[rule.id]} down`}
+                        >
+                          Down
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!writable() || save.isPending}
+                          onClick={() => setRules(removeEntraComplianceRule(rules(), rule.id))}
+                          aria-label={`Remove the ${ENTRA_COMPLIANCE_RULE_LABELS[rule.id]} rule`}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                    <div class="mt-3 grid gap-3 sm:grid-cols-3">
+                      <label class="grid gap-1 text-xs font-medium text-foreground">
+                        Grace before a downgrade (minutes)
+                        <Input
+                          type="number"
+                          min={0}
+                          max={10080}
+                          value={rule.graceMinutes}
+                          disabled={!writable() || save.isPending}
+                          onInput={(event) =>
+                            setRules(
+                              setEntraComplianceRuleGrace(
+                                rules(),
+                                rule.id,
+                                Number(event.currentTarget.value),
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                      <Show when={entraComplianceRuleNeedsThreshold(rule.id)}>
+                        <label class="grid gap-1 text-xs font-medium text-foreground">
+                          Threshold ({entraComplianceRuleThresholdUnit(rule.id)})
+                          <Input
+                            type="number"
+                            min={1}
+                            value={rule.threshold ?? ""}
+                            disabled={!writable() || save.isPending}
+                            onInput={(event) =>
+                              setRules(
+                                setEntraComplianceRuleThreshold(
+                                  rules(),
+                                  rule.id,
+                                  event.currentTarget.value === ""
+                                    ? undefined
+                                    : Number(event.currentTarget.value),
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                      </Show>
+                      <Show when={rule.id === "requiredApp" || rule.id === "requiredProfile"}>
+                        <label class="grid gap-1 text-xs font-medium text-foreground">
+                          {rule.id === "requiredApp" ? "Bundle or package id" : "Configuration kind"}
+                          <Input
+                            value={rule.target ?? ""}
+                            placeholder={
+                              rule.id === "requiredApp"
+                                ? "com.example.app"
+                                : "mttx.apple.settings"
+                            }
+                            disabled={!writable() || save.isPending}
+                            onInput={(event) =>
+                              setRules(
+                                setEntraComplianceRuleTarget(
+                                  rules(),
+                                  rule.id,
+                                  event.currentTarget.value,
+                                ),
+                              )
+                            }
+                          />
+                        </label>
+                      </Show>
+                    </div>
+                  </div>
+                )}
+              </For>
+              <Show when={value().rules.length === 0}>
+                <p class="text-xs text-muted-foreground">
+                  No rules are configured. Health mapping and platform gating still apply, but
+                  every rule reason is absent.
+                </p>
+              </Show>
+              <div class="flex flex-wrap items-center gap-2">
+                <NativeSelect
+                  class="w-auto"
+                  value={newRuleId()}
+                  disabled={!writable() || save.isPending}
+                  onChange={(event) =>
+                    setNewRuleId(event.currentTarget.value as EntraComplianceRuleId | "")
+                  }
+                  aria-label="Choose a compliance rule to add"
+                >
+                  <option value="">Add a rule…</option>
+                  <For each={availableEntraComplianceRuleIds(rules())}>
+                    {(id) => <option value={id}>{ENTRA_COMPLIANCE_RULE_LABELS[id]}</option>}
+                  </For>
+                </NativeSelect>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!writable() || save.isPending || newRuleId() === ""}
+                  onClick={() => {
+                    const id = newRuleId();
+
+                    if (!id) return;
+
+                    setRules(addEntraComplianceRule(rules(), id));
+                    setNewRuleId("");
+                  }}
+                >
+                  Add
+                </Button>
+                <Button
+                  size="sm"
+                  pending={save.isPending}
+                  disabled={!writable() || save.isPending}
+                  onClick={() => save.mutate({ rules: rules() })}
+                >
+                  Save rules
+                </Button>
+                <span class="text-xs text-muted-foreground">
+                  A zero rule grace inherits the tenant grace above.
+                </span>
+              </div>
+              <ErrorText error={save.error} />
+            </div>
+          )}
+        </Show>
+      </Panel>
+
+      <Panel
         title="What would be sent"
         description="Live evaluation of this tenant's devices. It never calls Graph or a webhook, so it is safe to inspect before enabling reporting."
       >
@@ -431,7 +671,49 @@ export default function EntraCompliancePage() {
                               </Show>
                             </td>
                             <td class="px-3 py-2 text-muted-foreground">
-                              {device.reasons.map((reason) => reason.code).join(", ") || "—"}
+                              <Show
+                                when={device.reasons.length > 0}
+                                fallback={<span>—</span>}
+                              >
+                                <details>
+                                  <summary class="cursor-pointer select-none text-foreground">
+                                    {device.reasons.length} reason
+                                    {device.reasons.length === 1 ? "" : "s"}
+                                  </summary>
+                                  <ul class="mt-1 space-y-1">
+                                    <For each={device.reasons}>
+                                      {(reason) => (
+                                        <li
+                                          class={
+                                            reason.severity === "error"
+                                              ? "text-destructive"
+                                              : reason.severity === "warning"
+                                                ? "text-warning"
+                                                : "text-muted-foreground"
+                                          }
+                                        >
+                                          <span class="font-medium">{reason.code}</span>{" "}
+                                          {reason.label}
+                                          <span class="block text-xs opacity-80">
+                                            {reason.source} · {reason.severity}
+                                            {reason.graceUntil
+                                              ? ` · grace until ${new Date(reason.graceUntil).toLocaleString()}`
+                                              : ""}
+                                          </span>
+                                        </li>
+                                      )}
+                                    </For>
+                                  </ul>
+                                  <Show when={device.ruleStates.length > 0}>
+                                    <p class="mt-1 text-xs opacity-80">
+                                      Rules:{" "}
+                                      {device.ruleStates
+                                        .map((rule) => `${rule.id}=${rule.state}`)
+                                        .join(", ")}
+                                    </p>
+                                  </Show>
+                                </details>
+                              </Show>
                             </td>
                             <td class="px-3 py-2 text-muted-foreground">{device.mapping.method}</td>
                           </tr>

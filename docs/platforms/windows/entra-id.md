@@ -111,15 +111,51 @@ Conditional Access can require a compliant device.
 1. Connect Entra SSO for the tenant (Settings → Identity).
 2. Grant the Graph permissions below.
 3. Open **Settings → Identity → Entra compliance**.
-4. Choose the platforms, the health levels that count as compliant, whether the
-   tenant OS minimum is included, the grace period and the schedule.
-5. Preview **What would be sent** before enabling reporting.
+4. Choose the platforms, the health levels that count as compliant and the
+   schedule.
+5. Order the compliance rules, set each rule's grace and threshold, then preview
+   **What would be sent** before enabling reporting.
+6. Tick the **Approved Windows MDM app confirmed** checkbox only after Microsoft
+   has approved the tenant's Azure app for Windows compliance writes.
 
 The state is derived from the same evidence as the device page: enrollment
-status, derived health reasons, the tenant OS minimum, and the device's
-management state. Unknown evidence is reported as `unknown` unless the tenant
-chooses to treat it as non-compliant. Only a state change is pushed; a
-reason-only change stays in the audit trail.
+status, derived health reasons and the ordered rule list. The default rules are
+`managed` and `osMinimum`; `includeOsPolicy` stays in step with the
+`osMinimum` rule so an older client cannot enable one without the other.
+Unknown evidence is reported as `unknown` unless the tenant chooses to treat
+it as non-compliant. Only a state change is pushed; a reason-only change stays
+in the audit trail.
+
+### Ordered rules
+
+Rules run in the order the tenant saved them, and every enabled rule emits one
+ordered reason. Supported rules:
+
+| Rule               | Threshold / target                    | Platform                                       |
+| ------------------ | ------------------------------------- | ---------------------------------------------- |
+| `managed`          | —                                     | All. Apple User Enrollment (BYOD) and an ADE device still in Setup Assistant fail. |
+| `encryption`       | —                                     | macOS (FileVault), Windows (BitLocker), Android evidence. iOS/iPadOS are not-applicable. |
+| `passcode`         | —                                     | iOS, iPadOS, Android. macOS and Windows are not-applicable. |
+| `firewall`         | —                                     | macOS and Windows.                             |
+| `jailbreak`        | —                                     | iOS and iPadOS.                                |
+| `root`             | —                                     | Android.                                       |
+| `staleCheckIn`     | Days since check-in                   | All.                                           |
+| `diskSpace`        | Free GB minimum                       | All.                                           |
+| `requiredApp`      | Bundle or package id                  | All. Unknown while the app inventory has never reported. |
+| `requiredProfile`  | Configuration kind                    | All, from the device's effective policy scope.  |
+| `osMinimum`        | Tenant per-platform OS policy         | All.                                           |
+
+Firewall and compromised-device evidence comes from tenant script attributes
+(`firewall`, `jailbroken`, `rooted`). A rule that does not apply to the
+platform reports `not-applicable`, never compliant. A rule's `graceMinutes`
+delays only that rule's downgrade and is tracked in its own journal clock; zero
+inherits the tenant grace period.
+
+`reportWindowsGraph` alone is not enough to write to Entra. Graph writes also
+require `windowsGraphAcknowledged`, because Microsoft only accepts
+`isCompliant`/`isManaged` writes from Intune or an approved MDM app. Until
+it is acknowledged the Windows Graph channel is skipped and the transition can
+still be exported through a webhook.
 
 ### Delivery paths
 

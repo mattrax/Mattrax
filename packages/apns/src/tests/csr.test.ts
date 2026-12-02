@@ -3,9 +3,10 @@ import { describe, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import * as pkijs from "pkijs";
 import { parsePlist } from "@mattrax/plist";
-import { pemEncode, toArrayBuffer } from "@mattrax/crypto";
+import { pemDecode, pemEncode, toArrayBuffer } from "@mattrax/crypto";
 import {
   APPLE_ROOT_CA,
+  APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES,
   APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY,
 } from "../appleCerts.js";
 import {
@@ -32,6 +33,32 @@ const decodePlist = async (base64: string) => {
 
   return Schema.decodeUnknownSync(CsrPlist)(await Effect.runPromise(parsePlist(xml)));
 };
+
+describe("Apple vendor authorities", () => {
+  it("ships every WWDR intermediate a vendor certificate can chain to", async () => {
+    const names = APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES.map(
+      (authority) => authority.name,
+    );
+
+    expect(names).toEqual(["G2", "G3", "G4", "G5", "G6"]);
+
+    for (const authority of APPLE_WORLDWIDE_DEVELOPER_RELATIONS_AUTHORITIES) {
+      const intermediate = pkijs.Certificate.fromBER(
+        pemDecode("CERTIFICATE", authority.certificatePem),
+      );
+      const root = pkijs.Certificate.fromBER(pemDecode("CERTIFICATE", authority.rootPem));
+
+      expect(intermediate.subject.typesAndValues.length).toBeGreaterThan(0);
+      expect(root.subject.typesAndValues.length).toBeGreaterThan(0);
+      // Apple rotates these; an expired embedded root would make a real vendor
+      // certificate look self-signed and disable vendor signing.
+      expect(intermediate.notAfter.value.getTime()).toBeGreaterThan(Date.now());
+      expect(root.notAfter.value.getTime()).toBeGreaterThan(Date.now());
+      // A mispaired root must fail here, not in production.
+      expect(await intermediate.verify(root)).toBe(true);
+    }
+  });
+});
 
 describe("APNs CSR generation", () => {
   it("creates a PKCS#10 request with the tenant subject", async () => {

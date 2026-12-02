@@ -179,7 +179,6 @@ export const sealCommandPayload = async (
   [SEALED_COMMAND_PAYLOAD_KEY]: await sealSecret(authSecret, JSON.stringify(payload)),
 });
 
-/** Open a sealed command payload, or return the original when it is plain. */
 export const openCommandPayload = async (
   authSecret: string,
   payload: Schema.Json | null | undefined,

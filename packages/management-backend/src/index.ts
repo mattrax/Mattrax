@@ -286,8 +286,6 @@ export const AppleDeviceEventResult = Schema.Struct({
 
 export type AppleDeviceEventResult = typeof AppleDeviceEventResult.Type;
 
-// Mutually exclusive: what the device should do after a checkin.
-// DdmSync and Command cannot both apply at once due to the underlying protocol.
 export const ManagementManifest = Schema.Union([
   Schema.TaggedStruct("Idle", {}),
   Schema.TaggedStruct("Command", {

@@ -8,11 +8,10 @@ import {
   configPath,
   normalizeOrigin,
   readStoredSettings,
-  redactSecrets,
-  redactToken,
   resolveSettings,
   writeStoredSettings,
 } from "./settings.ts";
+import { redactSecrets, redactToken } from "./redact.ts";
 import { CliSecureFileStore } from "./secureFileStore.ts";
 
 const directories: Array<string> = [];

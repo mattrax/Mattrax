@@ -103,6 +103,7 @@ const configure = (
     gracePeriodMinutes: 0,
     reportWebhook: false,
     reportWindowsGraph: true,
+    windowsGraphAcknowledged: true,
     syncIntervalMinutes: 60,
     lastRunAt: null,
     lastError: null,
@@ -572,5 +573,256 @@ describe("Entra compliance reporting", () => {
 
     expect(outcome).toMatchObject({ status: "ok", reported: 0, skipped: 1 });
     expect(db.store.entra_compliance_device).toEqual([]);
+  });
+});
+
+describe("Entra compliance ordered rules in the reporting pipeline", () => {
+  it("refuses every Graph write until the tenant acknowledges an approved MDM app", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { windowsGraphAcknowledged: false });
+    device(db, "org-1");
+    const { graph, calls, patches } = fakeGraph();
+
+    const first = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(first).toMatchObject({ status: "ok", evaluated: 1, changed: 1, reported: 0, skipped: 1 });
+    expect(calls).toEqual([]);
+    expect(patches).toEqual([]);
+    expect(db.store.entra_compliance_device).toEqual([]);
+
+    db.store.entra_compliance_config[0]!.windowsGraphAcknowledged = true;
+    const acknowledged = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(acknowledged).toMatchObject({ status: "ok", changed: 1, reported: 1, skipped: 0 });
+    expect(patches).toEqual([
+      {
+        tenantId: "11111111-1111-1111-1111-111111111111",
+        objectId: "entra-object-1",
+        isCompliant: true,
+        isManaged: true,
+      },
+    ]);
+  });
+
+  it("evaluates attributes, applications and disk evidence in rule order", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      reportWindowsGraph: false,
+      reportWebhook: true,
+      rules: [
+        { id: "diskSpace", enabled: true, graceMinutes: 0, threshold: 10 },
+        { id: "firewall", enabled: true, graceMinutes: 0 },
+        { id: "requiredApp", enabled: true, graceMinutes: 0, target: "com.example.app" },
+        { id: "managed", enabled: true, graceMinutes: 0 },
+      ],
+    });
+    device(db, "org-1", { diskTotal: String(100n * 1024n ** 3n), diskUsed: String(95n * 1024n ** 3n) });
+    db.store.device_application.push({
+      organizationId: "org-1",
+      deviceId: "device-1",
+      bundleId: "com.example.app",
+      name: "Example",
+    });
+    db.store.attribute_definition.push({
+      id: "attribute-firewall",
+      organizationId: "org-1",
+      key: "firewall",
+      label: "Firewall",
+      type: "boolean",
+      options: null,
+      required: false,
+      visibility: "visible",
+      source: "manual",
+      scriptId: null,
+      scriptOutputKey: null,
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.device_attribute.push({
+      organizationId: "org-1",
+      deviceId: "device-1",
+      attributeId: "attribute-firewall",
+      value: "true",
+      updatedByAccountId: null,
+      updatedAt: now,
+    });
+    db.store.webhook_endpoint.push({
+      id: "webhook-1",
+      organizationId: "org-1",
+      url: "https://hooks.example.com/entra",
+      secret: "sealed",
+      secretPrefix: "whsec_test",
+      description: null,
+      eventFilters: [ENTRA_COMPLIANCE_WEBHOOK_EVENT],
+      enabled: true,
+      lastDeliveryAt: null,
+      lastDeliveryStatus: null,
+      consecutiveFailures: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const outcome = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", reported: 1 });
+    const payload = db.store.webhook_delivery[0]!.payload as any;
+    const codes = payload.data.compliance.reasons.map((reason: any) => reason.code);
+
+    expect(payload.data.compliance.state).toBe("non-compliant");
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        "rule.disk_space.failed",
+        "rule.firewall.ok",
+        "rule.required_app.ok",
+        "rule.managed.ok",
+      ]),
+    );
+    expect(codes.indexOf("rule.disk_space.failed")).toBeLessThan(codes.indexOf("rule.firewall.ok"));
+  });
+
+  it("delays only the failing rule's downgrade and keeps its own clock", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      reportWindowsGraph: true,
+      windowsGraphAcknowledged: true,
+      rules: [
+        { id: "diskSpace", enabled: true, graceMinutes: 60, threshold: 700 },
+        { id: "encryption", enabled: true, graceMinutes: 0 },
+      ],
+    });
+    device(db, "org-1", {
+      diskTotal: String(1000n * 1024n ** 3n),
+      diskUsed: String(600n * 1024n ** 3n),
+      bitLockerEnabled: true,
+      bitLockerStatus: 0,
+    });
+    const { graph, patches } = fakeGraph();
+
+    const first = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(first).toMatchObject({ status: "ok", reported: 1 });
+    expect(patches[0]).toMatchObject({ isCompliant: true });
+    const journal = db.store.entra_compliance_device[0]!;
+    expect(journal.ruleNonCompliantSince).toMatchObject({ diskSpace: now.toISOString() });
+    expect(journal.ruleNonCompliantSince.encryption).toBeUndefined();
+
+    const expired = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        now: new Date(now.getTime() + 61 * 60_000),
+      }),
+    );
+
+    expect(expired).toMatchObject({ reported: 1 });
+    expect(patches.at(-1)).toMatchObject({ isCompliant: false });
+    expect(db.store.entra_compliance_device[0]!.lastState).toBe("non-compliant");
+  });
+
+it("reads requiredProfile evidence from the device's effective policy scope", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      reportWindowsGraph: false,
+      rules: [
+        { id: "requiredProfile", enabled: true, graceMinutes: 0, target: "mttx.test.profile" },
+      ],
+    });
+    device(db, "org-1");
+    db.store.policy.push({
+      id: "policy-1",
+      organizationId: "org-1",
+      name: "Baseline",
+      notes: null,
+      priority: 0,
+      systemKey: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      kind: "mttx.test.profile",
+      policyId: "policy-1",
+      scope: "device",
+      data: {},
+      hash: "hash-1",
+    });
+    db.store.device_policy.push({ deviceId: "device-1", policyId: "policy-1", mode: "include" });
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+
+    expect(preview.devices[0]?.ruleStates).toEqual([
+      { id: "requiredProfile", state: "compliant" },
+    ]);
+    expect(preview.devices[0]?.reasons.map((reason) => reason.code)).toEqual(
+      expect.arrayContaining(["rule.required_profile.ok"]),
+    );
+
+    db.store.device_policy[0]!.mode = "exclude";
+    const excluded = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now }),
+    );
+
+    expect(excluded.devices[0]?.reportedState).toBe("non-compliant");
+    expect(excluded.devices[0]?.reasons.map((reason) => reason.code)).toEqual(
+      expect.arrayContaining(["rule.required_profile.failed"]),
+    );
+  });
+
+  it("previews the exact rule output and reports not-applicable for another platform", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      platforms: ["windows", "ios"],
+      rules: [
+        { id: "encryption", enabled: true, graceMinutes: 0 },
+        { id: "managed", enabled: true, graceMinutes: 0 },
+      ],
+    });
+    device(db, "org-1");
+    device(db, "org-1", {
+      id: "device-2",
+      name: "Phone",
+      proto: "apple",
+      osEdition: "iOS",
+      serial: "SERIAL-2",
+      entraDeviceId: null,
+      passcodePresent: true,
+    });
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+    const phone = preview.devices.find((item) => item.name === "Phone")!;
+    const laptop = preview.devices.find((item) => item.name === "Laptop")!;
+
+    expect(phone.ruleStates).toEqual([
+      { id: "encryption", state: "not-applicable" },
+      { id: "managed", state: "compliant" },
+    ]);
+    expect(phone.reasons.map((reason) => reason.code)).toEqual(
+      expect.arrayContaining(["rule.encryption.not_applicable"]),
+    );
+    expect(phone.reportedState).toBe("compliant");
+    expect(laptop.ruleStates).toEqual([
+      { id: "encryption", state: "compliant" },
+      { id: "managed", state: "compliant" },
+    ]);
+
+    const single = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, deviceId: "device-2" }),
+    );
+    expect(single.devices.map((item) => item.deviceId)).toEqual(["device-2"]);
   });
 });

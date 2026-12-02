@@ -53,10 +53,10 @@ export const createDirectoryQueries = (api: Enterprise) => {
       queryFn: () => api.getEntraCompliance(tenantId),
       enabled: Boolean(tenantId) && !isServer,
     }),
-  entraCompliancePreview: (tenantId: RouteParam) =>
+  entraCompliancePreview: (tenantId: RouteParam, deviceId?: string) =>
     enterpriseQueryOptions({
-      queryKey: enterpriseKeys.entraCompliancePreview(tenantId),
-      queryFn: () => api.previewEntraCompliance(tenantId),
+      queryKey: enterpriseKeys.entraCompliancePreview(tenantId, deviceId),
+      queryFn: () => api.previewEntraCompliance(tenantId, deviceId),
       enabled: Boolean(tenantId) && !isServer,
     }),
   directorySync: (tenantId: RouteParam) =>

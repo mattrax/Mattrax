@@ -1,7 +1,7 @@
 import { For } from "solid-js";
 import { routes } from "~/lib/routes";
 
-export type ApplicationView = "applications" | "catalogue";
+export type ApplicationView = "applications" | "catalogue" | "licences";
 
 /** The two surfaces over the same delivery pipeline: the tenant's entries and
  * the vendor catalogue they are added from. */
@@ -16,6 +16,11 @@ export default function ApplicationViewTabs(props: { tenantId: string; active: A
       id: "catalogue" as const,
       label: "Catalogue",
       href: routes.tenant(props.tenantId).softwareCatalogue(),
+    },
+    {
+      id: "licences" as const,
+      label: "Usage & licences",
+      href: routes.tenant(props.tenantId).softwareLicences(),
     },
   ];
 

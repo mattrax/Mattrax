@@ -65,12 +65,14 @@ import type {
   enterpriseWindowsApi,
   enterpriseApprovalApi,
   fleetMigrationApi,
+  patchPolicyApi,
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
   scriptApi,
 } from "@mattrax/enterprise-domain";
 import {
+  Common,
   enterpriseDeviceHandoverApi,
   MOBILECONFIG_REQUEST_MAX_BYTES,
   MobileconfigRequest,
@@ -134,6 +136,8 @@ import {
   enterpriseAttributeApi,
   enterpriseSoftwareUpdateApi,
   enterpriseOsPolicyApi,
+  softwareComplianceApi,
+  applicationUsageAgentApi,
   deriveDeploymentId,
   TENANT_EXPORT_MAX_ROWS,
   TENANT_EXPORT_VERSION,
@@ -183,6 +187,7 @@ import {
   EnterpriseErrorDiagnostics,
   makeEnterpriseErrorDiagnostics,
   evaluateDeviceQuery,
+  catalogueUsageSummary,
   compareVersionStrings,
   normalizeDeviceCommandStatus,
   DeviceActionName,
@@ -255,6 +260,23 @@ import {
   unsupportedAppleOsPolicyFamily,
   ENTRA_COMPLIANCE_CAPABILITIES,
   entraComplianceConfigProblem,
+  WINDOWS_UPDATE_CAPABILITY,
+  WINDOWS_UPDATE_CONFIGURATION_KIND,
+  windowsFeatureTargetProgress,
+  windowsFeatureTargetVersionBuckets,
+  windowsUpdateSettingsFromConfiguration,
+  windowsUpdatePayloadProblem,
+  windowsUpdatePolicyProblem,
+  windowsUpdateSettingsDefaultsForRule,
+  windowsUpdateSettingsFromPayload,
+  windowsUpdateSettingsFromRow,
+  windowsUpdateSettingsPayload,
+  APPLICATION_USAGE_MAX_RETENTION_DAYS,
+  APPLICATION_USAGE_MIN_RETENTION_DAYS,
+  licensedSoftwareInput,
+  licensedSoftwareProblem,
+  normaliseApplicationUsageReport,
+  softwareComplianceCsv,
   APP_STORE_REFRESH_MAX_REGIONS,
   DEFAULT_STOREFRONT_REGION,
   normaliseStorefrontRegion,
@@ -285,6 +307,7 @@ import type {
   TenantImportRequest,
   TenantImportResponse,
   DashboardQueryBatchRequest,
+  DashboardQueryRequest,
   StepUpAction,
   ApprovalAction,
   ApprovalPolicy,
@@ -308,6 +331,8 @@ import type {
   OsPolicyPlatform,
   OsPolicyRule,
   UpdateTenantOsPolicyEntry,
+  UpdateWindowsUpdatePolicyRequest,
+  LicensedSoftwareInput,
   CatalogueSearchQuery,
   CatalogueAddition,
   LegacyListQuery,
@@ -384,6 +409,7 @@ import {
 import type { PlanLimitsConfig, WindowsFailureRow } from "@mattrax/enterprise-core";
 import { HttpClient } from "effect/http";
 import type { SoftwareUpdateCache } from "@mattrax/enterprise-backend";
+import { loadCatalogueReleases, selectCatalogueRelease } from "@mattrax/enterprise-backend";
 import {
   and,
   asc,
@@ -404,7 +430,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { AnyColumn, SQL } from "drizzle-orm";
+import type { AnyColumn, SQL, SQLWrapper } from "drizzle-orm";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import {
   applePolicySupport,
@@ -434,9 +460,11 @@ import {
   extendedCommandDeadline,
   generateLocalAdminPassword,
   generateWebhookSecret,
+  groupCatalogueReleaseStates,
   groupHierarchyProblem,
   groupIdsWithAncestors,
   installCommandTargetsApplication,
+  loadCatalogueReleaseStates,
   isApplicationKind,
   issueScepChallenge,
   loadGroupHierarchyEdges,
@@ -445,6 +473,7 @@ import {
   planCommandQueueing,
   previewDynamicGroup,
   replayWebhookDelivery as redeliverWebhook,
+  resolveEffectivePoliciesForDevices,
   resolveEffectivePolicy,
   resolveEffectivePolicyForDevice,
   resolveGroupScope,
@@ -486,8 +515,16 @@ import {
 } from "@mattrax/mdm-windows";
 import {
   LOGIN_ATTEMPT_LIST_LIMIT,
+  createPatchPolicy,
+  deletePatchPolicy,
+  devicePatchStatus,
+  getPatchPolicyDetail,
   isTenantApplicationObjectKey,
   listLoginAttempts,
+  listPatchPolicies,
+  markPatchUpdatesSkipped,
+  queuePatchPolicyUpdates,
+  updatePatchPolicy,
   loginAttemptEntry,
   normalizeEntityListQuery,
   redactAuditObjectKeys,
@@ -642,8 +679,9 @@ import {
   resolveEmailBrand,
 } from "@mattrax/enterprise-backend";
 import { ownershipTransferEmail } from "@mattrax/enterprise-backend";
-import { sendTransactionalEmail } from "@mattrax/enterprise-backend";
+import { enqueueEmailAtomic, sendTransactionalEmail } from "@mattrax/enterprise-backend";
 import { DEFAULT_EMAIL_FROM } from "@mattrax/email";
+import type { OutboundEmailMessage } from "@mattrax/email";
 import { EMAIL_CODE_TTL_MS, emailCodeHash, generateEmailCode } from "@mattrax/enterprise-backend";
 import {
   dashboardReportInfo,
@@ -657,6 +695,7 @@ import {
   reportCsv,
   reportPdf,
   reportScheduleProblem,
+  loadSoftwareComplianceReport,
   rowDeviceHealth,
   runDashboardQuery,
   runDashboardQueryBatch,
@@ -682,6 +721,7 @@ import {
 import type { GoogleWorkspaceCredentials } from "@mattrax/google-workspace";
 import {
   DEVICE_EXPORT_MAX_ROWS,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
@@ -895,6 +935,14 @@ import type {
 } from "@mattrax/enterprise-backend";
 import type { EmailTransport } from "@mattrax/email";
 import { appleBusinessManager } from "./appleBusinessManager.ts";
+import {
+  FULLTEXT_PROBE_LIMIT,
+  deviceFullTextMatchCondition,
+  devicePrefixSearchCondition,
+  invitationMemberExistsWhere,
+  isSelectiveFullTextMatchCount,
+  normalizeDeviceSearchText,
+} from "./deviceSearchSql.js";
 
 const {
   loadAppleBusinessManager,
@@ -1419,12 +1467,6 @@ export const mcpActivityErrorStatus = (error: unknown): number => {
   return enterpriseErrorStatus(tag);
 };
 
-/**
- * The proxy provides the deployment's R2 service to every method, so the
- * returned service no longer asks its caller for one. Stripping that
- * requirement here keeps `EnterpriseService` methods callable from a route
- * without inventing a second request-scoped R2 dependency.
- */
 /**
  * Services the assembled app layer supplies around every handler. R2 is also
  * provided by the proxy; HttpClient and Android delivery arrive through the
@@ -2349,6 +2391,16 @@ const cutoverFailure = (error: TenantCutoverError) => {
   return new EnterpriseBadRequest({ message: error.message });
 };
 
+/** MySQL unique conflict, normalised across driver error shapes. */
+const isDuplicateKeyError = (cause: unknown): boolean => {
+  const message =
+    cause && typeof cause === "object" && "message" in cause
+      ? String((cause as { message?: unknown }).message)
+      : String(cause);
+
+  return /duplicate entry|er_dup_entry|unique constraint/i.test(message);
+};
+
 const exportHeaders = (
   filename: string,
   result: { readonly truncated: boolean; readonly rowCount: number },
@@ -2447,6 +2499,21 @@ const OWNERSHIP_TRANSFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const OWNERSHIP_TRANSFER_DEMOTED_ROLE = "admin";
 
 const MAX_PENDING_INVITATIONS_PER_TENANT = 50;
+
+/**
+ * Rows per bulk membership UPDATE. One statement covers the largest selection
+ * the endpoint accepts; deriving it keeps the two limits from drifting.
+ */
+const BULK_MEMBER_WRITE_CHUNK = Common.BULK_MEMBER_LIMIT;
+
+/**
+ * Terms shorter than this use LIKE. Three-character ngram phrases are not a
+ * reliable superset of LIKE (MySQL can miss a 3-char phrase even inside a
+ * longer token), so the indexed path starts at four characters. This also
+ * keeps token sizes up to 4 correct; the runtime guard additionally skips any
+ * term shorter than the configured `ngram_token_size`.
+ */
+const FULLTEXT_MIN_SEARCH_CHARS = 4;
 
 const INVITATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -2640,6 +2707,12 @@ const createEnterpriseServiceImpl = ({
   const authService = authGroup.service;
   const authSecret = authGroup.secret;
   const configuredHosted = mode === "hosted";
+
+  /**
+   * The local debug mailbox delivers inline and writes no outbox row. Captured
+   * here because invitation handlers shadow `email` with the invitee address.
+   */
+  const emailDeliversLocally = email?.local === true;
 
   const diagnostics = errorDiagnostics ?? makeEnterpriseErrorDiagnostics();
   const diagnoseError = diagnostics.diagnose;
@@ -3639,11 +3712,7 @@ const createEnterpriseServiceImpl = ({
    * policies and rolled-back snapshots all pass through here so a stale or
    * hostile timestamp cannot survive a write.
    */
-  const stampOsUpdateAnchor = (
-    kind: string,
-    data: Schema.Json,
-    timestamp: Date,
-  ): Schema.Json => {
+  const stampOsUpdateAnchor = (kind: string, data: Schema.Json, timestamp: Date): Schema.Json => {
     if (!isOsUpdateConfigurationKind(kind)) return data;
 
     const record = Schema.is(Schema.JsonObject)(data) ? data : null;
@@ -4503,15 +4572,24 @@ const createEnterpriseServiceImpl = ({
       return { written, cleared, failed };
     });
 
+  /** A composed invitation message, ready for either queue write. */
+  type InvitationEmailRecord = {
+    readonly recipient: string;
+    readonly template: "invitation";
+    readonly organizationId: string;
+    readonly dedupeKey: string;
+    readonly message: OutboundEmailMessage;
+  };
+
   /**
-   * Compose and queue the branded invitation. Returns whether the message was
-   * accepted for delivery (queued in the outbox, or delivered to the local
-   * mailbox); failures never expose the token or full address.
+   * Render the branded invitation without writing anything. Returns `null`
+   * when the deployment has no email transport at all.
    *
-   * The delivery itself belongs to the cron drain. An invitation link the admin
-   * copies from the response is always valid even when every send fails.
+   * Composing is pure and idempotent, so the invite path can render the
+   * message once and queue it inside the same transaction that writes the
+   * invitation row. The one-time token never leaves the rendered body.
    */
-  const sendInvitationEmail = (
+  const composeInvitationEmail = (
     organization: {
       readonly id: string;
       readonly name: string;
@@ -4533,54 +4611,87 @@ const createEnterpriseServiceImpl = ({
        */
       readonly idempotencyKey: string;
     },
+  ): InvitationEmailRecord | null => {
+    if (!email) return null;
+
+    const branding = resolveTenantBranding(organization);
+
+    const message = invitationEmail({
+      tenantName: branding.displayName,
+      logoUrl: branding.logo,
+      brandColor: branding.brandColor,
+      roleLabel: input.roleName,
+      inviterName,
+      invitedEmail: input.email,
+      inviteUrl: input.inviteUrl,
+      expiresAt: input.expiresAt,
+      supportEmail: branding.supportEmail,
+    });
+
+    const configuredSupport = organization.supportEmail?.trim();
+
+    const replyTo =
+      configuredSupport && INVITATION_EMAIL_PATTERN.test(configuredSupport)
+        ? { name: branding.displayName, email: configuredSupport }
+        : undefined;
+
+    return {
+      recipient: input.email,
+      template: "invitation",
+      organizationId: organization.id,
+      dedupeKey: `invitation:${input.idempotencyKey}`,
+      message: {
+        to: input.email,
+        from: {
+          name: branding.displayName,
+          email: invitationFromEmail ?? DEFAULT_INVITATION_FROM,
+        },
+        replyTo,
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+      },
+    };
+  };
+
+  /**
+   * Compose and queue the branded invitation outside a caller's transaction.
+   * Returns whether the message was accepted for delivery (queued in the
+   * outbox, or delivered to the local mailbox); failures never expose the
+   * token or full address.
+   *
+   * Only resends use this best-effort path: their history row already exists
+   * and losing the queue entry must not undo the rotation. New invitations
+   * queue inside their transaction instead.
+   */
+  const sendInvitationEmail = (
+    organization: {
+      readonly id: string;
+      readonly name: string;
+      readonly displayName?: string | null;
+      readonly logo?: string | null;
+      readonly supportEmail?: string | null;
+      readonly brandColor?: string | null;
+    },
+    inviterName: string,
+    input: {
+      readonly email: string;
+      readonly roleName: string;
+      readonly inviteUrl: string;
+      readonly expiresAt: Date;
+      readonly idempotencyKey: string;
+    },
   ) =>
     Effect.gen(function* () {
-      if (!email) {
+      const composed = composeInvitationEmail(organization, inviterName, input);
+
+      if (!composed) {
         yield* Effect.logWarning("Invitation email skipped: the deployment has no email binding");
 
         return false;
       }
 
-      const branding = resolveTenantBranding(organization);
-
-      const message = invitationEmail({
-        tenantName: branding.displayName,
-        logoUrl: branding.logo,
-        brandColor: branding.brandColor,
-        roleLabel: input.roleName,
-        inviterName,
-        invitedEmail: input.email,
-        inviteUrl: input.inviteUrl,
-        expiresAt: input.expiresAt,
-        supportEmail: branding.supportEmail,
-      });
-
-      const configuredSupport = organization.supportEmail?.trim();
-
-      const replyTo =
-        configuredSupport && INVITATION_EMAIL_PATTERN.test(configuredSupport)
-          ? { name: branding.displayName, email: configuredSupport }
-          : undefined;
-
-      const outcome = yield* sendTransactionalEmail({
-        db,
-        email,
-        template: "invitation",
-        recipient: input.email,
-        organizationId: organization.id,
-        dedupeKey: `invitation:${input.idempotencyKey}`,
-        message: {
-          to: input.email,
-          from: {
-            name: branding.displayName,
-            email: invitationFromEmail ?? DEFAULT_INVITATION_FROM,
-          },
-          replyTo,
-          subject: message.subject,
-          text: message.text,
-          html: message.html,
-        },
-      });
+      const outcome = yield* sendTransactionalEmail({ db, email, ...composed });
 
       // `queued`, `duplicate` and the local mailbox all mean the admin can
       // stop worrying: the message exists. `failed`/`skipped` keep the
@@ -4691,7 +4802,8 @@ const createEnterpriseServiceImpl = ({
       // error for the person entering the URL, so it is rejected here.
       const check = yield* webhookDestination.check(url);
 
-      if (!check.ok) return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
+      if (!check.ok)
+        return yield* Effect.fail(new EnterpriseBadRequest({ message: check.message }));
 
       return url.trim();
     });
@@ -7480,8 +7592,10 @@ const createEnterpriseServiceImpl = ({
         includeOsPolicy: config.includeOsPolicy,
         unknownIsNonCompliant: config.unknownIsNonCompliant,
         gracePeriodMinutes: config.gracePeriodMinutes,
+        rules: config.rules,
         reportWebhook: config.reportWebhook,
         reportWindowsGraph: config.reportWindowsGraph,
+        windowsGraphAcknowledged: config.windowsGraphAcknowledged,
         syncIntervalMinutes: config.syncIntervalMinutes,
         nextSyncAt: row?.nextSyncAt ? iso(row.nextSyncAt) : null,
         lastRunAt: row?.lastRunAt ? iso(row.lastRunAt) : null,
@@ -7491,6 +7605,499 @@ const createEnterpriseServiceImpl = ({
       };
     });
 
+  /** The tenant's saved Windows-specific update settings, or null. */
+  const loadWindowsUpdatePolicyRow = (organizationId: string) =>
+    Effect.map(
+      queryEffect(
+        db
+          .select({
+            qualityDeferralDays: schema.windowsUpdatePolicy.qualityDeferralDays,
+            qualityDeadlineDays: schema.windowsUpdatePolicy.qualityDeadlineDays,
+            qualityGraceDays: schema.windowsUpdatePolicy.qualityGraceDays,
+            qualityPauseUntil: schema.windowsUpdatePolicy.qualityPauseUntil,
+            featureTargetVersion: schema.windowsUpdatePolicy.featureTargetVersion,
+            featureTargetProduct: schema.windowsUpdatePolicy.featureTargetProduct,
+            featureDeferralDays: schema.windowsUpdatePolicy.featureDeferralDays,
+            featureDeadlineDays: schema.windowsUpdatePolicy.featureDeadlineDays,
+            featureGraceDays: schema.windowsUpdatePolicy.featureGraceDays,
+            featureRolloutStartAt: schema.windowsUpdatePolicy.featureRolloutStartAt,
+            featurePauseUntil: schema.windowsUpdatePolicy.featurePauseUntil,
+            driverMode: schema.windowsUpdatePolicy.driverMode,
+            expediteKbId: schema.windowsUpdatePolicy.expediteKbId,
+            expediteStartsAt: schema.windowsUpdatePolicy.expediteStartsAt,
+            expediteEndsAt: schema.windowsUpdatePolicy.expediteEndsAt,
+            expediteDeadlineDays: schema.windowsUpdatePolicy.expediteDeadlineDays,
+            updatedAt: schema.windowsUpdatePolicy.updatedAt,
+          })
+          .from(schema.windowsUpdatePolicy)
+          .where(eq(schema.windowsUpdatePolicy.organizationId, organizationId))
+          .limit(1),
+      ),
+      (rows) => rows[0] ?? null,
+    );
+
+  /**
+   * Resolve the winning windows update ring for every enrolled Windows device.
+   *
+   * Assignment and priority precedence already lives in resolveEffectivePolicy.
+   * This loads the tenant's assignment graph once and runs that same resolver
+   * per device, so progress reflects a scoped ring instead of assuming the
+   * tenant default applies to the whole fleet.
+   */
+  const windowsUpdateRingsForFleet = (organizationId: string) =>
+    Effect.gen(function* () {
+      const [
+        policies,
+        devices,
+        groups,
+        userGroups,
+        users,
+        groupDeviceRows,
+        groupExclusionRows,
+        groupPolicyRows,
+        devicePolicyRows,
+        deviceUserRows,
+        userGroupMemberRows,
+        userPolicyRows,
+        userGroupPolicyRows,
+      ] = yield* Effect.all(
+        [
+          queryEffect(
+            db
+              .select({
+                id: schema.policy.id,
+                name: schema.policy.name,
+                priority: schema.policy.priority,
+                enabled: schema.policy.enabled,
+                updatedAt: schema.policy.updatedAt,
+              })
+              .from(schema.policy)
+              .where(eq(schema.policy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                id: schema.device.id,
+                name: schema.device.name,
+                osVersion: schema.device.osVersion,
+                osBuild: schema.device.osBuild,
+              })
+              .from(schema.device)
+              .where(
+                and(
+                  eq(schema.device.organizationId, organizationId),
+                  eq(schema.device.proto, "win"),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.enterpriseGroup.id, name: schema.enterpriseGroup.name })
+              .from(schema.enterpriseGroup)
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.userGroup.id, name: schema.userGroup.name })
+              .from(schema.userGroup)
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({ id: schema.user.id, name: schema.user.name, email: schema.user.email })
+              .from(schema.user)
+              .where(
+                and(
+                  eq(schema.user.organizationId, organizationId),
+                  eq(schema.user.disabled, false),
+                ),
+              ),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupDevice.groupId,
+                deviceId: schema.groupDevice.deviceId,
+              })
+              .from(schema.groupDevice)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupDevice.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupExclusion.groupId,
+                target: schema.groupExclusion.target,
+                targetId: schema.groupExclusion.targetId,
+              })
+              .from(schema.groupExclusion)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupExclusion.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.groupPolicy.groupId,
+                policyId: schema.groupPolicy.policyId,
+                mode: schema.groupPolicy.mode,
+              })
+              .from(schema.groupPolicy)
+              .innerJoin(
+                schema.enterpriseGroup,
+                eq(schema.enterpriseGroup.id, schema.groupPolicy.groupId),
+              )
+              .where(eq(schema.enterpriseGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.devicePolicy.deviceId,
+                policyId: schema.devicePolicy.policyId,
+                mode: schema.devicePolicy.mode,
+              })
+              .from(schema.devicePolicy)
+              .innerJoin(schema.device, eq(schema.device.id, schema.devicePolicy.deviceId))
+              .where(eq(schema.device.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                deviceId: schema.deviceUser.deviceId,
+                userId: schema.deviceUser.userId,
+              })
+              .from(schema.deviceUser)
+              .where(eq(schema.deviceUser.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupMember.groupId,
+                userId: schema.userGroupMember.userId,
+              })
+              .from(schema.userGroupMember)
+              .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+              .where(eq(schema.userGroup.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                userId: schema.userPolicy.userId,
+                policyId: schema.userPolicy.policyId,
+                mode: schema.userPolicy.mode,
+              })
+              .from(schema.userPolicy)
+              .where(eq(schema.userPolicy.organizationId, organizationId)),
+          ),
+          queryEffect(
+            db
+              .select({
+                groupId: schema.userGroupPolicy.groupId,
+                policyId: schema.userGroupPolicy.policyId,
+                mode: schema.userGroupPolicy.mode,
+              })
+              .from(schema.userGroupPolicy)
+              .where(eq(schema.userGroupPolicy.organizationId, organizationId)),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const policyIds = new Set(policies.map((policy) => policy.id));
+      const groupIds = new Set(groups.map((group) => group.id));
+      const userGroupIds = new Set(userGroups.map((group) => group.id));
+      const deviceIds = new Set(devices.map((device) => device.id));
+      const userIds = new Set(users.map((user) => user.id));
+
+      const groupDeviceExclusions = new Set(
+        groupExclusionRows
+          .filter((row) => row.target === "device")
+          .map((row) => row.groupId + ":" + row.targetId),
+      );
+
+      const groupMembers = groupDeviceRows.filter(
+        (row) =>
+          groupIds.has(row.groupId) &&
+          deviceIds.has(row.deviceId) &&
+          !groupDeviceExclusions.has(row.groupId + ":" + row.deviceId),
+      );
+
+      const linkedUsers = deviceUserRows.filter(
+        (row) => deviceIds.has(row.deviceId) && userIds.has(row.userId),
+      );
+
+      const configurationRows = policyIds.size
+        ? yield* queryEffect(
+            db
+              .select({
+                policyId: schema.configuration.policyId,
+                kind: schema.configuration.kind,
+                scope: schema.configuration.scope,
+                data: schema.configuration.data,
+              })
+              .from(schema.configuration)
+              .where(
+                and(
+                  inArray(schema.configuration.policyId, [...policyIds]),
+                  eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+                ),
+              ),
+          )
+        : [];
+
+      const configurations = configurationRows.flatMap((configuration) => {
+        const data = Option.getOrUndefined(
+          Schema.decodeUnknownOption(Schema.Json)(configuration.data),
+        );
+
+        return data === undefined ? [] : [{ ...configuration, data }];
+      });
+
+      const input = {
+        policies,
+        configurations,
+        devices: devices.map((device) => ({ ...device, proto: "win" as const })),
+        groups,
+        groupAssignments: groupPolicyRows
+          .filter((row) => groupIds.has(row.groupId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        groupMembers,
+        groupUserExclusions: groupExclusionRows
+          .filter((row) => row.target === "user" && groupIds.has(row.groupId))
+          .map((row) => ({ groupId: row.groupId, userId: row.targetId })),
+        deviceAssignments: devicePolicyRows
+          .filter((row) => deviceIds.has(row.deviceId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            deviceId: row.deviceId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        users,
+        deviceUsers: linkedUsers,
+        userGroups,
+        userGroupMembers: userGroupMemberRows.filter(
+          (row) => userGroupIds.has(row.groupId) && userIds.has(row.userId),
+        ),
+        userAssignments: userPolicyRows.filter((row) => policyIds.has(row.policyId)),
+        userGroupAssignments: userGroupPolicyRows.filter(
+          (row) => userGroupIds.has(row.groupId) && policyIds.has(row.policyId),
+        ),
+      };
+
+      return {
+        devices,
+        effective: resolveEffectivePoliciesForDevices(input, input.devices),
+      };
+    });
+
+  /** The Windows settings payload plus target progress, shared by GET/PATCH. */
+  const windowsUpdatePolicyResponse = (
+    organizationId: string,
+    rules: ReadonlyArray<OsPolicyRule>,
+  ) =>
+    Effect.gen(function* () {
+      const row = yield* loadWindowsUpdatePolicyRow(organizationId);
+      const rule = rules.find((entry) => entry.platform === "windows") ?? null;
+      const settings = row
+        ? windowsUpdateSettingsFromRow(row)
+        : windowsUpdateSettingsDefaultsForRule(rule);
+
+      // Most tenants have no scoped ring. Keep that path to one grouped read
+      // instead of loading the assignment graph and resolving every device.
+      const scopedConfiguration = yield* queryEffect(
+        db
+          .select({ policyId: schema.configuration.policyId })
+          .from(schema.configuration)
+          .innerJoin(schema.policy, eq(schema.policy.id, schema.configuration.policyId))
+          .where(
+            and(
+              eq(schema.policy.organizationId, organizationId),
+              eq(schema.configuration.kind, WINDOWS_UPDATE_CONFIGURATION_KIND),
+            ),
+          )
+          .limit(1),
+      );
+
+      if (scopedConfiguration.length === 0) {
+        const grouped = settings.featureTargetVersion
+          ? yield* queryEffect(
+              db
+                .select({
+                  osVersion: schema.device.osVersion,
+                  osBuild: schema.device.osBuild,
+                  value: count(),
+                })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    eq(schema.device.proto, "win"),
+                    eq(schema.device.status, "enrolled"),
+                  ),
+                )
+                .groupBy(schema.device.osVersion, schema.device.osBuild),
+            )
+          : [];
+
+        const buckets = grouped.map((device) => ({
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          count: Number(device.value) || 0,
+        }));
+        const progress = windowsFeatureTargetProgress(buckets, settings);
+
+        return {
+          settings: windowsUpdateSettingsPayload(settings),
+          updatedAt: row ? row.updatedAt.toISOString() : null,
+          applies: rule?.enforcement === "enforce",
+          capability: WINDOWS_UPDATE_CAPABILITY,
+          featureTarget: progress,
+          featureTargets: progress
+            ? [
+                {
+                  source: "default" as const,
+                  policyId: null,
+                  policyName: null,
+                  priority: null,
+                  ...progress,
+                  versions: windowsFeatureTargetVersionBuckets(buckets, settings),
+                },
+              ]
+            : [],
+        };
+      }
+
+      const { devices, effective } = yield* windowsUpdateRingsForFleet(organizationId);
+
+      type Ring = {
+        source: "default" | "scoped";
+        policyId: string | null;
+        policyName: string | null;
+        priority: number | null;
+        settings: typeof settings;
+        devices: Map<string, { osVersion: string | null; osBuild: string | null; count: number }>;
+      };
+
+      const rings = new Map<string, Ring>();
+      const defaultRing: Ring = {
+        source: "default",
+        policyId: null,
+        policyName: null,
+        priority: null,
+        settings,
+        devices: new Map(),
+      };
+
+      for (const device of devices) {
+        const configuration = effective
+          .get(device.id)
+          ?.configurations.find((entry) => entry.kind === WINDOWS_UPDATE_CONFIGURATION_KIND);
+
+        const scoped = configuration
+          ? windowsUpdateSettingsFromConfiguration(configuration.data)
+          : null;
+
+        const key = scoped && configuration ? configuration.policyId : "default";
+        let ring = rings.get(key);
+
+        if (!ring) {
+          ring =
+            scoped && configuration
+              ? {
+                  source: "scoped",
+                  policyId: configuration.policyId,
+                  policyName: configuration.policyName,
+                  priority: configuration.priority,
+                  settings: scoped,
+                  devices: new Map(),
+                }
+              : defaultRing;
+
+          rings.set(key, ring);
+        }
+
+        if (!ring.settings.featureTargetVersion) continue;
+
+        const bucketKey = (device.osVersion ?? "") + "\u0000" + (device.osBuild ?? "");
+        const existing = ring.devices.get(bucketKey);
+
+        if (existing) existing.count += 1;
+        else
+          ring.devices.set(bucketKey, {
+            osVersion: device.osVersion,
+            osBuild: device.osBuild,
+            count: 1,
+          });
+      }
+
+      const featureTargets = [...rings.values()]
+        .filter((ring) => ring.settings.featureTargetVersion)
+        .sort((left, right) => {
+          if (left.source !== right.source) return left.source === "default" ? -1 : 1;
+
+          const priority = (right.priority ?? 0) - (left.priority ?? 0);
+
+          if (priority !== 0) return priority;
+
+          return (left.policyName ?? "").localeCompare(right.policyName ?? "");
+        })
+        .flatMap((ring) => {
+          const buckets = [...ring.devices.values()];
+          const progress = windowsFeatureTargetProgress(buckets, ring.settings);
+
+          if (!progress) return [];
+
+          return [
+            {
+              source: ring.source,
+              policyId: ring.policyId,
+              policyName: ring.policyName,
+              priority: ring.priority,
+              ...progress,
+              versions: windowsFeatureTargetVersionBuckets(buckets, ring.settings),
+            },
+          ];
+        });
+
+      const defaultProgress =
+        windowsFeatureTargetProgress([...defaultRing.devices.values()], defaultRing.settings) ??
+        null;
+
+      return {
+        settings: windowsUpdateSettingsPayload(settings),
+        updatedAt: row ? row.updatedAt.toISOString() : null,
+        applies: rule?.enforcement === "enforce",
+        capability: WINDOWS_UPDATE_CAPABILITY,
+        featureTarget: defaultProgress,
+        featureTargets,
+      };
+    });
+
+  /**
+   * Tenant-wide application usage and licence compliance.
+   *
+   * Installed inventory is aggregated in SQL by bundle and platform; usage is
+   * read for the two report windows. Only the comparison runs in TypeScript, so
+   * the response is bounded by distinct applications rather than fleet size.
+   */
+  const softwareComplianceReportFor = (
+    organization: {
+      readonly id: string;
+      readonly applicationUsageEnabled?: boolean | null;
+      readonly applicationUsageRetentionDays?: number | null;
+    },
+    at: Date,
+  ) => loadSoftwareComplianceReport(db, organization, at);
   /** ADE setup state for a page of devices, keyed by device id. */
   const deviceSetupStateFor = (deviceIds: ReadonlyArray<string>) =>
     Effect.gen(function* () {
@@ -8265,6 +8872,8 @@ const createEnterpriseServiceImpl = ({
     manifestUrl?: string | null;
     storeId?: string | null;
     minOsVersion?: string | null;
+    /** Only the catalogue feed sets this; the public installer body does not. */
+    sha256?: string | null;
     requiredCapability?: string | null;
     priority?: number;
   };
@@ -8326,6 +8935,21 @@ const createEnterpriseServiceImpl = ({
       const storeId = input.storeId?.trim() || null;
       const bundleId = input.bundleId?.trim() || null;
       const minOsVersion = input.minOsVersion?.trim() || null;
+      const sha256 = input.sha256?.trim().toLowerCase() || null;
+
+      if (sha256 && !/^[0-9a-f]{64}$/.test(sha256))
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Installer SHA-256 must be 64 hexadecimal characters",
+          }),
+        );
+
+      if (sha256 && !(input.platform === "apple" && source === "manifest"))
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Only a vendor manifest installer can carry a SHA-256",
+          }),
+        );
 
       if (minOsVersion && !/^\d+(\.\d+)*$/.test(minOsVersion))
         return yield* Effect.fail(
@@ -8372,6 +8996,9 @@ const createEnterpriseServiceImpl = ({
         manifestUrl,
         storeId,
         minOsVersion,
+        // Omitted rather than null so editing an uploaded installer through the
+        // generic path cannot erase the digest the upload recorded.
+        ...(sha256 ? { sha256 } : {}),
         requiredCapability: input.requiredCapability?.trim() || null,
         priority: Number.isFinite(input.priority) ? Math.trunc(input.priority!) : 0,
       };
@@ -8454,6 +9081,7 @@ const createEnterpriseServiceImpl = ({
     name: row.name,
     platform: row.platform,
     source: row.source,
+    version: row.version,
     createdAt: iso(row.createdAt),
   });
 
@@ -8475,7 +9103,32 @@ const createEnterpriseServiceImpl = ({
               ),
             )
             .orderBy(asc(schema.application.name), asc(schema.application.id)),
-        ).pipe(Effect.map((rows) => rows.map(rowCatalogueAddition)));
+        ).pipe(
+          Effect.flatMap((rows) =>
+            Effect.gen(function* () {
+              if (rows.length === 0) return [];
+
+              const states = yield* loadCatalogueReleaseStates(db, {
+                organizationId,
+                applicationIds: rows.map((row) => row.id),
+              });
+              const byApplication = new Map(
+                groupCatalogueReleaseStates(states).map((state) => [state.applicationId, state]),
+              );
+
+              return rows.map((row) => {
+                const state = byApplication.get(row.id);
+
+                return {
+                  ...rowCatalogueAddition(row),
+                  targetVersion: state?.targetVersion ?? row.version,
+                  deviceCount: state?.counts.total ?? 0,
+                  behindCount: state?.counts.behind ?? 0,
+                };
+              });
+            }),
+          ),
+        );
 
   /**
    * Insert or update one storefront row. The composite primary key is
@@ -8992,6 +9645,8 @@ const createEnterpriseServiceImpl = ({
     availabilityReason: row.availabilityReason ?? null,
     lastSeenAt: row.lastSeenAt ? iso(row.lastSeenAt) : null,
     removeOnUnassign: row.removeOnUnassign ?? false,
+    catalogueTitleId: row.catalogueTitleId ?? null,
+    catalogueMethodId: row.catalogueMethodId ?? null,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   });
@@ -9222,11 +9877,7 @@ const createEnterpriseServiceImpl = ({
         detail: "Enrollment requires an account that is a member of this organization",
       };
 
-    if (
-      identity.kind === "authenticated" &&
-      requiredAccess === "directory" &&
-      !identity.directory
-    )
+    if (identity.kind === "authenticated" && requiredAccess === "directory" && !identity.directory)
       return {
         reason: "directory_link_required",
         outcome: "unauthorized",
@@ -9601,6 +10252,39 @@ const createEnterpriseServiceImpl = ({
   };
 
   /**
+   * Is the FULLTEXT match set small enough to beat the LIKE plan?
+   *
+   * The probe is bounded: once it has seen {@link FULLTEXT_PROBE_LIMIT} rows
+   * the term is treated as broad and the caller keeps LIKE, which can stop
+   * once the ordered name index has produced a page. A selective term pays one
+   * tiny indexed read and then uses the FULLTEXT index.
+   */
+  const deviceSearchTextIsSelective = (
+    organizationId: string,
+    normalizedOrganizationId: string,
+    normalized: string,
+  ) =>
+    Effect.gen(function* () {
+      const [probe] = yield* db.select({ value: count() }).from(
+        db
+          .select({ id: schema.device.id })
+          .from(schema.device)
+          .where(
+            and(
+              eq(schema.device.organizationId, organizationId),
+              deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
+            ),
+          )
+          .limit(FULLTEXT_PROBE_LIMIT)
+          .as("device_fulltext_probe"),
+      );
+
+      // Zero means no device-text benefit; keep LIKE so a group or
+      // attribute-only search does not materialise a large membership set.
+      return isSelectiveFullTextMatchCount(Number(probe?.value ?? 0));
+    });
+
+  /**
    * Build the tenant-scoped `WHERE` clause shared by the device search and CSV
    * export endpoints. Group filtering resolves the membership list up front
    * (one extra query) instead of joining per row.
@@ -9615,107 +10299,217 @@ const createEnterpriseServiceImpl = ({
 
       if (filters.q) {
         const query = filters.q;
-        const pattern = `%${escapeLike(query)}%`;
+        const match = deviceSearchMatchMode(filters);
+        // A prefix pattern has no leading wildcard, so each per-column branch
+        // can be a range on its own tenant-leading B-tree index. The substring
+        // pattern keeps the historical coverage but can only scan the tenant's
+        // rows.
+        const pattern = match === "prefix" ? `${escapeLike(query)}%` : `%${escapeLike(query)}%`;
 
-        // Every branch is a plain predicate or a set-based subquery, so the
-        // caller keeps one `WHERE` (search and CSV export share it).
-        const search: SQL[] = [
-          like(schema.device.name, pattern),
-          like(schema.device.physicalName, pattern),
-          like(schema.device.serial, pattern),
-          like(schema.device.model, pattern),
-          like(schema.device.modelIdentifier, pattern),
-          like(schema.device.dmIdentifier, pattern),
-          like(schema.device.assetTag, pattern),
-          like(schema.device.notes, pattern),
-          like(schema.device.osVersion, pattern),
-          like(schema.device.osEdition, pattern),
-          like(schema.device.osBuild, pattern),
-        ];
+        if (match === "prefix") {
+          conditions.push(devicePrefixSearchCondition(schema, db, organizationId, pattern));
+        } else {
+          // The eleven management columns are the FULLTEXT-verified set; every
+          // other branch (platform, status, groups, attributes, local accounts
+          // and timestamps) stays an independent OR branch so FULLTEXT can
+          // never narrow its coverage.
+          const deviceLikes: SQL[] = [
+            like(schema.device.name, pattern),
+            like(schema.device.serial, pattern),
+            like(schema.device.dmIdentifier, pattern),
+            like(schema.device.physicalName, pattern),
+            like(schema.device.model, pattern),
+            like(schema.device.modelIdentifier, pattern),
+            like(schema.device.assetTag, pattern),
+            like(schema.device.notes, pattern),
+            like(schema.device.osVersion, pattern),
+            like(schema.device.osEdition, pattern),
+            like(schema.device.osBuild, pattern),
+          ];
+          const deviceLike = or(...deviceLikes);
+          const normalized = normalizeDeviceSearchText(query);
 
-        // The platform column stores `apple`/`win`/`android` while the table
-        // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
-        // label. Status values are stored verbatim, where the table shows them.
-        const platforms = deviceSearchPlatforms(query);
-        const statuses = deviceSearchStatuses(query);
+          if (!deviceLike) return;
 
-        if (platforms.length > 0) search.push(inArray(schema.device.proto, platforms));
+          // Group names are a column the table shows. The subquery keeps the
+          // membership lookup in SQL and tenant-scoped by the group row it joins.
+          const groupHits = db
+            .select({ id: schema.groupDevice.deviceId })
+            .from(schema.groupDevice)
+            .innerJoin(
+              schema.enterpriseGroup,
+              eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
+            )
+            .where(
+              and(
+                eq(schema.enterpriseGroup.organizationId, organizationId),
+                like(schema.enterpriseGroup.name, pattern),
+              ),
+            );
 
-        if (statuses.length > 0) search.push(inArray(schema.device.status, statuses));
+          // Attribute values are visible as extra table columns, and local
+          // account names let an operator find the Mac that owns a shared or
+          // unexpected account.
+          const attributeHits = db
+            .select({ id: schema.deviceAttribute.deviceId })
+            .from(schema.deviceAttribute)
+            .where(
+              and(
+                eq(schema.deviceAttribute.organizationId, organizationId),
+                like(schema.deviceAttribute.value, pattern),
+              ),
+            );
+          const localAccountHits = db
+            .select({ id: schema.deviceLocalAccount.deviceId })
+            .from(schema.deviceLocalAccount)
+            .where(
+              and(
+                eq(schema.deviceLocalAccount.organizationId, organizationId),
+                like(schema.deviceLocalAccount.username, pattern),
+              ),
+            );
 
-        // Group names are a column the table shows. The subquery keeps the
-        // membership lookup in SQL and tenant-scoped by the group row it joins.
-        search.push(
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.groupDevice.deviceId })
-              .from(schema.groupDevice)
-              .innerJoin(
-                schema.enterpriseGroup,
-                eq(schema.groupDevice.groupId, schema.enterpriseGroup.id),
-              )
+          // The platform column stores `apple`/`win`/`android` while the table
+          // renders `Apple`/`Windows`/`Android`, so "windows" can only match by
+          // label. Status values are stored verbatim, where the table shows them.
+          const platforms = deviceSearchPlatforms(query);
+          const statuses = deviceSearchStatuses(query);
+          const platformHits =
+            platforms.length > 0
+              ? db
+                  .select({ id: schema.device.id })
+                  .from(schema.device)
+                  .where(
+                    and(
+                      eq(schema.device.organizationId, organizationId),
+                      inArray(schema.device.proto, platforms),
+                    ),
+                  )
+              : undefined;
+          const statusHits =
+            statuses.length > 0
+              ? db
+                  .select({ id: schema.device.id })
+                  .from(schema.device)
+                  .where(
+                    and(
+                      eq(schema.device.organizationId, organizationId),
+                      inArray(schema.device.status, statuses),
+                    ),
+                  )
+              : undefined;
+
+          // Timestamps are stored in UTC. Matching them through `date_format`
+          // keeps the search set-based; the helper only returns formats for
+          // date-shaped queries, so name/serial searches never touch the column.
+          const timestampFormats = deviceSearchTimestampFormats(query);
+          const timestampLike =
+            timestampFormats.length > 0
+              ? or(
+                  ...timestampFormats.flatMap((format) => {
+                    const patternFor = (column: AnyColumn) =>
+                      like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
+
+                    return [
+                      patternFor(schema.device.lastSeenAt),
+                      patternFor(schema.device.enrolledAt),
+                    ];
+                  }),
+                )
+              : undefined;
+          const timestampHits = timestampLike
+            ? db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(and(eq(schema.device.organizationId, organizationId), timestampLike))
+            : undefined;
+
+          const normalizedOrganizationId = normalizeDeviceSearchText(organizationId);
+          const selective =
+            normalized.length >= FULLTEXT_MIN_SEARCH_CHARS &&
+            normalizedOrganizationId.length >= 2 &&
+            (yield* deviceSearchTextIsSelective(
+              organizationId,
+              normalizedOrganizationId,
+              normalized,
+            ));
+
+          if (selective) {
+            // A selective substring term: materialise the (small) union of the
+            // FULLTEXT-verified device columns and the other indexed branches,
+            // then join the matched ids back by primary key. Every branch keeps
+            // its own index; LIKE inside the FULLTEXT branch is the exact
+            // verifier, so punctuation and cross-column adjacency cannot change
+            // the result set.
+            const fullTextHits = db
+              .select({ id: schema.device.id })
+              .from(schema.device)
               .where(
                 and(
-                  eq(schema.enterpriseGroup.organizationId, organizationId),
-                  like(schema.enterpriseGroup.name, pattern),
+                  eq(schema.device.organizationId, organizationId),
+                  deviceFullTextMatchCondition(normalizedOrganizationId, normalized),
+                  deviceLike,
                 ),
-              ),
-          ),
-        );
+              );
+            // Every union branch selects device ids from `device` so the set
+            // operation has one shape; the nested subquery keeps each branch's
+            // own index.
+            const deviceIdBranch = (hits: SQLWrapper) =>
+              db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(
+                  and(
+                    eq(schema.device.organizationId, organizationId),
+                    inArray(schema.device.id, hits),
+                  ),
+                );
+            // Fixed arity keeps the set-operation types simple; an absent
+            // optional branch becomes a never-matching id predicate.
+            const neverHits = () =>
+              db
+                .select({ id: schema.device.id })
+                .from(schema.device)
+                .where(eq(schema.device.id, "__mattrax_no_search_branch__"));
+            const branch = (hits: SQLWrapper | undefined) => deviceIdBranch(hits ?? neverHits());
 
-        // Attribute values are visible as extra table columns, and local account
-        // names let an operator find the Mac that owns a shared or unexpected
-        // account.
-        // oxlint-disable-next-line unicorn/prefer-single-call -- one subquery per searchable column.
-        search.push(
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.deviceAttribute.deviceId })
-              .from(schema.deviceAttribute)
-              .where(
-                and(
-                  eq(schema.deviceAttribute.organizationId, organizationId),
-                  like(schema.deviceAttribute.value, pattern),
-                ),
-              ),
-          ),
-          inArray(
-            schema.device.id,
-            db
-              .select({ deviceId: schema.deviceLocalAccount.deviceId })
-              .from(schema.deviceLocalAccount)
-              .where(
-                and(
-                  eq(schema.deviceLocalAccount.organizationId, organizationId),
-                  like(schema.deviceLocalAccount.username, pattern),
-                ),
-              ),
-          ),
-        );
+            const branches = [
+              branch(groupHits),
+              branch(attributeHits),
+              branch(localAccountHits),
+              branch(platformHits),
+              branch(statusHits),
+              branch(timestampHits),
+            ];
+            // Chaining keeps the in-memory test builder and the effect driver
+            // on the same path; drizzle's standalone unionAll helper requires
+            // its own select instances.
+            const union = (left: typeof fullTextHits, right: typeof fullTextHits) =>
+              // oxlint-disable-next-line quality/no-chained-type-assertions -- the set-operator result narrows methods but keeps the same selection.
+              left.unionAll(right) as unknown as typeof fullTextHits;
 
-        // Timestamps are stored in UTC. Matching them through `date_format`
-        // keeps the search set-based; the helper only returns formats for
-        // date-shaped queries, so name/serial searches never touch the column.
-        const timestampFormats = deviceSearchTimestampFormats(query);
+            const hits = branches.reduce(union, fullTextHits);
 
-        if (timestampFormats.length > 0) {
-          const timestamps = or(
-            ...timestampFormats.flatMap((format) => {
-              const patternFor = (column: AnyColumn) =>
-                like(sql`date_format(${column}, ${sql.raw(`'${format}'`)})`, pattern);
+            const matched = hits.as("device_search_hits");
 
-              return [patternFor(schema.device.lastSeenAt), patternFor(schema.device.enrolledAt)];
-            }),
-          );
-
-          if (timestamps) search.push(timestamps);
+            conditions.push(inArray(schema.device.id, db.select({ id: matched.id }).from(matched)));
+          } else {
+            // Broad terms keep the historical plan: the ordered name index can
+            // stop once it has a page, while FULLTEXT would materialise every
+            // match first.
+            conditions.push(
+              or(
+                deviceLike,
+                inArray(schema.device.id, groupHits),
+                inArray(schema.device.id, attributeHits),
+                inArray(schema.device.id, localAccountHits),
+                ...(platformHits ? [inArray(schema.device.id, platformHits)] : []),
+                ...(statusHits ? [inArray(schema.device.id, statusHits)] : []),
+                ...(timestampHits ? [inArray(schema.device.id, timestampHits)] : []),
+              )!,
+            );
+          }
         }
-
-        const condition = or(...search);
-
-        if (condition) conditions.push(condition);
       }
 
       for (const [key, value] of Object.entries(filters.attributes ?? {}))
@@ -11091,8 +11885,8 @@ const createEnterpriseServiceImpl = ({
 
     if (condition.op === "in") return values.length ? inArray(target, values) : sql`false`;
 
-    // The table treats a missing value as an empty string, so `is ""` and
-    // `is not ""` must include NULL rows too.
+    // The table treats a missing value as an empty string, so `is ""` also
+    // matches NULL while `is not ""` requires a non-null value.
     const empty = condition.value.trim() === "";
 
     if (condition.op === "is")
@@ -11718,7 +12512,9 @@ const createEnterpriseServiceImpl = ({
                 // Only OS rules need their payload for declarability. Keeping
                 // other configuration bodies out of the page projection avoids
                 // transferring every policy's full JSON just for counts.
-                data: sql<unknown | null>`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
+                data: sql<
+                  unknown | null
+                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -13177,6 +13973,797 @@ const createEnterpriseServiceImpl = ({
           : Effect.fail(applicationStorefrontFailure(cause)),
       ),
     );
+
+  /**
+   * Queue a catalogue application install for a tenant.
+   *
+   * Extracted from the HTTP method so a patch policy can limit delivery to the
+   * devices that are actually out of date. onlyDeviceIds narrows the assigned
+   * fleet; installer selection, command de-duplication, install provenance and
+   * inventory reconciliation are the same path every other install uses.
+   */
+  const installApplicationForTenant = (
+    ctx: Effect.Success<ReturnType<typeof requireTenant>>,
+    applicationId: string,
+    onlyDeviceIds?: ReadonlySet<string>,
+  ) =>
+    Effect.gen(function* () {
+      const app = yield* db.query.application.findFirst({
+        where: { id: applicationId, organizationId: ctx.organization.id },
+      });
+
+      if (!app)
+        return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+      const installerRows = yield* applicationInstallers(ctx.organization.id, applicationId);
+
+      // Rows created before multi-installer support (or by older importers)
+      // still carry a complete installer in the application columns.
+      const installers: ReadonlyArray<EnterpriseApplicationInstaller> =
+        installerRows.length > 0
+          ? installerRows
+          : [
+              {
+                id: app.id,
+                organizationId: app.organizationId,
+                applicationId: app.id,
+                platform: app.platform,
+                source: app.source,
+                bundleId: app.bundleId,
+                version: app.version,
+                manifestUrl: app.manifestUrl,
+                storeId: app.storeId,
+                fileName: app.fileName,
+                contentType: app.contentType,
+                size: app.size,
+                sha256: app.sha256,
+                r2Key: app.r2Key,
+                minOsVersion: null,
+                requiredCapability: null,
+                priority: 0,
+                provisioningExpiresAt: null,
+                createdAt: app.createdAt,
+                updatedAt: app.updatedAt,
+              },
+            ];
+
+      const assignedDevices = yield* applicationAssignedDeviceIds(
+        ctx.organization.id,
+        applicationId,
+      );
+      const devices = onlyDeviceIds
+        ? assignedDevices.filter((device) => onlyDeviceIds.has(device.id))
+        : assignedDevices;
+
+      const appleEnrollment = yield* appleEnrollmentModes(
+        devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
+      );
+
+      const storefronts = yield* applicationStorefronts(ctx.organization.id, applicationId);
+
+      // A pulled app stays assigned and keeps its install history, but there
+      // is nothing honest to queue until an admin relinks or unlinks it.
+      if (app.availability === "unavailable") {
+        const message =
+          app.availabilityReason ?? "This application is unavailable in its App Store storefronts.";
+
+        yield* audit(ctx, "application.install_blocked", "application", applicationId, {
+          reason: message,
+          devices: devices.length,
+        });
+
+        return {
+          status: "ok" as const,
+          queued: 0,
+          skipped: devices.length,
+          message,
+        };
+      }
+
+      const selected = new Map<
+        string,
+        { installer: EnterpriseApplicationInstaller; devices: EnterpriseDevice[] }
+      >();
+
+      const reasons: string[] = [];
+      let skipped = 0;
+
+      for (const device of devices) {
+        if (device.status !== "enrolled") {
+          skipped++;
+          continue;
+        }
+
+        // A .pkg only installs on macOS and an .ipa only on iOS/iPadOS.
+        // Filter before selection so the device falls through to whichever
+        // artefact (or manifest/store option) it can actually install.
+        const candidates = installers.filter(
+          (item) =>
+            item.platform !== "apple" ||
+            item.source !== "upload" ||
+            appleUploadKind({ fileName: item.fileName, contentType: item.contentType }) ===
+              undefined ||
+            appleUploadSupportsDevice({
+              fileName: item.fileName,
+              contentType: item.contentType,
+              osEdition: device.osEdition,
+            }),
+        );
+
+        const installer = selectInstaller(candidates, {
+          proto: device.proto,
+          osVersion: device.osVersion,
+          capabilities: Array.isArray(device.capabilities)
+            ? device.capabilities.filter((value): value is string => typeof value === "string")
+            : undefined,
+        });
+
+        if (!installer) {
+          skipped++;
+
+          const uploadKinds = new Set<"pkg" | "ipa">();
+
+          for (const item of installers) {
+            if (item.platform !== "apple" || item.source !== "upload") continue;
+            const kind = appleUploadKind({
+              fileName: item.fileName,
+              contentType: item.contentType,
+            });
+
+            if (kind) uploadKinds.add(kind);
+          }
+
+          const reason =
+            candidates.length === 0 && uploadKinds.size > 0
+              ? uploadKinds.size === 1 && uploadKinds.has("pkg")
+                ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
+                : uploadKinds.size === 1 && uploadKinds.has("ipa")
+                  ? "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled."
+                  : "An uploaded .pkg installs on macOS and an .ipa on iOS/iPadOS; no assigned device matches either artefact."
+              : installerSkipReason(candidates, {
+                  proto: device.proto,
+                  osVersion: device.osVersion,
+                  capabilities: Array.isArray(device.capabilities)
+                    ? device.capabilities.filter(
+                        (value): value is string => typeof value === "string",
+                      )
+                    : undefined,
+                });
+
+          if (reason) reasons.push(reason);
+
+          continue;
+        }
+
+        const group = selected.get(installer.id) ?? { installer, devices: [] };
+
+        group.devices.push(device);
+        selected.set(installer.id, group);
+      }
+
+      let queued = 0;
+      const at = now();
+
+      for (const { installer, devices: groupDevices } of selected.values()) {
+        const catalogueDeployment =
+          app.catalogueTitleId && app.catalogueMethodId
+            ? catalogueTitleById(app.catalogueTitleId)?.deployments.find(
+                (deployment) => deployment.id === app.catalogueMethodId,
+              )
+            : undefined;
+        const catalogueMsi =
+          catalogueDeployment?.kind === "windows-msi" || app.catalogueKind === "windows-msi";
+
+        if (installer.platform === "android") {
+          const packageName = installer.bundleId?.trim();
+
+          if (!packageName) {
+            skipped += groupDevices.length;
+            reasons.push("an Android installer is missing its package name");
+            continue;
+          }
+
+          if (!isAndroidConfigured(androidConfig)) {
+            skipped += groupDevices.length;
+            reasons.push("Android Management is not configured for this deployment");
+            continue;
+          }
+
+          const sync = yield* syncAndroidPoliciesForTenant({
+            db,
+            config: androidConfig,
+            organizationId: ctx.organization.id,
+            deviceIds: groupDevices.map((device) => device.id),
+          }).pipe(Effect.result);
+
+          if (Predicate.isTagged(sync, "Failure")) {
+            skipped += groupDevices.length;
+            reasons.push(`the Android policy could not be pushed: ${sync.failure.message}`);
+            continue;
+          }
+
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "android" as const,
+              bundleId: packageName,
+              at,
+            })),
+          );
+
+          queued += sync.success.updated;
+          skipped += sync.success.failed;
+          continue;
+        }
+
+        if (installer.platform === "win") {
+          if (installer.source === "store") {
+            skipped += groupDevices.length;
+            reasons.push(
+              "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
+            );
+            continue;
+          }
+
+          const productId = installer.bundleId?.trim();
+
+          if (!productId || !isMsiProductCode(productId)) {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
+            continue;
+          }
+
+          const installerUrl = installer.manifestUrl?.trim();
+
+          if (!installerUrl) {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer needs an installer URL");
+            continue;
+          }
+
+          let url: URL;
+
+          try {
+            url = new URL(installerUrl);
+          } catch {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer URL is not absolute");
+            continue;
+          }
+
+          if (url.protocol !== "https:") {
+            skipped += groupDevices.length;
+            reasons.push("a Windows installer URL must use HTTPS");
+            continue;
+          }
+
+          if (
+            !catalogueMsi &&
+            !isMsiInstaller({
+              fileName: installer.fileName,
+              contentType: installer.contentType,
+              installerUrl,
+            })
+          ) {
+            skipped += groupDevices.length;
+            reasons.push(
+              "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
+            );
+            continue;
+          }
+
+          const payload = windowsMsiInstallPayload({
+            appId: app.id,
+            productId: normalizeMsiProductCode(productId),
+            version: installer.version ?? "1.0.0",
+            url: url.toString(),
+            sha256: installer.sha256,
+          });
+
+          yield* queueDeviceCommands(
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "win" as const,
+              bundleId: productId,
+              at,
+            })),
+          );
+
+          queued += groupDevices.length;
+          continue;
+        }
+
+        // Apple: one installer may be a .pkg or .ipa upload, an OTA manifest
+        // or a store listing. The selected installer already matched the
+        // device's platform, OS version and reported capabilities.
+        if (installer.source === "upload") {
+          // A manifest must not be signed for a key outside this tenant, even
+          // if the row predates key validation.
+          if (
+            !installer.r2Key ||
+            !installer.sha256 ||
+            !installer.fileName ||
+            !isTenantApplicationObjectKey(ctx.organization.id, installer.r2Key)
+          ) {
+            skipped += groupDevices.length;
+            reasons.push("Upload the installer before installing this application.");
+            continue;
+          }
+
+          const bundleId = installer.bundleId?.trim();
+
+          if (!bundleId) {
+            skipped += groupDevices.length;
+            reasons.push("an uploaded Apple installer needs a bundle identifier");
+            continue;
+          }
+
+          const uploadKind = appleUploadKind({
+            fileName: installer.fileName,
+            contentType: installer.contentType,
+          });
+
+          if (!uploadKind) {
+            skipped += groupDevices.length;
+            reasons.push(
+              "The uploaded file is neither a signed .pkg nor an .ipa, so there is no install command for it.",
+            );
+            continue;
+          }
+
+          const targets = groupDevices.filter(
+            (device) =>
+              appleUploadSupportsDevice({
+                fileName: installer.fileName,
+                contentType: installer.contentType,
+                osEdition: device.osEdition,
+              }) &&
+              // Apple User Enrollment (BYOD) does not accept managed app
+              // installs or removals.
+              !(uploadKind === "ipa" && appleEnrollment.get(device.id) === "user"),
+          );
+
+          skipped += groupDevices.length - targets.length;
+
+          if (targets.length === 0) {
+            const userEnrolledTargets = groupDevices.filter(
+              (device) =>
+                uploadKind === "ipa" &&
+                appleEnrollment.get(device.id) === "user" &&
+                appleUploadSupportsDevice({
+                  fileName: installer.fileName,
+                  contentType: installer.contentType,
+                  osEdition: device.osEdition,
+                }),
+            );
+
+            reasons.push(
+              userEnrolledTargets.length > 0
+                ? "Apple User Enrollment (BYOD) devices cannot install a managed .ipa."
+                : uploadKind === "pkg"
+                  ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
+                  : "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled.",
+            );
+            continue;
+          }
+
+          const identifier = catalogueApplicationAssetIdentifier(installer.id);
+
+          const commands: Array<{
+            deviceId: string;
+            requestType: string;
+            payload: CommandPayload;
+          }> = [];
+
+          for (const device of targets) {
+            const token = yield* Effect.tryPromise(() =>
+              signAppleAssetToken(authSecret ?? "", {
+                policyId: installer.id,
+                kind: CATALOGUE_APPLICATION_ASSET_KIND,
+                deviceId: device.id,
+                expiresAt: appleInstallAssetExpiresAt(at.getTime()),
+              }),
+            );
+
+            const tokenQuery = `?token=${encodeURIComponent(token)}`;
+
+            if (uploadKind === "pkg") {
+              const url = `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
+                identifier,
+              )}${tokenQuery}`;
+
+              commands.push({
+                deviceId: device.id,
+                requestType: "InstallEnterpriseApplication",
+                payload: buildInstallEnterpriseApplicationPayload({
+                  manifest: buildAppleManifest({
+                    url,
+                    sha256: installer.sha256,
+                    bundleId,
+                    version: installer.version?.trim() || "0",
+                    title: app.name,
+                  }),
+                  managementFlags: 1,
+                }),
+              });
+
+              continue;
+            }
+
+            // InstallApplication cannot carry an inline manifest, so Mattrax
+            // hosts the OTA plist itself and points the device at it. The
+            // URL is signed and device-bound exactly like the package.
+            const manifestUrl = `${origin.replace(/\/+$/, "")}/mdm/apple/manifests/${encodeURIComponent(
+              identifier,
+            )}${tokenQuery}`;
+
+            commands.push({
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload: buildInstallApplicationPayload({
+                manifestUrl,
+                managementFlags: 1,
+              }),
+            });
+          }
+
+          yield* queueDeviceCommands(
+            commands.map((command) => ({
+              organizationId: ctx.organization.id,
+              ...command,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId,
+              at,
+            })),
+          );
+
+          yield* applePush.pushAppleDevices(
+            targets.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
+          queued += targets.length;
+          continue;
+        }
+
+        /**
+         * A vendor PKG URL is an inline manifest, not an OTA plist.
+         *
+         * The application may have been created from the curated catalogue's
+         * `apple-pkg` method, whose stable URL can be a redirect (Microsoft's
+         * fwlink) that hides the extension. Fall back to the URL suffix for
+         * hand-built entries. No hash exists for a vendor "latest" URL, so the
+         * manifest carries none; this is documented on the catalogue page.
+         */
+        const vendorPkgUrl = installer.manifestUrl?.trim();
+        const cataloguePkg =
+          catalogueDeployment?.kind === "apple-pkg" || app.catalogueKind === "apple-pkg";
+
+        if (
+          installer.source === "manifest" &&
+          cataloguePkg &&
+          (!vendorPkgUrl || !vendorPkgUrl.startsWith("https://"))
+        ) {
+          skipped += groupDevices.length;
+          reasons.push("a catalogue vendor PKG must use an HTTPS URL");
+          continue;
+        }
+
+        if (
+          installer.source === "manifest" &&
+          vendorPkgUrl &&
+          (cataloguePkg || isApplePackageUrl(vendorPkgUrl))
+        ) {
+          const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+          if (!bundleId) {
+            skipped += groupDevices.length;
+            reasons.push("a vendor PKG install needs a bundle identifier");
+            continue;
+          }
+
+          const targets = groupDevices.filter((device) =>
+            appleUploadSupportsDevice({ fileName: "installer.pkg", osEdition: device.osEdition }),
+          );
+
+          skipped += groupDevices.length - targets.length;
+
+          if (targets.length === 0) {
+            reasons.push("A vendor PKG installs on macOS only, and no assigned Mac is enrolled.");
+            continue;
+          }
+
+          const vendorPayload = buildInstallEnterpriseApplicationPayload({
+            manifest: buildAppleManifest({
+              url: vendorPkgUrl,
+              sha256: installer.sha256 ?? undefined,
+              bundleId,
+              version: installer.version?.trim() || "0",
+              title: app.name,
+            }),
+            managementFlags: 1,
+          });
+
+          yield* queueDeviceCommands(
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallEnterpriseApplication",
+              payload: vendorPayload,
+              at,
+            })),
+          );
+          yield* recordApplicationInstalls(
+            db,
+            targets.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId,
+              at,
+            })),
+          );
+
+          yield* applePush.pushAppleDevices(
+            targets.map((device) => device.id),
+            {
+              organizationId: ctx.organization.id,
+            },
+          );
+          queued += targets.length;
+          continue;
+        }
+
+        if (installer.source === "store") {
+          // The region mapping wins over the legacy single store id: it can
+          // name a different id for the device's storefront. When no row is
+          // available the installer column keeps prior behaviour.
+          const resolution = resolveApplicationStoreId({
+            storefronts,
+            preferredRegion: ctx.organization.appStoreRegion,
+            legacyStoreId: installer.storeId,
+          });
+
+          const storeId = resolution?.storeId;
+
+          if (!storeId) {
+            skipped += groupDevices.length;
+            reasons.push("the store installer is missing its store ID");
+            continue;
+          }
+
+          // Apple store ids are per app record, not per OS family. A macOS
+          // App Store app and its iOS counterpart share the same Apple
+          // platform, so the catalogue target decides which devices are
+          // eligible. Manual entries without a target keep prior behaviour.
+          const targetFamily: "iOS" | "macOS" | "tvOS" | "visionOS" | "watchOS" | null =
+            app.catalogueTarget ? appleOsFamily(app.catalogueTarget) : null;
+          const storeDevices: typeof groupDevices = targetFamily
+            ? groupDevices.filter((device) => appleOsFamily(device.osEdition) === targetFamily)
+            : groupDevices;
+
+          skipped += groupDevices.length - storeDevices.length;
+
+          if (storeDevices.length === 0) {
+            reasons.push(
+              "the catalogue target does not match any assigned Apple device (macOS versus iOS/iPadOS)",
+            );
+            continue;
+          }
+
+          const vpp = yield* db.query.vppToken.findFirst({
+            where: { organizationId: ctx.organization.id },
+          });
+
+          if (vpp) {
+            if (vpp.status !== "active")
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message:
+                    "The Apps and Books token is not active. Re-upload a valid token before installing VPP apps.",
+                }),
+              );
+
+            const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
+
+            if (!asset) {
+              skipped += storeDevices.length;
+              reasons.push("no VPP licence pool exists for this app yet");
+              continue;
+            }
+
+            // A tenant-wide failure fails every target rather than aborting
+            // the request after an earlier installer already queued work.
+            const licenceOutcome = yield* mapVppFailure(
+              assignVppLicences({
+                store: vppStore,
+                organizationId: ctx.organization.id,
+                deviceIds: storeDevices.map((device) => device.id),
+                adamId: storeId,
+                authSecret,
+                config: appleApi ? appleApi : undefined,
+              }),
+            ).pipe(Effect.result);
+
+            if (Predicate.isTagged(licenceOutcome, "Failure")) {
+              skipped += storeDevices.length;
+              reasons.push(licenceOutcome.failure.message);
+              continue;
+            }
+
+            const licences = licenceOutcome.success;
+            const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
+            const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
+
+            skipped += licences.failed.length;
+
+            const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+            if (queuedDevices.length > 0) {
+              yield* queueDeviceCommands(
+                queuedDevices.map((device) => ({
+                  organizationId: ctx.organization.id,
+                  deviceId: device.id,
+                  requestType: "InstallApplication",
+                  payload: vppInstallPayload(storeId),
+                  at,
+                })),
+              );
+
+              if (storeBundleId)
+                yield* recordApplicationInstalls(
+                  db,
+                  queuedDevices.map((device) => ({
+                    organizationId: ctx.organization.id,
+                    deviceId: device.id,
+                    applicationId: app.id,
+                    installerId: installer.id,
+                    platform: "apple" as const,
+                    bundleId: storeBundleId,
+                    at,
+                  })),
+                );
+
+              yield* applePush.pushAppleDevices(
+                queuedDevices.map((device) => device.id),
+                {
+                  organizationId: ctx.organization.id,
+                },
+              );
+            }
+
+            queued += queuedDevices.length;
+            continue;
+          }
+
+          const payload: CommandPayload = {
+            iTunesStoreID: Number(storeId),
+            ManagementFlags: 1,
+            InstallAsManaged: true,
+            Options: { PurchaseMethod: 1 },
+          };
+          const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+          yield* queueDeviceCommands(
+            storeDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              requestType: "InstallApplication",
+              payload,
+              at,
+            })),
+          );
+
+          if (storeBundleId)
+            yield* recordApplicationInstalls(
+              db,
+              storeDevices.map((device) => ({
+                organizationId: ctx.organization.id,
+                deviceId: device.id,
+                applicationId: app.id,
+                installerId: installer.id,
+                platform: "apple" as const,
+                bundleId: storeBundleId,
+                at,
+              })),
+            );
+
+          queued += storeDevices.length;
+          continue;
+        }
+
+        const manifestUrl = installer.manifestUrl?.trim();
+
+        if (!manifestUrl) {
+          skipped += groupDevices.length;
+          reasons.push("the manifest installer is missing its manifest URL");
+          continue;
+        }
+
+        const payload: CommandPayload = {
+          ManifestURL: manifestUrl,
+          ManagementFlags: 1,
+          InstallAsManaged: true,
+          Options: { PurchaseMethod: 1 },
+        };
+        const manifestBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
+
+        yield* queueDeviceCommands(
+          groupDevices.map((device) => ({
+            organizationId: ctx.organization.id,
+            deviceId: device.id,
+            requestType: "InstallApplication",
+            payload,
+            at,
+          })),
+        );
+
+        if (manifestBundleId)
+          yield* recordApplicationInstalls(
+            db,
+            groupDevices.map((device) => ({
+              organizationId: ctx.organization.id,
+              deviceId: device.id,
+              applicationId: app.id,
+              installerId: installer.id,
+              platform: "apple" as const,
+              bundleId: manifestBundleId,
+              at,
+            })),
+          );
+
+        queued += groupDevices.length;
+      }
+
+      yield* audit(ctx, "application.install_queued", "application", applicationId, {
+        queued,
+        skipped,
+        installers: [...selected.values()].map(({ installer, devices: group }) => ({
+          id: installer.id,
+          platform: installer.platform,
+          source: installer.source,
+          version: installer.version,
+          devices: group.length,
+        })),
+      });
+
+      return {
+        status: "ok" as const,
+        queued,
+        skipped,
+        message: queued === 0 ? reasons[0] : reasons.length > 0 ? reasons[0] : undefined,
+      };
+    });
 
   const service = {
     /**
@@ -14906,10 +16493,7 @@ const createEnterpriseServiceImpl = ({
                 // Script kinds are delivery edges owned by the Scripts page;
                 // an imported ordinary policy must not carry one.
                 .filter(([kind]) => !parseScriptConfigurationKind(kind))
-                .map(([kind, data]) => [
-                  kind,
-                  stampOsUpdateAnchor(kind, data, timestamp),
-                ] as const);
+                .map(([kind, data]) => [kind, stampOsUpdateAnchor(kind, data, timestamp)] as const);
               const scopes = policyConfigurationScopes.get(policy.key) ?? {};
 
               if (configurations.length > 0) {
@@ -15304,6 +16888,21 @@ const createEnterpriseServiceImpl = ({
           }
         }
 
+        if (body.applicationUsageRetentionDays !== undefined) {
+          const days = body.applicationUsageRetentionDays;
+
+          if (
+            !Number.isFinite(days) ||
+            days < APPLICATION_USAGE_MIN_RETENTION_DAYS ||
+            days > APPLICATION_USAGE_MAX_RETENTION_DAYS
+          )
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: `Usage retention must be between ${APPLICATION_USAGE_MIN_RETENTION_DAYS} and ${APPLICATION_USAGE_MAX_RETENTION_DAYS} days.`,
+              }),
+            );
+        }
+
         if (body.slug) {
           const claimed = yield* db.query.organization.findFirst({
             where: { slug: body.slug },
@@ -15340,6 +16939,11 @@ const createEnterpriseServiceImpl = ({
             appStoreRegion,
             autoUnlinkUnavailableApplications: body.autoUnlinkUnavailableApplications,
             localAccountHealthEnabled: body.localAccountHealthEnabled,
+            applicationUsageEnabled: body.applicationUsageEnabled,
+            applicationUsageRetentionDays:
+              body.applicationUsageRetentionDays === undefined
+                ? undefined
+                : Math.trunc(body.applicationUsageRetentionDays),
             appleWatchEnrollmentEnabled: body.appleWatchEnrollmentEnabled,
             localAdminRotationDays: body.localAdminRotationDays,
             updatedAt: now(),
@@ -15466,14 +17070,16 @@ const createEnterpriseServiceImpl = ({
           includeOsPolicy: payload.includeOsPolicy ?? null,
           unknownIsNonCompliant: payload.unknownIsNonCompliant ?? null,
           gracePeriodMinutes: payload.gracePeriodMinutes ?? null,
+          rules: payload.rules ?? null,
           reportWebhook: payload.reportWebhook ?? null,
           reportWindowsGraph: payload.reportWindowsGraph ?? null,
+          windowsGraphAcknowledged: payload.windowsGraphAcknowledged ?? null,
           syncIntervalMinutes: payload.syncIntervalMinutes ?? null,
         });
 
         return yield* entraComplianceStatusFor(ctx.organization.id);
       }),
-    previewEntraCompliance: (request, tenantId) =>
+    previewEntraCompliance: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
@@ -15481,6 +17087,7 @@ const createEnterpriseServiceImpl = ({
           db,
           organizationId: ctx.organization.id,
           now: now(),
+          deviceId: query?.deviceId ?? null,
         });
       }),
     syncEntraCompliance: (request, tenantId) =>
@@ -16940,8 +18547,7 @@ const createEnterpriseServiceImpl = ({
         const url = yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () => webhookDescription(body.description),
-          catch: () =>
-            new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
+          catch: () => new EnterpriseBadRequest({ message: "Invalid webhook endpoint" }),
         });
 
         const { endpoint, secret } = yield* insertWebhookEndpoint({
@@ -16972,8 +18578,7 @@ const createEnterpriseServiceImpl = ({
 
         const existing = yield* loadWebhookEndpoint(ctx.organization.id, webhookId);
 
-        const url =
-          body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
+        const url = body.url === undefined ? undefined : yield* requireWebhookUrl(body.url);
         const description = yield* Effect.try({
           try: () =>
             body.description === undefined ? undefined : webhookDescription(body.description),
@@ -18213,42 +19818,22 @@ const createEnterpriseServiceImpl = ({
           );
         else yield* assertBuiltInRoleAssignable(ctx, role);
 
-        // A tenant email address can only have one membership. Compare
-        // case-insensitively because older rows were not normalised at write.
-        const tenantMembers = yield* db
-          .select({ email: schema.account.email })
-          .from(schema.member)
-          .innerJoin(schema.account, eq(schema.account.id, schema.member.accountId))
-          .where(eq(schema.member.organizationId, tenantId));
+        // Membership is keyed by the account email, so one indexed lookup
+        // answers "is this address already a member?" without reading the
+        // tenant's membership. `account_email_unique` resolves the address and
+        // the member unique index resolves the tenant pair. The email was
+        // normalised above; the deployment's case-insensitive utf8mb4
+        // collation also matches rows written before normalisation.
+        const [existingMember] = yield* db
+          .select({ id: schema.member.id })
+          .from(schema.account)
+          .innerJoin(schema.member, eq(schema.member.accountId, schema.account.id))
+          .where(invitationMemberExistsWhere(schema, tenantId, email))
+          .limit(1);
 
-        if (
-          tenantMembers.some(
-            (member: { email: string }) => member.email.trim().toLowerCase() === email,
-          )
-        )
+        if (existingMember)
           return yield* Effect.fail(
             new EnterpriseConflict({ message: "That person is already a member of this tenant" }),
-          );
-
-        const pending = yield* db
-          .select({ id: schema.invitation.id, email: schema.invitation.email })
-          .from(schema.invitation)
-          .where(
-            and(
-              eq(schema.invitation.organizationId, tenantId),
-              eq(schema.invitation.status, "pending"),
-            ),
-          );
-
-        const sameEmailPending = pending.filter(
-          (item: { email: string }) => item.email.trim().toLowerCase() === email,
-        );
-
-        if (pending.length >= MAX_PENDING_INVITATIONS_PER_TENANT && sameEmailPending.length === 0)
-          return yield* Effect.fail(
-            new EnterpriseConflict({
-              message: `This tenant already has ${MAX_PENDING_INVITATIONS_PER_TENANT} pending invitations. Cancel one before sending another.`,
-            }),
           );
 
         const invitationId = InvitationId.make();
@@ -18258,15 +19843,57 @@ const createEnterpriseServiceImpl = ({
         const tokenHash = yield* oneTimeTokenHash(rawToken);
         const inviteUrl = invitationUrl(origin, rawToken);
         const roleLabel = customRole?.name ?? BUILT_IN_ROLE_LABEL_BY_ROLE.get(role) ?? role;
+        const composedEmail = composeInvitationEmail(ctx.organization, user.name, {
+          email,
+          roleName: roleLabel,
+          inviteUrl,
+          expiresAt,
+          idempotencyKey: `${invitationId}:1`,
+        });
+        // The local debug mailbox delivers inline, so it has nothing to queue
+        // and stays on the best-effort path after the transaction. A real
+        // transport queues inside it: an invitation row must never commit
+        // without the message that tells the person it exists.
+        // The invite handler already names its argument `email`, so the
+        // transport's mode is captured once at the service boundary.
+        const queueInTransaction = composedEmail !== null && !emailDeliversLocally;
 
-        yield* db.transaction((tx) =>
+        const emailQueued = yield* db.transaction((tx) =>
           Effect.gen(function* () {
-            // Re-inviting the same address invalidates every live link for it.
-            for (const previous of sameEmailPending)
-              yield* tx
-                .update(schema.invitation)
-                .set({ status: "superseded", tokenHash: null, updatedAt: timestamp })
-                .where(eq(schema.invitation.id, previous.id));
+            // One statement supersedes every live link for this address in the
+            // tenant. The predicate is re-evaluated by the write, so a row
+            // inserted since the lookup cannot survive alongside the new one.
+            yield* tx
+              .update(schema.invitation)
+              .set({ status: "superseded", tokenHash: null, updatedAt: timestamp })
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.email, email),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            // The cap bounds the number of live links a tenant can hold. This
+            // count is read after the supersede, so it already excludes the
+            // rows that just stopped being pending; subtracting them again
+            // would let an over-cap queue admit more invitations.
+            const [pending] = yield* tx
+              .select({ value: count() })
+              .from(schema.invitation)
+              .where(
+                and(
+                  eq(schema.invitation.organizationId, tenantId),
+                  eq(schema.invitation.status, "pending"),
+                ),
+              );
+
+            if (Number(pending?.value ?? 0) >= MAX_PENDING_INVITATIONS_PER_TENANT)
+              return yield* Effect.fail(
+                new EnterpriseConflict({
+                  message: `This tenant already has ${MAX_PENDING_INVITATIONS_PER_TENANT} pending invitations. Cancel one before sending another.`,
+                }),
+              );
 
             yield* tx.insert(schema.invitation).values({
               id: invitationId,
@@ -18284,16 +19911,26 @@ const createEnterpriseServiceImpl = ({
               createdAt: timestamp,
               updatedAt: timestamp,
             });
+
+            if (!queueInTransaction || !composedEmail) return false;
+
+            const outcome = yield* enqueueEmailAtomic(tx, composedEmail);
+
+            return outcome === "queued" || outcome === "duplicate";
           }),
         );
 
-        const emailSent = yield* sendInvitationEmail(ctx.organization, user.name, {
-          email,
-          roleName: roleLabel,
-          inviteUrl,
-          expiresAt,
-          idempotencyKey: `${invitationId}:1`,
-        });
+        // The local mailbox and the no-email deployment stay best effort: the
+        // admin still receives a usable link either way.
+        const emailSent = emailQueued
+          ? true
+          : yield* sendInvitationEmail(ctx.organization, user.name, {
+              email,
+              roleName: roleLabel,
+              inviteUrl,
+              expiresAt,
+              idempotencyKey: `${invitationId}:1`,
+            });
 
         const invitationAudit: InvitationAuditMetadata = {
           email,
@@ -19645,7 +21282,9 @@ const createEnterpriseServiceImpl = ({
 
             let removedOwners = 0;
             const updated: string[] = [];
+            const changedMemberIds: string[] = [];
             const failed: Array<{ id: string; reason: string }> = [];
+            const nextRoleId = customRole?.id ?? null;
 
             for (const accountId of accountIds) {
               const member = membersByAccount.get(accountId);
@@ -19674,18 +21313,29 @@ const createEnterpriseServiceImpl = ({
                 continue;
               }
 
-              const nextRoleId = customRole?.id ?? null;
-
+              // Every accepted row receives the same role, so the refusals
+              // above are the only per-item decision. Collect the rows and
+              // write them together: a wide selection costs bounded
+              // statements instead of one round trip per member.
               if (member.role !== role || (member.customRoleId ?? null) !== nextRoleId) {
-                yield* tx
-                  .update(schema.member)
-                  .set({ role, customRoleId: nextRoleId, updatedAt: now() })
-                  .where(eq(schema.member.id, member.id));
+                changedMemberIds.push(member.id);
 
                 if (removingOwner) removedOwners++;
               }
 
               updated.push(accountId);
+            }
+
+            for (const memberIds of chunkValues(changedMemberIds, BULK_MEMBER_WRITE_CHUNK)) {
+              yield* tx
+                .update(schema.member)
+                .set({ role, customRoleId: nextRoleId, updatedAt: now() })
+                .where(
+                  and(
+                    eq(schema.member.organizationId, tenantId),
+                    inArray(schema.member.id, memberIds),
+                  ),
+                );
             }
 
             // Final postcondition for a batch that demoted an owner: the
@@ -20960,7 +22610,8 @@ const createEnterpriseServiceImpl = ({
           .update(schema.enterpriseEnrollment)
           .set({
             code: body.code !== undefined ? body.code : undefined,
-            enrollmentAccess: body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
+            enrollmentAccess:
+              body.enrollmentAccess !== undefined ? body.enrollmentAccess : undefined,
             directoryEnrollmentEnabled:
               body.directoryEnrollmentEnabled !== undefined
                 ? body.directoryEnrollmentEnabled
@@ -22516,27 +24167,27 @@ const createEnterpriseServiceImpl = ({
             queryEffect(
               db
                 .select({
-                userId: schema.userVppAssignment.userId,
-                adamId: schema.userVppAssignment.adamId,
-                clientUserId: schema.userVppAssignment.clientUserId,
-                state: schema.userVppAssignment.state,
-                eventId: schema.userVppAssignment.eventId,
-                lastError: schema.userVppAssignment.lastError,
-                updatedAt: schema.userVppAssignment.updatedAt,
-                userName: schema.user.name,
-                userEmail: schema.user.email,
-                applicationName: schema.application.name,
-              })
-              .from(schema.userVppAssignment)
-              .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
-              .leftJoin(
-                schema.application,
-                and(
-                  eq(schema.application.organizationId, schema.userVppAssignment.organizationId),
-                  eq(schema.application.storeId, schema.userVppAssignment.adamId),
-                ),
-              )
-              .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
+                  userId: schema.userVppAssignment.userId,
+                  adamId: schema.userVppAssignment.adamId,
+                  clientUserId: schema.userVppAssignment.clientUserId,
+                  state: schema.userVppAssignment.state,
+                  eventId: schema.userVppAssignment.eventId,
+                  lastError: schema.userVppAssignment.lastError,
+                  updatedAt: schema.userVppAssignment.updatedAt,
+                  userName: schema.user.name,
+                  userEmail: schema.user.email,
+                  applicationName: schema.application.name,
+                })
+                .from(schema.userVppAssignment)
+                .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+                .leftJoin(
+                  schema.application,
+                  and(
+                    eq(schema.application.organizationId, schema.userVppAssignment.organizationId),
+                    eq(schema.application.storeId, schema.userVppAssignment.adamId),
+                  ),
+                )
+                .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
             ),
           ],
           { concurrency: "unbounded" },
@@ -22825,10 +24476,7 @@ const createEnterpriseServiceImpl = ({
         const failed = Predicate.isTagged(licenceOutcome, "Success")
           ? licenceOutcome.success.failed.length
           : activeUsers.length;
-        const skipped = Math.max(
-          0,
-          userIds.length - assignedUserIds.length - pending - failed,
-        );
+        const skipped = Math.max(0, userIds.length - assignedUserIds.length - pending - failed);
 
         const linkedDevices = assignedUserIds.length
           ? yield* db
@@ -24361,10 +26009,7 @@ const createEnterpriseServiceImpl = ({
         // check-in; push now so disabling takes effect without a manual sync.
         // Policy-delivered scripts have no shim row, so resolve both sources.
         if (!payload.enabled) {
-          const deviceIds = yield* scriptDeliveryDeviceIdsForTenant(
-            db,
-            ctx.organization.id,
-          );
+          const deviceIds = yield* scriptDeliveryDeviceIdsForTenant(db, ctx.organization.id);
 
           yield* applePush.pushAppleDevices(deviceIds, {
             organizationId: ctx.organization.id,
@@ -24811,6 +26456,190 @@ const createEnterpriseServiceImpl = ({
           executionId: result.executionId,
           duplicate: result.duplicate,
         };
+      }),
+    listPatchPolicies: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* listPatchPolicies(db, ctx.organization.id);
+      }),
+    getPatchPolicy: (request, tenantId, policyId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const detail = yield* getPatchPolicyDetail(db, ctx.organization.id, policyId);
+
+        if (!detail)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        return detail;
+      }),
+    createPatchPolicy: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const result = yield* createPatchPolicy(
+          db,
+          ctx.organization.id,
+          ctx.account.id,
+          payload,
+          now(),
+        );
+
+        if ("applicationNotFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        yield* audit(ctx, "patch_policy.created", "patch_policy", result.id, {
+          name: payload.name.trim(),
+          applicationId: payload.applicationId,
+          targetVersion: payload.targetVersion ?? null,
+          action: payload.action ?? "enforce",
+        });
+
+        return { id: result.id };
+      }),
+    patchPatchPolicy: (request, tenantId, policyId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const precondition = yield* preconditionFromRequest(request, payload.expectedUpdatedAt);
+        const result = yield* updatePatchPolicy(
+          db,
+          ctx.organization.id,
+          policyId,
+          payload,
+          now(),
+          precondition,
+        );
+
+        if ("notFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        if ("problem" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.problem }));
+
+        if ("stale" in result)
+          return yield* Effect.fail(
+            preconditionFailure({
+              resource: "patch_policy",
+              precondition,
+              current: {
+                id: result.current.id,
+                name: result.current.name,
+                updatedAt: result.current.updatedAt,
+              },
+              record: {
+                id: result.current.id,
+                name: result.current.name,
+                applicationId: result.current.applicationId,
+                targetVersion: result.current.targetVersion,
+                action: result.current.action,
+                delivery: result.current.delivery,
+                enabled: result.current.enabled,
+                priority: result.current.priority,
+                createdAt: result.current.createdAt.toISOString(),
+                updatedAt: result.current.updatedAt.toISOString(),
+              },
+            }),
+          );
+
+        yield* audit(ctx, "patch_policy.updated", "patch_policy", policyId, {
+          fields: Object.keys(payload).filter((field) => field !== "expectedUpdatedAt"),
+        });
+
+        return ok;
+      }),
+    deletePatchPolicy: (request, tenantId, policyId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const result = yield* deletePatchPolicy(db, ctx.organization.id, policyId);
+
+        if (!result.deleted)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        yield* audit(ctx, "patch_policy.deleted", "patch_policy", policyId);
+
+        return ok;
+      }),
+    queuePatchPolicyUpdates: (request, tenantId, policyId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "patch-policy-change");
+
+        const at = now();
+        const result = yield* queuePatchPolicyUpdates(
+          db,
+          ctx.organization.id,
+          policyId,
+          payload ?? {},
+          at,
+        );
+
+        if ("notFound" in result)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Patch policy not found" }));
+
+        if ("blocked" in result)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: result.reason }));
+
+        let message = result.result.message;
+
+        // Queue the install through the same catalogue path every other install
+        // uses. It respects installer selection, command dedupe and uninstall
+        // provenance; only the outdated devices are passed through.
+        if (result.queuedDeviceIds.length > 0) {
+          const install = yield* installApplicationForTenant(
+            ctx,
+            result.application.id,
+            new Set(result.queuedDeviceIds),
+          );
+
+          message = install.message ?? message;
+
+          if (install.queued === 0) {
+            yield* markPatchUpdatesSkipped(
+              db,
+              ctx.organization.id,
+              policyId,
+              result.queuedDeviceIds,
+              install.message ?? "The update command could not be queued.",
+              at,
+            );
+
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message:
+                  install.message ??
+                  "The update command could not be queued for any device in this policy.",
+              }),
+            );
+          }
+        }
+
+        yield* audit(ctx, "patch_policy.updates_queued", "patch_policy", policyId, {
+          queued: result.result.queued,
+          deferred: result.result.deferred,
+          notified: result.result.notified,
+          skipped: result.result.skipped,
+          dryRun: result.result.dryRun,
+        });
+
+        return { ...result.result, message };
+      }),
+    getDevicePatchStatus: (request, tenantId, deviceId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const status = yield* devicePatchStatus(db, ctx.organization.id, deviceId);
+
+        if (!status)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "Device not found" }));
+
+        return status;
       }),
     listRestrictedSoftware: (request, tenantId) =>
       Effect.gen(function* () {
@@ -25299,7 +27128,8 @@ const createEnterpriseServiceImpl = ({
           const effectiveRules = osPolicyRulesFromConfigurations(effective.configurations);
           // Devices that predate the policy model still follow their tenant's
           // default rule until the next save migrates it.
-          const fallbackRules = effectiveRules.length > 0 ? [] : yield* loadOsPolicyRules(ctx.organization.id);
+          const fallbackRules =
+            effectiveRules.length > 0 ? [] : yield* loadOsPolicyRules(ctx.organization.id);
           const rules = effectiveRules.length > 0 ? effectiveRules : fallbackRules;
           const rule = platform
             ? (rules.find((entry) => entry.platform === platform) ?? null)
@@ -27541,6 +29371,366 @@ const createEnterpriseServiceImpl = ({
 
         return tenantOsPolicyResponse(yield* loadOsPolicyRules(ctx.organization.id));
       }),
+    getWindowsUpdatePolicy: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* windowsUpdatePolicyResponse(
+          ctx.organization.id,
+          yield* loadOsPolicyRules(ctx.organization.id),
+        );
+      }),
+    patchWindowsUpdatePolicy: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        yield* requireStepUp(auth, request, origin, "device-command");
+
+        const payloadProblem = windowsUpdatePayloadProblem(
+          payload as UpdateWindowsUpdatePolicyRequest,
+        );
+
+        if (payloadProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: payloadProblem }));
+
+        const settings = windowsUpdateSettingsFromPayload(
+          payload as UpdateWindowsUpdatePolicyRequest,
+        );
+
+        if (!settings)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "A date in the Windows update policy is invalid.",
+            }),
+          );
+
+        const problem = windowsUpdatePolicyProblem(settings, now());
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const timestamp = now();
+
+        yield* db
+          .insert(schema.windowsUpdatePolicy)
+          .values({
+            organizationId: ctx.organization.id,
+            qualityDeferralDays: settings.qualityDeferralDays,
+            qualityDeadlineDays: settings.qualityDeadlineDays,
+            qualityGraceDays: settings.qualityGraceDays,
+            qualityPauseUntil: settings.qualityPauseUntil,
+            featureTargetVersion: settings.featureTargetVersion,
+            featureTargetProduct: settings.featureTargetProduct,
+            featureDeferralDays: settings.featureDeferralDays,
+            featureDeadlineDays: settings.featureDeadlineDays,
+            featureGraceDays: settings.featureGraceDays,
+            featureRolloutStartAt: settings.featureRolloutStartAt,
+            featurePauseUntil: settings.featurePauseUntil,
+            driverMode: settings.driverMode,
+            expediteKbId: settings.expedite?.kbId ?? null,
+            expediteStartsAt: settings.expedite?.startsAt ?? null,
+            expediteEndsAt: settings.expedite?.endsAt ?? null,
+            expediteDeadlineDays: settings.expedite?.deadlineDays ?? null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .onDuplicateKeyUpdate({
+            set: {
+              qualityDeferralDays: settings.qualityDeferralDays,
+              qualityDeadlineDays: settings.qualityDeadlineDays,
+              qualityGraceDays: settings.qualityGraceDays,
+              qualityPauseUntil: settings.qualityPauseUntil,
+              featureTargetVersion: settings.featureTargetVersion,
+              featureTargetProduct: settings.featureTargetProduct,
+              featureDeferralDays: settings.featureDeferralDays,
+              featureDeadlineDays: settings.featureDeadlineDays,
+              featureGraceDays: settings.featureGraceDays,
+              featureRolloutStartAt: settings.featureRolloutStartAt,
+              featurePauseUntil: settings.featurePauseUntil,
+              driverMode: settings.driverMode,
+              expediteKbId: settings.expedite?.kbId ?? null,
+              expediteStartsAt: settings.expedite?.startsAt ?? null,
+              expediteEndsAt: settings.expedite?.endsAt ?? null,
+              expediteDeadlineDays: settings.expedite?.deadlineDays ?? null,
+              updatedAt: timestamp,
+            },
+          });
+
+        yield* audit(
+          ctx,
+          "tenant.windows_update_policy_updated",
+          "organization",
+          ctx.organization.id,
+          {
+            featureTargetVersion: settings.featureTargetVersion,
+            driverMode: settings.driverMode,
+            expediteKbId: settings.expedite?.kbId ?? null,
+          },
+        );
+
+        return yield* windowsUpdatePolicyResponse(
+          ctx.organization.id,
+          yield* loadOsPolicyRules(ctx.organization.id),
+        );
+      }),
+    getSoftwareCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+
+        return yield* softwareComplianceReportFor(ctx.organization, now());
+      }),
+    getApplicationCompliance: (request, tenantId, applicationId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const report = yield* softwareComplianceReportFor(ctx.organization, now());
+        const application =
+          report.applications.find(
+            (row) => row.applicationId.toLowerCase() === applicationId.toLowerCase(),
+          ) ?? null;
+        const licence = application?.licence
+          ? (report.licences.find((row) => row.id === application.licence!.id) ?? null)
+          : null;
+
+        return { application, licence };
+      }),
+    exportSoftwareCompliance: (request, tenantId) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const report = yield* softwareComplianceReportFor(ctx.organization, now());
+
+        return softwareComplianceCsv(report);
+      }),
+    createLicensedSoftware: (request, tenantId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const input = payload as LicensedSoftwareInput;
+        const problem = licensedSoftwareProblem(input);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        const id = crypto.randomUUID();
+        const timestamp = now();
+
+        yield* db.insert(schema.licensedSoftware).values({
+          id,
+          organizationId: ctx.organization.id,
+          ...licensedSoftwareInput(input),
+          createdByAccountId: ctx.account.id,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+
+        yield* audit(ctx, "licensed_software.created", "licensed_software", id, {
+          name: input.name.trim(),
+          platform: input.platform,
+          seatsOwned: input.seatsOwned,
+        });
+
+        return { id };
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "A licence record already exists for this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
+    patchLicensedSoftware: (request, tenantId, id, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const existing = yield* queryEffect(
+          db
+            .select()
+            .from(schema.licensedSoftware)
+            .where(
+              and(
+                eq(schema.licensedSoftware.id, id),
+                eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1),
+        ).pipe(Effect.map((rows) => rows[0] ?? null));
+
+        if (!existing)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Licensed software not found" }),
+          );
+
+        const input = payload as LicensedSoftwareInput;
+        const problem = licensedSoftwareProblem(input);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
+
+        yield* db
+          .update(schema.licensedSoftware)
+          .set({
+            ...licensedSoftwareInput(input),
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(schema.licensedSoftware.id, id),
+              eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "licensed_software.updated", "licensed_software", id, {
+          name: input.name.trim(),
+          seatsOwned: input.seatsOwned,
+        });
+
+        return { status: "ok" as const };
+      }).pipe(
+        Effect.catchIf(isDuplicateKeyError, () =>
+          Effect.fail(
+            new EnterpriseConflict({
+              message:
+                "Another licence record already uses this title and identifier in this tenant.",
+            }),
+          ),
+        ),
+      ),
+    deleteLicensedSoftware: (request, tenantId, id) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+
+        const existing = yield* queryEffect(
+          db
+            .select()
+            .from(schema.licensedSoftware)
+            .where(
+              and(
+                eq(schema.licensedSoftware.id, id),
+                eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+              ),
+            )
+            .limit(1),
+        ).pipe(Effect.map((rows) => rows[0] ?? null));
+
+        if (!existing)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Licensed software not found" }),
+          );
+
+        yield* db
+          .delete(schema.licensedSoftware)
+          .where(
+            and(
+              eq(schema.licensedSoftware.id, id),
+              eq(schema.licensedSoftware.organizationId, ctx.organization.id),
+            ),
+          );
+
+        yield* audit(ctx, "licensed_software.deleted", "licensed_software", id, {
+          name: existing.name,
+        });
+
+        return { status: "ok" as const };
+      }),
+    reportApplicationUsage: (request, payload) =>
+      Effect.gen(function* () {
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseInternal({
+              message: "Application usage reports require a configured AUTH_SECRET.",
+            }),
+          );
+
+        const header = request.headers.authorization;
+
+        const token = header?.toLowerCase().startsWith("bearer ")
+          ? header.slice(7).trim()
+          : undefined;
+
+        if (!token)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const deviceId = yield* Effect.promise(() => verifyScriptAgentToken(token, authSecret));
+
+        if (!deviceId)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        const device = yield* db.query.device.findFirst({ where: { id: deviceId } });
+
+        if (!device || device.status !== "enrolled")
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        // Only macOS has a usage sampler. Accepting a report from a platform
+        // Mattrax does not sample would make the capability table a lie and
+        // could turn "no telemetry" into a fabricated usage figure.
+        if (device.proto !== "apple" || !(device.osEdition ?? "").toLowerCase().startsWith("mac"))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Application usage is reported by the macOS agent only. Windows, Android and iOS/iPadOS do not report foreground usage.",
+            }),
+          );
+
+        const normalised = normaliseApplicationUsageReport(payload, now());
+
+        if ("problem" in normalised)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: normalised.problem }));
+
+        const organization = yield* db.query.organization.findFirst({
+          where: { id: device.organizationId },
+        });
+
+        if (!organization)
+          return yield* Effect.fail(new EnterpriseUnauthorized({ message: "Unauthorized" }));
+
+        if (organization.applicationUsageEnabled === false)
+          return {
+            status: "ok" as const,
+            day: normalised.report.day,
+            stored: 0,
+            disabled: true,
+          };
+
+        const timestamp = now();
+        // Only the macOS branch above reaches here.
+        const platform = "apple" as const;
+
+        // A report is the whole day for this device. Delete the day first so an
+        // app omitted from a retry cannot linger, then insert in bounded
+        // chunks. The transaction keeps a failed insert from leaving a partial
+        // day behind.
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx
+              .delete(schema.applicationUsageDaily)
+              .where(
+                and(
+                  eq(schema.applicationUsageDaily.organizationId, device.organizationId),
+                  eq(schema.applicationUsageDaily.deviceId, device.id),
+                  eq(schema.applicationUsageDaily.day, normalised.report.day),
+                ),
+              );
+
+            const rows = normalised.report.rows.map((row) => ({
+              deviceId: device.id,
+              organizationId: device.organizationId,
+              bundleId: row.applicationId,
+              name: row.name,
+              platform,
+              day: normalised.report.day,
+              activeSeconds: row.activeSeconds,
+              lastReportedAt: timestamp,
+            }));
+
+            for (let index = 0; index < rows.length; index += 100)
+              yield* tx.insert(schema.applicationUsageDaily).values(rows.slice(index, index + 100));
+          }),
+        );
+
+        return {
+          status: "ok" as const,
+          day: normalised.report.day,
+          stored: normalised.report.rows.length,
+          disabled: false,
+        };
+      }),
     getOsFleet: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -27578,12 +29768,8 @@ const createEnterpriseServiceImpl = ({
         const deviceEvaluations = deviceRows.map((device) => {
           const platform = osPolicyPlatformForDevice(device);
           const input = tenantInputs.inputFor(device.id);
-          const effective = input
-            ? resolveEffectivePolicy({ ...input, channel: "device" })
-            : null;
-          const rulesForDevice = osPolicyRulesFromConfigurations(
-            effective?.configurations ?? [],
-          );
+          const effective = input ? resolveEffectivePolicy({ ...input, channel: "device" }) : null;
+          const rulesForDevice = osPolicyRulesFromConfigurations(effective?.configurations ?? []);
           const info = platform
             ? osComplianceFor(device, rulesForDevice, softwareUpdates.catalog, at)
             : null;
@@ -27607,9 +29793,7 @@ const createEnterpriseServiceImpl = ({
         for (const evaluation of deviceEvaluations) {
           if (!evaluation.platform || !evaluation.info) continue;
 
-          const rule = evaluation.rules.find(
-            (entry) => entry.platform === evaluation.platform,
-          );
+          const rule = evaluation.rules.find((entry) => entry.platform === evaluation.platform);
           const ruleKey = rule
             ? [
                 rule.platform,
@@ -27887,14 +30071,15 @@ const createEnterpriseServiceImpl = ({
                     left.name.localeCompare(right.name),
                 );
 
-              const contributingRules = new Map<string, (typeof deviceEvaluations)[number]["rules"][number]>();
+              const contributingRules = new Map<
+                string,
+                (typeof deviceEvaluations)[number]["rules"][number]
+              >();
 
               for (const evaluation of deviceEvaluations) {
                 if (evaluation.platform !== platform) continue;
 
-                const deviceRule = evaluation.rules.find(
-                  (entry) => entry.platform === platform,
-                );
+                const deviceRule = evaluation.rules.find((entry) => entry.platform === platform);
 
                 if (!deviceRule) continue;
 
@@ -28619,7 +30804,8 @@ const createEnterpriseServiceImpl = ({
                 ),
               );
 
-            // Nested groups: an edge is written only after the cycle/depth check.
+            // Nested groups: edges are deleted here and only inserted after the
+            // cycle/depth check below.
             if (unassignChildGroups.length)
               yield* tx
                 .delete(schema.groupGroup)
@@ -29166,7 +31352,8 @@ const createEnterpriseServiceImpl = ({
         if (policy.systemKey)
           return yield* Effect.fail(
             new EnterpriseBadRequest({
-              message: "A system policy is edited through its owning feature, not the policy editor.",
+              message:
+                "A system policy is edited through its owning feature, not the policy editor.",
             }),
           );
 
@@ -31501,8 +33688,18 @@ const createEnterpriseServiceImpl = ({
           ctx.organization.id,
           result.items.map((title) => title.id),
         );
+        const releaseFeed = (yield* loadCatalogueReleases({ db })).feed;
+        const catalogueUsage = catalogueUsageSummary(
+          yield* loadCatalogueReleaseStates(db, { organizationId: ctx.organization.id }),
+        );
 
-        return { ...result, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
+        return {
+          ...result,
+          additions,
+          verifiedAt: CATALOGUE_VERIFIED_AT,
+          releaseFeed,
+          catalogueUsage,
+        };
       }),
     getSoftwareCatalogueTitle: (request, tenantId, titleId: string) =>
       Effect.gen(function* () {
@@ -31516,8 +33713,19 @@ const createEnterpriseServiceImpl = ({
           );
 
         const additions = yield* catalogueAdditionsFor(ctx.organization.id, [title.id]);
+        const releaseLoad = yield* loadCatalogueReleases({ db, titleId: title.id });
 
-        return { title, additions, verifiedAt: CATALOGUE_VERIFIED_AT };
+        return {
+          title,
+          additions,
+          verifiedAt: CATALOGUE_VERIFIED_AT,
+          releases: releaseLoad.releases.filter(
+            (release) =>
+              release.titleId === title.id &&
+              title.deployments.some((method) => method.id === release.methodId),
+          ),
+          releaseFeed: releaseLoad.feed,
+        };
       }),
     addSoftwareCatalogueTitle: (request, tenantId, titleId, payload) =>
       Effect.gen(function* () {
@@ -31530,13 +33738,86 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseNotFound({ message: "Software catalogue title not found" }),
           );
 
-        const plan = planCatalogueAddition({
-          titleId: title.id,
-          methods: payload.methods.map((method) => ({
+        const releaseLoad = yield* loadCatalogueReleases({ db, titleId: title.id });
+        const selections: Array<{
+          methodId: string;
+          productCode?: string;
+          version?: string;
+          release?: {
+            id: string;
+            version: string;
+            downloadUrl: string;
+            sha256: string | null;
+            minOsVersion: string | null;
+          };
+        }> = [];
+
+        for (const method of payload.methods) {
+          const deployment = title.deployments.find(
+            (candidate) => candidate.id === method.methodId,
+          );
+          const releaseId = method.releaseId?.trim() || "";
+
+          if (method.channel === "pinned" && !releaseId)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: "A pinned release needs a releaseId",
+              }),
+            );
+
+          if (method.channel === "latest" && releaseId)
+            return yield* Effect.fail(
+              new EnterpriseBadRequest({
+                message: "Choose a pinned release or the latest channel, not both",
+              }),
+            );
+
+          const wantsRelease =
+            Boolean(releaseId) ||
+            method.channel === "latest" ||
+            Boolean(deployment?.requiresRelease && !deployment.url);
+
+          if (wantsRelease && deployment) {
+            const selected = selectCatalogueRelease({
+              releases: releaseLoad.releases,
+              titleId: title.id,
+              methodId: deployment.id,
+              releaseId: releaseId || null,
+              channel: method.channel ?? null,
+            });
+
+            if (!selected.ok)
+              return yield* Effect.fail(
+                new EnterpriseBadRequest({
+                  message: deployment.id + ": " + selected.problem,
+                }),
+              );
+
+            selections.push({
+              methodId: method.methodId,
+              productCode: method.productCode ?? undefined,
+              version: method.version ?? undefined,
+              release: {
+                id: selected.release.id,
+                version: selected.release.version,
+                downloadUrl: selected.release.downloadUrl,
+                sha256: selected.release.sha256,
+                minOsVersion: selected.release.minOsVersion,
+              },
+            });
+            continue;
+          }
+
+          selections.push({
             methodId: method.methodId,
             productCode: method.productCode ?? undefined,
             version: method.version ?? undefined,
-          })),
+          });
+        }
+
+        const plan = planCatalogueAddition({
+          titleId: title.id,
+          methods: selections,
         });
 
         if (!plan.ok)
@@ -31567,12 +33848,42 @@ const createEnterpriseServiceImpl = ({
           methodId: string;
           target: string;
           created: boolean;
+          releaseId?: string | null;
+          version?: string | null;
         }> = [];
 
         for (const planned of plan.applications) {
           const already = existingByMethod.get(planned.methodId);
 
           if (already) {
+            // Re-adding with a selected feed release is the rollback/advance
+            // path: it updates the existing application's installer instead of
+            // creating a second catalogue application. A static method with no
+            // selected release keeps its old idempotent, no-op behaviour.
+            if (planned.releaseId) {
+              const installers = yield* applicationInstallers(ctx.organization.id, already.id);
+              const primary = installers[0];
+
+              if (primary)
+                yield* replaceApplicationInstallers({
+                  organizationId: ctx.organization.id,
+                  applicationId: already.id,
+                  installers: [
+                    {
+                      id: primary.id,
+                      platform: planned.platform,
+                      source: planned.source,
+                      bundleId: planned.bundleId,
+                      manifestUrl: planned.manifestUrl,
+                      storeId: planned.storeId,
+                      version: planned.version,
+                      sha256: planned.sha256,
+                      minOsVersion: planned.minOsVersion,
+                    },
+                  ],
+                });
+            }
+
             applications.push({
               id: already.id,
               name: already.name,
@@ -31580,6 +33891,8 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              releaseId: planned.releaseId,
+              version: planned.releaseId ? planned.version : already.version,
             });
             continue;
           }
@@ -31656,6 +33969,7 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              version: winner.version,
             });
             continue;
           }
@@ -31668,6 +33982,7 @@ const createEnterpriseServiceImpl = ({
               methodId: planned.methodId,
               target: planned.target,
               created: false,
+              version: created.success.existing.version,
             });
             continue;
           }
@@ -31683,6 +33998,8 @@ const createEnterpriseServiceImpl = ({
                 manifestUrl: planned.manifestUrl,
                 storeId: planned.storeId,
                 version: planned.version,
+                sha256: planned.sha256,
+                minOsVersion: planned.minOsVersion,
               },
             ],
           });
@@ -31694,12 +34011,21 @@ const createEnterpriseServiceImpl = ({
             methodId: planned.methodId,
             target: planned.target,
             created: true,
+            releaseId: planned.releaseId,
+            version: planned.version,
           });
         }
 
         yield* audit(ctx, "application.catalogue_added", "software_catalogue", title.id, {
           title: title.name,
           methods: applications.map((application) => application.methodId),
+          releases: plan.applications
+            .filter((application) => application.releaseId)
+            .map((application) => ({
+              methodId: application.methodId,
+              releaseId: application.releaseId,
+              version: application.version,
+            })),
           created: applications.filter((application) => application.created).length,
           existing: applications.filter((application) => !application.created).length,
         });
@@ -31799,6 +34125,15 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
+        const catalogue = app.catalogueTitleId
+          ? groupCatalogueReleaseStates(
+              yield* loadCatalogueReleaseStates(db, {
+                organizationId: ctx.organization.id,
+                applicationIds: [app.id],
+              }),
+            )[0]
+          : undefined;
+
         return {
           ...rowApplication(app, groups.length, devices.length, installers.map(rowInstaller)),
           groups,
@@ -31806,6 +34141,9 @@ const createEnterpriseServiceImpl = ({
           userGroups,
           resolvedDevicesCount: resolvedDevices.length,
           storefronts: storefronts.map(rowStorefront),
+          catalogueDevices: catalogue?.devices ?? [],
+          catalogueSummary: catalogue?.counts,
+          catalogueTargetVersion: catalogue?.targetVersion ?? app.version,
         };
       }),
     createApplication: (request, tenantId, payload) =>
@@ -32537,776 +34875,7 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
 
-        const app = yield* db.query.application.findFirst({
-          where: { id: applicationId, organizationId: ctx.organization.id },
-        });
-
-        if (!app)
-          return yield* Effect.fail(new EnterpriseNotFound({ message: "Application not found" }));
-
-        const installerRows = yield* applicationInstallers(ctx.organization.id, applicationId);
-
-        // Rows created before multi-installer support (or by older importers)
-        // still carry a complete installer in the application columns.
-        const installers: ReadonlyArray<EnterpriseApplicationInstaller> =
-          installerRows.length > 0
-            ? installerRows
-            : [
-                {
-                  id: app.id,
-                  organizationId: app.organizationId,
-                  applicationId: app.id,
-                  platform: app.platform,
-                  source: app.source,
-                  bundleId: app.bundleId,
-                  version: app.version,
-                  manifestUrl: app.manifestUrl,
-                  storeId: app.storeId,
-                  fileName: app.fileName,
-                  contentType: app.contentType,
-                  size: app.size,
-                  sha256: app.sha256,
-                  r2Key: app.r2Key,
-                  minOsVersion: null,
-                  requiredCapability: null,
-                  priority: 0,
-                  provisioningExpiresAt: null,
-                  createdAt: app.createdAt,
-                  updatedAt: app.updatedAt,
-                },
-              ];
-
-        const devices = yield* applicationAssignedDeviceIds(ctx.organization.id, applicationId);
-
-        const appleEnrollment = yield* appleEnrollmentModes(
-          devices.flatMap((device) => (device.proto === "apple" ? [device.id] : [])),
-        );
-
-        const storefronts = yield* applicationStorefronts(ctx.organization.id, applicationId);
-
-        // A pulled app stays assigned and keeps its install history, but there
-        // is nothing honest to queue until an admin relinks or unlinks it.
-        if (app.availability === "unavailable") {
-          const message =
-            app.availabilityReason ??
-            "This application is unavailable in its App Store storefronts.";
-
-          yield* audit(ctx, "application.install_blocked", "application", applicationId, {
-            reason: message,
-            devices: devices.length,
-          });
-
-          return {
-            status: "ok" as const,
-            queued: 0,
-            skipped: devices.length,
-            message,
-          };
-        }
-
-        const selected = new Map<
-          string,
-          { installer: EnterpriseApplicationInstaller; devices: EnterpriseDevice[] }
-        >();
-
-        const reasons: string[] = [];
-        let skipped = 0;
-
-        for (const device of devices) {
-          if (device.status !== "enrolled") {
-            skipped++;
-            continue;
-          }
-
-          // A .pkg only installs on macOS and an .ipa only on iOS/iPadOS.
-          // Filter before selection so the device falls through to whichever
-          // artefact (or manifest/store option) it can actually install.
-          const candidates = installers.filter(
-            (item) =>
-              item.platform !== "apple" ||
-              item.source !== "upload" ||
-              appleUploadKind({ fileName: item.fileName, contentType: item.contentType }) ===
-                undefined ||
-              appleUploadSupportsDevice({
-                fileName: item.fileName,
-                contentType: item.contentType,
-                osEdition: device.osEdition,
-              }),
-          );
-
-          const installer = selectInstaller(candidates, {
-            proto: device.proto,
-            osVersion: device.osVersion,
-            capabilities: Array.isArray(device.capabilities)
-              ? device.capabilities.filter((value): value is string => typeof value === "string")
-              : undefined,
-          });
-
-          if (!installer) {
-            skipped++;
-
-            const uploadKinds = new Set<"pkg" | "ipa">();
-
-            for (const item of installers) {
-              if (item.platform !== "apple" || item.source !== "upload") continue;
-              const kind = appleUploadKind({
-                fileName: item.fileName,
-                contentType: item.contentType,
-              });
-
-              if (kind) uploadKinds.add(kind);
-            }
-
-            const reason =
-              candidates.length === 0 && uploadKinds.size > 0
-                ? uploadKinds.size === 1 && uploadKinds.has("pkg")
-                  ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
-                  : uploadKinds.size === 1 && uploadKinds.has("ipa")
-                    ? "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled."
-                    : "An uploaded .pkg installs on macOS and an .ipa on iOS/iPadOS; no assigned device matches either artefact."
-                : installerSkipReason(candidates, {
-                    proto: device.proto,
-                    osVersion: device.osVersion,
-                    capabilities: Array.isArray(device.capabilities)
-                      ? device.capabilities.filter(
-                          (value): value is string => typeof value === "string",
-                        )
-                      : undefined,
-                  });
-
-            if (reason) reasons.push(reason);
-
-            continue;
-          }
-
-          const group = selected.get(installer.id) ?? { installer, devices: [] };
-
-          group.devices.push(device);
-          selected.set(installer.id, group);
-        }
-
-        let queued = 0;
-        const at = now();
-
-        for (const { installer, devices: groupDevices } of selected.values()) {
-          const catalogueDeployment =
-            app.catalogueTitleId && app.catalogueMethodId
-              ? catalogueTitleById(app.catalogueTitleId)?.deployments.find(
-                  (deployment) => deployment.id === app.catalogueMethodId,
-                )
-              : undefined;
-          const catalogueMsi =
-            catalogueDeployment?.kind === "windows-msi" || app.catalogueKind === "windows-msi";
-
-          if (installer.platform === "android") {
-            const packageName = installer.bundleId?.trim();
-
-            if (!packageName) {
-              skipped += groupDevices.length;
-              reasons.push("an Android installer is missing its package name");
-              continue;
-            }
-
-            if (!isAndroidConfigured(androidConfig)) {
-              skipped += groupDevices.length;
-              reasons.push("Android Management is not configured for this deployment");
-              continue;
-            }
-
-            const sync = yield* syncAndroidPoliciesForTenant({
-              db,
-              config: androidConfig,
-              organizationId: ctx.organization.id,
-              deviceIds: groupDevices.map((device) => device.id),
-            }).pipe(Effect.result);
-
-            if (Predicate.isTagged(sync, "Failure")) {
-              skipped += groupDevices.length;
-              reasons.push(`the Android policy could not be pushed: ${sync.failure.message}`);
-              continue;
-            }
-
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "android" as const,
-                bundleId: packageName,
-                at,
-              })),
-            );
-
-            queued += sync.success.updated;
-            skipped += sync.success.failed;
-            continue;
-          }
-
-          if (installer.platform === "win") {
-            if (installer.source === "store") {
-              skipped += groupDevices.length;
-              reasons.push(
-                "Windows Store applications cannot be installed through OMA-DM; deploy an MSI installer",
-              );
-              continue;
-            }
-
-            const productId = installer.bundleId?.trim();
-
-            if (!productId || !isMsiProductCode(productId)) {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer needs the MSI ProductCode (a GUID)");
-              continue;
-            }
-
-            const installerUrl = installer.manifestUrl?.trim();
-
-            if (!installerUrl) {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer needs an installer URL");
-              continue;
-            }
-
-            let url: URL;
-
-            try {
-              url = new URL(installerUrl);
-            } catch {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL is not absolute");
-              continue;
-            }
-
-            if (url.protocol !== "https:") {
-              skipped += groupDevices.length;
-              reasons.push("a Windows installer URL must use HTTPS");
-              continue;
-            }
-
-            if (
-              !catalogueMsi &&
-              !isMsiInstaller({
-                fileName: installer.fileName,
-                contentType: installer.contentType,
-                installerUrl,
-              })
-            ) {
-              skipped += groupDevices.length;
-              reasons.push(
-                "Only .msi packages can be installed by the Windows MDM channel. Package this app as an MSI (an .exe or .intunewin needs the Intune Management Extension).",
-              );
-              continue;
-            }
-
-            const payload = windowsMsiInstallPayload({
-              appId: app.id,
-              productId: normalizeMsiProductCode(productId),
-              version: installer.version ?? "1.0.0",
-              url: url.toString(),
-              sha256: installer.sha256,
-            });
-
-            yield* queueDeviceCommands(
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "win" as const,
-                bundleId: productId,
-                at,
-              })),
-            );
-
-            queued += groupDevices.length;
-            continue;
-          }
-
-          // Apple: one installer may be a .pkg or .ipa upload, an OTA manifest
-          // or a store listing. The selected installer already matched the
-          // device's platform, OS version and reported capabilities.
-          if (installer.source === "upload") {
-            // A manifest must not be signed for a key outside this tenant, even
-            // if the row predates key validation.
-            if (
-              !installer.r2Key ||
-              !installer.sha256 ||
-              !installer.fileName ||
-              !isTenantApplicationObjectKey(ctx.organization.id, installer.r2Key)
-            ) {
-              skipped += groupDevices.length;
-              reasons.push("Upload the installer before installing this application.");
-              continue;
-            }
-
-            const bundleId = installer.bundleId?.trim();
-
-            if (!bundleId) {
-              skipped += groupDevices.length;
-              reasons.push("an uploaded Apple installer needs a bundle identifier");
-              continue;
-            }
-
-            const uploadKind = appleUploadKind({
-              fileName: installer.fileName,
-              contentType: installer.contentType,
-            });
-
-            if (!uploadKind) {
-              skipped += groupDevices.length;
-              reasons.push(
-                "The uploaded file is neither a signed .pkg nor an .ipa, so there is no install command for it.",
-              );
-              continue;
-            }
-
-            const targets = groupDevices.filter(
-              (device) =>
-                appleUploadSupportsDevice({
-                  fileName: installer.fileName,
-                  contentType: installer.contentType,
-                  osEdition: device.osEdition,
-                }) &&
-                // Apple User Enrollment (BYOD) does not accept managed app
-                // installs or removals.
-                !(uploadKind === "ipa" && appleEnrollment.get(device.id) === "user"),
-            );
-
-            skipped += groupDevices.length - targets.length;
-
-            if (targets.length === 0) {
-              const userEnrolledTargets = groupDevices.filter(
-                (device) =>
-                  uploadKind === "ipa" &&
-                  appleEnrollment.get(device.id) === "user" &&
-                  appleUploadSupportsDevice({
-                    fileName: installer.fileName,
-                    contentType: installer.contentType,
-                    osEdition: device.osEdition,
-                  }),
-              );
-
-              reasons.push(
-                userEnrolledTargets.length > 0
-                  ? "Apple User Enrollment (BYOD) devices cannot install a managed .ipa."
-                  : uploadKind === "pkg"
-                    ? "Uploaded .pkg installers target macOS only, and no assigned Mac is enrolled."
-                    : "Uploaded .ipa installers target iOS and iPadOS only, and no assigned iPhone or iPad is enrolled.",
-              );
-              continue;
-            }
-
-            const identifier = catalogueApplicationAssetIdentifier(installer.id);
-
-            const commands: Array<{
-              deviceId: string;
-              requestType: string;
-              payload: CommandPayload;
-            }> = [];
-
-            for (const device of targets) {
-              const token = yield* Effect.tryPromise(() =>
-                signAppleAssetToken(authSecret ?? "", {
-                  policyId: installer.id,
-                  kind: CATALOGUE_APPLICATION_ASSET_KIND,
-                  deviceId: device.id,
-                  expiresAt: appleInstallAssetExpiresAt(at.getTime()),
-                }),
-              );
-
-              const tokenQuery = `?token=${encodeURIComponent(token)}`;
-
-              if (uploadKind === "pkg") {
-                const url = `${origin.replace(/\/+$/, "")}/mdm/apple/assets/${encodeURIComponent(
-                  identifier,
-                )}${tokenQuery}`;
-
-                commands.push({
-                  deviceId: device.id,
-                  requestType: "InstallEnterpriseApplication",
-                  payload: buildInstallEnterpriseApplicationPayload({
-                    manifest: buildAppleManifest({
-                      url,
-                      sha256: installer.sha256,
-                      bundleId,
-                      version: installer.version?.trim() || "0",
-                      title: app.name,
-                    }),
-                    managementFlags: 1,
-                  }),
-                });
-
-                continue;
-              }
-
-              // InstallApplication cannot carry an inline manifest, so Mattrax
-              // hosts the OTA plist itself and points the device at it. The
-              // URL is signed and device-bound exactly like the package.
-              const manifestUrl = `${origin.replace(/\/+$/, "")}/mdm/apple/manifests/${encodeURIComponent(
-                identifier,
-              )}${tokenQuery}`;
-
-              commands.push({
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload: buildInstallApplicationPayload({
-                  manifestUrl,
-                  managementFlags: 1,
-                }),
-              });
-            }
-
-            yield* queueDeviceCommands(
-              commands.map((command) => ({
-                organizationId: ctx.organization.id,
-                ...command,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId,
-                at,
-              })),
-            );
-
-            yield* applePush.pushAppleDevices(
-              targets.map((device) => device.id),
-              {
-                organizationId: ctx.organization.id,
-              },
-            );
-            queued += targets.length;
-            continue;
-          }
-
-          /**
-           * A vendor PKG URL is an inline manifest, not an OTA plist.
-           *
-           * The application may have been created from the curated catalogue's
-           * `apple-pkg` method, whose stable URL can be a redirect (Microsoft's
-           * fwlink) that hides the extension. Fall back to the URL suffix for
-           * hand-built entries. No hash exists for a vendor "latest" URL, so the
-           * manifest carries none; this is documented on the catalogue page.
-           */
-          const vendorPkgUrl = installer.manifestUrl?.trim();
-          const cataloguePkg =
-            catalogueDeployment?.kind === "apple-pkg" || app.catalogueKind === "apple-pkg";
-
-          if (
-            installer.source === "manifest" &&
-            cataloguePkg &&
-            (!vendorPkgUrl || !vendorPkgUrl.startsWith("https://"))
-          ) {
-            skipped += groupDevices.length;
-            reasons.push("a catalogue vendor PKG must use an HTTPS URL");
-            continue;
-          }
-
-          if (
-            installer.source === "manifest" &&
-            vendorPkgUrl &&
-            (cataloguePkg || isApplePackageUrl(vendorPkgUrl))
-          ) {
-            const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-            if (!bundleId) {
-              skipped += groupDevices.length;
-              reasons.push("a vendor PKG install needs a bundle identifier");
-              continue;
-            }
-
-            const targets = groupDevices.filter((device) =>
-              appleUploadSupportsDevice({ fileName: "installer.pkg", osEdition: device.osEdition }),
-            );
-
-            skipped += groupDevices.length - targets.length;
-
-            if (targets.length === 0) {
-              reasons.push("A vendor PKG installs on macOS only, and no assigned Mac is enrolled.");
-              continue;
-            }
-
-            const vendorPayload = buildInstallEnterpriseApplicationPayload({
-              manifest: buildAppleManifest({
-                url: vendorPkgUrl,
-                sha256: installer.sha256 ?? undefined,
-                bundleId,
-                version: installer.version?.trim() || "0",
-                title: app.name,
-              }),
-              managementFlags: 1,
-            });
-
-            yield* queueDeviceCommands(
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallEnterpriseApplication",
-                payload: vendorPayload,
-                at,
-              })),
-            );
-            yield* recordApplicationInstalls(
-              db,
-              targets.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId,
-                at,
-              })),
-            );
-
-            yield* applePush.pushAppleDevices(
-              targets.map((device) => device.id),
-              {
-                organizationId: ctx.organization.id,
-              },
-            );
-            queued += targets.length;
-            continue;
-          }
-
-          if (installer.source === "store") {
-            // The region mapping wins over the legacy single store id: it can
-            // name a different id for the device's storefront. When no row is
-            // available the installer column keeps prior behaviour.
-            const resolution = resolveApplicationStoreId({
-              storefronts,
-              preferredRegion: ctx.organization.appStoreRegion,
-              legacyStoreId: installer.storeId,
-            });
-
-            const storeId = resolution?.storeId;
-
-            if (!storeId) {
-              skipped += groupDevices.length;
-              reasons.push("the store installer is missing its store ID");
-              continue;
-            }
-
-            // Apple store ids are per app record, not per OS family. A macOS
-            // App Store app and its iOS counterpart share the same Apple
-            // platform, so the catalogue target decides which devices are
-            // eligible. Manual entries without a target keep prior behaviour.
-            const targetFamily: "iOS" | "macOS" | "tvOS" | "visionOS" | "watchOS" | null =
-              app.catalogueTarget ? appleOsFamily(app.catalogueTarget) : null;
-            const storeDevices: typeof groupDevices = targetFamily
-              ? groupDevices.filter((device) => appleOsFamily(device.osEdition) === targetFamily)
-              : groupDevices;
-
-            skipped += groupDevices.length - storeDevices.length;
-
-            if (storeDevices.length === 0) {
-              reasons.push(
-                "the catalogue target does not match any assigned Apple device (macOS versus iOS/iPadOS)",
-              );
-              continue;
-            }
-
-            const vpp = yield* db.query.vppToken.findFirst({
-              where: { organizationId: ctx.organization.id },
-            });
-
-            if (vpp) {
-              if (vpp.status !== "active")
-                return yield* Effect.fail(
-                  new EnterpriseBadRequest({
-                    message:
-                      "The Apps and Books token is not active. Re-upload a valid token before installing VPP apps.",
-                  }),
-                );
-
-              const asset = yield* findVppAssetByStoreId(vppStore, ctx.organization.id, storeId);
-
-              if (!asset) {
-                skipped += storeDevices.length;
-                reasons.push("no VPP licence pool exists for this app yet");
-                continue;
-              }
-
-              // A tenant-wide failure fails every target rather than aborting
-              // the request after an earlier installer already queued work.
-              const licenceOutcome = yield* mapVppFailure(
-                assignVppLicences({
-                  store: vppStore,
-                  organizationId: ctx.organization.id,
-                  deviceIds: storeDevices.map((device) => device.id),
-                  adamId: storeId,
-                  authSecret,
-                  config: appleApi ? appleApi : undefined,
-                }),
-              ).pipe(Effect.result);
-
-              if (Predicate.isTagged(licenceOutcome, "Failure")) {
-                skipped += storeDevices.length;
-                reasons.push(licenceOutcome.failure.message);
-                continue;
-              }
-
-              const licences = licenceOutcome.success;
-              const assignedIds = new Set(licences.assigned.map((entry) => entry.deviceId));
-              const queuedDevices = storeDevices.filter((device) => assignedIds.has(device.id));
-
-              skipped += licences.failed.length;
-
-              const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-              if (queuedDevices.length > 0) {
-                yield* queueDeviceCommands(
-                  queuedDevices.map((device) => ({
-                    organizationId: ctx.organization.id,
-                    deviceId: device.id,
-                    requestType: "InstallApplication",
-                    payload: vppInstallPayload(storeId),
-                    at,
-                  })),
-                );
-
-                if (storeBundleId)
-                  yield* recordApplicationInstalls(
-                    db,
-                    queuedDevices.map((device) => ({
-                      organizationId: ctx.organization.id,
-                      deviceId: device.id,
-                      applicationId: app.id,
-                      installerId: installer.id,
-                      platform: "apple" as const,
-                      bundleId: storeBundleId,
-                      at,
-                    })),
-                  );
-
-                yield* applePush.pushAppleDevices(
-                  queuedDevices.map((device) => device.id),
-                  {
-                    organizationId: ctx.organization.id,
-                  },
-                );
-              }
-
-              queued += queuedDevices.length;
-              continue;
-            }
-
-            const payload: CommandPayload = {
-              iTunesStoreID: Number(storeId),
-              ManagementFlags: 1,
-              InstallAsManaged: true,
-              Options: { PurchaseMethod: 1 },
-            };
-            const storeBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-            yield* queueDeviceCommands(
-              storeDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                requestType: "InstallApplication",
-                payload,
-                at,
-              })),
-            );
-
-            if (storeBundleId)
-              yield* recordApplicationInstalls(
-                db,
-                storeDevices.map((device) => ({
-                  organizationId: ctx.organization.id,
-                  deviceId: device.id,
-                  applicationId: app.id,
-                  installerId: installer.id,
-                  platform: "apple" as const,
-                  bundleId: storeBundleId,
-                  at,
-                })),
-              );
-
-            queued += storeDevices.length;
-            continue;
-          }
-
-          const manifestUrl = installer.manifestUrl?.trim();
-
-          if (!manifestUrl) {
-            skipped += groupDevices.length;
-            reasons.push("the manifest installer is missing its manifest URL");
-            continue;
-          }
-
-          const payload: CommandPayload = {
-            ManifestURL: manifestUrl,
-            ManagementFlags: 1,
-            InstallAsManaged: true,
-            Options: { PurchaseMethod: 1 },
-          };
-          const manifestBundleId = installer.bundleId?.trim() ?? app.bundleId?.trim();
-
-          yield* queueDeviceCommands(
-            groupDevices.map((device) => ({
-              organizationId: ctx.organization.id,
-              deviceId: device.id,
-              requestType: "InstallApplication",
-              payload,
-              at,
-            })),
-          );
-
-          if (manifestBundleId)
-            yield* recordApplicationInstalls(
-              db,
-              groupDevices.map((device) => ({
-                organizationId: ctx.organization.id,
-                deviceId: device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "apple" as const,
-                bundleId: manifestBundleId,
-                at,
-              })),
-            );
-
-          queued += groupDevices.length;
-        }
-
-        yield* audit(ctx, "application.install_queued", "application", applicationId, {
-          queued,
-          skipped,
-          installers: [...selected.values()].map(({ installer, devices: group }) => ({
-            id: installer.id,
-            platform: installer.platform,
-            source: installer.source,
-            version: installer.version,
-            devices: group.length,
-          })),
-        });
-
-        return {
-          status: "ok" as const,
-          queued,
-          skipped,
-          message: queued === 0 ? reasons[0] : reasons.length > 0 ? reasons[0] : undefined,
-        };
+        return yield* installApplicationForTenant(ctx, applicationId);
       }),
     uninstallApplication: (request, tenantId, applicationId) =>
       Effect.gen(function* () {
@@ -33743,7 +35312,9 @@ const createEnterpriseServiceImpl = ({
           .where(eq(schema.configuration.policyId, policyId));
 
         if (
-          configurations.some((configuration) => parseScriptConfigurationKind(configuration.kind)) &&
+          configurations.some((configuration) =>
+            parseScriptConfigurationKind(configuration.kind),
+          ) &&
           !hasPermission(ctx.permissions, "scripts.write")
         )
           return yield* Effect.fail(
@@ -34791,6 +36362,16 @@ const createEnterpriseServiceImpl = ({
         const ctx = yield* requireTenant(request, tenantId, "write");
         const dashboardRow = yield* requireDashboard(ctx, dashboardId);
 
+        if (
+          (payload.config as { dataset?: string } | undefined)?.dataset === "patch" &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Patch widgets require the applications.read permission.",
+            }),
+          );
+
         const body: {
           type?: string;
           title?: string;
@@ -34850,6 +36431,16 @@ const createEnterpriseServiceImpl = ({
 
         if (!existing)
           return yield* Effect.fail(new EnterpriseNotFound({ message: "Widget not found" }));
+
+        if (
+          (payload.config as { dataset?: string } | undefined)?.dataset === "patch" &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Patch widgets require the applications.read permission.",
+            }),
+          );
 
         const body: {
           type?: DashboardWidgetType;
@@ -35025,13 +36616,41 @@ const createEnterpriseServiceImpl = ({
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* runDashboardQuery(db, ctx.organization.id, payload);
+        if (payload.dataset === "patch" && !hasPermission(ctx.permissions, "applications.read"))
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Reading patch compliance requires the applications.read permission.",
+            }),
+          );
+
+        return yield* runDashboardQuery(
+          db,
+          ctx.organization.id,
+          payload,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     queryDashboardBatch: (request, tenantId, payload: DashboardQueryBatchRequest) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
 
-        return yield* runDashboardQueryBatch(db, ctx.organization.id, payload.queries);
+        if (
+          payload.queries.some((query) => query.dataset === "patch") &&
+          !hasPermission(ctx.permissions, "applications.read")
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "Reading patch compliance requires the applications.read permission.",
+            }),
+          );
+
+        return yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          payload.queries,
+          undefined,
+          hasPermission(ctx.permissions, "applications.read"),
+        );
       }),
     getTenantOverview: (request, tenantId) =>
       Effect.gen(function* () {
@@ -35093,7 +36712,31 @@ const createEnterpriseServiceImpl = ({
           { concurrency: "unbounded" },
         );
 
-        const results = yield* runDashboardQueryBatch(db, ctx.organization.id, queries, snapshots);
+        // Patch compliance is patch-management data, not ordinary dashboard
+        // data. A dashboards-only role still gets its patches: they render an
+        // empty patch widget instead of leaking title/version state.
+        const canReadApplications = hasPermission(ctx.permissions, "applications.read");
+        const overviewQueries: ReadonlyArray<DashboardQueryRequest> = canReadApplications
+          ? queries
+          : queries.map((query) =>
+              query.dataset === "patch"
+                ? {
+                    ...query,
+                    dataset: "devices" as const,
+                    query: {
+                      all: [{ field: "name" as const, op: "eq" as const, value: "__redacted__" }],
+                    },
+                  }
+                : query,
+            );
+
+        const results = yield* runDashboardQueryBatch(
+          db,
+          ctx.organization.id,
+          overviewQueries,
+          snapshots,
+          canReadApplications,
+        );
 
         return {
           // A dashboards-only role still gets the dashboard and its widgets;
@@ -35859,12 +37502,18 @@ const createEnterpriseServiceImpl = ({
             ),
           );
 
+        const catalogue = yield* loadCatalogueReleaseStates(db, {
+          organizationId: ctx.organization.id,
+          deviceId: device.id,
+        });
+
         return {
           applications: applications
             .map(rowDeviceApplication)
             .sort((left, right) =>
               (left.name ?? left.bundleId).localeCompare(right.name ?? right.bundleId),
             ),
+          catalogue,
         };
       }),
     getDeviceWindowsSecurity: (request, tenantId, deviceId) =>
@@ -38856,6 +40505,60 @@ export const enterpriseOsPolicyHandlers = (
     )
     .handle("getOsFleet", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) => service.getOsFleet(request, params.tenantId)),
+    )
+    .handle("getWindowsUpdatePolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getWindowsUpdatePolicy(request, params.tenantId),
+      ),
+    )
+    .handle("patchWindowsUpdatePolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchWindowsUpdatePolicy(request, params.tenantId, payload),
+      ),
+    );
+
+/** Application usage and software licence compliance. */
+export const softwareComplianceHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof softwareComplianceApi>,
+) =>
+  handlers
+    .handle("getApplicationCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getApplicationCompliance(request, params.tenantId, params.applicationId),
+      ),
+    )
+    .handle("getSoftwareCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSoftwareCompliance(request, params.tenantId),
+      ),
+    )
+    .handleRaw("exportSoftwareCompliance", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        Effect.map(service.exportSoftwareCompliance(request, params.tenantId), (body: string) =>
+          HttpServerResponse.text(body, {
+            contentType: "text/csv; charset=utf-8",
+            headers: exportHeaders(
+              `software-licences-${new Date().toISOString().slice(0, 10)}.csv`,
+              { rowCount: body.split("\n").length - 1, truncated: false },
+            ),
+          }),
+        ),
+      ),
+    )
+    .handle("createLicensedSoftware", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createLicensedSoftware(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchLicensedSoftware", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchLicensedSoftware(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("deleteLicensedSoftware", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deleteLicensedSoftware(request, params.tenantId, params.id),
+      ),
     );
 
 /**
@@ -39613,21 +41316,6 @@ export const enterpriseHandlers = (
     .handle("patchTenant", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.patchTenant(request, params.tenantId, payload),
-      ),
-    )
-    .handle("getEntraDirectorySync", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.getEntraDirectorySync(request, params.tenantId),
-      ),
-    )
-    .handle("patchEntraDirectorySync", ({ request, params, payload }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.patchEntraDirectorySync(request, params.tenantId, payload),
-      ),
-    )
-    .handle("syncEntraDirectory", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.syncEntraDirectory(request, params.tenantId),
       ),
     )
     .handle("listEntraDomains", ({ request, params }) =>
@@ -40600,6 +42288,21 @@ export const enterpriseIdentityHandlers = (
         service.linkDirectoryUserSso(request, params.tenantId, params.id),
       ),
     )
+    .handle("getEntraDirectorySync", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getEntraDirectorySync(request, params.tenantId),
+      ),
+    )
+    .handle("patchEntraDirectorySync", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchEntraDirectorySync(request, params.tenantId, payload),
+      ),
+    )
+    .handle("syncEntraDirectory", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.syncEntraDirectory(request, params.tenantId),
+      ),
+    )
     .handle("getEntraCompliance", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getEntraCompliance(request, params.tenantId),
@@ -40610,9 +42313,9 @@ export const enterpriseIdentityHandlers = (
         service.patchEntraCompliance(request, params.tenantId, payload),
       ),
     )
-    .handle("previewEntraCompliance", ({ request, params }) =>
+    .handle("previewEntraCompliance", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
-        service.previewEntraCompliance(request, params.tenantId),
+        service.previewEntraCompliance(request, params.tenantId, query),
       ),
     )
     .handle("syncEntraCompliance", ({ request, params }) =>
@@ -40764,6 +42467,50 @@ export const fleetMigrationHandlers = (
  * has no session middleware: the device token is the credential.
  */
 /**
+ * Patch policy handlers. Registered against a dedicated group so the generated
+ * client type stays small, matching scripts and restricted software.
+ */
+export const patchPolicyHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof patchPolicyApi>,
+) =>
+  handlers
+    .handle("listPatchPolicies", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listPatchPolicies(request, params.tenantId),
+      ),
+    )
+    .handle("getPatchPolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getPatchPolicy(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("createPatchPolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.createPatchPolicy(request, params.tenantId, payload),
+      ),
+    )
+    .handle("patchPatchPolicy", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchPatchPolicy(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("deletePatchPolicy", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.deletePatchPolicy(request, params.tenantId, params.id),
+      ),
+    )
+    .handle("queuePatchPolicyUpdates", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.queuePatchPolicyUpdates(request, params.tenantId, params.id, payload),
+      ),
+    )
+    .handle("getDevicePatchStatus", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getDevicePatchStatus(request, params.tenantId, params.id),
+      ),
+    );
+
+/**
  * Restricted-software configuration handlers. Registered against a dedicated
  * group so the generated client type stays small.
  */
@@ -40838,6 +42585,15 @@ export const scriptAgentHandlers = (
         service.reportWindowsActivation(request, payload),
       ),
     );
+
+export const applicationUsageAgentHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof applicationUsageAgentApi>,
+) =>
+  handlers.handle("reportApplicationUsage", ({ request, payload }) =>
+    Effect.flatMap(EnterpriseService, (service) =>
+      service.reportApplicationUsage(request, payload),
+    ),
+  );
 
 /** Durable tenant job status/artifact handlers; registered as their own group. */
 export const enterpriseJobHandlers = (

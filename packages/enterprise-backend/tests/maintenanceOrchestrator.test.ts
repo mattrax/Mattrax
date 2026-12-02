@@ -7,7 +7,7 @@ import {
   runMaintenance,
   runMaintenanceSweeps,
 } from "../src/Tenant/maintenance.ts";
-import type { MaintenanceSweepDefinition } from "../src/Tenant/sweeps/index.ts";
+import type { MaintenanceSweepDefinition } from "../src/Tenant/sweeps/types.ts";
 import { makeDb, makeTestR2, runEffect } from "./helpers.js";
 import { HttpClientTest } from "./httpClient.js";
 
@@ -124,9 +124,7 @@ describe("maintenance orchestrator", () => {
 
         return {
           result,
-          lines: logs.map((entry) =>
-            typeof entry === "string" ? entry : JSON.stringify(entry),
-          ),
+          lines: logs.map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry))),
         };
       }).pipe(
         Effect.provide(
@@ -198,6 +196,7 @@ describe("maintenance orchestrator", () => {
       "credential-issuance",
       "credential-alerts",
       "dashboard-reports",
+      "software-licence-alerts",
       "email-outbox",
       "webhooks",
       "group-membership",

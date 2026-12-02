@@ -24,9 +24,11 @@ import {
 import { Input } from "@mattrax/ui";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
 import StatusChip from "~/components/settings/status-chip";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { collectAllPages } from "~/lib/enterprise/complete-list";
-import type { BackupRunInfo } from "~/lib/enterprise";
+import type { BackupRunInfo } from "@mattrax/enterprise-domain/client";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,
@@ -102,9 +104,7 @@ function DiffSummary(props: {
     <tr>
       <td class="px-3 py-2 text-muted-foreground">{collectionLabels[props.collection]}</td>
       <td class="px-3 py-2 text-muted-foreground">{props.diff.inFile}</td>
-      <td class="px-3 py-2 text-success">
-        {counts() ? `+${props.diff.added.length}` : missing()}
-      </td>
+      <td class="px-3 py-2 text-success">{counts() ? `+${props.diff.added.length}` : missing()}</td>
       <td class="px-3 py-2 text-destructive">
         {counts() ? `−${props.diff.removed.length}` : missing()}
       </td>
@@ -218,9 +218,9 @@ function RestoreDiff(props: {
       </Show>
       <Show when={!props.pending && props.incomplete}>
         <p class="text-xs text-warning-foreground">
-          This tenant has more groups, policies or applications than the browser comparison reads
-          in one pass (10,000 rows per collection), so this file is too large to compare here. Only
-          the counts in the file are shown.
+          This tenant has more groups, policies or applications than the browser comparison reads in
+          one pass (10,000 rows per collection), so this file is too large to compare here. Only the
+          counts in the file are shown.
         </p>
       </Show>
       <Show when={!props.pending && !props.incomplete && !comparable()}>
@@ -311,12 +311,9 @@ export default function BackupsSettingsPage() {
       const run = await enterprise.runTenantBackup(params.tenantId);
 
       if (run.jobId) {
-        const job = await pollTenantJob(
-          params.tenantId ?? "",
-          run.jobId,
-          setBackupProgress,
-          { signal: beginJobPoll() },
-        );
+        const job = await pollTenantJob(params.tenantId ?? "", run.jobId, setBackupProgress, {
+          signal: beginJobPoll(),
+        });
 
         if (job.status !== "succeeded")
           throw new Error(job.lastError ?? "The backup did not complete.");
@@ -425,12 +422,9 @@ export default function BackupsSettingsPage() {
         input.bundle,
         input.confirm,
       );
-      const job = await pollTenantJob(
-        params.tenantId ?? "",
-        started.jobId,
-        setRestoreProgress,
-        { signal: beginJobPoll() },
-      );
+      const job = await pollTenantJob(params.tenantId ?? "", started.jobId, setRestoreProgress, {
+        signal: beginJobPoll(),
+      });
 
       if (job.status !== "succeeded")
         throw new Error(job.lastError ?? "The restore did not complete.");
@@ -722,10 +716,7 @@ export default function BackupsSettingsPage() {
         >
           <div class="flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs text-muted-foreground">
-              <Show
-                when={latestBackup()}
-                fallback={<>No backup has run yet.</>}
-              >
+              <Show when={latestBackup()} fallback={<>No backup has run yet.</>}>
                 {(latest) => (
                   <>
                     Last backup:{" "}

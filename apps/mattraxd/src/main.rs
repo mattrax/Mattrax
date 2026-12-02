@@ -79,6 +79,16 @@ enum AgentCommand {
 
     /// Evaluate every trigger once and exit.
     Once,
+
+    /// Run a compiled TypeScript body from stdin (the script runtime).
+    #[command(name = "js", hide = true)]
+    Js,
+
+    /// Print one foreground-application sample as JSON. Used by the daemon
+    /// through launchctl asuser when its system context cannot see the user's
+    /// WindowServer session.
+    #[command(name = "usage-sample")]
+    UsageSample,
 }
 
 fn main() -> ExitCode {
@@ -113,7 +123,12 @@ fn main() -> ExitCode {
                 Agent::system().run_once();
                 ExitCode::SUCCESS
             }
+            AgentCommand::UsageSample => {
+                mattraxd::usage::print_current_sample();
+                ExitCode::SUCCESS
+            }
             AgentCommand::Run => Agent::system().run_forever(),
+            AgentCommand::Js => ExitCode::from(mattraxd::js::run_from_stdin() as u8),
         },
         // A device updated from 1.0 keeps its old plist ("mattraxd run") until
         // the next pkg install; both aliases must keep the daemon alive.

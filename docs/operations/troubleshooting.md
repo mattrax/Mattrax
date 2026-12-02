@@ -194,8 +194,9 @@ again** (re-renders the failed subtree), **Reload page**, and an **Error ID** su
   credentials.
 - Migrations fail: use the individual `DATABASE_*` variables, not a URL. Apply migrations
   before deploying code that needs them.
-- `db:generate` produces an unexpected diff: check `apps/cloud/src/db/schema.ts` re-exports
-  the enterprise schema and that migration snapshots are committed.
+- `db:generate` produces an unexpected diff: `apps/cloud/drizzle.config.ts` points at
+  `packages/enterprise-core/src/schema.ts`; check that path and that migration
+  snapshots are committed.
 
 ## Rate limits
 

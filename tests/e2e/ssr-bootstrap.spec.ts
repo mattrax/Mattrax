@@ -7,6 +7,11 @@ import { bootstrapFreshTenant, gotoHydrated } from "./helpers";
  * keep working for its five-minute window without relying on the client.
  */
 test.describe("SSR bootstrap token", () => {
+  // The PWA service worker proxies navigations through `respondWith(fetch())`,
+  // which keeps the cookie but hides `Set-Cookie` from the response Playwright
+  // sees. This spec asserts the raw server contract, so bypass that layer.
+  test.use({ serviceWorkers: "block" });
+
   test("renders the tenant shell on first paint and reuses the five-minute token", async ({
     page,
     context,

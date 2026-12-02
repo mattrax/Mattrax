@@ -103,7 +103,9 @@ describe("Entra compliance API", () => {
       includeOsPolicy: true,
       reportWebhook: true,
       reportWindowsGraph: true,
+      windowsGraphAcknowledged: false,
     });
+    expect(status.rules.map((rule) => rule.id)).toEqual(["managed", "osMinimum"]);
     expect(status.capabilities).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ platform: "windows", directGraph: true }),
@@ -160,6 +162,76 @@ describe("Entra compliance API", () => {
     const preview = await runEffect(service.previewEntraCompliance(request(headers), first.id));
 
     expect(preview.devices.map((item) => item.deviceId)).toEqual(["device-1"]);
+  });
+
+  it("validates rule ids, duplicates and per-rule ranges", async () => {
+    const { service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    for (const rules of [
+      [{ id: "not-a-rule", enabled: true, graceMinutes: 0 }],
+      [
+        { id: "managed", enabled: true, graceMinutes: 0 },
+        { id: "managed", enabled: true, graceMinutes: 0 },
+      ],
+      [{ id: "managed", enabled: true, graceMinutes: -1 }],
+      [{ id: "staleCheckIn", enabled: true, graceMinutes: 0, threshold: 0 }],
+      [{ id: "diskSpace", enabled: true, graceMinutes: 0, threshold: 0 }],
+      [{ id: "requiredApp", enabled: true, graceMinutes: 0 }],
+    ])
+      await expect(
+        runEffect(
+          service.patchEntraCompliance(request(headers), tenant.id, { rules } as any),
+        ),
+      ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    const saved = await runEffect(
+      service.patchEntraCompliance(request(headers), tenant.id, {
+        rules: [
+          { id: "diskSpace", enabled: true, graceMinutes: 30, threshold: 15 },
+          { id: "osMinimum", enabled: false, graceMinutes: 0 },
+        ],
+        windowsGraphAcknowledged: true,
+      }),
+    );
+
+    expect(saved.rules[0]).toMatchObject({ id: "diskSpace", threshold: 15, graceMinutes: 30 });
+    expect(saved.includeOsPolicy).toBe(false);
+    expect(saved.windowsGraphAcknowledged).toBe(true);
+  });
+
+  it("previews ordered rule output for one device", async () => {
+    const { db, service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    seedDevice(db, tenant.id, "device-1");
+    await runEffect(
+      service.patchEntraCompliance(request(headers), tenant.id, {
+        enabled: true,
+        platforms: ["windows"],
+        rules: [
+          { id: "encryption", enabled: true, graceMinutes: 0 },
+          { id: "managed", enabled: true, graceMinutes: 0 },
+        ],
+      }),
+    );
+
+    const preview = await runEffect(
+      service.previewEntraCompliance(request(headers), tenant.id, { deviceId: "device-1" }),
+    );
+
+    expect(preview.devices.map((item) => item.deviceId)).toEqual(["device-1"]);
+    expect(preview.devices[0]?.ruleStates).toEqual([
+      { id: "encryption", state: "compliant" },
+      { id: "managed", state: "compliant" },
+    ]);
+    expect(preview.devices[0]?.reasons.map((reason) => reason.code)).toEqual(
+      expect.arrayContaining(["rule.encryption.ok", "rule.managed.ok"]),
+    );
   });
 
   it("rejects an invalid grace period", async () => {

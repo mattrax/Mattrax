@@ -1,4 +1,4 @@
-import { useParams, useSearchParams } from "@solidjs/router";
+import { useLocation, useParams, useSearchParams } from "@solidjs/router";
 import type { RoutePreloadFuncArgs } from "@solidjs/router";
 import { useNavigate } from "~/lib/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
@@ -33,8 +33,10 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, GripVertical, Plus, Star, X } from "~/components/ui/app-icons";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DashboardWidget } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { optimisticUpdate } from "~/lib/optimistic";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
@@ -108,6 +110,12 @@ const widgetConfig = (widget: DashboardWidget): MutableJsonObject => {
 
 const isDataset = Schema.is(DashboardDataset);
 
+/** A dashboard just created from the overview or the gallery asks us to refresh them. */
+const requestsDashboardCacheRefresh = (state: unknown): boolean =>
+  typeof state === "object" &&
+  state !== null &&
+  (state as { refreshDashboardCaches?: unknown }).refreshDashboardCaches === true;
+
 const configString = (config: MutableJsonObject, key: string) => {
   const value = config[key];
 
@@ -128,6 +136,10 @@ const configUserStatus = (config: MutableJsonObject) => {
     ? filter.status
     : "all";
 };
+
+/** The usage dataset's licence-status filter; `all` is the absent value. */
+const configLicenceStatus = (config: MutableJsonObject) =>
+  Schema.is(Schema.String)(config.licenceStatus) ? config.licenceStatus : "all";
 
 const rowHeight = 64;
 
@@ -203,6 +215,21 @@ const softwareColumns = [
   ["bundleId", "Bundle ID"],
 ] as const;
 
+const patchDimensions = [
+  ["state", "Patch state"],
+  ["application", "Application"],
+  ["policy", "Patch policy"],
+  ["platform", "Platform"],
+] as const;
+
+const patchColumns = [
+  ["name", "Application"],
+  ["status", "Patch state"],
+  ["version", "Target version"],
+  ["deviceCount", "Devices"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const userDimensions = [
   ["status", "Status"],
   ["source", "Identity provider"],
@@ -215,10 +242,40 @@ const userColumns = [
   ["source", "Source"],
 ] as const;
 
+const usageDimensions = [
+  ["licenceStatus", "Licence status"],
+  ["platform", "Platform"],
+  ["renewal", "Renewal date"],
+] as const;
+
+const usageColumns = [
+  ["name", "Application"],
+  ["platform", "Platform"],
+  ["usageSeconds", "Usage (30d)"],
+  ["usedLast30Days", "Used 30d"],
+  ["usedLast90Days", "Used 90d"],
+  ["lastUsedAt", "Last used"],
+  ["licenceStatus", "Licence status"],
+  ["seatsOwned", "Seats"],
+  ["seatsAvailable", "Seats free"],
+  ["deviceCount", "Installed"],
+  ["renewalAt", "Renewal"],
+  ["bundleId", "Bundle ID"],
+] as const;
+
 const tableColumnsFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => ["name", "version", "managed", "deviceCount"]),
     Match.when("users", () => ["name", "email", "status", "source"]),
+    Match.when("patch", () => ["name", "status", "version", "deviceCount"]),
+    Match.when("usage", () => [
+      "name",
+      "usageSeconds",
+      "usedLast30Days",
+      "licenceStatus",
+      "seatsOwned",
+      "deviceCount",
+    ]),
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
@@ -226,6 +283,8 @@ const pieDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
+    Match.when("patch", () => "state"),
+    Match.when("usage", () => "licenceStatus"),
     Match.orElse(() => "platform"),
   );
 
@@ -276,6 +335,7 @@ function DashboardWidgetsSkeleton() {
 export default function DashboardPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { can } = useCan();
@@ -337,6 +397,27 @@ export default function DashboardPage() {
   const widgets = () => settledQueryData(dashboard)?.widgets ?? [];
 
   const currentLayout = (widget: DashboardWidget): DashboardLayout => layout()[widget.id] ?? widget;
+
+  // A dashboard created from the overview or the gallery is opened by an action
+  // that is still settling. Refreshing those caches from that action holds the
+  // router's transition open, so this page would render once and then never
+  // update. Wait until this page has its data, then refresh them.
+  let refreshedCreatedDashboardCaches = false;
+  createEffect(
+    () => ({
+      data: settledQueryData(dashboard),
+      refreshLists: requestsDashboardCacheRefresh(location.state),
+    }),
+    ({ data, refreshLists }) => {
+      if (!data || !refreshLists || refreshedCreatedDashboardCaches) return;
+
+      refreshedCreatedDashboardCaches = true;
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.dashboards(params.tenantId) }),
+        queryClient.invalidateQueries({ queryKey: enterpriseKeys.overview(params.tenantId) }),
+      ]);
+    },
+  );
 
   createEffect(
     () => settledQueryData(dashboard),
@@ -762,6 +843,8 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareDimensions),
       Match.when("users", () => userDimensions),
+      Match.when("patch", () => patchDimensions),
+      Match.when("usage", () => usageDimensions),
       Match.orElse(() => deviceDimensions),
     );
 
@@ -769,6 +852,8 @@ export default function DashboardPage() {
     Match.value(dataset()).pipe(
       Match.when("software", () => softwareColumns),
       Match.when("users", () => userColumns),
+      Match.when("patch", () => patchColumns),
+      Match.when("usage", () => usageColumns),
       Match.orElse(() => deviceColumns),
     );
 
@@ -1148,6 +1233,8 @@ export default function DashboardPage() {
                         } else {
                           delete config.userFilter;
                           config.query = { all: [] };
+
+                          if (nextDataset !== "usage") delete config.licenceStatus;
                         }
 
                         return {
@@ -1159,7 +1246,11 @@ export default function DashboardPage() {
                   >
                     <option value="devices">Devices</option>
                     <option value="software">Software inventory</option>
+                    <option value="patch">Patch compliance</option>
                     <option value="users">Users (directory)</option>
+                    <Show when={can("applications.read")}>
+                      <option value="usage">Usage &amp; licences</option>
+                    </Show>
                   </select>
                 </label>
                 <Show when={draft().type === "pie"}>
@@ -1204,37 +1295,77 @@ export default function DashboardPage() {
               </div>
 
               <Show
-                when={dataset() !== "users"}
+                when={dataset() !== "users" && dataset() !== "usage"}
                 fallback={
-                  <div class="rounded-lg border border-border bg-surface p-2.5">
-                    <label class="block">
-                      <span class="mb-1 block text-xs font-medium text-muted-foreground">
-                        Directory filter
-                      </span>
-                      <select
-                        class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                        value={configUserStatus(draft().config)}
-                        onChange={(event) => {
-                          const status = event.currentTarget.value;
+                  <Show
+                    when={dataset() === "usage"}
+                    fallback={
+                      <div class="rounded-lg border border-border bg-surface p-2.5">
+                        <label class="block">
+                          <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                            Directory filter
+                          </span>
+                          <select
+                            class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            value={configUserStatus(draft().config)}
+                            onChange={(event) => {
+                              const status = event.currentTarget.value;
 
-                          const userFilter: MutableJsonObject = status === "all" ? {} : { status };
+                              const userFilter: MutableJsonObject =
+                                status === "all" ? {} : { status };
 
-                          setDraft((value) => ({
-                            ...value,
-                            config: { ...value.config, userFilter },
-                          }));
-                        }}
-                      >
-                        <option value="all">All users</option>
-                        <option value="active">Active only</option>
-                        <option value="disabled">Inactive only</option>
-                      </select>
-                    </label>
-                    <p class="mt-1.5 text-xs text-muted-foreground">
-                      The tenant directory, including people who have never signed in. Inactive
-                      people are accounts an administrator disabled.
-                    </p>
-                  </div>
+                              setDraft((value) => ({
+                                ...value,
+                                config: { ...value.config, userFilter },
+                              }));
+                            }}
+                          >
+                            <option value="all">All users</option>
+                            <option value="active">Active only</option>
+                            <option value="disabled">Inactive only</option>
+                          </select>
+                        </label>
+                        <p class="mt-1.5 text-xs text-muted-foreground">
+                          The tenant directory, including people who have never signed in. Inactive
+                          people are accounts an administrator disabled.
+                        </p>
+                      </div>
+                    }
+                  >
+                    <div class="rounded-lg border border-border bg-surface p-2.5">
+                      <label class="block">
+                        <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                          Licence status
+                        </span>
+                        <select
+                          class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                          value={configLicenceStatus(draft().config)}
+                          onChange={(event) => {
+                            const status = event.currentTarget.value;
+
+                            setDraft((value) => {
+                              const config = { ...value.config };
+
+                              if (status === "all") delete config.licenceStatus;
+                              else config.licenceStatus = status;
+
+                              return { ...value, config };
+                            });
+                          }}
+                        >
+                          <option value="all">All titles</option>
+                          <option value="over-allocated">Over-allocated only</option>
+                          <option value="unused">Unused only</option>
+                          <option value="compliant">Compliant only</option>
+                          <option value="unknown">Unknown only</option>
+                        </select>
+                      </label>
+                      <p class="mt-1.5 text-xs text-muted-foreground">
+                        Aggregated foreground time from macOS agents, compared with each
+                        licence's seats. Platforms without a sampler stay unknown, never zero.
+                      </p>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="rounded-lg border border-border bg-surface p-2.5">

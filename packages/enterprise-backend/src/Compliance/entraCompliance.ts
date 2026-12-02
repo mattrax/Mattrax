@@ -1,18 +1,23 @@
-import { Effect } from "effect";
-import { and, asc, eq, gt, isNull, lt, or } from "drizzle-orm";
+import { Effect, Option, Schema } from "effect";
+import { and, asc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
 import {
   DEFAULT_ENTRA_COMPLIANCE_CONFIG,
-  applyEntraComplianceGrace,
+  EntraComplianceRule,
+  applyEntraComplianceRuleGrace,
   buildEntraComplianceReport,
+  completeEntraComplianceRule,
   deriveEntraCompliance,
   entraComplianceStateChanged,
   mergeEntraComplianceConfig,
+  osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
   deriveOsCompliance,
+  parseStorageBytes,
 } from "@mattrax/enterprise-domain";
 import type {
   EntraComplianceConfig,
   EntraComplianceDeviceStatus,
+  EntraComplianceEvidence,
   EntraComplianceState,
   EntraComplianceSyncResult,
   EntraCompliancePlatform,
@@ -29,10 +34,11 @@ export type EntraComplianceGraph = Pick<
   "findEntraDeviceByAzureAdDeviceId" | "setEntraDeviceCompliance"
 >;
 import { enqueueWebhookEvent } from "@mattrax/mdm-core";
-import { systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
+import { resolveEffectivePolicyForDevice, systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb, EnterpriseDevice } from "../schema.ts";
 import { loadDeviceSnapshots } from "../Dashboard/dashboardQuery.ts";
+import type { DeviceDashboardSnapshot } from "../Dashboard/dashboardQuery.ts";
 
 /**
  * Report Mattrax device compliance to Microsoft Entra ID.
@@ -89,6 +95,23 @@ const HEALTH_LEVELS = new Set(["healthy", "attention", "missing", "critical", "u
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
+/** Decode the stored rule list, dropping a row written by a newer build. */
+const rulesFromColumn = (value: unknown): ReadonlyArray<EntraComplianceConfig["rules"][number]> => {
+  if (!Array.isArray(value)) return DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules;
+
+  const decoded = value.flatMap((item) => {
+    const rule = Option.getOrUndefined(Schema.decodeUnknownOption(EntraComplianceRule)(item));
+
+    return rule ? [completeEntraComplianceRule(rule)] : [];
+  });
+
+  // An explicitly empty list means "no rules"; only a missing/invalid column
+  // falls back to the defaults.
+  return value.length > 0 && decoded.length === 0
+    ? DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules
+    : decoded;
+};
+
 const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
   if (!row) return DEFAULT_ENTRA_COMPLIANCE_CONFIG;
 
@@ -104,6 +127,7 @@ const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
     row.compliantHealthLevels === null || row.compliantHealthLevels === undefined
       ? [...DEFAULT_ENTRA_COMPLIANCE_CONFIG.compliantHealthLevels]
       : stringArray(row.compliantHealthLevels).filter((value) => HEALTH_LEVELS.has(value));
+  const rules = rulesFromColumn(row.rules);
 
   return {
     enabled: row.enabled,
@@ -112,8 +136,10 @@ const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
     includeOsPolicy: row.includeOsPolicy,
     unknownIsNonCompliant: row.unknownIsNonCompliant,
     gracePeriodMinutes: row.gracePeriodMinutes,
+    rules,
     reportWebhook: row.reportWebhook,
     reportWindowsGraph: row.reportWindowsGraph,
+    windowsGraphAcknowledged: row.windowsGraphAcknowledged,
     syncIntervalMinutes: row.syncIntervalMinutes,
   };
 };
@@ -208,8 +234,10 @@ export const saveEntraComplianceConfig = (input: {
           includeOsPolicy: config.includeOsPolicy,
           unknownIsNonCompliant: config.unknownIsNonCompliant,
           gracePeriodMinutes: config.gracePeriodMinutes,
+          rules: [...config.rules],
           reportWebhook: config.reportWebhook,
           reportWindowsGraph: config.reportWindowsGraph,
+          windowsGraphAcknowledged: config.windowsGraphAcknowledged,
           syncIntervalMinutes: config.syncIntervalMinutes,
           nextSyncAt,
           updatedAt: now,
@@ -224,8 +252,10 @@ export const saveEntraComplianceConfig = (input: {
         includeOsPolicy: config.includeOsPolicy,
         unknownIsNonCompliant: config.unknownIsNonCompliant,
         gracePeriodMinutes: config.gracePeriodMinutes,
+        rules: [...config.rules],
         reportWebhook: config.reportWebhook,
         reportWindowsGraph: config.reportWindowsGraph,
+        windowsGraphAcknowledged: config.windowsGraphAcknowledged,
         syncIntervalMinutes: config.syncIntervalMinutes,
         nextSyncAt,
         createdAt: now,
@@ -297,8 +327,227 @@ type EvaluatedDevice = {
   readonly device: EnterpriseDevice;
   readonly status: EntraComplianceDeviceStatus;
   readonly platform: EntraCompliancePlatform;
-  readonly reasons: ReturnType<typeof deriveEntraCompliance>["reasons"];
+  readonly reasons: EntraComplianceDeviceStatus["reasons"];
   readonly mapping: ReturnType<typeof deriveEntraCompliance>["mapping"];
+  readonly nonCompliantSince: Date | null;
+  readonly ruleNonCompliantSince: Readonly<Record<string, string>>;
+};
+
+const TRUE_ATTRIBUTE_VALUES = new Set([
+  "true",
+  "1",
+  "yes",
+  "on",
+  "enabled",
+  "present",
+  "installed",
+]);
+const FALSE_ATTRIBUTE_VALUES = new Set([
+  "false",
+  "0",
+  "no",
+  "off",
+  "disabled",
+  "missing",
+  "absent",
+]);
+
+/** Read a tenant attribute as a boolean; null when it was not reported. */
+const booleanAttribute = (
+  attributes: ReadonlyMap<string, string>,
+  keys: ReadonlyArray<string>,
+): boolean | null => {
+  for (const key of keys) {
+    const raw = attributes.get(key)?.trim().toLowerCase();
+
+    if (!raw) continue;
+    if (TRUE_ATTRIBUTE_VALUES.has(raw)) return true;
+    if (FALSE_ATTRIBUTE_VALUES.has(raw)) return false;
+  }
+
+  return null;
+};
+
+const ruleGraceFromRow = (value: unknown): Record<string, string> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter((entry): entry is [string, string] => {
+          return typeof entry[1] === "string";
+        }),
+      )
+    : {};
+
+const enabledRuleIds = (config: EntraComplianceConfig) =>
+  new Set(config.rules.filter((rule) => rule.enabled).map((rule) => rule.id));
+
+/**
+ * Build the evidence every rule reads: Apple enrollment state, tenant
+ * attributes, installed applications, disk/check-in age and (only when a
+ * `requiredProfile` rule is enabled) the device's effective policy kinds.
+ */
+const loadEntraComplianceEvidence = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly config: EntraComplianceConfig;
+  readonly snapshots: ReadonlyArray<DeviceDashboardSnapshot>;
+  readonly now: Date;
+}): Effect.Effect<
+  {
+    readonly attributes: ReadonlyMap<string, ReadonlyMap<string, string>>;
+    readonly apple: ReadonlyMap<
+      string,
+      { readonly enrollmentMode: string | null; readonly awaitingConfiguration: boolean }
+    >;
+    readonly profileKinds: ReadonlyMap<string, ReadonlyArray<string>>;
+  },
+  unknown
+> =>
+  Effect.gen(function* () {
+    const ids = input.snapshots.map((snapshot) => snapshot.row.id);
+    const rules = enabledRuleIds(input.config);
+    const needsProfileKinds = rules.has("requiredProfile");
+    const emptyAttributes = new Map<string, ReadonlyMap<string, string>>();
+    const emptyApple = new Map<
+      string,
+      { readonly enrollmentMode: string | null; readonly awaitingConfiguration: boolean }
+    >();
+    const emptyProfiles = new Map<string, ReadonlyArray<string>>();
+
+    if (ids.length === 0)
+      return {
+        attributes: emptyAttributes,
+        apple: emptyApple,
+        profileKinds: emptyProfiles,
+      };
+
+    const [attributeRows, appleRows, profileEntries] = yield* Effect.all(
+      [
+        queryEffect(
+          input.db
+            .select({
+              deviceId: s.deviceAttribute.deviceId,
+              key: s.attributeDefinition.key,
+              value: s.deviceAttribute.value,
+            })
+            .from(s.deviceAttribute)
+            .innerJoin(
+              s.attributeDefinition,
+              eq(s.attributeDefinition.id, s.deviceAttribute.attributeId),
+            )
+            .where(
+              and(
+                eq(s.deviceAttribute.organizationId, input.organizationId),
+                eq(s.attributeDefinition.organizationId, input.organizationId),
+                inArray(s.deviceAttribute.deviceId, ids),
+              ),
+            ),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              deviceId: s.deviceApple.deviceId,
+              enrollmentMode: s.deviceApple.enrollmentMode,
+              awaitingConfiguration: s.deviceApple.awaitingConfiguration,
+            })
+            .from(s.deviceApple)
+            .where(inArray(s.deviceApple.deviceId, ids)),
+        ),
+        needsProfileKinds
+          ? Effect.forEach(
+              input.snapshots,
+              (snapshot) =>
+                queryEffect(
+                  resolveEffectivePolicyForDevice(input.db, {
+                    id: snapshot.row.id,
+                    organizationId: input.organizationId,
+                  }),
+                ).pipe(
+                  Effect.map(
+                    (effective) =>
+                      [
+                        snapshot.row.id,
+                        effective.configurations.map((configuration) => configuration.kind),
+                      ] as const,
+                  ),
+                ),
+              { concurrency: 4 },
+            )
+          : Effect.succeed([]),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    const attributes = new Map<string, Map<string, string>>();
+
+    for (const row of attributeRows) {
+      const current = attributes.get(row.deviceId) ?? new Map<string, string>();
+      current.set(row.key, row.value);
+      attributes.set(row.deviceId, current);
+    }
+
+    return {
+      attributes,
+      apple: new Map(
+        appleRows.map((row) => [
+          row.deviceId,
+          {
+            enrollmentMode: row.enrollmentMode ?? null,
+            awaitingConfiguration: row.awaitingConfiguration,
+          },
+        ]),
+      ),
+      profileKinds: new Map(profileEntries),
+    };
+  });
+
+const diskEncryptionEvidence = (
+  row: EnterpriseDevice,
+  platform: EntraCompliancePlatform,
+  attributes: ReadonlyMap<string, string>,
+): EntraComplianceEvidence["encryption"] => {
+  if (platform === "windows") {
+    const unprotectedVolumes =
+      row.bitLockerStatus != null && (row.bitLockerStatus & ((1 << 2) | (1 << 9))) !== 0;
+
+    if (row.bitLockerEnabled === true && !unprotectedVolumes) return "enabled";
+    if (row.bitLockerEnabled === false || unprotectedVolumes) return "disabled";
+
+    return "unknown";
+  }
+
+  if (platform === "macos")
+    return row.fileVaultEnabled === true
+      ? "enabled"
+      : row.fileVaultEnabled === false
+        ? "disabled"
+        : "unknown";
+
+  if (platform === "android") {
+    const value = booleanAttribute(attributes, ["encrypted", "encryption", "disk_encryption"]);
+
+    return value === null ? "unknown" : value ? "enabled" : "disabled";
+  }
+
+  return null;
+};
+
+const freeDiskGb = (row: EnterpriseDevice): number | null => {
+  const total = parseStorageBytes(row.diskTotal);
+  const used = parseStorageBytes(row.diskUsed);
+
+  if (total === null || used === null || total <= 0) return null;
+
+  return Math.max(0, total - used) / 1024 ** 3;
+};
+
+const daysSinceCheckIn = (lastSeenAt: Date | string | null, now: Date): number | null => {
+  if (!lastSeenAt) return null;
+
+  const seen = lastSeenAt instanceof Date ? lastSeenAt : new Date(lastSeenAt);
+
+  if (Number.isNaN(seen.getTime()) || seen.getTime() <= 0) return null;
+
+  return Math.max(0, (now.getTime() - seen.getTime()) / (24 * 60 * 60 * 1000));
 };
 
 const evaluateTenantDevices = (input: {
@@ -308,10 +557,11 @@ const evaluateTenantDevices = (input: {
   readonly now: Date;
 }): Effect.Effect<ReadonlyArray<EvaluatedDevice>, unknown> =>
   Effect.gen(function* () {
-    const [snapshots, rules, stateByDevice] = yield* Effect.all(
+    const rules = enabledRuleIds(input.config);
+    const [snapshots, osRules, stateByDevice] = yield* Effect.all(
       [
         loadDeviceSnapshots(input.db, input.organizationId, undefined, {
-          includeApplications: false,
+          includeApplications: rules.has("requiredApp"),
           now: input.now,
         }),
         loadOsPolicyRules(input.db, input.organizationId),
@@ -319,9 +569,28 @@ const evaluateTenantDevices = (input: {
       ],
       { concurrency: "unbounded" },
     );
+    const evidence = yield* loadEntraComplianceEvidence({
+      db: input.db,
+      organizationId: input.organizationId,
+      config: input.config,
+      snapshots,
+      now: input.now,
+    });
 
     return snapshots.flatMap((snapshot) => {
       const row = snapshot.row;
+      const platform = osPolicyPlatformForDevice(row) as EntraCompliancePlatform | null;
+
+      if (!platform) return [];
+
+      const attributes = evidence.attributes.get(row.id) ?? new Map<string, string>();
+      const apple = evidence.apple.get(row.id);
+      const compromised = booleanAttribute(
+        attributes,
+        platform === "android"
+          ? ["rooted", "root", "compromised"]
+          : ["jailbroken", "jailbreak", "compromised"],
+      );
       const osCompliance = deriveOsCompliance(
         {
           proto: row.proto,
@@ -331,7 +600,7 @@ const evaluateTenantDevices = (input: {
           osUpdateInstallState: row.osUpdateInstallState,
           osUpdatePendingVersion: row.osUpdatePendingVersion,
         },
-        rules,
+        osRules,
         null,
       );
       const result = deriveEntraCompliance({
@@ -339,31 +608,59 @@ const evaluateTenantDevices = (input: {
         health: snapshot.health,
         osCompliance,
         config: input.config,
+        evidence: {
+          appleEnrollmentMode:
+            apple?.enrollmentMode === "user" || apple?.enrollmentMode === "device"
+              ? apple.enrollmentMode
+              : null,
+          awaitingConfiguration: apple?.awaitingConfiguration ?? null,
+          supervised: booleanAttribute(attributes, ["supervised", "apple_supervised"]),
+          encryption: diskEncryptionEvidence(row, platform, attributes),
+          passcodeSet:
+            row.passcodePresent !== null && row.passcodePresent !== undefined
+              ? row.passcodePresent
+              : (row.passcodeCompliant ?? booleanAttribute(attributes, ["passcode", "passcode_set"])),
+          firewallEnabled: booleanAttribute(attributes, ["firewall", "firewall_enabled"]),
+          compromised,
+          daysSinceCheckIn: daysSinceCheckIn(row.lastSeenAt, input.now),
+          freeDiskGb: freeDiskGb(row),
+          installedAppIds: snapshot.applications.map((application) => application.bundleId),
+          appInventoryReported:
+            snapshot.applications.length > 0 || row.applicationsUpdatedAt != null,
+          profileKinds: evidence.profileKinds.get(row.id) ?? null,
+        },
       });
 
       if (!result.platform) return [];
 
       const previous = stateByDevice.get(row.id);
-      const grace = applyEntraComplianceGrace({
-        state: result.state,
+      const grace = applyEntraComplianceRuleGrace({
+        result,
+        config: input.config,
         nonCompliantSince: previous?.nonCompliantSince ?? null,
+        ruleNonCompliantSince: ruleGraceFromRow(previous?.ruleNonCompliantSince),
         now: input.now,
-        gracePeriodMinutes: input.config.gracePeriodMinutes,
       });
 
       return [
         {
           device: row,
           platform: result.platform,
-          reasons: result.reasons,
+          reasons: grace.reasons,
           mapping: result.mapping,
+          nonCompliantSince: grace.nonCompliantSince,
+          ruleNonCompliantSince: grace.ruleNonCompliantSince,
           status: {
             deviceId: row.id,
             name: row.name,
             platform: result.platform,
             state: result.state,
             reportedState: grace.state,
-            reasons: result.reasons,
+            ruleStates: result.ruleOutcomes.map((outcome) => ({
+              id: outcome.id,
+              state: outcome.state,
+            })),
+            reasons: grace.reasons,
             mapping: {
               status: result.mapping.status,
               method: result.mapping.method,
@@ -396,6 +693,8 @@ export const previewTenantEntraCompliance = (input: {
   readonly organizationId: string;
   readonly now?: Date;
   readonly limit?: number;
+  /** Restrict the projection to one device; evaluation stays tenant-wide. */
+  readonly deviceId?: string | null;
 }): Effect.Effect<EntraCompliancePreview, unknown> =>
   Effect.gen(function* () {
     const now = input.now ?? new Date();
@@ -407,7 +706,10 @@ export const previewTenantEntraCompliance = (input: {
       config,
       now,
     });
-    const devices = evaluated
+    const selected = input.deviceId
+      ? evaluated.filter((item) => item.device.id === input.deviceId)
+      : evaluated;
+    const devices = selected
       .map((item) => item.status)
       .sort((left, right) => left.name.localeCompare(right.name));
 
@@ -597,6 +899,7 @@ const writeDeviceState = (input: {
   readonly status: EntraComplianceDeviceStatus;
   readonly evaluatedState: EntraComplianceState;
   readonly nonCompliantSince: Date | null;
+  readonly ruleNonCompliantSince: Readonly<Record<string, string>>;
   readonly now: Date;
   readonly outcome: "reported" | "failed";
   readonly error?: string;
@@ -617,6 +920,7 @@ const writeDeviceState = (input: {
       lastEvaluatedState: input.evaluatedState,
       lastReasons: input.status.reasons,
       nonCompliantSince: input.nonCompliantSince,
+      ruleNonCompliantSince: input.ruleNonCompliantSince,
       lastAttemptedAt: input.now,
       lastError:
         input.outcome === "failed" ? (input.error ?? "Delivery failed.").slice(0, 2_000) : null,
@@ -741,19 +1045,14 @@ export const syncTenantEntraCompliance = (input: {
         // refresh diagnostics and any grace clock, otherwise the preview shows
         // stale reasons and a recovered device keeps an old grace start.
         if (previous) {
-          const clearGrace =
-            previous.nonCompliantSince != null && item.status.state !== "non-compliant";
-
           yield* input.db
             .update(s.entraComplianceDevice)
             .set({
               entraDeviceId: item.device.entraDeviceId?.trim() || null,
               mappingStatus: item.status.mapping.status,
               mappingMethod: item.status.mapping.method,
-              nonCompliantSince: clearGrace
-                ? null
-                : (previous.nonCompliantSince ??
-                  (item.status.state === "non-compliant" ? now : null)),
+              nonCompliantSince: item.nonCompliantSince,
+              ruleNonCompliantSince: item.ruleNonCompliantSince,
               lastEvaluatedState: item.status.state,
               lastReasons: item.status.reasons,
               lastError: null,
@@ -789,6 +1088,7 @@ export const syncTenantEntraCompliance = (input: {
       if (
         item.platform === "windows" &&
         config.reportWindowsGraph &&
+        config.windowsGraphAcknowledged &&
         (item.status.reportedState === "compliant" || item.status.reportedState === "non-compliant")
       )
         outcomes.push(
@@ -842,8 +1142,8 @@ export const syncTenantEntraCompliance = (input: {
           previous,
           status: item.status,
           evaluatedState: item.status.state,
-          nonCompliantSince:
-            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
+          nonCompliantSince: item.nonCompliantSince,
+          ruleNonCompliantSince: item.ruleNonCompliantSince,
           now,
           outcome: "failed",
           error,
@@ -869,8 +1169,8 @@ export const syncTenantEntraCompliance = (input: {
           previous,
           status: item.status,
           evaluatedState: item.status.state,
-          nonCompliantSince:
-            previous?.nonCompliantSince ?? (item.status.state === "non-compliant" ? now : null),
+          nonCompliantSince: item.nonCompliantSince,
+          ruleNonCompliantSince: item.ruleNonCompliantSince,
           now,
           outcome: "reported",
         });

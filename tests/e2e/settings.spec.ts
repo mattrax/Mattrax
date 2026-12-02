@@ -193,7 +193,6 @@ test.describe("tenant settings", () => {
       ["Identity", /Single sign-on/],
       ["Enrollment", /Enrollment link/],
       ["Management", /Apple push notifications/],
-      ["Delivery", /Recent failures/],
       ["Billing", /Billable devices|Plan/],
       ["Storage", /Object storage/],
       ["General", /Tenant ID/],
@@ -201,6 +200,27 @@ test.describe("tenant settings", () => {
       await allTabs.getByRole("link", { name: tab }).click();
       await expect(page.getByText(text).first()).toBeVisible();
     }
+
+    // Management is split by operating system instead of one Delivery tab.
+    await allTabs.getByRole("link", { name: "Management" }).click();
+    const managementTabs = page.getByRole("navigation", { name: "Management platforms" });
+
+    for (const [platform, text] of [
+      ["Apple", /Apple push notifications/],
+      ["Windows", /Windows MDM enrollment/],
+      ["Android", /Android Enterprise/],
+    ] as const) {
+      await managementTabs.getByRole("link", { name: platform, exact: true }).click();
+      await expect(page).toHaveURL(
+        new RegExp(`/t/${tenant.slug}/settings/management/${platform.toLowerCase()}$`),
+      );
+      await expect(page.getByText(text).first()).toBeVisible();
+    }
+
+    await expect(allTabs.getByRole("link", { name: "Delivery", exact: true })).toHaveCount(0);
+
+    await allTabs.getByRole("link", { name: "General" }).click();
+    await expect(page.getByText(/Tenant ID/).first()).toBeVisible();
 
     const name = page.locator("input").first();
     await name.fill("Renamed Tenant");

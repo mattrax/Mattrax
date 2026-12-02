@@ -21,13 +21,15 @@ import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ChevronDown } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type {
   ScriptAssignmentsResponse,
   ScriptDetail,
   ScriptExecutionInfo,
   ScriptInfo,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import {
   combineRestores,
   optimisticallyRemoveCollectionItems,

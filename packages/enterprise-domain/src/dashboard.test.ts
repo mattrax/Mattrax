@@ -55,6 +55,18 @@ describe("dashboard widget config", () => {
       Schema.decodeUnknownSync(DashboardStatConfig)({ dataset: "devices", query: { all: [] } })
         .dataset,
     ).toBe("devices");
+
+    expect(
+      Schema.decodeUnknownSync(DashboardTableConfig)({
+        dataset: "usage",
+        query: { all: [] },
+        licenceStatus: "over-allocated",
+      }),
+    ).toEqual({
+      dataset: "usage",
+      query: { all: [] },
+      licenceStatus: "over-allocated",
+    });
   });
 
   it("rejects an unknown dataset instead of storing it as unknown JSON", () => {
@@ -122,6 +134,30 @@ describe("dashboardQueryForWidget", () => {
       limit: undefined,
       countOnly: false,
     });
+  });
+
+  it("carries the usage licence filter only when one is set", () => {
+    expect(
+      dashboardQueryForWidget({
+        type: "table",
+        config: { dataset: "usage", licenceStatus: "unused", columns: ["name"] },
+      }),
+    ).toEqual({
+      dataset: "usage",
+      query: { all: [] },
+      licenceStatus: "unused",
+      groupBy: undefined,
+      limit: undefined,
+      countOnly: false,
+    });
+
+    expect(
+      "licenceStatus" in
+        dashboardQueryForWidget({
+          type: "table",
+          config: { dataset: "usage", columns: ["name"] },
+        }),
+    ).toBe(false);
   });
 
   it("passes the pie dimension as the bucket group", () => {

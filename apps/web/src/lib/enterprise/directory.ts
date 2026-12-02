@@ -5,6 +5,7 @@ import type { AppleUserActionName } from "@mattrax/enterprise-domain/client";
 import type {
   AutopilotImportRequest,
   CreateAutopilotProfileRequest,
+  EntraComplianceRule,
   LegacyListQuery,
   UpdateAutopilotProfileRequest,
 } from "@mattrax/enterprise-domain/client";
@@ -170,8 +171,10 @@ export const createDirectoryClient = () => ({
       includeOsPolicy?: boolean;
       unknownIsNonCompliant?: boolean;
       gracePeriodMinutes?: number;
+      rules?: ReadonlyArray<EntraComplianceRule>;
       reportWebhook?: boolean;
       reportWindowsGraph?: boolean;
+      windowsGraphAcknowledged?: boolean;
       syncIntervalMinutes?: number;
     },
   ) =>
@@ -181,30 +184,33 @@ export const createDirectoryClient = () => ({
         payload,
       }),
     ),
-  previewEntraCompliance: (tenantId: RouteParam) =>
+  previewEntraCompliance: (tenantId: RouteParam, deviceId?: string) =>
     identityEndpoint((api) =>
-      api.previewEntraCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
+      api.previewEntraCompliance({
+        params: { tenantId: required(tenantId, "tenantId") },
+        query: deviceId ? { deviceId } : {},
+      }),
     ),
   syncEntraCompliance: (tenantId: RouteParam) =>
     identityEndpoint((api) =>
       api.syncEntraCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
     ),
   getEntraDirectorySync: (tenantId: RouteParam) =>
-    endpoint((api) =>
+    identityEndpoint((api) =>
       api.getEntraDirectorySync({ params: { tenantId: required(tenantId, "tenantId") } }),
     ),
   patchEntraDirectorySync: (
     tenantId: RouteParam,
     payload: { enabled?: boolean; syncIntervalMinutes?: number },
   ) =>
-    endpoint((api) =>
+    identityEndpoint((api) =>
       api.patchEntraDirectorySync({
         params: { tenantId: required(tenantId, "tenantId") },
         payload,
       }),
     ),
   syncEntraDirectory: (tenantId: RouteParam) =>
-    endpoint((api) =>
+    identityEndpoint((api) =>
       api.syncEntraDirectory({ params: { tenantId: required(tenantId, "tenantId") } }),
     ),
   getGoogleDirectorySync: (tenantId: RouteParam) =>

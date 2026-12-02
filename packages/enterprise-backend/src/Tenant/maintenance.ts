@@ -1,7 +1,26 @@
 import { Cause, Effect } from "effect";
 import type { HttpClient } from "effect/http";
 import type { Db, R2 } from "@mattrax/enterprise-core";
-import { ALL_MAINTENANCE_SWEEPS } from "./sweeps/index.ts";
+import { runInvitationExpirySweep } from "./sweeps/invitationExpiry.ts";
+import { runStaleDeviceSweep } from "./sweeps/staleDevices.ts";
+import { runAuthSessionSweep } from "./sweeps/authSessions.ts";
+import { runRetentionSweep } from "./sweeps/retention.ts";
+import { runScepLifecycleSweep } from "./sweeps/scepLifecycle.ts";
+import { runServerCertificateSweep } from "./sweeps/serverCertificate.ts";
+import { runCredentialIssuanceSweep } from "./sweeps/credentialIssuance.ts";
+import { runCredentialAlertSweep } from "./sweeps/credentialAlerts.ts";
+import { runWebhookSweep } from "./sweeps/webhooks.ts";
+import { runGroupMembershipSweep } from "./sweeps/groupMembership.ts";
+import { runAppleInventorySweep } from "./sweeps/appleInventory.ts";
+import { runVppSyncSweep } from "./sweeps/vpp.ts";
+import { runCommandSweep } from "./sweeps/commands.ts";
+import { runFleetMigrationSweep } from "./sweeps/fleetMigrations.ts";
+import { runArchiveRetentionSweep } from "./sweeps/archiveRetention.ts";
+import { runDashboardReportSweep } from "./sweeps/dashboardReports.ts";
+import { runEmailOutboxSweep } from "./sweeps/emailOutbox.ts";
+import { runBillingUsageSweep } from "./sweeps/billing.ts";
+import { runTenantJobSweep } from "./sweeps/tenantJobs.ts";
+import { runSoftwareComplianceAlertSweep } from "./sweeps/softwareCompliance.ts";
 import { EMPTY_MAINTENANCE_RESULT } from "./sweeps/types.ts";
 import type {
   MaintenanceOptions,
@@ -9,8 +28,6 @@ import type {
   MaintenanceSweepContext,
   MaintenanceSweepDefinition,
 } from "./sweeps/types.ts";
-
-export * from "./sweeps/index.ts";
 
 type MutableMaintenanceResult = {
   -readonly [Key in keyof MaintenanceResult]: MaintenanceResult[Key];
@@ -56,27 +73,23 @@ export const runMaintenanceSweeps = (
     const result: MutableMaintenanceResult = { ...EMPTY_MAINTENANCE_RESULT };
 
     for (const sweep of sweeps) {
-      const part = yield* sweep
-        .run({ ...options, now }, context)
-        .pipe(
-          // A stable span name per sweep keeps the aggregate daily span
-          // readable without leaking tenant data into a metric label.
-          Effect.withSpan(`maintenance.${sweep.name}`),
-          // One failing sweep must not skip every later one. Each counter is
-          // reported as zero for this run and the sweep is retried next time;
-          // interruption (a cancelled run) still propagates.
-          Effect.catchCauseIf(
-            (cause) => !Cause.hasInterrupts(cause),
-            (cause) =>
-              Effect.gen(function* () {
-                yield* Effect.logWarning(
-                  `Maintenance sweep ${sweep.name} failed: ${String(cause)}`,
-                );
+      const part = yield* sweep.run({ ...options, now }, context).pipe(
+        // A stable span name per sweep keeps the aggregate daily span
+        // readable without leaking tenant data into a metric label.
+        Effect.withSpan(`maintenance.${sweep.name}`),
+        // One failing sweep must not skip every later one. Each counter is
+        // reported as zero for this run and the sweep is retried next time;
+        // interruption (a cancelled run) still propagates.
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.gen(function* () {
+              yield* Effect.logWarning(`Maintenance sweep ${sweep.name} failed: ${String(cause)}`);
 
-                return {} satisfies Partial<MaintenanceResult>;
-              }),
-          ),
-        );
+              return {} satisfies Partial<MaintenanceResult>;
+            }),
+        ),
+      );
 
       Object.assign(result, part);
     }
@@ -103,3 +116,69 @@ export const runMaintenance = (
   config: MaintenanceRunConfig = {},
 ): Effect.Effect<MaintenanceResult, unknown, Db | R2 | HttpClient.HttpClient> =>
   runMaintenanceSweeps(config.sweeps ?? ALL_MAINTENANCE_SWEEPS, options);
+
+/**
+ * The standard daily sweep set, in the order behaviour depends on.
+ *
+ * Order matters where one sweep repairs state another reads:
+ * - stale devices before group membership, so a group sees the new status;
+ * - SCEP rotation and the origin probe before credential issuance, so issuance
+ *   acts on the repaired state;
+ * - issuance before credential alerts, so alerts describe that state;
+ * - dashboard reports before the outbox drain that delivers them;
+ * - generic command retention before the Windows-specific sweep, so terminal
+ *   rows are counted once.
+ *
+ * A host with fewer dependencies can pass any ordered subset to
+ * `runMaintenanceSweeps`.
+ */
+export const ALL_MAINTENANCE_SWEEPS = Object.freeze([
+  { name: "invitations", run: (options) => runInvitationExpirySweep(options) },
+  { name: "stale-devices", run: (options) => runStaleDeviceSweep(options) },
+  { name: "auth-sessions", run: (options) => runAuthSessionSweep(options) },
+  { name: "retention", run: (options) => runRetentionSweep(options) },
+  { name: "scep-lifecycle", run: (options) => runScepLifecycleSweep(options) },
+  {
+    name: "server-certificate",
+    run: (options, context) =>
+      runServerCertificateSweep(options).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            context.serverCertificateState = result.state;
+            context.serverCertificateObserved = true;
+          }),
+        ),
+        Effect.map((result) => ({ serverCertificateChecked: result.checked ? 1 : 0 })),
+      ),
+  },
+  {
+    name: "credential-issuance",
+    run: (options, context) => {
+      const state = context.serverCertificateState;
+      const domain =
+        options.serverCertificateOrigin && state
+          ? { origin: options.serverCertificateOrigin, state }
+          : context.serverCertificateObserved
+            ? null
+            : undefined;
+
+      return runCredentialIssuanceSweep(options, domain);
+    },
+  },
+  { name: "credential-alerts", run: (options) => runCredentialAlertSweep(options) },
+  { name: "dashboard-reports", run: (options) => runDashboardReportSweep(options) },
+  { name: "software-licence-alerts", run: (options) => runSoftwareComplianceAlertSweep(options) },
+  { name: "email-outbox", run: (options) => runEmailOutboxSweep(options) },
+  { name: "webhooks", run: (options) => runWebhookSweep(options) },
+  { name: "group-membership", run: (options) => runGroupMembershipSweep(options) },
+  { name: "apple-inventory", run: (options) => runAppleInventorySweep(options) },
+  { name: "vpp-sync", run: (options) => runVppSyncSweep(options) },
+  { name: "commands", run: (options) => runCommandSweep(options) },
+  { name: "fleet-migrations", run: (options) => runFleetMigrationSweep(options) },
+  { name: "archive-retention", run: (options) => runArchiveRetentionSweep(options) },
+  { name: "billing-usage", run: (options) => runBillingUsageSweep(options) },
+  // Last: retries durable tenant jobs (backup/export/restore/cutover) whose
+  // background delivery was lost with an isolate. Each job resumes from its
+  // committed cursor.
+  { name: "tenant-jobs", run: (options) => runTenantJobSweep(options) },
+] satisfies ReadonlyArray<MaintenanceSweepDefinition>);

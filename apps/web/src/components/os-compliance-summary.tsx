@@ -2,7 +2,7 @@ import { settledQueryData } from "~/lib/settled-query-data";
 import { useQuery } from "@tanstack/solid-query";
 import { Show } from "solid-js";
 import { Button } from "@mattrax/ui";
-import { enterpriseQueries } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { useCan } from "~/lib/permissions";
 import { routes } from "~/lib/routes";
 

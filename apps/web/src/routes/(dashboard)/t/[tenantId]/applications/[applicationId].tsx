@@ -31,7 +31,9 @@ import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { Input, NativeSelect } from "@mattrax/ui";
 import { CircleAlert } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   applicationAssignmentDiff,
   applicationMetadataPatch,
@@ -39,7 +41,7 @@ import {
   installerDraft,
 } from "~/lib/enterprise/application-save";
 import type { ApplicationSaveDraft, InstallerDraft } from "~/lib/enterprise/application-save";
-import type { ApplicationRow } from "~/lib/enterprise";
+import type { ApplicationRow } from "@mattrax/enterprise-domain/client";
 import {
   combineRestores,
   optimisticallyRemoveCollectionItems,
@@ -51,6 +53,7 @@ import { queryClient } from "~/lib/query-client";
 import { arrayBufferToBase64, selectFile } from "~/lib/upload-file";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 import { errorMessage, raisedFailure } from "~/lib/errors";
+import { routes } from "~/lib/routes";
 import { createStaleWriteGuard } from "~/lib/stale-write";
 import { handleStaleWriteWithToast } from "~/lib/stale-write-toast";
 import { createQueryVersion, memoizeByVersion } from "~/lib/decode-memo";
@@ -288,6 +291,13 @@ export default function ApplicationDetailPage() {
     (data: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(ApplicationNode)(data)),
   );
   const row = () => decodeApplication(settledQueryData(app));
+  // A storefront-only app has no bundle id, so the compliance query is
+  // disabled. Solid Query suspends a disabled query with no data forever;
+  // the placeholder keeps the licence card empty instead of the route stuck.
+  const compliance = useQuery(() => ({
+    ...enterpriseQueries.applicationCompliance(params.tenantId, row()?.bundleId ?? ""),
+    placeholderData: { application: null, licence: null },
+  }));
   const guard = createStaleWriteGuard(() => row()?.updatedAt);
   /** Bumped after our own save and by "Reload latest" to reseed the form. */
   const [seedEpoch, setSeedEpoch] = createSignal(0);
@@ -772,6 +782,8 @@ export default function ApplicationDetailPage() {
     row()?.storefronts.find((storefront) => storefront.available && storefront.storeId)?.storeId ??
     "";
 
+  const licenceUsage = createMemo(() => compliance.data?.application ?? undefined);
+
   const vppAsset = createMemo(() =>
     (settledQueryData(vppAssets)?.assets ?? []).find((asset) => asset.adamId === storeId()),
   );
@@ -1016,7 +1028,12 @@ export default function ApplicationDetailPage() {
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <p class="text-xs font-medium text-foreground">User licences</p>
                             <span class="text-xs text-muted-foreground">
-                              {userAssignments().filter((assignment) => assignment.state === "assigned").length} assigned
+                              {
+                                userAssignments().filter(
+                                  (assignment) => assignment.state === "assigned",
+                                ).length
+                              }{" "}
+                              assigned
                             </span>
                           </div>
                           <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -1097,6 +1114,42 @@ export default function ApplicationDetailPage() {
                             </details>
                           </Show>
                         </div>
+                      </div>
+                    )}
+                  </Show>
+
+                  <Show when={licenceUsage()}>
+                    {(row) => (
+                      <div class="rounded-lg border border-border bg-surface p-3">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Badge variant={row().licence?.status === "over-allocated" ? "warning" : "outline"}>
+                            {row().licence ? "Licensed" : "No licence record"}
+                          </Badge>
+                          <span class="font-mono text-xs text-muted-foreground">
+                            {row().applicationId}
+                          </span>
+                        </div>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          {row().installedDevices} installed · {row().usedLast30Days} used in 30 days ·{" "}
+                          {row().usedLast90Days} used in 90 days
+                          <Show when={!row().usageReported}>
+                            {" "}· usage is not reported on this platform
+                          </Show>
+                        </p>
+                        <Show when={row().licence}>
+                          {(licence) => (
+                            <p class="mt-1 text-xs text-muted-foreground">
+                              {licence().name} · {licence().seatsOwned} seats owned ·{" "}
+                              {licence().status.replace("-", " ")}
+                              <Show when={licence().renewalDue}> · renewal due</Show>
+                            </p>
+                          )}
+                        </Show>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          <a class="underline" href={routes.tenant(params.tenantId).softwareLicences()}>
+                            Manage licence records
+                          </a>
+                        </p>
                       </div>
                     )}
                   </Show>
@@ -1195,7 +1248,6 @@ export default function ApplicationDetailPage() {
                                           ? {
                                               ...item,
                                               // SAFETY: the <select> only offers the three
-                                              // InstallerDraft platform values.
                                               platform: event.currentTarget
                                                 .value as InstallerDraft["platform"],
                                             }
@@ -1490,8 +1542,78 @@ export default function ApplicationDetailPage() {
                         : "Uploaded files are kept for download; Windows installs from the MSI URL and Android installs from Managed Google Play."}
                     </p>
                   </Show>
+                  <Show when={application().catalogueTitleId}>
+                    <div class="flex flex-wrap items-center gap-2 rounded-lg border border-brand/25 bg-brand/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                      <Badge variant="secondary">Managed by catalogue</Badge>
+                      <span class="font-mono">{application().catalogueTitleId}</span>
+                      <Show when={application().catalogueTargetVersion}>
+                        {" "}
+                        · target {application().catalogueTargetVersion}
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </Panel>
+
+              <Show when={(application().catalogueDevices ?? []).length > 0}>
+                <Panel
+                  title="Catalogue devices"
+                  description="Installed version against the current catalogue target. A behind device is still on an older release."
+                  actions={
+                    <Badge variant="secondary">
+                      {application().catalogueSummary?.behind ?? 0} behind
+                    </Badge>
+                  }
+                  flush
+                >
+                  <ul class="max-h-96 divide-y divide-border overflow-auto">
+                    <For each={application().catalogueDevices}>
+                      {(state) => (
+                        <li class="space-y-1 px-4 py-2.5 text-xs">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <a
+                              class="min-w-0 flex-1 truncate font-medium text-foreground hover:underline"
+                              href={routes.tenant(params.tenantId).device(state.deviceId)}
+                            >
+                              {state.deviceName}
+                            </a>
+                            <Badge variant={state.state === "current" ? "outline" : "secondary"}>
+                              {state.state === "current"
+                                ? "Current"
+                                : state.state === "behind"
+                                  ? "Behind"
+                                  : state.state === "updating"
+                                    ? "Updating"
+                                    : state.state === "failed"
+                                      ? "Failed"
+                                      : "Unknown"}
+                            </Badge>
+                          </div>
+                          <p class="text-muted-foreground">
+                            {state.installedVersion ?? "Not reported"}
+                            {" → "}
+                            {state.targetVersion ?? "No target"}
+                          </p>
+                          <Show when={state.lastAttemptAt}>
+                            <p class="text-muted-foreground">
+                              Last attempt{" "}
+                              <TimeHoverCard
+                                label="Last attempt"
+                                value={state.lastAttemptAt}
+                                class="inline w-auto"
+                              />
+                              <Show when={state.lastAttemptReason}>
+                                {" · "}
+                                {state.lastAttemptReason}
+                              </Show>
+                            </p>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Panel>
+              </Show>
             </div>
 
             <div class="space-y-5">

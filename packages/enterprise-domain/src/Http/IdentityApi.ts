@@ -9,6 +9,10 @@ import { EntraCompliancePreviewResponse } from "../entraCompliance.js";
 import { EntraComplianceStatusResponse } from "../entraCompliance.js";
 import { EntraComplianceSyncResult } from "../entraCompliance.js";
 import { PatchEntraComplianceRequest } from "../entraCompliance.js";
+import { EntraDirectorySyncResult } from "../Tenant.js";
+import { EntraDirectorySyncStatus } from "../Tenant.js";
+import { PatchEntraDirectorySyncRequest } from "../Tenant.js";
+import { OkResponse } from "./EnterpriseApi.js";
 import { TenantParam } from "./Params.js";
 import { TenantDirectoryUserParam } from "./Params.js";
 
@@ -32,6 +36,28 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
     ),
   )
   .add(
+    HttpApiEndpoint.get("getEntraDirectorySync", "/v1/tenants/:tenantId/identity/directory", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      success: EntraDirectorySyncStatus,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("patchEntraDirectorySync", "/v1/tenants/:tenantId/identity/directory", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      payload: PatchEntraDirectorySyncRequest,
+      success: OkResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("syncEntraDirectory", "/v1/tenants/:tenantId/identity/directory/sync", {
+      error: EnterpriseTenantWriteErrors,
+      params: TenantParam,
+      success: EntraDirectorySyncResult,
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("getEntraCompliance", "/v1/tenants/:tenantId/identity/compliance", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
@@ -53,6 +79,7 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
       {
         error: EnterpriseTenantReadErrors,
         params: TenantParam,
+        query: Schema.Struct({ deviceId: Schema.optional(Schema.String) }),
         success: EntraCompliancePreviewResponse,
       },
     ),

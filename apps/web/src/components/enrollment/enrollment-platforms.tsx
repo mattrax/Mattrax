@@ -21,7 +21,7 @@ import type {
   EnrollmentResponse,
   PlatformEnrollment,
   WindowsEnrollment,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
 import {
   ENROLLMENT_PLATFORMS,
   ENROLLMENT_PLATFORM_ATTRIBUTE,
@@ -248,7 +248,9 @@ function TabButton(props: {
 
   return (
     <Button
-      ref={(element: HTMLButtonElement | HTMLAnchorElement) => props.ref?.(element as HTMLButtonElement)}
+      ref={(element: HTMLButtonElement | HTMLAnchorElement) =>
+        props.ref?.(element as HTMLButtonElement)
+      }
       type="button"
       role="tab"
       id={"enrollment-tab-" + props.platform}
@@ -273,10 +275,7 @@ function TabButton(props: {
           (props.active ? "text-muted-foreground" : "text-subtle-foreground")
         }
       >
-        <Show
-          when={props.available}
-          fallback={<CircleAlert class="size-3" />}
-        >
+        <Show when={props.available} fallback={<CircleAlert class="size-3" />}>
           <CheckCircle2 class="size-3" />
         </Show>
         {props.available ? "Ready" : "Unavailable"}

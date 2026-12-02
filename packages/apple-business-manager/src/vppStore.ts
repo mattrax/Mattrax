@@ -196,13 +196,22 @@ export type VppUserAssignmentPatch = Partial<{
   updatedAt: Date;
 }>;
 
-export type VppUserAssignmentInsert = VppUserAssignmentPatch & {
+type VppUserAssignmentInsertBase = Omit<VppUserAssignmentPatch, "state" | "clientUserId"> & {
   readonly userId: string;
   readonly adamId: string;
-  /** Null records a failure with no Apple Account; active rows must set it. */
-  readonly clientUserId: string | null;
   readonly createdAt: Date;
 };
+
+/** Active rows name the Apple Account the seat is keyed by; failures may not. */
+export type VppUserAssignmentInsert =
+  | (VppUserAssignmentInsertBase & {
+      readonly state: "assigned" | "pending" | "revoked";
+      readonly clientUserId: string;
+    })
+  | (VppUserAssignmentInsertBase & {
+      readonly state: "failed";
+      readonly clientUserId: string | null;
+    });
 
 /**
  * Tenant-scoped persistence used by the Apps and Books service. `listTenants`
