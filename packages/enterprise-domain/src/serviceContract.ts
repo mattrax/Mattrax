@@ -21,6 +21,7 @@ import type {
   enterpriseOnboardingApi,
   enterpriseOsPolicyApi,
   enterpriseSelfServiceApi,
+  enterpriseSelfServiceEntryApi,
   enterpriseSoftwareCatalogueApi,
   enterpriseSoftwareUpdateApi,
   enterpriseUserApi,
@@ -57,6 +58,7 @@ type EnterpriseEndpointGroup =
   | typeof enterpriseOnboardingApi
   | typeof enterpriseOsPolicyApi
   | typeof enterpriseSelfServiceApi
+  | typeof enterpriseSelfServiceEntryApi
   | typeof enterpriseSoftwareCatalogueApi
   | typeof enterpriseSoftwareUpdateApi
   | typeof enterpriseUserApi
@@ -1090,6 +1092,12 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"installApplication", "tenantId">,
     id: ParamOf<"installApplication", "id">,
   ) => ServiceEffect<"installApplication", R>;
+  installSelfServiceEntryApplication: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"installSelfServiceEntryApplication", "tenantSlug">,
+    id: ParamOf<"installSelfServiceEntryApplication", "id">,
+    payload: PayloadOf<"installSelfServiceEntryApplication">,
+  ) => ServiceEffect<"installSelfServiceEntryApplication", R>;
   installSelfServiceApplication: (
     request: HttpServerRequest,
     tenantId: ParamOf<"installSelfServiceApplication", "tenantId">,
@@ -1100,6 +1108,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"getSelfServiceAdmin", "tenantId">,
   ) => ServiceEffect<"getSelfServiceAdmin", R>;
+  getSelfServiceEntry: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"getSelfServiceEntry", "tenantSlug">,
+  ) => ServiceEffect<"getSelfServiceEntry", R>;
   getSelfServicePortal: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getSelfServicePortal", "tenantId">,
@@ -1770,6 +1782,12 @@ export type EnterpriseServiceContract<R> = {
     id: ParamOf<"runScript", "id">,
     payload: PayloadOf<"runScript">,
   ) => ServiceEffect<"runScript", R>;
+  runSelfServiceEntryScript: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"runSelfServiceEntryScript", "tenantSlug">,
+    id: ParamOf<"runSelfServiceEntryScript", "id">,
+    payload: PayloadOf<"runSelfServiceEntryScript">,
+  ) => ServiceEffect<"runSelfServiceEntryScript", R>;
   runSelfServiceScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"runSelfServiceScript", "tenantId">,

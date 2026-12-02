@@ -46,6 +46,16 @@ const member = {
   updatedAt: now,
 };
 
+const unverified = {
+  id: "account-unverified",
+  name: "Unverified",
+  email: "unverified@example.com",
+  emailVerified: false,
+  image: null,
+  createdAt: now,
+  updatedAt: now,
+};
+
 const outsider = {
   id: "account-outsider",
   name: "Outsider",
@@ -106,7 +116,7 @@ const winApp = (id: string, overrides: WinAppOverrides = {}) => ({
 
 const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
   const db = makeDb({
-    account: [owner, member, outsider],
+    account: [owner, member, unverified, outsider],
     organization: [
       { ...organization, selfServiceEnabled: options.enabled ?? true },
       otherOrganization,
@@ -273,7 +283,13 @@ const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
         return Effect.fail(new EnterpriseUnauthorized({ message: "Sign in first" }));
 
       return Effect.succeed({
-        user: session.includes("member") ? member : session.includes("outsider") ? outsider : owner,
+        user: session.includes("member")
+          ? member
+          : session.includes("outsider")
+            ? outsider
+            : session.includes("unverified")
+              ? unverified
+              : owner,
         apiToken: undefined,
       });
     },
@@ -309,6 +325,7 @@ const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
 const asMember = { cookie: "mattrax_session=member" };
 const asOwner = { cookie: "mattrax_session=owner" };
 const asOutsider = { cookie: "mattrax_session=outsider" };
+const asUnverified = { cookie: "mattrax_session=unverified" };
 
 const runAs = <A, E>(
   permission: "self_service.read" | "self_service.use" | "self_service.write",
@@ -597,5 +614,301 @@ describe("self-service administration", () => {
         (row: { action: string }) => row.action === "self_service.settings_updated",
       ),
     ).toHaveLength(1);
+  });
+});
+
+const runEntry = <A, E>(effect: Effect.Effect<A, E, never>) =>
+  runEffect(effect.pipe(Effect.provideService(HttpClient.HttpClient, httpClient)));
+
+const directoryPerson = (
+  overrides: Partial<{
+    readonly id: string;
+    readonly organizationId: string;
+    readonly name: string;
+    readonly email: string;
+    readonly externalId: string | null;
+    readonly source: string;
+    readonly disabled: boolean;
+  }>,
+) => ({
+  id: "directory-sso",
+  organizationId: orgId,
+  name: "SSO Member",
+  email: "sso-member@example.test",
+  externalId: "entra-object-member",
+  source: "entra",
+  disabled: false,
+  createdAt: now,
+  updatedAt: now,
+  ...overrides,
+});
+
+const linkDevice = (id: string, _userId: string, organizationId = orgId) => ({
+  id,
+  organizationId,
+  proto: "win",
+  status: "enrolled",
+  name: id,
+  enrolledAt: now,
+  lastSeenAt: now,
+});
+
+describe("self-service end-user route", () => {
+  it("resolves an Entra SSO identity before the email fallback", async () => {
+    const { db, service } = seed();
+
+    // The account's email also matches a manual row, but the SSO link is
+    // authoritative: only the external-id row's device may appear.
+    db.store.sso_identity.push({
+      organizationId: orgId,
+      objectId: "entra-object-member",
+      accountId: member.id,
+      createdAt: now,
+    });
+    db.store.user.push(directoryPerson({}));
+    db.store.device.push(linkDevice("device-entra", "directory-sso"));
+    db.store.device_user.push({
+      organizationId: orgId,
+      deviceId: "device-entra",
+      userId: "directory-sso",
+      source: "entra",
+      createdAt: now,
+    });
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry).toMatchObject({
+      state: "ok",
+      tenantName: "Acme",
+      tenantSlug: "acme",
+    });
+    expect(entry.devices.map((device) => device.id)).toEqual(["device-entra"]);
+  });
+
+  it("falls back to a verified email when no SSO identity is linked", async () => {
+    const { service } = seed();
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asOwner), "acme"));
+
+    expect(entry.state).toBe("ok");
+    expect(entry.devices.map((device) => device.id)).toEqual(["device-owner"]);
+  });
+
+  it("rejects an unverified email even when a directory row matches", async () => {
+    const { db, service } = seed();
+
+    db.store.user.push(
+      directoryPerson({
+        id: "directory-unverified",
+        email: unverified.email,
+        externalId: null,
+        source: "manual",
+      }),
+    );
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asUnverified), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+    expect(entry.applications).toEqual([]);
+  });
+
+  it("fails closed when the strongest match identifies two people", async () => {
+    const { db, service } = seed();
+
+    db.store.user.push(
+      directoryPerson({ id: "directory-a", email: member.email }),
+      directoryPerson({ id: "directory-b", email: member.email }),
+    );
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+    expect(entry.applications).toEqual([]);
+  });
+
+  it("shows the unavailable state to an account outside the directory", async () => {
+    const { service } = seed();
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asOutsider), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+  });
+
+  it("refuses a portal slug where the account is not a directory person", async () => {
+    const { db, service } = seed();
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "other"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+    expect(entry.applications).toEqual([]);
+
+    // An action cannot be used to probe or reach another tenant either.
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asMember), "other", "app-other", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    expect(db.store.device_command).toHaveLength(0);
+  });
+
+  it("never crosses into another tenant's portal data", async () => {
+    const { db, service } = seed();
+
+    // The member's email exists in the other tenant's directory and owns a
+    // device there; visiting that slug from this account must reveal neither.
+    db.store.user.push(
+      directoryPerson({
+        id: "directory-other",
+        organizationId: otherOrgId,
+        email: member.email,
+        externalId: null,
+        source: "manual",
+      }),
+    );
+    db.store.device.push(linkDevice("device-other-member", "directory-other", otherOrgId));
+    db.store.device_user.push({
+      organizationId: otherOrgId,
+      deviceId: "device-other-member",
+      userId: "directory-other",
+      source: "manual",
+      createdAt: now,
+    });
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "other"));
+
+    expect(entry).toMatchObject({ state: "ok", tenantSlug: "other" });
+    expect(entry.devices.map((device) => device.id)).toEqual(["device-other-member"]);
+
+    // The other direction: the other tenant's member cannot see Acme's portal.
+    const outsiderEntry = await runEntry(
+      service.getSelfServiceEntry(request(asOutsider), "acme"),
+    );
+
+    expect(outsiderEntry.state).toBe("unavailable");
+    expect(outsiderEntry.devices).toEqual([]);
+  });
+
+  it("gives a disabled directory person nothing", async () => {
+    const { db, service } = seed();
+    const row = db.store.user.find((candidate: { id: string }) => candidate.id === "directory-member");
+
+    row!.disabled = true;
+
+    const entry = await runEntry(service.getSelfServiceEntry(request(asMember), "acme"));
+
+    expect(entry.state).toBe("unavailable");
+    expect(entry.devices).toEqual([]);
+    expect(entry.applications).toEqual([]);
+  });
+
+  it("shows the not-enabled state to everyone when the tenant switch is off", async () => {
+    const { service } = seed({ enabled: false });
+
+    for (const session of [asMember, asOwner, asOutsider]) {
+      const entry = await runEntry(service.getSelfServiceEntry(request(session), "acme"));
+
+      expect(entry.state).toBe("not_enabled");
+      expect(entry.devices).toEqual([]);
+      expect(entry.applications).toEqual([]);
+    }
+  });
+
+  it("installs on the caller's own device through the end-user route", async () => {
+    const { db, service } = seed();
+
+    const result = await runEntry(
+      service.installSelfServiceEntryApplication(request(asMember), "acme", "app-1", {
+        deviceId: "device-member",
+      }),
+    );
+
+    expect(result).toMatchObject({ status: "ok", queued: 1, skipped: 0 });
+    expect(db.store.device_command).toHaveLength(1);
+
+    const audit = db.store.audit_log.find(
+      (row: { action: string }) => row.action === "self_service.application_installed",
+    );
+
+    expect(audit).toMatchObject({
+      actorAccountId: member.id,
+      organizationId: orgId,
+    });
+    expect(audit?.metadata).toMatchObject({
+      deviceId: "device-member",
+      directoryUserId: "directory-member",
+      directoryUserSource: "manual",
+    });
+  });
+
+  it("refuses end-user actions for unavailable, disabled and unenabled visitors", async () => {
+    const { db, service } = seed();
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asOutsider), "acme", "app-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    await expect(
+      runEntry(
+        service.installSelfServiceEntryApplication(request(asMember), "acme", "app-1", {
+          deviceId: "device-owner",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseNotFound" });
+
+    const memberRow = db.store.user.find(
+      (candidate: { id: string }) => candidate.id === "directory-member",
+    );
+    memberRow!.disabled = true;
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+
+    expect(db.store.device_command).toHaveLength(0);
+    expect(db.store.script_execution).toHaveLength(0);
+
+    const disabledTenant = seed({ enabled: false }).service;
+
+    await expect(
+      runEntry(
+        disabledTenant.installSelfServiceEntryApplication(request(asMember), "acme", "app-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ _tag: "EnterpriseForbidden" });
+  });
+
+  it("runs a published script on the caller's own device through the end-user route", async () => {
+    const { db, service } = seed();
+
+    const result = await runEntry(
+      service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+        deviceId: "device-member",
+      }),
+    );
+
+    expect(result).toMatchObject({ queued: 1 });
+    expect(db.store.script_execution).toHaveLength(1);
+
+    const audit = db.store.audit_log.find(
+      (row: { action: string }) => row.action === "self_service.script_run",
+    );
+
+    expect(audit?.metadata).toMatchObject({ directoryUserId: "directory-member" });
   });
 });

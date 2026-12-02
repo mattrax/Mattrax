@@ -441,6 +441,14 @@ export const DISPATCH_DESCRIPTORS = {
   syncPolicies: tenant("policies.write"),
   uploadPolicyApplication: tenant("policies.write"),
 
+  // End-user portal (session only) --------------------------------
+  // The account is resolved to a directory person in the slug's tenant, so no
+  // tenant permission applies. The service checks the tenant switch, item
+  // publication, assignment and device ownership itself.
+  getSelfServiceEntry: account,
+  installSelfServiceEntryApplication: account,
+  runSelfServiceEntryScript: account,
+
   // self_service.read ---------------------------------------------
   getSelfServicePortal: tenant("self_service.read"),
 

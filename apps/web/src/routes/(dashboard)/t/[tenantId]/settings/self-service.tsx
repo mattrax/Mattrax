@@ -10,6 +10,7 @@ import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { enterpriseQueries } from "~/lib/enterprise/queries";
 import type { SelfServiceAdminItem, SelfServiceLink } from "@mattrax/enterprise-domain/client";
 import { useCan } from "~/lib/permissions";
+import { selfServiceEntryPath } from "~/lib/self-service-entry";
 
 const linkId = () =>
   typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `link-${Date.now()}`;
@@ -20,6 +21,10 @@ export default function SelfServiceSettingsPage() {
   const { can } = useCan();
   const writable = () => can("self_service.write");
   const admin = useQuery(() => enterpriseQueries.selfServiceAdmin(params.tenantId));
+  // The settings layout already cached the tenant; this reads its slug so an
+  // administrator can copy the published portal address.
+  const tenant = useQuery(() => enterpriseQueries.tenant(params.tenantId));
+  const portalPath = () => (tenant.data ? selfServiceEntryPath(tenant.data.slug) : undefined);
 
   const [enabled, setEnabled] = createSignal(false);
   const [intro, setIntro] = createSignal("");
@@ -111,9 +116,17 @@ export default function SelfServiceSettingsPage() {
           >
             <Panel
               title="Portal"
-              description="Self Service is a signed-in, member-facing page under this tenant. Turning it off hides every item and rejects member actions; nothing is unassigned."
+              description="Self Service is a signed-in end-user page at /self-service/<tenant-slug>. Directory people do not need tenant membership to use it. Turning it off hides every item and rejects actions; nothing is unassigned."
             >
               <div class="flex flex-col gap-4">
+                <Show when={portalPath()}>
+                  {(path) => (
+                    <p class="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
+                      Portal address{" "}
+                      <code class="font-mono text-foreground">{path()}</code>
+                    </p>
+                  )}
+                </Show>
                 <label class="flex items-start gap-3 text-sm">
                   <Checkbox
                     checked={enabled()}
@@ -122,7 +135,7 @@ export default function SelfServiceSettingsPage() {
                   <span>
                     <span class="font-medium text-foreground">Enable Self Service</span>
                     <span class="mt-0.5 block text-xs text-muted-foreground">
-                      Members can open the portal. Only items published below are visible.
+                      Directory people can open the portal. Only items published below are visible.
                     </span>
                   </span>
                 </label>

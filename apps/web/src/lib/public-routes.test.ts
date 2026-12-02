@@ -127,6 +127,7 @@ describe("sitemap entries", () => {
     expect(() => sitemapEntries(["/dashboard"])).toThrow(/non-public/);
     expect(() => sitemapEntries(["/t/acme/devices"])).toThrow(/non-public/);
     expect(() => sitemapEntries(["/api/v1/health"])).toThrow(/non-public/);
+    expect(() => sitemapEntries(["/self-service/acme"])).toThrow(/non-public/);
     expect(() => sitemapEntries(["/private"])).toThrow(/must live under \/docs\//);
     expect(() => sitemapEntries(["/docs/", "/docs/"])).toThrow(/Duplicate/);
   });
@@ -157,6 +158,7 @@ describe("requiresJavaScript", () => {
       "/reset-password",
       "/sso/complete",
       "/enroll/abc",
+      "/self-service/acme",
       "/designer",
     ])
       expect(requiresJavaScript(path), path).toBe(true);

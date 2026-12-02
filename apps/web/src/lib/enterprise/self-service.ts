@@ -18,6 +18,13 @@ export const createSelfServiceClient = () => ({
         params: { tenantId: required(tenantId, "tenantId") },
       }),
     ),
+  /** The first-class end-user portal, addressed by the published tenant slug. */
+  getSelfServiceEntry: (tenantSlug: string) =>
+    endpoint((api) =>
+      api.getSelfServiceEntry({
+        params: { tenantSlug },
+      }),
+    ),
   getSelfServiceAdmin: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.getSelfServiceAdmin({
@@ -79,6 +86,20 @@ export const createSelfServiceClient = () => ({
         payload: { deviceId: DeviceId.fromParam(required(deviceId, "deviceId")) },
       }),
     ),
+  installSelfServiceEntryApplication: (tenantSlug: string, id: string, deviceId: string) =>
+    endpoint((api) =>
+      api.installSelfServiceEntryApplication({
+        params: { tenantSlug, id: ApplicationId.fromParam(id) },
+        payload: { deviceId: DeviceId.fromParam(deviceId) },
+      }),
+    ),
+  runSelfServiceEntryScript: (tenantSlug: string, id: string, deviceId: string) =>
+    endpoint((api) =>
+      api.runSelfServiceEntryScript({
+        params: { tenantSlug, id: ScriptId.fromParam(id) },
+        payload: { deviceId: DeviceId.fromParam(deviceId) },
+      }),
+    ),
 });
 
 export const createSelfServiceQueries = (api: Enterprise) => ({
@@ -87,6 +108,12 @@ export const createSelfServiceQueries = (api: Enterprise) => ({
       queryKey: enterpriseKeys.selfServicePortal(tenantId),
       queryFn: () => api.getSelfServicePortal(tenantId),
       enabled: Boolean(tenantId) && !isServer,
+    }),
+  selfServiceEntry: (tenantSlug: string) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.selfServiceEntry(tenantSlug),
+      queryFn: () => api.getSelfServiceEntry(tenantSlug),
+      enabled: Boolean(tenantSlug) && !isServer,
     }),
   selfServiceAdmin: (tenantId: RouteParam) =>
     enterpriseQueryOptions({

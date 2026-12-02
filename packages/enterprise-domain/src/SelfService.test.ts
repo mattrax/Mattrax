@@ -9,6 +9,7 @@ import {
   selfServiceSettingsProblem,
   selfServiceCategoryOrder,
   selfServiceItemPublishable,
+  selectSelfServiceDirectoryMatch,
 } from "./SelfService.js";
 
 describe("self-service categories", () => {
@@ -122,5 +123,47 @@ describe("publishing", () => {
         featureEnabled: false,
       }).reason,
     ).toContain("disabled");
+  });
+});
+
+describe("directory identity resolution", () => {
+  const person = (id: string, source: string, disabled = false) => ({
+    id,
+    email: `${id}@example.test`,
+    source,
+    disabled,
+  });
+
+  it("prefers Entra, then SCIM, then Google, then a manual row", () => {
+    const rows = [person("manual", "manual"), person("google", "google"), person("entra", "entra")];
+
+    expect(selectSelfServiceDirectoryMatch(rows)).toEqual({
+      kind: "matched",
+      user: person("entra", "entra"),
+    });
+    expect(selectSelfServiceDirectoryMatch(rows.slice(0, 2))).toMatchObject({
+      kind: "matched",
+      user: { id: "google" },
+    });
+    expect(selectSelfServiceDirectoryMatch([person("manual", "manual")])).toMatchObject({
+      kind: "matched",
+      user: { id: "manual" },
+    });
+  });
+
+  it("fails closed when the strongest source matches different people", () => {
+    expect(
+      selectSelfServiceDirectoryMatch([person("one", "entra"), person("two", "entra")]),
+    ).toEqual({ kind: "ambiguous" });
+  });
+
+  it("never picks a person when their row is disabled", () => {
+    expect(selectSelfServiceDirectoryMatch([person("off", "entra", true)])).toEqual({
+      kind: "disabled",
+    });
+  });
+
+  it("reports no match without inventing one", () => {
+    expect(selectSelfServiceDirectoryMatch([])).toEqual({ kind: "not_found" });
   });
 });

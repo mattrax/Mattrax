@@ -67,6 +67,7 @@ import type {
   enterpriseWindowsApi,
   enterpriseApprovalApi,
   enterpriseSelfServiceApi,
+  enterpriseSelfServiceEntryApi,
   fleetMigrationApi,
   patchPolicyApi,
   restrictedSoftwareAgentApi,
@@ -1887,11 +1888,6 @@ export const createConcurrencyGate = (limit: number): ConcurrencyGate => {
  * existing install pipeline (installer selection, VPP, deadlines, auditing)
  * without duplicating it.
  */
-class SelfServiceInstallScope extends Context.Service<
-  SelfServiceInstallScope,
-  { readonly deviceIds: ReadonlySet<string> }
->()("@mattrax/enterprise-api/SelfServiceInstallScope") {}
-
 const mobileconfigParses = createConcurrencyGate(MOBILECONFIG_MAX_CONCURRENT);
 
 const APPLE_PROFILE_WINDOW_MS = 60_000;
@@ -5316,28 +5312,68 @@ const createEnterpriseServiceImpl = ({
     });
 
   /**
-   * Devices linked to the signed-in member.
+   * The directory person an account owns in one tenant.
    *
-   * Mattrax links directory people (not accounts) to devices. The account's
-   * verified email is the only bridge the dashboard owns, so the portal uses
-   * it and never falls back to a tenant-wide device list.
+   * Directory people are separate rows from accounts. Entra SSO is the
+   * deterministic link when the account signed in through the tenant's
+   * identity provider: `sso_identity` holds the Graph object id, which is the
+   * directory row's `external_id`. Otherwise a *verified* email address is the
+   * only bridge Mattrax owns.
+   *
+   * Everything stays tenant-scoped. An SSO link is authoritative even when its
+   * directory row is gone or disabled: falling back to email could attach the
+   * account to a different person. An ambiguous match stays unresolved rather
+   * than guessing, because showing one person's devices is worse than the
+   * support state.
    */
-  const selfServiceDevicesForAccount = (
+  const selfServicePersonFor = (
     organizationId: string,
-    account: { readonly email: string },
+    account: { readonly id: string; readonly email: string; readonly emailVerified: boolean },
     exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
-      const directoryUser = yield* exec.query.user.findFirst({
-        where: {
-          organizationId,
-          email: account.email,
-          disabled: false,
-        },
+      const identities = yield* exec.query.ssoIdentity.findMany({
+        where: { organizationId, accountId: account.id },
       });
 
-      if (!directoryUser) return [];
+      if (identities.length > 0) {
+        const candidates: Array<SelfService.SelfServiceDirectoryCandidate> = [];
 
+        for (const objectId of new Set(identities.map((identity) => identity.objectId))) {
+          const rows = yield* exec.query.user.findMany({
+            where: { organizationId, externalId: objectId },
+          });
+
+          candidates.push(...rows);
+        }
+
+        return SelfService.selectSelfServiceDirectoryMatch(candidates);
+      }
+
+      // The fallback is only honest when the address was verified: an
+      // unverified address proves nothing about who owns it.
+      if (!account.emailVerified) return { kind: "unverified" as const };
+
+      const rows = yield* exec.query.user.findMany({
+        where: { organizationId, email: account.email },
+      });
+
+      return SelfService.selectSelfServiceDirectoryMatch(rows);
+    });
+
+  /**
+   * Devices linked to one directory person.
+   *
+   * Mattrax links directory people (not accounts) to devices, so the portal
+   * only ever reads the devices of the person the account resolved to. It
+   * never falls back to a tenant-wide device list.
+   */
+  const selfServiceDevicesForPerson = (
+    organizationId: string,
+    directoryUserId: string,
+    exec: DbExecutor = db,
+  ) =>
+    Effect.gen(function* () {
       return yield* exec
         .select({
           id: schema.device.id,
@@ -5351,7 +5387,7 @@ const createEnterpriseServiceImpl = ({
         .where(
           and(
             eq(schema.deviceUser.organizationId, organizationId),
-            eq(schema.deviceUser.userId, directoryUser.id),
+            eq(schema.deviceUser.userId, directoryUserId),
             eq(schema.device.organizationId, organizationId),
           ),
         )
@@ -5414,19 +5450,21 @@ const createEnterpriseServiceImpl = ({
     updatedAt: iso(organization.updatedAt),
   });
 
-  /** Published catalogue rows and the caller's own device state. */
-  const selfServicePortalFor = (ctx: {
-    readonly organization: Parameters<typeof selfServiceSettingsFrom>[0] & {
-      readonly id: string;
-      readonly scriptsEnabled: boolean;
-    };
-    readonly account: { readonly email: string };
-  }) =>
+
+  /**
+   * The published catalogue reduced to the caller's own devices.
+   *
+   * Scope is the approval: an item is visible only when one of the caller's
+   * devices is inside its assignments. Publishing alone is never enough.
+   */
+  const selfServiceCatalogueFor = (
+    organization: { readonly id: string; readonly scriptsEnabled: boolean },
+    directoryUserId: string,
+  ) =>
     Effect.gen(function* () {
-      const settings = selfServiceSettingsFrom(ctx.organization);
-      const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
+      const devices = yield* selfServiceDevicesForPerson(organization.id, directoryUserId);
       const deviceIds = devices.map((device) => device.id);
-      const installs = yield* selfServiceInstalledApplications(ctx.organization.id, deviceIds);
+      const installs = yield* selfServiceInstalledApplications(organization.id, deviceIds);
       const installedByDevice = new Map<string, Set<string>>();
 
       for (const row of installs) {
@@ -5449,7 +5487,7 @@ const createEnterpriseServiceImpl = ({
               .from(schema.deviceApplication)
               .where(
                 and(
-                  eq(schema.deviceApplication.organizationId, ctx.organization.id),
+                  eq(schema.deviceApplication.organizationId, organization.id),
                   inArray(schema.deviceApplication.deviceId, deviceIds),
                 ),
               )
@@ -5468,24 +5506,14 @@ const createEnterpriseServiceImpl = ({
         (app.bundleId != null &&
           inventoryByDevice.get(deviceId)?.has(app.bundleId.toLowerCase()) === true);
 
-      if (!settings.enabled)
-        return {
-          enabled: false as const,
-          settings,
-          devices: [],
-          applications: [],
-          scripts: [],
-          capabilities: [],
-        };
-
       const applications = (yield* db.query.application.findMany({
-        where: { organizationId: ctx.organization.id, selfService: true },
+        where: { organizationId: organization.id, selfService: true },
       })).sort((left, right) => left.name.localeCompare(right.name));
 
-      const scripts = ctx.organization.scriptsEnabled
+      const scripts = organization.scriptsEnabled
         ? (yield* db.query.script.findMany({
             where: {
-              organizationId: ctx.organization.id,
+              organizationId: organization.id,
               selfService: true,
               enabled: true,
             },
@@ -5495,7 +5523,7 @@ const createEnterpriseServiceImpl = ({
       const visibleApplications: Array<SelfService.SelfServiceApplication> = [];
 
       for (const app of applications) {
-        const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
+        const assigned = yield* applicationAssignedDeviceIds(organization.id, app.id);
         const assignedIds = new Set(assigned.map((device) => device.id));
 
         // Scope is the approval: an app is visible only when the caller's own
@@ -5535,7 +5563,7 @@ const createEnterpriseServiceImpl = ({
       const visibleScripts: Array<SelfService.SelfServiceScript> = [];
 
       for (const script of scripts) {
-        const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+        const assigned = yield* scriptAssignedDeviceIds(db, organization.id, script.id);
         const callerDevices = devices.filter((device) =>
           assigned.some((row) => row.id === device.id),
         );
@@ -5557,7 +5585,7 @@ const createEnterpriseServiceImpl = ({
                 .from(schema.scriptExecution)
                 .where(
                   and(
-                    eq(schema.scriptExecution.organizationId, ctx.organization.id),
+                    eq(schema.scriptExecution.organizationId, organization.id),
                     eq(schema.scriptExecution.scriptId, script.id),
                     inArray(schema.scriptExecution.deviceId, eligibleDeviceIds),
                   ),
@@ -5596,8 +5624,6 @@ const createEnterpriseServiceImpl = ({
       }
 
       return {
-        enabled: true as const,
-        settings,
         devices: devices.map((device) => ({
           id: DeviceId.fromParam(device.id),
           name: device.name,
@@ -5612,6 +5638,293 @@ const createEnterpriseServiceImpl = ({
         scripts: visibleScripts,
         capabilities: SelfService.SELF_SERVICE_CAPABILITIES,
       };
+    });
+
+  /** The member-facing dashboard preview; unavailable identities see nothing. */
+  const selfServicePortalFor = (ctx: {
+    readonly organization: Parameters<typeof selfServiceSettingsFrom>[0] & {
+      readonly id: string;
+      readonly scriptsEnabled: boolean;
+    };
+    readonly account: { readonly id: string; readonly email: string; readonly emailVerified: boolean };
+  }) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(ctx.organization);
+
+      if (!settings.enabled)
+        return {
+          enabled: false as const,
+          settings,
+          devices: [],
+          applications: [],
+          scripts: [],
+          capabilities: [],
+        };
+
+      const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
+
+      if (person.kind !== "matched")
+        return {
+          enabled: true as const,
+          settings,
+          devices: [],
+          applications: [],
+          scripts: [],
+          capabilities: [],
+        };
+
+      const catalogue = yield* selfServiceCatalogueFor(ctx.organization, person.user.id);
+
+      return { enabled: true as const, settings, ...catalogue };
+    });
+
+  /**
+   * The first-class end-user route's response.
+   *
+   * The tenant switch is checked before identity so a disabled portal shows
+   * "not enabled" to everyone, including someone who is not a directory
+   * person. Identity failures collapse to one `unavailable` state so the page
+   * cannot be used to test whether an address or SSO link exists.
+   */
+  const selfServiceEntryFor = (
+    organization: {
+      readonly id: string;
+      readonly name: string;
+      readonly slug: string;
+      readonly scriptsEnabled: boolean;
+    } & Parameters<typeof selfServiceSettingsFrom>[0],
+    account: { readonly id: string; readonly email: string; readonly emailVerified: boolean },
+  ) =>
+    Effect.gen(function* () {
+      const settings = selfServiceSettingsFrom(organization);
+      const shell = {
+        tenantName: organization.name,
+        tenantSlug: organization.slug,
+        settings,
+      };
+      const empty = {
+        ...shell,
+        devices: [],
+        applications: [],
+        scripts: [],
+        capabilities: [],
+      };
+
+      if (!settings.enabled) return { ...empty, state: "not_enabled" as const };
+
+      const person = yield* selfServicePersonFor(organization.id, account);
+
+      if (person.kind !== "matched") return { ...empty, state: "unavailable" as const };
+
+      const catalogue = yield* selfServiceCatalogueFor(organization, person.user.id);
+
+      return { ...shell, ...catalogue, state: "ok" as const };
+    });
+
+  /**
+   * Audit attribution for an end-user action: the signed-in account, with the
+   * resolved directory person recorded on the event itself.
+   */
+  const selfServiceAuditContext = (
+    request: HttpServerRequest,
+    organization: AuditContext["organization"],
+    account: AuditContext["account"],
+  ): AuditContext => ({
+    organization,
+    account,
+    // The deployment boundary sets this after applying the trusted-proxy
+    // policy; a caller cannot supply it.
+    ip: headerValue(request.headers, "x-mattrax-client-address")?.slice(0, 64) ?? null,
+    userAgent: headerValue(request.headers, "user-agent")?.slice(0, 512) ?? null,
+  });
+
+  /**
+   * Install one published item on the caller's own device.
+   *
+   * Shared by the dashboard member surface and the end-user route: item
+   * publication, assignment, device ownership and the install queue stay in
+   * one place, and the audit row names both the account and directory person.
+   */
+  const selfServiceInstallFor = (
+    ctx: AuditContext & { readonly organization: { readonly id: string } },
+    person: SelfService.SelfServiceDirectoryCandidate,
+    applicationId: string,
+    deviceId: string,
+  ) =>
+    Effect.gen(function* () {
+      const app = yield* db.query.application.findFirst({
+        where: {
+          id: applicationId,
+          organizationId: ctx.organization.id,
+          selfService: true,
+        },
+      });
+
+      if (!app)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This application is not available to you." }),
+        );
+
+      if (app.availability === "unavailable")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: app.availabilityReason ?? "This application is not currently available.",
+          }),
+        );
+
+      const devices = yield* selfServiceDevicesForPerson(ctx.organization.id, person.id);
+      const target = devices.find((device) => device.id === deviceId);
+
+      if (!target)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+        );
+
+      if (target.status !== "enrolled")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "This device is not enrolled, so Mattrax cannot install anything on it.",
+          }),
+        );
+
+      const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
+
+      if (!assigned.some((device) => device.id === deviceId))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "This application is not available for your device." }),
+        );
+
+      const result = yield* installApplicationForTenant(ctx, app.id, new Set([deviceId]));
+
+      yield* audit(ctx, "self_service.application_installed", "application", app.id, {
+        deviceId,
+        directoryUserId: person.id,
+        directoryUserSource: person.source,
+        queued: result.queued,
+        skipped: result.skipped,
+      });
+
+      return result;
+    });
+
+  /** Run one published script on the caller's own device; same guarantees. */
+  const selfServiceRunFor = (
+    ctx: AuditContext & { readonly organization: { readonly id: string } },
+    person: SelfService.SelfServiceDirectoryCandidate,
+    scriptId: string,
+    deviceId: string,
+  ) =>
+    Effect.gen(function* () {
+      const script = yield* db.query.script.findFirst({
+        where: {
+          id: scriptId,
+          organizationId: ctx.organization.id,
+          selfService: true,
+          enabled: true,
+        },
+      });
+
+      if (!script)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This action is not available to you." }),
+        );
+
+      const devices = yield* selfServiceDevicesForPerson(ctx.organization.id, person.id);
+      const target = devices.find((device) => device.id === deviceId);
+
+      if (!target)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "That device is not linked to your account." }),
+        );
+
+      if (target.status !== "enrolled")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({ message: "This device is not enrolled." }),
+        );
+
+      if (target.proto === "android")
+        return yield* Effect.fail(
+          new EnterpriseBadRequest({
+            message: "Android devices cannot run arbitrary scripts.",
+          }),
+        );
+
+      const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+
+      if (!assigned.some((device) => device.id === deviceId))
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "This action is not available for your device." }),
+        );
+
+      const result = yield* runScript(
+        db,
+        ctx.organization.id,
+        script,
+        { devices: [deviceId] },
+        ctx.account.id,
+        now(),
+      );
+
+      const queuedDeviceIds = result.targets
+        .filter((target) => !target.skippedReason && target.executionId)
+        .map((target) => target.deviceId);
+
+      yield* applePush.pushAppleDevices(queuedDeviceIds, {
+        organizationId: ctx.organization.id,
+      });
+
+      yield* audit(ctx, "self_service.script_run", "script", script.id, {
+        deviceId,
+        directoryUserId: person.id,
+        directoryUserSource: person.source,
+        queued: result.queued,
+        skipped: result.skipped,
+      });
+
+      return result;
+    });
+
+  /**
+   * Resolve the tenant and account for an end-user action. Unknown slugs are a
+   * 404; a disabled portal is a 403; an account that is not a directory person
+   * gets the same 403 wording as a disabled person.
+   */
+  const selfServiceEntryActionContext = (
+    request: HttpServerRequest,
+    tenantSlug: string,
+    surface: "application" | "script",
+  ) =>
+    Effect.gen(function* () {
+      const { user } = yield* requireUser(auth, request, origin);
+      const organization = yield* db.query.organization.findFirst({
+        where: { slug: tenantSlug },
+      });
+
+      if (!organization)
+        return yield* Effect.fail(
+          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
+        );
+
+      if (!organization.selfServiceEnabled)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "Self Service is not enabled for this organisation." }),
+        );
+
+      if (surface === "script" && !organization.scriptsEnabled)
+        return yield* Effect.fail(
+          new EnterpriseForbidden({ message: "Scripts are not enabled for this organisation." }),
+        );
+
+      const person = yield* selfServicePersonFor(organization.id, user);
+
+      if (person.kind !== "matched")
+        return yield* Effect.fail(
+          new EnterpriseForbidden({
+            message: "Self Service is not available to your account. Ask your administrator.",
+          }),
+        );
+
+      return { organization, account: user, person: person.user };
     });
 
   /** The administrator configuration view: every catalogue row plus its flag. */
@@ -14303,7 +14616,10 @@ const createEnterpriseServiceImpl = ({
     | "patchSelfServiceApplication"
     | "patchSelfServiceScript"
     | "installSelfServiceApplication"
-    | "runSelfServiceScript";
+    | "runSelfServiceScript"
+    | "getSelfServiceEntry"
+    | "installSelfServiceEntryApplication"
+    | "runSelfServiceEntryScript";
 
   type BaseServiceResults = Omit<
     EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>,
@@ -14317,8 +14633,14 @@ const createEnterpriseServiceImpl = ({
    * fleet; installer selection, command de-duplication, install provenance and
    * inventory reconciliation are the same path every other install uses.
    */
+  type SelfServiceInstallContext = AuditContext & {
+    readonly organization: AuditContext["organization"] & {
+      readonly appStoreRegion?: string | null;
+    };
+  };
+
   const installApplicationForTenant = (
-    ctx: Effect.Success<ReturnType<typeof requireTenant>>,
+    ctx: SelfServiceInstallContext,
     applicationId: string,
     onlyDeviceIds?: ReadonlySet<string>,
   ) =>
@@ -40806,70 +41128,16 @@ const createEnterpriseServiceImpl = ({
             new EnterpriseForbidden({ message: "Self Service is disabled for this tenant." }),
           );
 
-        const app = yield* db.query.application.findFirst({
-          where: {
-            id: applicationId,
-            organizationId: ctx.organization.id,
-            selfService: true,
-          },
-        });
+        const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
 
-        if (!app)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "This application is not available to you." }),
-          );
-
-        if (app.availability === "unavailable")
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: app.availabilityReason ?? "This application is not currently available.",
-            }),
-          );
-
-        const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
-        const target = devices.find((device) => device.id === payload.deviceId);
-
-        if (!target)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "That device is not linked to your account." }),
-          );
-
-        if (target.status !== "enrolled")
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: "This device is not enrolled, so Mattrax cannot install anything on it.",
-            }),
-          );
-
-        const assigned = yield* applicationAssignedDeviceIds(ctx.organization.id, app.id);
-
-        if (!assigned.some((device) => device.id === payload.deviceId))
+        if (person.kind !== "matched")
           return yield* Effect.fail(
             new EnterpriseForbidden({
-              message: "This application is not available for your device.",
+              message: "Self Service is not available to your account. Ask your administrator.",
             }),
           );
 
-        if (!service.installApplication)
-          return yield* Effect.fail(
-            new EnterpriseInternal({ message: "The install service is not ready." }),
-          );
-
-        const result = yield* service
-          .installApplication(request, tenantId, ApplicationId.fromParam(app.id))
-          .pipe(
-            Effect.provideService(SelfServiceInstallScope, {
-              deviceIds: new Set([payload.deviceId]),
-            }),
-          );
-
-        yield* audit(ctx, "self_service.application_installed", "application", app.id, {
-          deviceId: payload.deviceId,
-          queued: result.queued,
-          skipped: result.skipped,
-        });
-
-        return result;
+        return yield* selfServiceInstallFor(ctx, person.user, applicationId, payload.deviceId);
       }),
     runSelfServiceScript: (request, tenantId, scriptId, payload) =>
       Effect.gen(function* () {
@@ -40882,71 +41150,57 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        const script = yield* db.query.script.findFirst({
-          where: {
-            id: scriptId,
-            organizationId: ctx.organization.id,
-            selfService: true,
-            enabled: true,
-          },
-        });
+        const person = yield* selfServicePersonFor(ctx.organization.id, ctx.account);
 
-        if (!script)
+        if (person.kind !== "matched")
           return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "This action is not available to you." }),
-          );
-
-        const devices = yield* selfServiceDevicesForAccount(ctx.organization.id, ctx.account);
-        const target = devices.find((device) => device.id === payload.deviceId);
-
-        if (!target)
-          return yield* Effect.fail(
-            new EnterpriseNotFound({ message: "That device is not linked to your account." }),
-          );
-
-        if (target.status !== "enrolled")
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({ message: "This device is not enrolled." }),
-          );
-
-        if (target.proto === "android")
-          return yield* Effect.fail(
-            new EnterpriseBadRequest({
-              message: "Android devices cannot run arbitrary scripts.",
+            new EnterpriseForbidden({
+              message: "Self Service is not available to your account. Ask your administrator.",
             }),
           );
 
-        const assigned = yield* scriptAssignedDeviceIds(db, ctx.organization.id, script.id);
+        return yield* selfServiceRunFor(ctx, person.user, scriptId, payload.deviceId);
+      }),
+    /**
+     * End-user portal: session-authenticated and slug-scoped, never membership.
+     * The tenant switch is checked before identity so a disabled portal shows
+     * the same "not enabled" state to everyone.
+     */
+    getSelfServiceEntry: (request, tenantSlug) =>
+      Effect.gen(function* () {
+        const { user } = yield* requireUser(auth, request, origin);
+        const organization = yield* db.query.organization.findFirst({
+          where: { slug: tenantSlug },
+        });
 
-        if (!assigned.some((device) => device.id === payload.deviceId))
+        if (!organization)
           return yield* Effect.fail(
-            new EnterpriseForbidden({ message: "This action is not available for your device." }),
+            new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
           );
 
-        const result = yield* runScript(
-          db,
-          ctx.organization.id,
-          script,
-          { devices: [payload.deviceId] },
-          ctx.account.id,
-          now(),
+        return yield* selfServiceEntryFor(organization, user);
+      }),
+    installSelfServiceEntryApplication: (request, tenantSlug, applicationId, payload) =>
+      Effect.gen(function* () {
+        const { organization, account, person } = yield* selfServiceEntryActionContext(
+          request,
+          tenantSlug,
+          "application",
         );
+        const ctx = selfServiceAuditContext(request, organization, account);
 
-        const queuedDeviceIds = result.targets
-          .filter((target) => !target.skippedReason && target.executionId)
-          .map((target) => target.deviceId);
+        return yield* selfServiceInstallFor(ctx, person, applicationId, payload.deviceId);
+      }),
+    runSelfServiceEntryScript: (request, tenantSlug, scriptId, payload) =>
+      Effect.gen(function* () {
+        const { organization, account, person } = yield* selfServiceEntryActionContext(
+          request,
+          tenantSlug,
+          "script",
+        );
+        const ctx = selfServiceAuditContext(request, organization, account);
 
-        yield* applePush.pushAppleDevices(queuedDeviceIds, {
-          organizationId: ctx.organization.id,
-        });
-
-        yield* audit(ctx, "self_service.script_run", "script", script.id, {
-          deviceId: payload.deviceId,
-          queued: result.queued,
-          skipped: result.skipped,
-        });
-
-        return result;
+        return yield* selfServiceRunFor(ctx, person, scriptId, payload.deviceId);
       }),
   } satisfies EnterpriseServiceResults<R2 | HttpClient.HttpClient | AndroidManagement>;
 
@@ -42882,6 +43136,38 @@ export const enterpriseSelfServiceHandlers = (
     .handle("runSelfServiceScript", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.runSelfServiceScript(request, params.tenantId, params.id, payload),
+      ),
+    );
+
+/**
+ * The first-class end-user portal handlers.
+ *
+ * These endpoints are session-authenticated but not tenant-member scoped: the
+ * service resolves `tenantSlug` and the signed-in account to a directory
+ * person, then enforces publication, assignment and device ownership itself.
+ */
+export const enterpriseSelfServiceEntryHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseSelfServiceEntryApi>,
+) =>
+  handlers
+    .handle("getSelfServiceEntry", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceEntry(request, params.tenantSlug),
+      ),
+    )
+    .handle("installSelfServiceEntryApplication", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.installSelfServiceEntryApplication(
+          request,
+          params.tenantSlug,
+          params.id,
+          payload,
+        ),
+      ),
+    )
+    .handle("runSelfServiceEntryScript", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.runSelfServiceEntryScript(request, params.tenantSlug, params.id, payload),
       ),
     );
 

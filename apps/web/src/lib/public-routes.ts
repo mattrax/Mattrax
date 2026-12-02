@@ -67,6 +67,7 @@ export const SITEMAP_EXCLUDED_PREFIXES = [
   "/login",
   "/register",
   "/enroll/",
+  "/self-service/",
   "/designer",
 ] as const;
 
@@ -90,6 +91,7 @@ export const JAVASCRIPT_REQUIRED_PREFIXES = [
   "/reset-password",
   "/sso",
   "/enroll/",
+  "/self-service/",
   "/designer",
 ] as const;
 

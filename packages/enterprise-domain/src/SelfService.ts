@@ -205,6 +205,89 @@ export const SelfServiceInstallRequest = Schema.Struct({
 
 export type SelfServiceInstallRequest = typeof SelfServiceInstallRequest.Type;
 
+/**
+ * The end-user portal's access state for the signed-in account.
+ *
+ * The route is authenticated by the ordinary session but does not require
+ * tenant membership: the account is resolved to one directory person by the
+ * API. These states are deliberately coarse so a page cannot reveal whether an
+ * address exists in a tenant it cannot enter.
+ */
+export const SelfServiceEntryState = Schema.Literals(["ok", "not_enabled", "unavailable"]);
+
+export type SelfServiceEntryState = typeof SelfServiceEntryState.Type;
+
+/**
+ * Everything the first-class end-user route renders.
+ *
+ * When the tenant switch is off the page shows "not enabled"; when the account
+ * has no unambiguous directory person it shows "unavailable" and no catalogue.
+ * A disabled or removed directory person is reported the same way as someone
+ * who was never in the directory, so the page cannot be used to probe state.
+ */
+export const SelfServiceEntryResponse = Schema.Struct({
+  state: SelfServiceEntryState,
+  tenantName: Schema.String,
+  tenantSlug: Schema.String,
+  settings: SelfServiceSettings,
+  devices: Schema.Array(SelfServiceDevice),
+  applications: Schema.Array(SelfServiceApplication),
+  scripts: Schema.Array(SelfServiceScript),
+  capabilities: Schema.Array(SelfServiceCapability),
+});
+
+export type SelfServiceEntryResponse = typeof SelfServiceEntryResponse.Type;
+
+/** Directory sources that may back a tenant person, strongest first. */
+export const SELF_SERVICE_DIRECTORY_SOURCES = ["entra", "scim", "google", "manual"] as const;
+
+export type SelfServiceDirectorySource = (typeof SELF_SERVICE_DIRECTORY_SOURCES)[number];
+
+export type SelfServiceDirectoryCandidate = {
+  readonly id: string;
+  readonly email: string;
+  readonly source: string;
+  readonly disabled: boolean;
+};
+
+export type SelfServiceDirectoryMatch =
+  | { readonly kind: "matched"; readonly user: SelfServiceDirectoryCandidate }
+  | { readonly kind: "not_found" | "disabled" | "ambiguous" };
+
+const selfServiceSourceRank = (source: string): number => {
+  const index = SELF_SERVICE_DIRECTORY_SOURCES.indexOf(source as SelfServiceDirectorySource);
+
+  // An unknown source is never preferred over a source Mattrax understands.
+  return index === -1 ? SELF_SERVICE_DIRECTORY_SOURCES.length : index;
+};
+
+/**
+ * Pick the directory person an account owns in one tenant.
+ *
+ * Source precedence is deterministic (Entra, then SCIM, then Google, then a
+ * manually created row). A tie at the strongest source across *different*
+ * people is ambiguous, and the caller must show the support state instead of
+ * guessing: returning the wrong person's devices is worse than returning none.
+ * A disabled person always resolves to nothing, even when another source also
+ * matches.
+ */
+export const selectSelfServiceDirectoryMatch = (
+  rows: ReadonlyArray<SelfServiceDirectoryCandidate>,
+): SelfServiceDirectoryMatch => {
+  if (rows.length === 0) return { kind: "not_found" };
+
+  const ranked = [...rows].sort(
+    (left, right) => selfServiceSourceRank(left.source) - selfServiceSourceRank(right.source),
+  );
+  const bestRank = selfServiceSourceRank(ranked[0]!.source);
+  const best = ranked.filter((row) => selfServiceSourceRank(row.source) === bestRank);
+
+  if (new Set(best.map((row) => row.id)).size > 1) return { kind: "ambiguous" };
+  if (best.some((row) => row.disabled)) return { kind: "disabled" };
+
+  return { kind: "matched", user: best[0]! };
+};
+
 /** Normalise an operator-entered category; blank becomes the default bucket. */
 export const normaliseSelfServiceCategory = (value: string | null | undefined): string => {
   const trimmed = (value ?? "").trim().replaceAll(/\s+/g, " ");
