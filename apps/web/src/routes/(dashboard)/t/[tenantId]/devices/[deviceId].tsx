@@ -61,6 +61,7 @@ import AbmPanel from "./detail/panels/abm-panel";
 import { ActivityPanel } from "./detail/panels/activity-panel";
 import CommandHistoryPanel from "./detail/panels/command-history-panel";
 import EffectivePolicyPanel from "./detail/panels/effective-policy-panel";
+import EntraCompliancePanel from "./detail/panels/entra-compliance-panel";
 import GroupsPanel from "./detail/panels/groups-panel";
 import HealthPanel from "./detail/panels/health-panel";
 import LostModePanel from "./detail/panels/lost-mode-panel";
@@ -2736,6 +2737,8 @@ function DeviceDetailContent() {
                     revokePending={revokeIdentity.isPending}
                     onRevokeIdentity={() => setConfirmAction("revoke")}
                   />
+
+                  <EntraCompliancePanel tenantId={params.tenantId} deviceId={row()!.id} />
 
                   <Show when={row()!.proto === "apple"}>
                     <DetailCard

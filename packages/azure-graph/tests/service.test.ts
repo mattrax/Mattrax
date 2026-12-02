@@ -1974,3 +1974,89 @@ describe("AzureGraph Effect clock", () => {
     expect(graphCalls).toBe(2);
   });
 });
+
+describe("AzureGraph Entra device compliance", () => {
+  const entraDevice = {
+    id: "entra-object-1",
+    deviceId: "aad-device-1",
+    displayName: "Laptop",
+    operatingSystem: "Windows",
+    operatingSystemVersion: "10.0.22631",
+    isCompliant: false,
+    isManaged: true,
+    accountEnabled: true,
+    trustType: "AzureAd",
+    registrationDateTime: "2026-01-01T00:00:00Z",
+  };
+
+  it("finds the Entra device by the AAD device id a Windows device reports", async () => {
+    let requestUrl = "";
+
+    const device = await run(
+      Effect.gen(function* () {
+        const graph = yield* AzureGraph;
+
+        return yield* graph.findEntraDeviceByAzureAdDeviceId(tenantId, "aad-device-1");
+      }),
+      (url) => {
+        if (isTokenRequest(url)) return tokenResponse();
+        requestUrl = url;
+
+        return json({ value: [entraDevice] });
+      },
+    );
+
+    const decoded = decodeURIComponent(requestUrl);
+    expect(decoded).toContain("https://graph.microsoft.com/v1.0/devices?");
+    expect(decoded).toContain("deviceId eq 'aad-device-1'");
+    expect(decoded).toContain("$select=id,deviceId");
+    expect(device).toMatchObject({
+      id: "entra-object-1",
+      deviceId: "aad-device-1",
+      isCompliant: false,
+      isManaged: true,
+    });
+  });
+
+  it("returns null when no Entra device matches", async () => {
+    const device = await run(
+      Effect.gen(function* () {
+        const graph = yield* AzureGraph;
+
+        return yield* graph.findEntraDeviceByAzureAdDeviceId(tenantId, "missing");
+      }),
+      (url) => (isTokenRequest(url) ? tokenResponse() : json({ value: [] })),
+    );
+
+    expect(device).toBeNull();
+  });
+
+  it("PATCHes isCompliant and isManaged on the Entra device object", async () => {
+    let method: string | undefined;
+    let url = "";
+    let body: unknown;
+
+    await run(
+      Effect.gen(function* () {
+        const graph = yield* AzureGraph;
+
+        return yield* graph.setEntraDeviceCompliance(tenantId, "entra-object-1", {
+          isCompliant: true,
+          isManaged: true,
+        });
+      }),
+      (requestUrl, init) => {
+        if (isTokenRequest(requestUrl)) return tokenResponse();
+        url = requestUrl;
+        method = init?.method;
+        body = JSON.parse(bodyText(init));
+
+        return new Response(null, { status: 204 });
+      },
+    );
+
+    expect(url).toBe("https://graph.microsoft.com/v1.0/devices/entra-object-1");
+    expect(method).toBe("PATCH");
+    expect(body).toEqual({ isCompliant: true, isManaged: true });
+  });
+});

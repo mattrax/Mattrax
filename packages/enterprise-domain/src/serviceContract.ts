@@ -916,6 +916,10 @@ export type EnterpriseServiceContract<R> = {
       readonly headers?: Readonly<Record<string, string | undefined>>;
     },
   ) => Effect.Effect<SuccessOf<"getEnrollment">, ErrorOf<"getEnrollment">, R>;
+  getEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getEntraCompliance", "tenantId">,
+  ) => ServiceEffect<"getEntraCompliance", R>;
   getEntraDirectorySync: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getEntraDirectorySync", "tenantId">,
@@ -1363,6 +1367,11 @@ export type EnterpriseServiceContract<R> = {
     userId: ParamOf<"mergeDirectoryUsers", "userId">,
     payload: PayloadOf<"mergeDirectoryUsers">,
   ) => ServiceEffect<"mergeDirectoryUsers", R>;
+  previewEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"previewEntraCompliance", "tenantId">,
+    query?: QueryOf<"previewEntraCompliance">,
+  ) => ServiceEffect<"previewEntraCompliance", R>;
   patchAppleByodConfig: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchAppleByodConfig", "tenantId">,
@@ -1435,6 +1444,11 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"patchEnrollmentQuestions", "tenantId">,
     payload: PayloadOf<"patchEnrollmentQuestions">,
   ) => ServiceEffect<"patchEnrollmentQuestions", R>;
+  patchEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchEntraCompliance", "tenantId">,
+    payload: PayloadOf<"patchEntraCompliance">,
+  ) => ServiceEffect<"patchEntraCompliance", R>;
   patchEntraDirectorySync: (
     request: HttpServerRequest,
     tenantId: ParamOf<"patchEntraDirectorySync", "tenantId">,
@@ -1877,6 +1891,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantId: ParamOf<"syncAutopilotDevices", "tenantId">,
   ) => ServiceEffect<"syncAutopilotDevices", R>;
+  syncEntraCompliance: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"syncEntraCompliance", "tenantId">,
+  ) => ServiceEffect<"syncEntraCompliance", R>;
   syncEntraDirectory: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncEntraDirectory", "tenantId">,

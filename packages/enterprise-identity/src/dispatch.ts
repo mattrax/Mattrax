@@ -331,22 +331,26 @@ export const DISPATCH_DESCRIPTORS = {
   syncGroups: tenant("groups.write"),
 
   // identity.read -------------------------------------------------
+  getEntraCompliance: tenant("identity.read"),
   getEntraDirectorySync: tenant("identity.read"),
   getGoogleDirectorySync: tenant("identity.read"),
   getSsoConfig: tenant("identity.read"),
   listEntraDomains: tenant("identity.read"),
   listScimTokens: tenant("identity.read"),
+  previewEntraCompliance: tenant("identity.read"),
 
   // identity.write ------------------------------------------------
   createScimToken: tenant("identity.write"),
   deleteGoogleDirectoryCredentials: tenant("identity.write"),
   linkDirectoryUserSso: tenant("identity.write"),
+  patchEntraCompliance: tenant("identity.write"),
   patchEntraDirectorySync: tenant("identity.write"),
   patchGoogleDirectorySync: tenant("identity.write"),
   patchSsoConfig: tenant("identity.write"),
   putGoogleDirectoryCredentials: tenant("identity.write"),
   refreshEntraDomains: tenant("identity.write"),
   revokeScimToken: tenant("identity.write"),
+  syncEntraCompliance: tenant("identity.write"),
   syncEntraDirectory: tenant("identity.write"),
   syncGoogleDirectory: tenant("identity.write"),
 

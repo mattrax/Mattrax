@@ -451,6 +451,26 @@ export type {
 
 export { settlePendingInvitations } from "@mattrax/enterprise-identity";
 
+export {
+  ENTRA_COMPLIANCE_RETRY_BASE_MS,
+  ENTRA_COMPLIANCE_RETRY_MAX_MS,
+  ENTRA_COMPLIANCE_WEBHOOK_EVENT,
+  entraComplianceCounts,
+  entraComplianceRetryDelayMs,
+  loadEntraComplianceConfig,
+  patchEntraComplianceConfig,
+  previewTenantEntraCompliance,
+  runScheduledEntraCompliance,
+  saveEntraComplianceConfig,
+  syncTenantEntraCompliance,
+} from "./Compliance/entraCompliance.ts";
+
+export type {
+  EntraCompliancePreview,
+  EntraComplianceSyncOutcome,
+  ScheduledEntraComplianceResult,
+} from "./Compliance/entraCompliance.ts";
+
 export { makeAuthLive, sessionCookie } from "./Account/auth.ts";
 
 export { makeAppAuth } from "./Account/auth.ts";

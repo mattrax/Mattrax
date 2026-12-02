@@ -52,6 +52,7 @@ export * from "./softwareUpdates.ts";
 
 export * from "./osPolicy.ts";
 
+export * from "./entraCompliance.ts";
 export * from "./softwareCompliance.ts";
 
 export * from "./certificates.ts";

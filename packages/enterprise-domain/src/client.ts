@@ -36,6 +36,7 @@ export * from "./Enrollment.ts";
 export * from "./Credential.ts";
 export * from "./Billing.ts";
 export * from "./sso.ts";
+export * from "./entraCompliance.ts";
 export * from "./Http/index.ts";
 
 export * from "./attributes.ts";
