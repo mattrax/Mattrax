@@ -954,7 +954,11 @@ describe("Entra compliance review regressions", () => {
     const db = makeDb({}, defaultTables, (table, rows) => {
       if (table === "device") deviceReads.push(rows.length);
     });
-    configure(db, "org-1");
+    configure(db, "org-1", {
+      rules: [
+        { id: "requiredProfile", enabled: true, graceMinutes: 0, target: "mttx.test.profile" },
+      ],
+    });
     device(db, "org-1");
     device(db, "org-1", { id: "device-2", name: "Other", serial: "SERIAL-2" });
 

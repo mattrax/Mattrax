@@ -38,6 +38,7 @@ import { enqueueWebhookEvent } from "@mattrax/mdm-core";
 import {
   loadTenantPolicyResolutionInputs,
   resolveEffectivePolicy,
+  resolveEffectivePolicyForDevice,
   systemAuditId,
   systemAuditValues,
 } from "@mattrax/mdm-core";
@@ -445,6 +446,20 @@ const loadProfileKindsForDevices = (input: {
 }): Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>, unknown> =>
   Effect.gen(function* () {
     if (input.devices.length === 0) return new Map<string, ReadonlyArray<string>>();
+
+    // A single-device view must not read the tenant's device set. The per-device
+    // loader supplies the same users/implicit includes for exactly one device.
+    if (input.devices.length === 1) {
+      const device = input.devices[0]!;
+      const effective = yield* resolveEffectivePolicyForDevice(input.db, {
+        id: device.id,
+        organizationId: input.organizationId,
+      });
+
+      return new Map([
+        [device.id, effective.configurations.map((configuration) => configuration.kind)],
+      ]);
+    }
 
     // The shared loader reads the tenant graph once and assembles the same
     // per-device input delivery resolves: linked (enabled, tenant) users,
