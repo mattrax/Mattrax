@@ -1112,6 +1112,11 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     tenantSlug: ParamOf<"getSelfServiceEntry", "tenantSlug">,
   ) => ServiceEffect<"getSelfServiceEntry", R>;
+  getSelfServiceEntryApproval: (
+    request: HttpServerRequest,
+    tenantSlug: ParamOf<"getSelfServiceEntryApproval", "tenantSlug">,
+    approvalId: ParamOf<"getSelfServiceEntryApproval", "approvalId">,
+  ) => ServiceEffect<"getSelfServiceEntryApproval", R>;
   getSelfServicePortal: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getSelfServicePortal", "tenantId">,

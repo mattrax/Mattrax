@@ -446,6 +446,7 @@ export const DISPATCH_DESCRIPTORS = {
   // tenant permission applies. The service checks the tenant switch, item
   // publication, assignment and device ownership itself.
   getSelfServiceEntry: account,
+  getSelfServiceEntryApproval: account,
   installSelfServiceEntryApplication: account,
   runSelfServiceEntryScript: account,
 

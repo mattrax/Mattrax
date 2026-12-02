@@ -159,6 +159,33 @@ export const ensureCredential = (
  * multi-tenant account is never auto-linked by email, and a new account is only
  * created when the tenant allows auto-provisioning.
  */
+/**
+ * Values for a newly auto-provisioned SSO account.
+ *
+ * Kept pure so the provenance stamp is directly testable: the IdP proved the
+ * address to itself, not to Mattrax, so `emailVerifiedBy` is `idp` and the
+ * Self Service email fallback stays closed.
+ */
+export const ssoAutoProvisionedAccountValues = (input: {
+  readonly accountId: string;
+  readonly email: string;
+  readonly name?: string;
+  readonly authRevision: string;
+  readonly timestamp: Date;
+}) => ({
+  id: input.accountId,
+  name: input.name ?? input.email,
+  email: input.email,
+  emailVerified: true,
+  emailVerifiedBy: "idp" as const,
+  source: "sso" as const,
+  image: null,
+  disabled: false,
+  authRevision: input.authRevision,
+  createdAt: input.timestamp,
+  updatedAt: input.timestamp,
+});
+
 export const resolveSsoAccount = (input: {
   readonly db: EnterpriseDb;
   readonly tenantId: string;
@@ -244,27 +271,23 @@ export const resolveSsoAccount = (input: {
       const timestamp = new Date();
       const memberId = MemberId.make();
 
-      yield* db.insert(schema.account).values({
-        id: accountId,
-        name: input.name ?? input.email,
-        email: input.email,
+      yield* db.insert(schema.account).values(
         // The IdP asserted this address, but Mattrax has not verified it. The
-        // source records that provenance; Self Service additionally requires a
-        // Mattrax-owned verified email identifier before matching by email.
+        // provenance stamp keeps the Self Service email fallback closed.
         //
         // Follow-up: this path still provisions for any domain the IdP asserts.
         // The callback proves the tenant's Entra configuration, and adopting an
         // *existing* account already requires a verified ssoDomain; requiring
         // the same domain here may break tenants that onboard before proving
         // DNS, so it stays a documented follow-up rather than a silent change.
-        emailVerified: true,
-        source: "sso",
-        image: null,
-        disabled: false,
-        authRevision: RevisionId.make(),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      });
+        ssoAutoProvisionedAccountValues({
+          accountId,
+          email: input.email,
+          name: input.name,
+          authRevision: RevisionId.make(),
+          timestamp,
+        }),
+      );
       yield* db.insert(schema.member).values({
         id: memberId,
         organizationId: input.tenantId,

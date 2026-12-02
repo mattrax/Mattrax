@@ -31,6 +31,7 @@ const owner = {
   name: "Owner",
   email: "owner@example.com",
   emailVerified: true,
+  emailVerifiedBy: "mattrax",
   image: null,
   createdAt: now,
   updatedAt: now,
@@ -41,6 +42,7 @@ const member = {
   name: "Member",
   email: "member@example.com",
   emailVerified: true,
+  emailVerifiedBy: "mattrax",
   image: null,
   createdAt: now,
   updatedAt: now,
@@ -52,6 +54,7 @@ const ssoVictim = {
   // The IdP asserted the member's address; Mattrax never verified it.
   email: "member@example.com",
   emailVerified: true,
+  emailVerifiedBy: "idp",
   source: "sso",
   image: null,
   createdAt: now,
@@ -63,6 +66,7 @@ const unverified = {
   name: "Unverified",
   email: "unverified@example.com",
   emailVerified: false,
+  emailVerifiedBy: null,
   image: null,
   createdAt: now,
   updatedAt: now,
@@ -131,18 +135,6 @@ const winApp = (id: string, overrides: WinAppOverrides = {}) => ({
 const seed = (options: { enabled?: boolean; selfService?: boolean } = {}) => {
   const db = makeDb({
     account: [owner, member, ssoVictim, unverified, outsider],
-    // Mattrax's own verification flow stamps these rows. An SSO-provisioned
-    // account has no such row even though `emailVerified` is true.
-    auth_identifiers: [owner, member].map((account) => ({
-      namespace: "email",
-      value: account.email,
-      moduleId: null,
-      credentialId: null,
-      subjectId: account.id,
-      revision: "revision-1",
-      verifiedAt: now.getTime(),
-      active: true,
-    })),
     organization: [
       { ...organization, selfServiceEnabled: options.enabled ?? true },
       otherOrganization,
@@ -1252,6 +1244,75 @@ describe("self-service script approvals", () => {
       requestedByAccountId: member.id,
       status: "pending",
     });
+  });
+
+  it("lets the requester watch their approval and retry once it is approved", async () => {
+    const { db, service } = seed();
+
+    db.store.approval_policy.push({
+      id: "policy-script-run",
+      organizationId: orgId,
+      action: "script.run",
+      scopeType: "tenant",
+      scopeId: null,
+      approverPermission: null,
+      approverRole: "admin",
+      approvalsRequired: 1,
+      createdByAccountId: owner.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEntry(
+        service.runSelfServiceEntryScript(request(asMember), "acme", "script-1", {
+          deviceId: "device-member",
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "approval_required" });
+
+    const requestRow = db.store.approval_request[0]!;
+    const pending = await runEntry(
+      service.getSelfServiceEntryApproval(
+        request(asMember),
+        "acme",
+        requestRow.id,
+      ),
+    );
+
+    expect(pending).toMatchObject({
+      id: requestRow.id,
+      action: "script.run",
+      status: "pending",
+      approvalsRequired: 1,
+      approvalsReceived: 0,
+      canRetry: false,
+    });
+
+    // Another account cannot read the request, even in the same tenant.
+    await expect(
+      runEntry(service.getSelfServiceEntryApproval(request(asOwner), "acme", requestRow.id)),
+    ).rejects.toMatchObject({ _tag: "EnterpriseNotFound" });
+
+    requestRow.status = "approved";
+    const approved = await runEntry(
+      service.getSelfServiceEntryApproval(request(asMember), "acme", requestRow.id),
+    );
+
+    expect(approved).toMatchObject({ status: "approved", canRetry: true });
+
+    const retried = await runEntry(
+      service.runSelfServiceEntryScript(
+        request({ ...asMember, "x-mattrax-approval": requestRow.id }),
+        "acme",
+        "script-1",
+        { deviceId: "device-member" },
+      ),
+    );
+
+    expect(retried).toMatchObject({ queued: 1 });
+    expect(db.store.script_execution).toHaveLength(1);
+    expect(requestRow.consumedAt).not.toBeNull();
   });
 });
 

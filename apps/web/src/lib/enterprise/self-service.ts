@@ -25,6 +25,12 @@ export const createSelfServiceClient = () => ({
         params: { tenantSlug },
       }),
     ),
+  getSelfServiceEntryApproval: (tenantSlug: string, approvalId: string) =>
+    endpoint((api) =>
+      api.getSelfServiceEntryApproval({
+        params: { tenantSlug, approvalId },
+      }),
+    ),
   getSelfServiceAdmin: (tenantId: RouteParam) =>
     endpoint((api) =>
       api.getSelfServiceAdmin({
@@ -37,6 +43,7 @@ export const createSelfServiceClient = () => ({
         params: { tenantId: required(tenantId, "tenantId") },
         payload,
       }),
+      { stepUp: "self-service-change" },
     ),
   patchSelfServiceApplication: (
     tenantId: RouteParam,
@@ -120,6 +127,12 @@ export const createSelfServiceQueries = (api: Enterprise) => ({
       queryFn: () => api.getSelfServiceEntry(tenantSlug),
       enabled: Boolean(tenantSlug) && !isServer,
       gcTime: 0,
+    }),
+  selfServiceEntryApproval: (tenantSlug: string, approvalId: string) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.selfServiceEntryApproval(tenantSlug, approvalId),
+      queryFn: () => api.getSelfServiceEntryApproval(tenantSlug, approvalId),
+      enabled: Boolean(tenantSlug) && Boolean(approvalId) && !isServer,
     }),
   selfServiceAdmin: (tenantId: RouteParam) =>
     enterpriseQueryOptions({

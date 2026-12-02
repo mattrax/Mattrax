@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GroupId } from "@mattrax/crypto";
-import { buildApplicationSaveRequest } from "./application-save";
+import { applicationMetadataPatch, buildApplicationSaveRequest } from "./application-save";
 import type { ApplicationSaveDraft } from "./application-save";
 
 const draft = (overrides: Partial<ApplicationSaveDraft> = {}): ApplicationSaveDraft => ({
@@ -17,6 +17,25 @@ const draft = (overrides: Partial<ApplicationSaveDraft> = {}): ApplicationSaveDr
 });
 
 describe("application editor save request", () => {
+  it("diffs the end-user description separately from the internal notes", () => {
+    const current = {
+      name: "Pages",
+      notes: "Internal",
+      selfServiceDescription: "Old public copy",
+      removeOnUnassign: false,
+      installers: [],
+    };
+    const patch = applicationMetadataPatch(current as never, {
+      name: "Pages",
+      notes: "Internal",
+      selfServiceDescription: "New public copy",
+      removeOnUnassign: false,
+      installers: [],
+    });
+
+    expect(patch).toEqual({ selfServiceDescription: "New public copy" });
+  });
+
   it("puts metadata, installers and assignments in one body", () => {
     const body = buildApplicationSaveRequest(
       draft({

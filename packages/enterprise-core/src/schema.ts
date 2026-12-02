@@ -72,6 +72,16 @@ export const account = mysqlTable(
     name: varchar("name", { length: 255 }).notNull(),
     email: varchar("email", { length: 320 }).notNull(),
     emailVerified: boolean("email_verified").notNull().default(false),
+    /**
+     * Which authority proved the account's address. `mattrax` is written only
+     * by Mattrax's own registration/verification flows; `idp` records an SSO
+     * assertion. Null rows predate the marker and stay fail-closed for
+     * features that need verified ownership (the Self Service email fallback).
+     */
+    emailVerifiedBy: varchar("email_verified_by", {
+      length: 16,
+      enum: ["mattrax", "idp"],
+    }),
     image: text("image"),
     /**
      * Account-level landing tenant, independent of the browser's last-used
@@ -817,6 +827,8 @@ export const passkeyRegistrationMapping: AppPasskeyRegistrationMapping = {
           image: null,
           disabled: false,
           source: "manual",
+          // The grant above is mandatory and is the proof of address ownership.
+          emailVerifiedBy: "mattrax",
           totpEnabled: false,
           passkeyEnabled: true,
           authRevision: marker,

@@ -257,6 +257,34 @@ export const SelfServiceEntryResponse = Schema.Struct({
 
 export type SelfServiceEntryResponse = typeof SelfServiceEntryResponse.Type;
 
+/**
+ * The status of an approval a portal action is waiting on.
+ *
+ * Scoped to the requesting account by the API, so a directory person can watch
+ * their own request without gaining the dashboard approvals queue.
+ */
+export const SelfServiceEntryApproval = Schema.Struct({
+  id: Schema.String,
+  action: Schema.String,
+  status: Schema.Literals(["pending", "approved", "rejected", "expired", "cancelled"]),
+  approvalsRequired: Schema.Number,
+  approvalsReceived: Schema.Number,
+  expiresAt: Schema.String,
+  canRetry: Schema.Boolean,
+});
+
+export type SelfServiceEntryApproval = typeof SelfServiceEntryApproval.Type;
+
+/**
+ * Whether an account's email may be used as a directory-matching fallback.
+ *
+ * Only Mattrax's own proof counts. SSO stamps `idp`, invitation/legacy rows
+ * stay null, and those accounts resolve through `sso_identity` or nothing.
+ */
+export const selfServiceEmailFallbackAllowed = (account: {
+  readonly emailVerifiedBy: "mattrax" | "idp" | null;
+}): boolean => account.emailVerifiedBy === "mattrax";
+
 /** Directory sources that may back a tenant person, strongest first. */
 export const SELF_SERVICE_DIRECTORY_SOURCES = ["entra", "scim", "google", "manual"] as const;
 

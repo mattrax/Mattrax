@@ -142,6 +142,8 @@ export const enterpriseKeys = {
   onboarding: (tenantId: RouteParam) => ["enterprise", "onboarding", keyTenant(tenantId)] as const,
   selfServiceEntry: (tenantSlug: string, accountId = "") =>
     ["enterprise", "self-service-entry", tenantSlug, accountId] as const,
+  selfServiceEntryApproval: (tenantSlug: string, approvalId: string) =>
+    ["enterprise", "self-service-entry-approval", tenantSlug, approvalId] as const,
   selfServicePortal: (tenantId: RouteParam) =>
     ["enterprise", "self-service", keyTenant(tenantId)] as const,
   selfServiceAdmin: (tenantId: RouteParam) =>

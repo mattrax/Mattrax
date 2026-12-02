@@ -184,6 +184,7 @@ export const PREVIOUS_METHOD_PERMISSIONS = {
   getSession: null,
   getSelfServiceAdmin: "self_service.write",
   getSelfServiceEntry: null,
+  getSelfServiceEntryApproval: null,
   installSelfServiceEntryApplication: null,
   runSelfServiceEntryScript: null,
   getSelfServicePortal: "self_service.read",

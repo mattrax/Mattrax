@@ -34,10 +34,12 @@ resolves the signed-in account to exactly one directory person in the tenant:
    the directory person's external id. This is deterministic and takes
    precedence over any email match.
 2. **Mattrax-verified email second.** With no SSO link, the account is matched
-   by email only when Mattrax's *own* verification flow has stamped a verified
-   email identifier for it. An IdP-asserted address is not proof of ownership:
-   SSO auto-provisioning sets `emailVerified` from the IdP mail claim, so it
-   resolves through `sso_identity` only and never falls back to email.
+   by email only when `account.email_verified_by = 'mattrax'`. That stamp is
+   written by passkey registration when the registration grant proves the
+   address, and by Mattrax's own verify-email / email-change flows. SSO
+   auto-provisioning writes `idp` instead, and invitation or legacy rows stay
+   null. An IdP-asserted address is never proof of ownership, and accounts
+   without the `mattrax` stamp remain fail-closed until they reverify.
 3. **Source precedence.** If several directory rows match, Entra wins over
    SCIM, then Google, then a manually created row.
 4. **Fail closed.** If the strongest match identifies two different people, or
@@ -97,10 +99,13 @@ audit log both show who requested the work. Script runs write the standard
 
 Self-service script runs use the same `script.run` approval policy as the
 Scripts page: when the tenant requires approval, the portal creates a normal
-pending request instead of running the script. The member portal is deliberately
-**approval-gated but not step-up-gated** because directory people usually have
-no step-up factor; administrators publishing a script from the dashboard still
-take the usual `script-change` step-up.
+pending request instead of running the script. The portal shows the request id,
+polls its status (only the requester can read it), and retries the action once
+an administrator approves it. After a page reload the retry closure is gone, so
+run the action again: the approved request is reused. The member portal is
+deliberately **approval-gated but not step-up-gated** because directory people
+usually have no step-up factor; administrators publishing a script or enabling
+the portal take the usual `script-change` / `self-service-change` step-ups.
 
 The entry route does not require the `self_service.use` permission: the
 directory person is the authorisation, and the item's publication, assignment

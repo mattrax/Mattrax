@@ -726,7 +726,8 @@ describe("in-place tenant restore", () => {
       size: null,
       sha256: null,
       r2Key: null,
-      notes: null,
+      notes: "Internal licensing note",
+      selfServiceDescription: "Request Slack for your Mac.",
       createdAt: timestamp,
       updatedAt: timestamp,
     });
@@ -748,7 +749,11 @@ describe("in-place tenant restore", () => {
     );
     expect(exported.bundle.applications).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: "app-1", userGroupIds: ["directory-1"] }),
+        expect.objectContaining({
+          key: "app-1",
+          userGroupIds: ["directory-1"],
+          selfServiceDescription: "Request Slack for your Mac.",
+        }),
       ]),
     );
 
@@ -792,6 +797,10 @@ describe("in-place tenant restore", () => {
       (row: { organizationId: string }) => row.organizationId === "org-1",
     )!;
 
+    expect(restoredApplication).toMatchObject({
+      selfServiceDescription: "Request Slack for your Mac.",
+      notes: "Internal licensing note",
+    });
     expect(db.store.user_group_application).toMatchObject([
       {
         organizationId: "org-1",

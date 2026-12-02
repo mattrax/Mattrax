@@ -6,6 +6,7 @@ import {
   PatchSelfServiceItemRequest,
   PatchSelfServiceSettingsRequest,
   SelfServiceAdminResponse,
+  SelfServiceEntryApproval,
   SelfServiceEntryResponse,
   SelfServiceInstallRequest,
   SelfServicePortalResponse,
@@ -15,6 +16,7 @@ import {
   TenantParam,
   TenantScriptParam,
   TenantSlugApplicationParam,
+  TenantSlugApprovalParam,
   TenantSlugParam,
   TenantSlugScriptParam,
 } from "./Params.js";
@@ -124,6 +126,17 @@ export const enterpriseSelfServiceEntryApi = HttpApiGroup.make("EnterpriseSelfSe
       params: TenantSlugParam,
       success: SelfServiceEntryResponse,
     }),
+  )
+  .add(
+    HttpApiEndpoint.get(
+      "getSelfServiceEntryApproval",
+      "/v1/self-service/:tenantSlug/approvals/:approvalId",
+      {
+        error: EnterpriseTenantReadErrors,
+        params: TenantSlugApprovalParam,
+        success: SelfServiceEntryApproval,
+      },
+    ),
   )
   .add(
     HttpApiEndpoint.post(

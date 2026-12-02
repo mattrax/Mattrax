@@ -5328,7 +5328,12 @@ const createEnterpriseServiceImpl = ({
    */
   const selfServicePersonFor = (
     organizationId: string,
-    account: { readonly id: string; readonly email: string; readonly emailVerified: boolean },
+    account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    },
     exec: DbExecutor = db,
   ) =>
     Effect.gen(function* () {
@@ -5351,25 +5356,12 @@ const createEnterpriseServiceImpl = ({
       }
 
       // `emailVerified` is not proof of ownership: SSO auto-provisioning sets
-      // it from an IdP's unverified mail claim, and `account.source` cannot be
-      // trusted either (older provisioning left it at the "manual" default).
-      // Only a Mattrax-owned auth identifier with a verification timestamp
-      // proves the address through our own flow. SSO and unverified accounts
-      // must resolve through sso_identity and never fall back to email.
-      const verifiedEmail = yield* exec
-        .select({ subjectId: authIdentifiers.subjectId })
-        .from(authIdentifiers)
-        .where(
-          and(
-            eq(authIdentifiers.subjectId, account.id),
-            eq(authIdentifiers.namespace, "email"),
-            eq(authIdentifiers.active, true),
-            isNotNull(authIdentifiers.verifiedAt),
-          ),
-        )
-        .limit(1);
-
-      if (verifiedEmail.length === 0) return { kind: "unverified" as const };
+      // it from an IdP's mail claim, and `account.source` cannot be trusted
+      // either (older provisioning left it at the "manual" default). Only a
+      // Mattrax-proved address may match by email; SSO and legacy rows stay
+      // fail-closed until they reverify.
+      if (!SelfService.selfServiceEmailFallbackAllowed(account))
+        return { kind: "unverified" as const };
 
       const exact = yield* exec.query.user.findMany({
         where: { organizationId, email: account.email },
@@ -5690,7 +5682,12 @@ const createEnterpriseServiceImpl = ({
       readonly id: string;
       readonly scriptsEnabled: boolean;
     };
-    readonly account: { readonly id: string; readonly email: string; readonly emailVerified: boolean };
+    readonly account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    };
   }) =>
     Effect.gen(function* () {
       const settings = selfServiceSettingsFrom(ctx.organization);
@@ -5737,7 +5734,12 @@ const createEnterpriseServiceImpl = ({
       readonly slug: string;
       readonly scriptsEnabled: boolean;
     } & Parameters<typeof selfServiceSettingsFrom>[0],
-    account: { readonly id: string; readonly email: string; readonly emailVerified: boolean },
+    account: {
+      readonly id: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly emailVerifiedBy: "mattrax" | "idp" | null;
+    },
   ) =>
     Effect.gen(function* () {
       const settings = selfServiceSettingsFrom(organization);
@@ -5958,6 +5960,37 @@ const createEnterpriseServiceImpl = ({
    * 404; a disabled portal is a 403; an account that is not a directory person
    * gets the same 403 wording as a disabled person.
    */
+  /**
+   * Resolve a published slug to its tenant.
+   *
+   * New links use the strict DNS-safe shape. Stored slugs predate that rule
+   * (uppercase, underscores or short legacy spellings), so a strict miss falls
+   * back to an exact case-insensitive lookup rather than making an existing
+   * tenant's portal unreachable.
+   */
+  const selfServiceOrganizationForSlug = (tenantSlug: string) =>
+    Effect.gen(function* () {
+      const raw = tenantSlug.trim().toLowerCase();
+
+      if (!raw || raw.length > 255) return undefined;
+
+      const strict = SelfService.normaliseSelfServiceSlug(raw);
+
+      if (strict) {
+        const exact = yield* db.query.organization.findFirst({ where: { slug: strict } });
+
+        if (exact) return exact;
+      }
+
+      const [stored] = yield* db
+        .select()
+        .from(schema.organization)
+        .where(like(sql`lower(${schema.organization.slug})`, escapeLike(raw)))
+        .limit(1);
+
+      return stored;
+    });
+
   const selfServiceEntryActionContext = (
     request: HttpServerRequest,
     tenantSlug: string,
@@ -5983,16 +6016,7 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-      const slug = SelfService.normaliseSelfServiceSlug(tenantSlug);
-
-      if (!slug)
-        return yield* Effect.fail(
-          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
-        );
-
-      const organization = yield* db.query.organization.findFirst({
-        where: { slug },
-      });
+      const organization = yield* selfServiceOrganizationForSlug(tenantSlug);
 
       if (!organization)
         return yield* Effect.fail(
@@ -6074,14 +6098,7 @@ const createEnterpriseServiceImpl = ({
           }),
         );
 
-      const slug = SelfService.normaliseSelfServiceSlug(tenantSlug);
-
-      if (!slug)
-        return yield* Effect.fail(
-          new EnterpriseNotFound({ message: "This Self Service portal was not found." }),
-        );
-
-      const organization = yield* db.query.organization.findFirst({ where: { slug } });
+      const organization = yield* selfServiceOrganizationForSlug(tenantSlug);
 
       if (!organization)
         return yield* Effect.fail(
@@ -14815,6 +14832,7 @@ const createEnterpriseServiceImpl = ({
     | "installSelfServiceApplication"
     | "runSelfServiceScript"
     | "getSelfServiceEntry"
+    | "getSelfServiceEntryApproval"
     | "installSelfServiceEntryApplication"
     | "runSelfServiceEntryScript";
 
@@ -41233,6 +41251,11 @@ const createEnterpriseServiceImpl = ({
     patchSelfServiceSettings: (request, tenantId, payload) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId, "write");
+
+        // Enabling the portal publishes an end-user surface; parity with
+        // publishing a script, which already takes a step-up.
+        yield* requireStepUp(auth, request, origin, "self-service-change");
+
         const current = selfServiceSettingsFrom(ctx.organization);
         const next: SelfService.SelfServiceSettings = {
           enabled: payload.enabled ?? current.enabled,
@@ -41436,6 +41459,42 @@ const createEnterpriseServiceImpl = ({
 
         return yield* selfServiceEntryFor(organization, account);
       }),
+    getSelfServiceEntryApproval: (request, tenantSlug, approvalId) =>
+      Effect.gen(function* () {
+        const { organization, account } = yield* selfServiceEntryReadContext(
+          request,
+          tenantSlug,
+        );
+        const row = yield* db.query.approvalRequest.findFirst({
+          where: {
+            id: approvalId,
+            organizationId: organization.id,
+            requestedByAccountId: account.id,
+          },
+        });
+
+        // Another person's request, or another tenant's, must look missing.
+        if (!row)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({ message: "Approval request not found." }),
+          );
+
+        const status = effectiveApprovalStatus(
+          { status: row.status as "pending" | "approved", expiresAt: row.expiresAt },
+          now(),
+        );
+        const received = yield* approvalDecisionsCount(organization.id, row.id);
+
+        return {
+          id: row.id,
+          action: row.action,
+          status,
+          approvalsRequired: row.approvalsRequired,
+          approvalsReceived: received,
+          expiresAt: iso(row.expiresAt),
+          canRetry: status === "approved" && row.consumedAt == null,
+        };
+      }),
     installSelfServiceEntryApplication: (request, tenantSlug, applicationId, payload) =>
       Effect.gen(function* () {
         const { organization, account, person } = yield* selfServiceEntryActionContext(
@@ -41445,7 +41504,9 @@ const createEnterpriseServiceImpl = ({
         );
         const ctx = selfServiceAuditContext(request, organization, account);
 
-        yield* throttleSelfServiceAction(account.id, "install", applicationId);
+        // An approved retry is a deliberate follow-up, not spam.
+        if (!headerValue(request.headers, "x-mattrax-approval"))
+          yield* throttleSelfServiceAction(account.id, "install", applicationId);
 
         const result = yield* selfServiceInstallFor(
           ctx,
@@ -41470,7 +41531,8 @@ const createEnterpriseServiceImpl = ({
         );
         const ctx = selfServiceAuditContext(request, organization, account);
 
-        yield* throttleSelfServiceAction(account.id, "run", scriptId);
+        if (!headerValue(request.headers, "x-mattrax-approval"))
+          yield* throttleSelfServiceAction(account.id, "run", scriptId);
 
         const result = yield* selfServiceRunFor(
           selfServiceApprovalActor(ctx, organization),
@@ -43441,6 +43503,11 @@ export const enterpriseSelfServiceEntryHandlers = (
     .handle("getSelfServiceEntry", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getSelfServiceEntry(request, params.tenantSlug),
+      ),
+    )
+    .handle("getSelfServiceEntryApproval", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.getSelfServiceEntryApproval(request, params.tenantSlug, params.approvalId),
       ),
     )
     .handle("installSelfServiceEntryApplication", ({ request, params, payload }) =>

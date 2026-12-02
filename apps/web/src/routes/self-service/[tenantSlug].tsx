@@ -8,6 +8,7 @@ import type {
   SelfServiceScript,
 } from "@mattrax/enterprise-domain/client";
 import { CommandIcon, MonitorSmartphone, ShieldCheck, Sparkles } from "~/components/ui/app-icons";
+import { ApprovalRequiredError, approvalRetryFor } from "~/lib/approval-retry";
 import { authClient } from "~/lib/auth";
 import { errorMessage, raisedFailure } from "~/lib/errors";
 import { enterprise } from "~/lib/enterprise/clients";
@@ -57,9 +58,18 @@ function SelfServiceEntryPage() {
       queryKey: enterpriseKeys.selfServiceEntry(tenantSlug(), accountId()),
     });
 
+  const approvalStatus = useQuery(() => ({
+    ...enterpriseQueries.selfServiceEntryApproval(tenantSlug(), approval()?.requestId ?? ""),
+    refetchInterval: approval() ? 5_000 : false,
+  }));
+
   const [deviceId, setDeviceId] = createSignal("");
   const [pending, setPending] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
+  const [approval, setApproval] = createSignal<{
+    requestId: string;
+    status: "pending" | "approved";
+  } | null>(null);
 
   const data = () => entry.data;
   const devices = () => data()?.devices ?? [];
@@ -120,7 +130,60 @@ function SelfServiceEntryPage() {
       });
       void refetch();
     } catch (error) {
+      if (error instanceof ApprovalRequiredError) {
+        setApproval({ requestId: error.requestId, status: error.status });
+        setNotice({
+          kind: "error",
+          text:
+            error.status === "approved"
+              ? "An administrator approved this action. Retry it below."
+              : "Waiting for an administrator to approve this action.",
+        });
+
+        return;
+      }
+
       setNotice({ kind: "error", text: errorMessage(raisedFailure(error)) });
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const retryApproval = async () => {
+    const current = approval();
+
+    if (!current) return;
+
+    // The retry closure lives in this page session. After a reload the person
+    // can re-run the action; an approved request is reused by the API.
+    const retry = approvalRetryFor(current.requestId);
+
+    if (!retry) {
+      setNotice({
+        kind: "error",
+        text: "Reload this page and run the action again; the approved request will be reused.",
+      });
+
+      return;
+    }
+
+    setPending(`approval:${current.requestId}`);
+
+    try {
+      await retry.retry({ approvalId: current.requestId });
+      setApproval(null);
+      setNotice({
+        kind: "success",
+        text: "Queued. The result appears on your device timeline when it finishes.",
+      });
+      void refetch();
+    } catch (error) {
+      if (error instanceof ApprovalRequiredError) {
+        setApproval({ requestId: error.requestId, status: error.status });
+        setNotice({ kind: "error", text: "Still waiting for approval." });
+      } else {
+        setNotice({ kind: "error", text: errorMessage(raisedFailure(error)) });
+      }
     } finally {
       setPending(null);
     }
@@ -404,6 +467,39 @@ function SelfServiceEntryPage() {
                           </section>
                         )}
                       </For>
+                    </Show>
+
+                    <Show when={approval()}>
+                      {(request) => (
+                        <section class="rounded-xl border border-border bg-surface p-4">
+                          <h2 class="text-sm font-semibold">Waiting for approval</h2>
+                          <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+                            An administrator must approve this action in Settings → Approvals.
+                            Request{" "}
+                            <code class="font-mono text-foreground">{request().requestId}</code>.
+                          </p>
+                          <Show when={approvalStatus.data}>
+                            {(status) => (
+                              <p class="mt-2 text-xs text-muted-foreground" role="status">
+                                Status: <span class="text-foreground">{status().status}</span>
+                                {status().status === "pending"
+                                  ? ` (${status().approvalsReceived} of ${status().approvalsRequired})`
+                                  : ""}
+                              </p>
+                            )}
+                          </Show>
+                          <Show when={approvalStatus.data?.canRetry || request().status === "approved"}>
+                            <Button
+                              class="mt-3"
+                              size="sm"
+                              disabled={pending() !== null}
+                              onClick={() => void retryApproval()}
+                            >
+                              Retry approved action
+                            </Button>
+                          </Show>
+                        </section>
+                      )}
                     </Show>
 
                     <Show when={notice()}>

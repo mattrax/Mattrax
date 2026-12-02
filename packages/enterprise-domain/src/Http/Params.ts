@@ -58,6 +58,11 @@ export const TenantSlugScriptParam = {
   id: ScriptId.schema,
 };
 
+export const TenantSlugApprovalParam = {
+  tenantSlug: Schema.String,
+  approvalId: Schema.String,
+};
+
 export const TenantJobParam = {
   tenantId: TenantId.schema,
   jobId: JobId.schema,

@@ -28,6 +28,7 @@ export const STEP_UP_ACTIONS = [
   "android-disconnect",
   "script-change",
   "script-run",
+  "self-service-change",
   "restricted-software-change",
   "patch-policy-change",
   "billing-portal",
