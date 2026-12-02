@@ -451,10 +451,13 @@ const loadProfileKindsForDevices = (input: {
     // loader supplies the same users/implicit includes for exactly one device.
     if (input.devices.length === 1) {
       const device = input.devices[0]!;
-      const effective = yield* resolveEffectivePolicyForDevice(input.db, {
-        id: device.id,
-        organizationId: input.organizationId,
-      });
+      const effective = yield* resolveEffectivePolicyForDevice(
+        input.db,
+        { id: device.id, organizationId: input.organizationId },
+        // Windows has no per-login MDM channel, so delivery applies user-scoped
+        // `./User/` settings on the device channel.
+        { includeUserScoped: device.proto === "win" },
+      );
 
       return new Map([
         [device.id, effective.configurations.map((configuration) => configuration.kind)],
@@ -475,7 +478,10 @@ const loadProfileKindsForDevices = (input: {
 
       if (!resolutionInput) continue;
 
-      const effective = resolveEffectivePolicy(resolutionInput);
+      const effective = resolveEffectivePolicy({
+        ...resolutionInput,
+        includeUserScoped: device.proto === "win",
+      });
       kinds.set(
         device.id,
         effective.configurations.map((configuration) => configuration.kind),

@@ -1032,7 +1032,7 @@ describe("Entra compliance review regressions", () => {
     organizationId: string,
     id: string,
     kind: string,
-    options: { readonly systemKey?: string | null } = {},
+    options: { readonly systemKey?: string | null; readonly scope?: "device" | "user" } = {},
   ) => {
     db.store.policy.push({
       id,
@@ -1048,7 +1048,7 @@ describe("Entra compliance review regressions", () => {
     db.store.configuration.push({
       kind,
       policyId: id,
-      scope: "device",
+      scope: options.scope ?? "device",
       data: {},
       hash: `hash-${id}`,
     });
@@ -1230,5 +1230,86 @@ describe("Entra compliance review regressions", () => {
         (row: any) => row.action === "entra.compliance_evaluation_failed",
       ),
     ).toHaveLength(1);
+  });
+
+  it("matches Windows delivery for user-scoped profile kinds", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      platforms: ["windows", "macos"],
+      reportWebhook: true,
+      reportWindowsGraph: false,
+      rules: [
+        {
+          id: "requiredProfile",
+          enabled: true,
+          graceMinutes: 0,
+          target: "mttx.test.user.scope",
+        },
+      ],
+    });
+    webhook(db, "org-1");
+    device(db, "org-1", { id: "device-win", name: "Win" });
+    device(db, "org-1", {
+      id: "device-win2",
+      name: "Win2",
+      serial: "SERIAL-W2",
+      entraDeviceId: "aad-w2",
+    });
+    device(db, "org-1", {
+      id: "device-mac",
+      name: "Mac",
+      proto: "apple",
+      osEdition: "macOS",
+      serial: "SERIAL-MAC",
+      entraDeviceId: null,
+    });
+    profilePolicy(db, "org-1", "policy-user-scope", "mttx.test.user.scope", {
+      scope: "user",
+    });
+
+    for (const deviceId of ["device-win", "device-mac"])
+      db.store.device_policy.push({
+        deviceId,
+        policyId: "policy-user-scope",
+        mode: "include",
+      });
+
+    const fleet = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now }),
+    );
+    const windows = fleet.devices.find((item) => item.deviceId === "device-win")!;
+    const otherWindows = fleet.devices.find((item) => item.deviceId === "device-win2")!;
+    const mac = fleet.devices.find((item) => item.deviceId === "device-mac")!;
+
+    expect(windows.reportedState).toBe("compliant");
+    expect(windows.ruleStates).toEqual([{ id: "requiredProfile", state: "compliant" }]);
+    expect(otherWindows.reportedState).toBe("non-compliant");
+    // macOS has a per-login channel, so the user-scoped kind is not a device
+    // profile there and the rule must not borrow the Windows behaviour.
+    expect(mac.reportedState).toBe("non-compliant");
+
+    const single = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, deviceId: "device-win" }),
+    );
+    expect(single.devices[0]?.reportedState).toBe("compliant");
+
+    const outcome = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+    expect(outcome).toMatchObject({ status: "ok", reported: 3 });
+    const winDelivery = db.store.webhook_delivery.find(
+      (delivery: any) => delivery.payload?.data?.device?.id === "device-win",
+    );
+    const macDelivery = db.store.webhook_delivery.find(
+      (delivery: any) => delivery.payload?.data?.device?.id === "device-mac",
+    );
+
+    expect(winDelivery?.payload?.data?.compliance?.state).toBe("compliant");
+    expect(macDelivery?.payload?.data?.compliance?.state).toBe("non-compliant");
   });
 });
