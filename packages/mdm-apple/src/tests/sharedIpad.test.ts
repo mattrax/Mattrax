@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect, Schema } from "effect";
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
-import { parsePlist } from "@mattrax/plist";
+import { parsePlist, PlistValue, serializePlistTrusted } from "@mattrax/plist";
 import { schema } from "@mattrax/enterprise-core";
 import { AppleDeviceEvent, MdmOrigin } from "@mattrax/management-backend";
 import {
@@ -220,8 +220,7 @@ describe("Shared iPad settings compiler", () => {
         {
           Item: "SharedDeviceConfiguration",
           TemporarySessionOnly: false,
-          ResidentUsers: null,
-          TemporarySessionTimeout: null,
+          TemporarySessionTimeout: 0,
         },
       ],
     });
@@ -245,6 +244,56 @@ describe("Shared iPad settings compiler", () => {
         },
       ],
     });
+  });
+
+  it("survives the DM plist boundary with a Settings array and integer values", async () => {
+    const payloads = [
+      buildSharedDeviceConfigurationSettings({
+        maximumUsers: null,
+        temporarySessionOnly: false,
+        temporarySessionTimeoutSeconds: null,
+        guestSessionAllowed: true,
+        allowIcloud: true,
+      }),
+      buildSharedDeviceConfigurationSettings({
+        maximumUsers: 20,
+        temporarySessionOnly: false,
+        temporarySessionTimeoutSeconds: 3600,
+        guestSessionAllowed: false,
+        allowIcloud: false,
+      }),
+      buildSharedDeviceConfigurationSettings({
+        maximumUsers: 20,
+        temporarySessionOnly: true,
+        temporarySessionTimeoutSeconds: null,
+        guestSessionAllowed: true,
+        allowIcloud: false,
+      }),
+    ];
+
+    for (const payload of payloads) {
+      // This is the exact guard dm-apple's check-in uses before it hands the
+      // command to the plist serializer. A null in the item fails it and
+      // produces a Settings command with no Settings array.
+      expect(Schema.is(PlistValue)(payload)).toBe(true);
+
+      const plist = await Effect.runPromise(
+        serializePlistTrusted(Schema.decodeUnknownSync(PlistValue)(payload)),
+      );
+
+      expect(plist).toContain("<key>Settings</key>");
+      expect(plist).toContain("<array>");
+      expect(plist).toContain("<string>SharedDeviceConfiguration</string>");
+      expect(plist).not.toContain("<null/>");
+    }
+
+    const [emptyTimeout, numbers, temporaryOnly] = payloads;
+    expect(emptyTimeout!.Settings[0]?.TemporarySessionTimeout).toBe(0);
+    expect(numbers!.Settings[0]).toMatchObject({
+      ResidentUsers: 20,
+      TemporarySessionTimeout: 3600,
+    });
+    expect(temporaryOnly!.Settings[0]).not.toHaveProperty("ResidentUsers");
   });
 
   it("compiles only the sharedipad-required guest restriction", async () => {

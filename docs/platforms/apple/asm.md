@@ -166,7 +166,11 @@ switch.
 
 Apple does not expose these as a configuration-profile payload. The supported interface is
 the MDM `Settings` command with `Item = SharedDeviceConfiguration` (Apple's
-`mdm/commands/settings.yaml`); unset numeric values are omitted.
+`mdm/commands/settings.yaml`). A cleared `TemporarySessionTimeout` is sent as Apple's
+documented `0` reset value. `ResidentUsers` has no documented reset, so clearing
+`maximumUsers` omits the key: the iPad keeps its previous value until a real integer is
+saved. `ResidentUsers` is also omitted while temporary-only is active. Null is never sent;
+the plist value model has no null and would drop the entire Settings array.
 
 Turning guest sessions off adds Apple's `allowSharedDeviceTemporarySession` restriction
 (Apple marks it `sharedipad: required`) as a per-device

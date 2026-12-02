@@ -33,22 +33,23 @@ export const sharedIpadRestrictionsProfileIdentifier = (deviceId: string) =>
 export type SharedDeviceConfigurationItem = {
   readonly Item: typeof SHARED_DEVICE_CONFIGURATION_ITEM;
   /** Apple `ResidentUsers`: expected number of cached users. */
-  readonly ResidentUsers?: number | null;
+  readonly ResidentUsers?: number;
   /** Apple `TemporarySessionOnly`: guest sessions become the only sign-in. */
   readonly TemporarySessionOnly?: boolean;
-  /** Apple `TemporarySessionTimeout`: seconds of inactivity, minimum 30. */
-  readonly TemporarySessionTimeout?: number | null;
+  /** Apple `TemporarySessionTimeout`: seconds of inactivity; 0 removes it. */
+  readonly TemporarySessionTimeout?: number;
 };
 
 /**
  * Compile tenant settings into the `Settings` command Apple accepts.
  *
- * A cleared numeric value is sent as explicit `null` rather than omitted, so
- * the device does not silently keep the previous value. `ResidentUsers` is
- * omitted entirely while temporary sessions are the only mode; the tenant
- * value is still stored and comes back when the mode is turned off. The
- * boolean is always explicit: a tenant that turned temporary sessions off
- * must send `false`, not rely on a default.
+ * A cleared temporary-session timeout is sent as Apple's documented reset value
+ * `0` (no timeout). `ResidentUsers` has no documented reset: a cleared value
+ * is omitted, so the device keeps its previous value until a real integer is
+ * saved. `ResidentUsers` is also omitted while temporary sessions are the only
+ * mode; the tenant value is still stored and comes back when the mode is
+ * turned off. The boolean is always explicit: a tenant that turned temporary
+ * sessions off must send `false`, not rely on a default.
  *
  * Apple has no `UserSessionTimeout` value in this tenant model and no iCloud
  * switch in `SharedDeviceConfiguration`. Guest sessions are the only
@@ -65,8 +66,13 @@ export const buildSharedDeviceConfigurationSettings = (
     {
       Item: SHARED_DEVICE_CONFIGURATION_ITEM,
       TemporarySessionOnly: settings.temporarySessionOnly,
-      ...(settings.temporarySessionOnly ? {} : { ResidentUsers: settings.maximumUsers }),
-      TemporarySessionTimeout: settings.temporarySessionTimeoutSeconds,
+      ...(settings.temporarySessionOnly || settings.maximumUsers === null
+        ? {}
+        : { ResidentUsers: settings.maximumUsers }),
+      // 0 is Apple's documented "no timeout" reset value. Never emit null:
+      // the plist value model has no null and would drop the entire Settings
+      // array at the DM boundary.
+      TemporarySessionTimeout: settings.temporarySessionTimeoutSeconds ?? 0,
     },
   ],
 });
