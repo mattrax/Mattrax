@@ -420,6 +420,42 @@ describe("endpoint protection health", () => {
     ).toContain("Jamf Protect");
   });
 
+  it("flags an unknown product or an unverified signature", () => {
+    const unverified = mac({
+      endpointProtectionRequired: true,
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityProduct: "Acme Endpoint Protection",
+      endpointSecurityProductKnown: false,
+      endpointSecuritySignature: "unknown",
+    });
+
+    expect(codes(unverified)).toContain("endpoint_protection_unverified");
+
+    const unsigned = mac({
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityProduct: "SentinelOne",
+      endpointSecurityProductKnown: true,
+      endpointSecuritySignature: "unknown",
+    });
+
+    expect(codes(unsigned)).toContain("endpoint_protection_unverified");
+
+    const verified = mac({
+      endpointSecurityReportedAt: now,
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+      endpointSecurityProduct: "Jamf Protect",
+      endpointSecurityProductKnown: true,
+      endpointSecuritySignature: "verified",
+    });
+
+    expect(codes(verified)).not.toContain("endpoint_protection_unverified");
+  });
+
   it("treats a stale report as missing and does not claim it is running", () => {
     const summary = mac({
       endpointProtectionRequired: true,

@@ -19,6 +19,8 @@ export type EndpointCatalogueProduct = {
   readonly bundleIds: ReadonlyArray<string>;
   readonly executables: ReadonlyArray<string>;
   readonly launchdLabels: ReadonlyArray<string>;
+  /** Directories a running process must live under; a matching basename elsewhere is not evidence. */
+  readonly installPaths: ReadonlyArray<string>;
   readonly teamIds: ReadonlyArray<string>;
 };
 
@@ -81,6 +83,39 @@ export const matchEndpointProductByExecutable = (
   return null;
 };
 
+export const matchEndpointProductByName = (
+  name: string | null | undefined,
+): EndpointCatalogueProduct | null => {
+  const wanted = normalise(name);
+
+  if (wanted === "") return null;
+
+  for (const product of ENDPOINT_CATALOGUE_PRODUCTS)
+    if (normalise(product.name) === wanted) return product;
+
+  return null;
+};
+
+export const matchEndpointProductByInstallPath = (
+  executable: string | null | undefined,
+): EndpointCatalogueProduct | null => {
+  const wanted = normalise(executable);
+
+  if (wanted === "") return null;
+
+  for (const product of ENDPOINT_CATALOGUE_PRODUCTS)
+    if (
+      product.installPaths.some((root) => {
+        const path = normalise(root);
+
+        return path !== "" && (wanted === path || wanted.startsWith(path + "/"));
+      })
+    )
+      return product;
+
+  return null;
+};
+
 export const matchEndpointProductByLaunchdLabel = (
   label: string | null | undefined,
 ): EndpointCatalogueProduct | null => {
@@ -103,11 +138,19 @@ export const matchEndpointCatalogueProduct = (input: {
   readonly bundleId?: string | null;
   readonly executable?: string | null;
   readonly launchdLabel?: string | null;
-}): EndpointCatalogueProduct | null =>
-  matchEndpointProductByBundleId(input.bundleId) ??
-  matchEndpointProductByExecutable(input.executable) ??
-  matchEndpointProductByLaunchdLabel(input.launchdLabel) ??
-  (input.id ? endpointCatalogueProduct(input.id) : null);
+}): EndpointCatalogueProduct | null => {
+  // A supplied bundle id is the strongest evidence; if it does not match we do
+  // not fall back to a bare executable name, which would let a process claim a
+  // vendor it is not.
+  if (normalise(input.bundleId) !== "") return matchEndpointProductByBundleId(input.bundleId);
+
+  return (
+    matchEndpointProductByInstallPath(input.executable) ??
+    matchEndpointProductByExecutable(input.executable) ??
+    matchEndpointProductByLaunchdLabel(input.launchdLabel) ??
+    (input.id ? endpointCatalogueProduct(input.id) : null)
+  );
+};
 
 /**
  * Does a name look like endpoint protection without matching a known vendor?

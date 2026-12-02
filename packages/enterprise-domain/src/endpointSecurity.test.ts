@@ -102,7 +102,24 @@ describe("endpoint security dedupe", () => {
         deviceId: "device-1",
         event: event({ externalId: "det-1" }),
       }),
-    ).toBe("jamf-protect:det-1");
+    ).toBe("jamf-protect::device-1:det-1");
+  });
+
+  it("scopes the external id by device and provider", () => {
+    const base = {
+      providerKind: "jamf-protect" as const,
+      providerId: "provider-1",
+      deviceId: "device-1",
+      event: event({ externalId: "det-1" }),
+    };
+
+    expect(securityEventDedupeKey(base)).toBe("jamf-protect:provider-1:device-1:det-1");
+    expect(securityEventDedupeKey({ ...base, deviceId: "device-2" })).not.toBe(
+      securityEventDedupeKey(base),
+    );
+    expect(securityEventDedupeKey({ ...base, providerId: "provider-2" })).not.toBe(
+      securityEventDedupeKey(base),
+    );
   });
 
   it("derives the same key for the same detection and separates changed evidence", () => {
@@ -139,23 +156,38 @@ describe("endpoint security dedupe", () => {
 describe("endpoint security posture", () => {
   const fresh = { lastCheckInAt: "2026-12-01T11:55:00.000Z" };
 
-  it("treats a fresh installed and running agent as protected", () => {
+  it("requires a verified catalogue signature for protected", () => {
+    const agent = {
+      product: "Jamf Protect",
+      version: "2.1",
+      installed: true,
+      running: true,
+      source: "mattrax-agent" as const,
+      known: true,
+      lastDetectionAt: null,
+      lastDetectionSeverity: null,
+      ...fresh,
+    };
+
     expect(
       deriveSecurityPosture({
         required: true,
         now,
-        agent: {
-          product: "Jamf Protect",
-          version: "2.1",
-          installed: true,
-          running: true,
-          source: "mattrax-agent",
-          lastDetectionAt: null,
-          lastDetectionSeverity: null,
-          ...fresh,
-        },
+        agent: { ...agent, signature: "verified" },
       }).posture,
     ).toBe("protected");
+    // A running product whose signature is not verified is not protected.
+    expect(
+      deriveSecurityPosture({
+        required: true,
+        now,
+        agent: { ...agent, signature: "unknown" },
+      }).posture,
+    ).toBe("unverified");
+    expect(
+      deriveSecurityPosture({ required: true, now, agent: { ...agent, signature: undefined } })
+        .posture,
+    ).toBe("unverified");
   });
 
   it("distinguishes missing, stopped and stale evidence", () => {
@@ -163,6 +195,8 @@ describe("endpoint security posture", () => {
       product: "Jamf Protect",
       version: null,
       source: "mattrax-agent" as const,
+      known: true,
+      signature: "verified" as const,
       lastDetectionAt: null,
       lastDetectionSeverity: null,
       ...fresh,
@@ -218,17 +252,28 @@ describe("endpoint security posture", () => {
     ).toBe("threat");
   });
 
-  it("only counts fresh evidence as protecting", () => {
+  it("only counts fresh, verified evidence as protecting", () => {
+    const fresh = { lastCheckInAt: "2026-12-01T11:55:00.000Z" };
+
     expect(
       securityAgentIsProtecting(
-        {
-          installed: true,
-          running: true,
-          lastCheckInAt: "2026-11-01T12:00:00.000Z",
-        },
+        { installed: true, running: true, lastCheckInAt: "2026-11-01T12:00:00.000Z" },
         now,
       ),
     ).toBe(false);
+    // A fresh, running product without a verified signature is not protecting.
+    expect(
+      securityAgentIsProtecting(
+        { installed: true, running: true, known: true, signature: "unknown", ...fresh },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      securityAgentIsProtecting(
+        { installed: true, running: true, known: true, signature: "verified", ...fresh },
+        now,
+      ),
+    ).toBe(true);
   });
 
   it("treats a provider without a report in the window as stale", () => {

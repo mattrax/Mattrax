@@ -378,6 +378,9 @@ export const BUILT_IN_ROLE_PERMISSIONS: Record<BuiltInTenantRole, ReadonlyArray<
     (permission) =>
       permission !== "webhooks.read" &&
       permission !== "approvals.read" &&
+      // Endpoint-security state names running products, signature evidence and
+      // detections. It is operational admin/auditor data, not a member read.
+      permission !== "security.read" &&
       !permission.startsWith("backups."),
   ),
   auditor: READ_PERMISSIONS.filter(

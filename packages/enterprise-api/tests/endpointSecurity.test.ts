@@ -271,6 +271,50 @@ describe("endpoint security API", () => {
     );
   });
 
+  it("scopes a device token report to the device's own tenant", async () => {
+    const { db, service } = setup();
+    const token = await scriptAgentToken("device-2", authSecret);
+
+    await runRequest(
+      service.reportSecurityAgent(request({ authorization: `Bearer ${token}` }), {
+        product: "Jamf Protect",
+        installed: true,
+        running: true,
+        signature: "verified",
+        products: [
+          {
+            id: "jamf-protect",
+            name: "Jamf Protect",
+            installed: true,
+            running: true,
+            teamId: "483DWKW443",
+          },
+        ],
+        events: [
+          {
+            externalId: "foreign-detection",
+            threatName: "OSX.Evil",
+            action: "quarantined",
+            severity: "critical",
+            occurredAt: now.toISOString(),
+          },
+        ],
+      }),
+    );
+
+    expect(db.store.security_agent).toHaveLength(1);
+    expect(db.store.security_agent![0]).toMatchObject({
+      deviceId: "device-2",
+      organizationId: "org-2",
+    });
+    expect(
+      db.store.security_event!.find((row) => row.externalId === "foreign-detection"),
+    ).toMatchObject({
+      deviceId: "device-2",
+      organizationId: "org-2",
+    });
+  });
+
   it("rejects a product inventory that claims running without installed", async () => {
     const { service } = setup();
     const token = await scriptAgentToken("device-1", authSecret);

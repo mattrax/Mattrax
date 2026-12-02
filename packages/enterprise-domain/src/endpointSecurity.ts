@@ -250,7 +250,13 @@ export type SecurityAgentReportResponse = typeof SecurityAgentReportResponse.Typ
 export const SecurityIngestRequest = Schema.Struct({
   deviceId: Schema.optional(Schema.String),
   serial: Schema.optional(Schema.String),
+  /**
+   * Optional summary. A detection-only webhook omits it and never rewrites the
+   * device's collector evidence.
+   */
   agent: Schema.optional(SecurityAgentStatus),
+  /** Optional catalogue-matched inventory, when the provider can supply one. */
+  products: Schema.optional(Schema.Array(SecurityAgentProduct)),
   events: Schema.Array(SecurityReportEvent),
 });
 
@@ -312,20 +318,32 @@ const digest = (value: string): string => {
   return hash.toString(16).padStart(16, "0");
 };
 
-/** Identity used by the unique index. Re-reporting the same detection is a no-op. */
+/**
+ * Identity used by the unique index. Re-reporting the same detection is a
+ * no-op. Device and provider are part of the key: a vendor's external id is
+ * only unique within that vendor and device, and a shared detection must still
+ * alert for each affected device.
+ */
 export const securityEventDedupeKey = (input: {
   readonly providerKind: EndpointSecurityProviderKind;
+  readonly providerId?: string | null;
   readonly deviceId: string;
   readonly event: SecurityReportEvent;
 }): string => {
   const externalId = trim(input.event.externalId);
 
-  if (externalId !== "")
-    return `${input.providerKind}:${externalId}`.slice(0, SECURITY_LIMITS.maxExternalIdLength);
+  if (externalId !== "") {
+    const key = `${input.providerKind}:${trim(input.providerId ?? "")}:${input.deviceId}:${externalId}`;
+
+    // Truncating a key that includes a device id could make two devices share a
+    // row; hash instead so the identity stays collision-resistant.
+    return key.length <= SECURITY_LIMITS.maxExternalIdLength ? key : digest(key);
+  }
 
   return digest(
     [
       input.providerKind,
+      trim(input.providerId ?? ""),
       input.deviceId,
       trim(input.event.occurredAt),
       input.event.action,
@@ -480,14 +498,23 @@ export const securityAgentIsStale = (
   return now.getTime() - checkedInAt.getTime() > SECURITY_LIMITS.agentStaleAfterDays * DAY_MS;
 };
 
-/** A device is protected only with fresh, installed and running evidence. */
+/**
+ * A device is protected only with fresh, installed, running *and verified*
+ * evidence. An uncatalogued product, a signature mismatch and a vendor whose
+ * team id is not catalogued are all "unverified", never "protected".
+ */
 export const securityAgentIsProtecting = (
-  agent: Pick<SecurityAgentInfo, "installed" | "running" | "lastCheckInAt"> | null | undefined,
+  agent:
+    | Pick<SecurityAgentInfo, "installed" | "running" | "lastCheckInAt" | "known" | "signature">
+    | null
+    | undefined,
   now: Date = new Date(),
 ): boolean =>
   agent != null &&
   agent.installed &&
   agent.running &&
+  agent.known !== false &&
+  agent.signature === "verified" &&
   !securityAgentIsStale(agent.lastCheckInAt, now);
 
 export const SECURITY_POSTURES = [
@@ -586,12 +613,14 @@ export const deriveSecurityPosture = (input: {
       criticalRecently: false,
     };
 
-  if (agent.signature === "mismatch")
+  if (agent.signature !== "verified")
     return {
       posture: "unverified",
       label: SECURITY_POSTURE_LABELS.unverified,
       detail:
-        "The product is running, but its code signature does not match the vendor's expected signing identity.",
+        agent.signature === "mismatch"
+          ? "The product is running, but its code signature does not match the vendor's expected signing identity."
+          : "The product is running, but its code signature is not verified against a catalogued vendor identity.",
       stale: false,
       criticalRecently: false,
     };
@@ -599,7 +628,10 @@ export const deriveSecurityPosture = (input: {
   return {
     posture: "protected",
     label: SECURITY_POSTURE_LABELS.protected,
-    detail: "The agent reports that it is installed and running.",
+    detail:
+      agent.source === "provider" || agent.source === "os"
+        ? "The reported product is catalogued with a verified vendor signature."
+        : "The agent reports a catalogued product that is installed, running and signed by the vendor.",
     stale: false,
     criticalRecently: false,
   };

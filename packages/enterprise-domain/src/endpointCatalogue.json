@@ -24,6 +24,10 @@
       ],
       "teamIds": [
         "UBF8T346G9"
+      ],
+      "installPaths": [
+        "/Applications/Microsoft Defender.app",
+        "/Library/Application Support/Microsoft/Defender"
       ]
     },
     {
@@ -46,6 +50,10 @@
       ],
       "teamIds": [
         "X9E956P446"
+      ],
+      "installPaths": [
+        "/Applications/CrowdStrike Falcon.app",
+        "/Library/Application Support/CrowdStrike"
       ]
     },
     {
@@ -64,7 +72,11 @@
       "launchdLabels": [
         "com.sentinelone.sentineld"
       ],
-      "teamIds": []
+      "teamIds": [],
+      "installPaths": [
+        "/Applications/SentinelOne.app",
+        "/Library/Sentinel"
+      ]
     },
     {
       "id": "jamf-protect",
@@ -84,6 +96,10 @@
       ],
       "teamIds": [
         "483DWKW443"
+      ],
+      "installPaths": [
+        "/Applications/Jamf Protect.app",
+        "/Library/Application Support/JamfProtect"
       ]
     },
     {
@@ -104,7 +120,11 @@
         "com.sophos.sophosantivirus",
         "com.sophos.SophosScanAgent"
       ],
-      "teamIds": []
+      "teamIds": [],
+      "installPaths": [
+        "/Applications/Sophos Endpoint.app",
+        "/Library/Sophos Anti-Virus"
+      ]
     },
     {
       "id": "eset",
@@ -121,7 +141,11 @@
       "launchdLabels": [
         "com.eset.esets_daemon"
       ],
-      "teamIds": []
+      "teamIds": [],
+      "installPaths": [
+        "/Applications/ESET Endpoint Security.app",
+        "/Library/Application Support/ESET"
+      ]
     },
     {
       "id": "trend-micro",
@@ -139,7 +163,11 @@
       "launchdLabels": [
         "com.trendmicro.apexone.agent"
       ],
-      "teamIds": []
+      "teamIds": [],
+      "installPaths": [
+        "/Applications/Trend Micro Security.app",
+        "/Library/Application Support/TrendMicro"
+      ]
     },
     {
       "id": "palo-alto-cortex-xdr",
@@ -155,7 +183,11 @@
       "launchdLabels": [
         "com.paloaltonetworks.cortex.xdr"
       ],
-      "teamIds": []
+      "teamIds": [],
+      "installPaths": [
+        "/Applications/Cortex XDR.app",
+        "/Library/Application Support/PaloAltoNetworks"
+      ]
     }
   ],
   "securityNameHints": [
@@ -164,18 +196,14 @@
     "endpoint protection",
     "endpoint security",
     "malware",
-    "edr",
-    "xdr",
     "defender",
     "crowdstrike",
-    "falcon",
     "sentinelone",
-    "sentinel",
     "jamf protect",
     "sophos",
     "eset",
     "trend micro",
     "apex one",
-    "cortex"
+    "cortex xdr"
   ]
 }

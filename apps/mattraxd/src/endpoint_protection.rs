@@ -20,8 +20,9 @@
 use crate::logging::Logger;
 use plist::Value;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Payload the server will eventually install to tune the collector.
@@ -39,6 +40,10 @@ const RETRY_BASE_SECONDS: u64 = 30;
 const RETRY_MAX_SECONDS: u64 = 60 * 60;
 const POST_CONNECT_TIMEOUT_SECONDS: u64 = 3;
 const POST_TOTAL_TIMEOUT_SECONDS: u64 = 10;
+/// Bound for ps/launchctl/codesign so a wedged child cannot hold a scan forever.
+const PROBE_COMMAND_TIMEOUT_SECONDS: u64 = 15;
+/// codesign is expensive; a bundle's signature changes only on update.
+const SIGNATURE_CACHE_SECONDS: u64 = 60 * 60;
 
 /// The shared catalogue file. Embedded rather than read at runtime: the agent
 /// must not depend on a checkout or a server round-trip for its product list.
@@ -57,6 +62,10 @@ pub struct CatalogueEntry {
     pub executables: Vec<String>,
     #[serde(default)]
     pub launchd_labels: Vec<String>,
+    /// Directories a process must live under to count as this product. A bare
+    /// executable name in /tmp is not evidence.
+    #[serde(default)]
+    pub install_paths: Vec<String>,
     #[serde(default)]
     pub team_ids: Vec<String>,
 }
@@ -128,6 +137,42 @@ impl Catalogue {
                 .launchd_labels
                 .iter()
                 .any(|candidate| candidate.to_lowercase() == wanted)
+        })
+    }
+
+    pub fn by_install_path(&self, executable: &str) -> Option<&CatalogueEntry> {
+        let wanted = executable.trim().to_lowercase();
+
+        if wanted.is_empty() {
+            return None;
+        }
+
+        self.products.iter().find(|product| {
+            product.install_paths.iter().any(|root| {
+                let root = root.trim().to_lowercase();
+
+                !root.is_empty() && (wanted == root || wanted.starts_with(&(root + "/")))
+            })
+        })
+    }
+
+    /// Catalogue match for a running process, requiring its path to sit under
+    /// a known install root. Matching the basename alone would let any user
+    /// point a process at a vendor name.
+    pub fn product_for_process(&self, process: &str) -> Option<&CatalogueEntry> {
+        let executable = base_name(process).to_lowercase();
+        let path = process.trim().to_lowercase();
+
+        self.products.iter().find(|product| {
+            product
+                .executables
+                .iter()
+                .any(|candidate| base_name(candidate).to_lowercase() == executable)
+                && product.install_paths.iter().any(|root| {
+                    let root = root.trim().to_lowercase();
+
+                    !root.is_empty() && (path == root || path.starts_with(&(root + "/")))
+                })
         })
     }
 
@@ -275,27 +320,34 @@ pub fn signature_status(product: &CatalogueEntry, team_id: Option<&str>) -> Sign
 
 fn process_matches(product: &CatalogueEntry, process: &str, bundle: &BundleFacts) -> bool {
     let command = process.trim().to_lowercase();
-    let base = base_name(process).to_lowercase();
-
-    if product
-        .executables
-        .iter()
-        .any(|candidate| base_name(candidate).to_lowercase() == base)
-    {
-        return true;
-    }
-
-    if let Some(executable) = bundle.executable.as_deref() {
-        if !executable.is_empty() && base_name(executable).to_lowercase() == base {
-            return true;
-        }
-    }
-
     let bundle_path = bundle.path.to_string_lossy().to_lowercase();
 
-    !bundle_path.is_empty()
-        && command.starts_with(&bundle_path)
-        && command.len() > bundle_path.len() + 1
+    // The executable path must be inside this bundle or one of the catalogue's
+    // install roots. A process merely named "wdavdaemon" elsewhere is not the
+    // vendor agent.
+    let in_bundle =
+        !bundle_path.is_empty() && command.starts_with(&bundle_path) && command != bundle_path;
+    let in_install_root = product.install_paths.iter().any(|root| {
+        let root = root.trim().to_lowercase();
+
+        !root.is_empty() && (command == root || command.starts_with(&(root + "/")))
+    });
+
+    if !(in_bundle || in_install_root) {
+        return false;
+    }
+
+    let base = base_name(process).to_lowercase();
+    let expected = product
+        .executables
+        .iter()
+        .map(|candidate| base_name(candidate).to_lowercase())
+        .collect::<Vec<_>>();
+
+    expected.contains(&base)
+        || bundle.executable.as_deref().is_some_and(|executable| {
+            !executable.is_empty() && base.eq_ignore_ascii_case(executable)
+        })
 }
 
 fn unknown_security_product(
@@ -318,7 +370,9 @@ fn unknown_security_product(
         id: None,
         name: candidate.to_owned(),
         bundle_id: bundle.and_then(|facts| facts.bundle_id.clone()),
-        executable: Some(candidate.to_owned()),
+        // No executable name: the server must not match an uncatalogued
+        // bundle to a vendor just because the name looks familiar.
+        executable: None,
         version: bundle.and_then(|facts| facts.version.clone()),
         installed: true,
         running,
@@ -416,7 +470,7 @@ pub fn collect_report(
         }
 
         let process = processes.iter().find(|value| {
-            catalogue.by_executable(value).map(|entry| &entry.id) == Some(&product.id)
+            catalogue.product_for_process(value).map(|entry| &entry.id) == Some(&product.id)
         });
         let label = labels.iter().find(|value| {
             product
@@ -447,7 +501,7 @@ pub fn collect_report(
     for process in &processes {
         let name = base_name(process);
 
-        if let Some(product) = catalogue.by_executable(name) {
+        if let Some(product) = catalogue.product_for_process(process) {
             if covered.contains(&product.id) {
                 continue;
             }
@@ -476,38 +530,33 @@ pub fn collect_report(
         }
     }
 
+    // Filesystem and process order is not stable across runs; the digest and
+    // the report must be.
+    products.sort_by(|left, right| {
+        let left_key = left.id.as_deref().unwrap_or(&left.name);
+        let right_key = right.id.as_deref().unwrap_or(&right.name);
+
+        left_key
+            .cmp(right_key)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
     summarise(products, checked_in_at)
 }
 
 fn bundle_is_running(bundle: &BundleFacts, processes: &[String], labels: &[String]) -> bool {
     let bundle_path = bundle.path.to_string_lossy().to_lowercase();
-    let executable = bundle
-        .executable
-        .as_deref()
-        .map(base_name)
-        .unwrap_or("")
-        .to_lowercase();
 
     processes.iter().any(|process| {
-        let command = process.to_lowercase();
-        let base = base_name(process).to_lowercase();
+        let command = process.trim().to_lowercase();
 
-        (!executable.is_empty() && base == executable)
-            || (!bundle_path.is_empty() && command.starts_with(&bundle_path))
-    }) || labels
-        .iter()
-        .any(|label| !bundle_path.is_empty() && command_label_matches(&bundle_path, label))
-}
-
-fn command_label_matches(bundle_path: &str, label: &str) -> bool {
-    let domain = bundle_path
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(".app")
-        .to_lowercase();
-
-    !domain.is_empty() && label.to_lowercase().contains(&domain)
+        !bundle_path.is_empty() && command.starts_with(&bundle_path) && command != bundle_path
+    }) || labels.iter().any(|label| {
+        bundle
+            .bundle_id
+            .as_deref()
+            .is_some_and(|id| label.to_lowercase().contains(&id.to_lowercase()))
+    })
 }
 
 /// Reduce a product list to the single summary the server stores for health.
@@ -527,12 +576,12 @@ fn summarise(products: Vec<ReportedProduct>, checked_in_at: String) -> AgentRepo
             .and_then(|id| catalogue.products.iter().find(|entry| entry.id == id))
             .map(|entry| signature_status(entry, product.team_id.as_deref()))
             .unwrap_or(SignatureStatus::Unknown);
-        let healthy = product.running && known && signature != SignatureStatus::Mismatch;
+        let healthy = product.running && known && signature == SignatureStatus::Verified;
 
-        (if healthy { 8 } else { 0 })
+        (if healthy { 1_000 } else { 0 })
+            + (if known { 100 } else { 0 })
             + (if product.running { 4 } else { 0 })
             + (if product.installed { 2 } else { 0 })
-            + (if known { 1 } else { 0 })
     };
 
     let primary = products
@@ -644,7 +693,9 @@ impl Default for EndpointProtectionConfig {
 
 impl EndpointProtectionConfig {
     pub fn is_reportable(&self) -> bool {
-        self.enabled && !self.server_url.trim().is_empty() && !self.device_token.trim().is_empty()
+        self.enabled
+            && self.server_url.trim().starts_with("https://")
+            && !self.device_token.trim().is_empty()
     }
 
     pub fn endpoint(&self) -> String {
@@ -737,11 +788,14 @@ struct ReporterState {
     in_flight: bool,
 }
 
-/// Schedules and delivers reports. The shared state is an `Arc` because the
-/// delivery thread outlives the tick that started it.
+type SignatureCache = Arc<Mutex<HashMap<PathBuf, (Option<String>, u64)>>>;
+
+/// Schedules and delivers reports. The shared state is an Arc because the
+/// scan and delivery run on a worker thread that outlives the tick.
 #[derive(Clone)]
 pub struct EndpointReporter {
-    state: std::sync::Arc<Mutex<ReporterState>>,
+    state: Arc<Mutex<ReporterState>>,
+    signature_cache: SignatureCache,
 }
 
 impl Default for EndpointReporter {
@@ -753,12 +807,13 @@ impl Default for EndpointReporter {
 impl EndpointReporter {
     pub fn new() -> Self {
         Self {
-            state: std::sync::Arc::new(Mutex::new(ReporterState::default())),
+            state: Arc::new(Mutex::new(ReporterState::default())),
+            signature_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Called once per daemon tick. Cheap when not due: no scan, no process
-    /// spawn, and the probe only runs after the schedule says yes.
+    /// Called once per daemon tick. The schedule is checked before any scan, so
+    /// a healthy device pays for one clock comparison, not a filesystem walk.
     pub fn tick(&self, profiles: &[Value], logger: &Logger, force: bool) {
         #[cfg(not(target_os = "macos"))]
         {
@@ -779,8 +834,6 @@ impl EndpointReporter {
             }
 
             let now = now_seconds();
-            let report = collect_report(&LiveProbe, &Catalogue::embedded(), checked_in_at());
-            let digest = report_digest(&report);
             let jitter = jitter_seconds(&config.device_token, config.interval_seconds);
 
             {
@@ -790,11 +843,9 @@ impl EndpointReporter {
                     return;
                 }
 
-                let changed = state.digest != Some(digest);
-
                 if !force
                     && !report_due(
-                        changed,
+                        false,
                         now,
                         state.last_attempt,
                         state.failures,
@@ -806,39 +857,23 @@ impl EndpointReporter {
                 }
 
                 state.in_flight = true;
-                state.last_attempt = Some(now);
             }
 
-            let Ok(body) = serde_json::to_vec(&report) else {
-                let mut state = lock_state(&self.state);
-                state.in_flight = false;
-                logger.log("endpoint security report could not encode");
-                return;
-            };
+            let cache = self.signature_cache.clone();
 
-            let endpoint = config.endpoint();
-            let token = config.device_token;
-            let thread_logger = logger.clone();
+            // A one-shot process is about to exit, so its report must complete
+            // inline; the daemon never blocks its tick.
+            if force {
+                run_report_cycle(config, self.state.clone(), cache, logger.clone());
+                return;
+            }
+
             let shared = self.state.clone();
+            let thread_logger = logger.clone();
             let spawn = std::thread::Builder::new()
                 .name("mattraxd-endpoint-security".into())
                 .spawn(move || {
-                    let result = post_report(&endpoint, &token, &body);
-                    let mut state = lock_state(&shared);
-
-                    match result {
-                        Ok(()) => {
-                            state.digest = Some(digest);
-                            state.failures = 0;
-                        }
-                        Err(error) => {
-                            state.failures = state.failures.saturating_add(1);
-                            thread_logger.log(format!("endpoint security report failed: {error}"));
-                        }
-                    }
-
-                    state.last_attempt = Some(now_seconds());
-                    state.in_flight = false;
+                    run_report_cycle(config, shared, cache, thread_logger);
                 });
 
             if let Err(error) = spawn {
@@ -851,6 +886,59 @@ impl EndpointReporter {
             }
         }
     }
+}
+
+/// Scan, compare and post. Runs on the worker (or inline for one-shot).
+#[cfg(target_os = "macos")]
+fn run_report_cycle(
+    config: EndpointProtectionConfig,
+    state: Arc<Mutex<ReporterState>>,
+    cache: SignatureCache,
+    logger: Logger,
+) {
+    let probe = LiveProbe::with_cache(cache);
+    let report = collect_report(&probe, &Catalogue::embedded(), checked_in_at());
+    let digest = report_digest(&report);
+
+    let changed = lock_state(&state).digest != Some(digest);
+
+    if !changed {
+        let mut state = lock_state(&state);
+        state.last_attempt = Some(now_seconds());
+        state.in_flight = false;
+        return;
+    }
+
+    let body = match serde_json::to_vec(&report) {
+        Ok(body) => body,
+        Err(error) => {
+            let mut state = lock_state(&state);
+            state.failures = state.failures.saturating_add(1);
+            state.last_attempt = Some(now_seconds());
+            state.in_flight = false;
+            logger.log(format!(
+                "endpoint security report could not encode: {error}"
+            ));
+            return;
+        }
+    };
+
+    let result = post_report(&config.endpoint(), &config.device_token, &body);
+    let mut state = lock_state(&state);
+
+    match result {
+        Ok(()) => {
+            state.digest = Some(digest);
+            state.failures = 0;
+        }
+        Err(error) => {
+            state.failures = state.failures.saturating_add(1);
+            logger.log(format!("endpoint security report failed: {error}"));
+        }
+    }
+
+    state.last_attempt = Some(now_seconds());
+    state.in_flight = false;
 }
 
 fn lock_state(state: &Mutex<ReporterState>) -> std::sync::MutexGuard<'_, ReporterState> {
@@ -894,31 +982,87 @@ fn checked_in_at() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// Curl arguments. The bearer token is never an argument: it lives in a 0600
+/// config file so it cannot be read from the process list.
+fn curl_arguments(config_path: &str, endpoint: &str) -> Vec<String> {
+    vec![
+        "-q".into(),
+        "--fail".into(),
+        "--silent".into(),
+        "--show-error".into(),
+        "--connect-timeout".into(),
+        POST_CONNECT_TIMEOUT_SECONDS.to_string(),
+        "--max-time".into(),
+        POST_TOTAL_TIMEOUT_SECONDS.to_string(),
+        "-X".into(),
+        "POST".into(),
+        "-H".into(),
+        "content-type: application/json".into(),
+        "--config".into(),
+        config_path.into(),
+        "--data-binary".into(),
+        "@-".into(),
+        "--".into(),
+        endpoint.into(),
+    ]
+}
+
+fn private_config_file() -> Result<(PathBuf, std::fs::File), String> {
+    let mut random = [0_u8; 16];
+
+    getrandom::getrandom(&mut random)
+        .map_err(|error| format!("could not seed filename: {error}"))?;
+
+    let name = random
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let path = std::env::temp_dir().join(format!("mattraxd-security-{name}.conf"));
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+    };
+
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+
+    let file = file.map_err(|error| format!("could not create curl config: {error}"))?;
+
+    Ok((path, file))
+}
+
 fn post_report(endpoint: &str, token: &str, body: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let connect_timeout = POST_CONNECT_TIMEOUT_SECONDS.to_string();
-    let total_timeout = POST_TOTAL_TIMEOUT_SECONDS.to_string();
+    if !endpoint.starts_with("https://") {
+        return Err("report URL must use https".into());
+    }
+
+    if token
+        .chars()
+        .any(|character| matches!(character, '"' | '\n' | '\r' | '\\'))
+    {
+        return Err("device token contains unsafe characters".into());
+    }
+
+    let (config_path, mut config) = private_config_file()?;
+    writeln!(config, "header = \"authorization: Bearer {token}\"")
+        .map_err(|error| format!("could not write curl config: {error}"))?;
+    drop(config);
+
+    let arguments = curl_arguments(&config_path.to_string_lossy(), endpoint);
     let mut child = Command::new(curl())
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            connect_timeout.as_str(),
-            "--max-time",
-            total_timeout.as_str(),
-            "-X",
-            "POST",
-            "-H",
-            "content-type: application/json",
-            "-H",
-            &format!("authorization: Bearer {token}"),
-            "--data-binary",
-            "@-",
-            endpoint,
-        ])
+        .args(&arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -934,6 +1078,7 @@ fn post_report(endpoint: &str, token: &str, body: &[u8]) -> Result<(), String> {
     let output = child
         .wait_with_output()
         .map_err(|error| format!("could not wait for curl: {error}"))?;
+    let _ = std::fs::remove_file(&config_path);
 
     if output.status.success() {
         Ok(())
@@ -959,7 +1104,93 @@ fn curl() -> &'static str {
 /// Live host probe. macOS only; the rest of the module still builds and its
 /// pure helpers are tested everywhere.
 #[cfg(target_os = "macos")]
-pub struct LiveProbe;
+pub struct LiveProbe {
+    cache: SignatureCache,
+}
+
+#[cfg(target_os = "macos")]
+impl LiveProbe {
+    fn with_cache(cache: SignatureCache) -> Self {
+        Self { cache }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn command_output(program: &str, arguments: &[&str], timeout_seconds: u64) -> Option<Vec<u8>> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+
+        if started.elapsed() > Duration::from_secs(timeout_seconds) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    child.wait_with_output().ok().map(|output| output.stdout)
+}
+
+#[cfg(target_os = "macos")]
+fn command_stderr(program: &str, arguments: &[&str], timeout_seconds: u64) -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+
+        if started.elapsed() > Duration::from_secs(timeout_seconds) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    child
+        .wait_with_output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+}
 
 #[cfg(target_os = "macos")]
 impl EndpointProbe for LiveProbe {
@@ -974,17 +1205,34 @@ impl EndpointProbe for LiveProbe {
     }
 
     fn running_processes(&self) -> Vec<String> {
-        crate::restricted::list_processes()
-            .map(|rows| rows.into_iter().map(|(_, command)| command).collect())
-            .unwrap_or_default()
+        command_output(
+            "/bin/ps",
+            &["-axo", "pid=,comm="],
+            PROBE_COMMAND_TIMEOUT_SECONDS,
+        )
+        .map(|stdout| {
+            String::from_utf8_lossy(&stdout)
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.trim().splitn(2, char::is_whitespace);
+                    let _pid = parts.next()?;
+                    let command = parts.next()?.trim();
+
+                    if command.is_empty() {
+                        None
+                    } else {
+                        Some(command.to_owned())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn launchd_labels(&self) -> Vec<String> {
-        Command::new("/bin/launchctl")
-            .arg("list")
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
+        command_output("/bin/launchctl", &["list"], PROBE_COMMAND_TIMEOUT_SECONDS)
+            .map(|stdout| {
+                String::from_utf8_lossy(&stdout)
                     .lines()
                     .filter_map(|line| {
                         let mut fields = line.split_whitespace();
@@ -1006,28 +1254,39 @@ impl EndpointProbe for LiveProbe {
     }
 
     fn signature(&self, bundle: &Path) -> SignatureFacts {
-        Command::new("/usr/bin/codesign")
-            .args(["-dv", "--verbose=4"])
-            .arg(bundle)
-            .output()
-            .map(|output| {
-                // codesign writes its report to stderr.
-                let text = String::from_utf8_lossy(&output.stderr);
-                let team_id = text.lines().find_map(|line| {
-                    line.trim()
-                        .strip_prefix("TeamIdentifier=")
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty() && value != "not set")
-                });
+        let now = now_seconds();
 
-                SignatureFacts { team_id }
+        if let Ok(cache) = self.cache.lock() {
+            if let Some((team_id, at)) = cache.get(bundle) {
+                if now.saturating_sub(*at) < SIGNATURE_CACHE_SECONDS {
+                    return SignatureFacts {
+                        team_id: team_id.clone(),
+                    };
+                }
+            }
+        }
+
+        let team_id = command_stderr(
+            "/usr/bin/codesign",
+            &["-dv", "--verbose=4", &bundle.to_string_lossy()],
+            PROBE_COMMAND_TIMEOUT_SECONDS,
+        )
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix("TeamIdentifier=")
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty() && value != "not set")
             })
-            .unwrap_or_default()
+        });
+
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(bundle.to_path_buf(), (team_id.clone(), now));
+        }
+
+        SignatureFacts { team_id }
     }
 }
-
-#[cfg(target_os = "macos")]
-use std::process::Command;
 
 #[cfg(target_os = "macos")]
 fn scan_bundles(directory: &Path, depth: usize) -> Vec<BundleFacts> {
@@ -1291,6 +1550,159 @@ mod tests {
         assert_eq!(report.product, "super-antivirus-agent");
         assert!(report.installed && report.running);
         assert_eq!(report.signature, SignatureStatus::Unknown);
+    }
+
+    #[test]
+    fn a_matching_basename_outside_the_bundle_is_not_running() {
+        let probe = FakeProbe {
+            bundles: vec![bundle(
+                "/Applications/Microsoft Defender.app",
+                "com.microsoft.wdav",
+                "Microsoft Defender",
+                "wdavdaemon",
+            )],
+            processes: vec!["/tmp/wdavdaemon".into()],
+            ..FakeProbe::default()
+        };
+
+        let report = report_for(probe);
+        let defender = product(&report, "microsoft-defender");
+
+        assert!(!defender.running);
+        assert_eq!(
+            classify(defender.installed, defender.running),
+            ProductState::Stopped
+        );
+    }
+
+    #[test]
+    fn a_process_named_like_a_product_outside_an_install_root_is_not_reported_as_it() {
+        let probe = FakeProbe {
+            processes: vec!["/tmp/sentineld".into()],
+            ..FakeProbe::default()
+        };
+
+        let report = report_for(probe);
+
+        assert!(
+            report
+                .products
+                .iter()
+                .all(|product| product.id.as_deref() != Some("sentinelone")),
+            "a basename outside the install root must not claim SentinelOne"
+        );
+    }
+
+    #[test]
+    fn a_catalogued_product_with_no_team_ids_is_not_verified() {
+        let probe = FakeProbe {
+            processes: vec!["/Library/Sentinel/sentineld".into()],
+            ..FakeProbe::default()
+        };
+
+        let report = report_for(probe);
+
+        assert_eq!(
+            product(&report, "sentinelone").id.as_deref(),
+            Some("sentinelone")
+        );
+        assert_eq!(report.signature, SignatureStatus::Unknown);
+    }
+
+    #[test]
+    fn products_are_sorted_for_a_stable_digest() {
+        let first = FakeProbe {
+            bundles: vec![
+                bundle(
+                    "/Applications/Microsoft Defender.app",
+                    "com.microsoft.wdav",
+                    "Microsoft Defender",
+                    "wdavdaemon",
+                ),
+                bundle(
+                    "/Applications/Jamf Protect.app",
+                    "com.jamf.protect",
+                    "Jamf Protect",
+                    "JamfProtect",
+                ),
+            ],
+            processes: vec![
+                "/Applications/Microsoft Defender.app/Contents/MacOS/wdavdaemon".into(),
+                "/Applications/Jamf Protect.app/Contents/MacOS/JamfProtect".into(),
+            ],
+            ..FakeProbe::default()
+        };
+        let second = FakeProbe {
+            bundles: first.bundles.iter().rev().cloned().collect(),
+            processes: first.processes.iter().rev().cloned().collect(),
+            ..FakeProbe::default()
+        };
+
+        let left = report_for(first);
+        let right = report_for(second);
+
+        assert_eq!(
+            left.products
+                .iter()
+                .map(|product| product.name.clone())
+                .collect::<Vec<_>>(),
+            right
+                .products
+                .iter()
+                .map(|product| product.name.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(report_digest(&left), report_digest(&right));
+    }
+
+    #[test]
+    fn the_bearer_token_is_not_a_curl_argument() {
+        let arguments = curl_arguments(
+            "/tmp/config",
+            "https://mattrax.test/v1/security-agent/report",
+        );
+
+        assert_eq!(arguments.first().map(String::as_str), Some("-q"));
+        assert!(arguments.iter().any(|argument| argument == "--"));
+        assert!(arguments.iter().any(|argument| argument == "--config"));
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| !argument.contains("secret-token")),
+            "the token must never be visible in argv"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_curl_config_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (path, file) = private_config_file().expect("config file");
+        let mode = file.metadata().expect("metadata").permissions().mode();
+
+        assert_eq!(mode & 0o777, 0o600);
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn non_https_report_urls_are_rejected() {
+        let config = config_from_profiles(&[profile(
+            ENDPOINT_PROTECTION_PAYLOAD_TYPE,
+            "<key>ServerURL</key><string>http://mattrax.test</string>\
+             <key>DeviceToken</key><string>token</string>",
+        )]);
+
+        assert!(!config.is_reportable());
+        assert_eq!(
+            post_report(
+                "http://mattrax.test/v1/security-agent/report",
+                "token",
+                b"{}"
+            ),
+            Err("report URL must use https".into())
+        );
     }
 
     #[test]

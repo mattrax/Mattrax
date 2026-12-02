@@ -134,6 +134,8 @@ export type DeviceHealthInput = {
    * counted as protected.
    */
   readonly endpointSecuritySignature?: "verified" | "mismatch" | "unknown" | null;
+  /** False when the reported product is not in Mattrax's catalogue. */
+  readonly endpointSecurityProductKnown?: boolean | null;
   /** Whether the last report says the product is installed. */
   readonly endpointSecurityInstalled?: boolean | null;
   /** Whether the last report says the product is running. */
@@ -685,12 +687,15 @@ export const deriveDeviceHealth = (input: DeviceHealthInput): DeviceHealthSummar
     endpointReportFresh &&
     endpointInstalled &&
     endpointRunning &&
-    input.endpointSecuritySignature === "mismatch"
+    (input.endpointSecurityProductKnown === false ||
+      input.endpointSecuritySignature !== "verified")
   ) {
     reasons.push(
       reason(
         "endpoint_protection_unverified",
-        `${endpointProduct ?? "Endpoint protection"} is running but its code signature does not match the vendor`,
+        input.endpointSecurityProductKnown === false
+          ? `${endpointProduct ?? "Endpoint protection"} is running but is not in Mattrax's catalogue`
+          : `${endpointProduct ?? "Endpoint protection"} is running but its code signature is not verified`,
         "warning",
       ),
     );

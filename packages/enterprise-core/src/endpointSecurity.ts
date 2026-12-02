@@ -6,6 +6,9 @@ import {
   SECURITY_LIMITS,
   compareSecuritySeverity,
   deriveSecurityPosture,
+  looksLikeEndpointSecurityProduct,
+  matchEndpointCatalogueProduct,
+  matchEndpointProductByName,
   resolveReportedEndpointProduct,
   securityEventDedupeKey,
   securityReportProblem,
@@ -114,13 +117,16 @@ export const selectPrimaryEndpointProduct = (
   products: ReadonlyArray<ReportedEndpointProduct>,
 ): ReportedEndpointProduct | null => {
   const score = (product: ReportedEndpointProduct): number => {
-    const healthy = product.running && product.signature !== "mismatch" && product.known;
+    const healthy =
+      product.running && product.known && product.signature === "verified";
 
+    // A known product always outranks an unknown process, even a stopped one,
+    // so an uncatalogued process cannot hide a stopped known agent.
     return (
-      (healthy ? 8 : 0) +
+      (healthy ? 1_000 : 0) +
+      (product.known ? 100 : 0) +
       (product.running ? 4 : 0) +
-      (product.installed ? 2 : 0) +
-      (product.known ? 1 : 0)
+      (product.installed ? 2 : 0)
     );
   };
 
@@ -145,6 +151,11 @@ const normaliseReportedProducts = (
 
   for (const product of products) {
     const normalised = resolveReportedEndpointProduct(product);
+
+    // An uncatalogued name that does not even look like security software is
+    // noise (or an attempted label swap); do not store it as a product.
+    if (!normalised.known && !looksLikeEndpointSecurityProduct(normalised.name)) continue;
+
     const key = productKey(normalised);
 
     if (seen.has(key)) continue;
@@ -189,12 +200,67 @@ const primaryAgent = (
  * function still filters by organisation on every write so a mismatch cannot
  * cross tenants.
  */
+type AgentStatus = {
+  readonly product: string;
+  readonly version?: string | null;
+  readonly installed: boolean;
+  readonly running: boolean;
+  readonly source?: "mattrax-agent" | "os" | "provider";
+  readonly signature?: "verified" | "mismatch" | "unknown";
+  readonly known?: boolean;
+  readonly catalogueProductId?: string | null;
+  readonly checkedInAt?: string;
+};
+
+const summaryCatalogueProduct = (product: string) =>
+  matchEndpointProductByName(product) ??
+  matchEndpointCatalogueProduct({ id: product, executable: product });
+
+const agentStatusFromRow = (row: AgentRow) => ({
+  product: row.product,
+  version: row.version ?? null,
+  installed: row.installed,
+  running: row.running,
+  source: row.source as "mattrax-agent" | "os" | "provider",
+  signature: row.signature,
+  known: row.known,
+  catalogueProductId: row.catalogueProductId,
+  lastCheckInAt: row.lastCheckInAt?.toISOString() ?? null,
+  lastDetectionAt: row.lastDetectionAt?.toISOString() ?? null,
+  lastDetectionSeverity: row.lastDetectionSeverity,
+});
+
+const agentIsVerified = (
+  status: Pick<AgentStatus, "installed" | "running" | "known" | "signature"> | null,
+): boolean =>
+  status != null &&
+  status.installed &&
+  status.running &&
+  status.known !== false &&
+  status.signature === "verified";
+
+/**
+ * Persist one agent state report and its detections.
+ *
+ * Device identity has already been proved by the caller (device token or a
+ * tenant-scoped provider token resolved to a device in the same tenant). The
+ * function still filters by organisation on every write so a mismatch cannot
+ * cross tenants.
+ *
+ * A provider can deliver detections without an agent summary. That must never
+ * synthesise a missing agent or overwrite the collector's signature evidence:
+ * without a summary the existing agent row is left alone and only events are
+ * recorded. A summary from a provider keeps the existing signature, known flag
+ * and catalogue id, because those are claims only a device-signed collector can
+ * refresh.
+ */
 export const recordSecurityReport = (input: {
   readonly db: EnterpriseDb;
   readonly organizationId: string;
   readonly deviceId: string;
   readonly platform: "apple" | "win" | "android";
-  readonly agent: SecurityAgentStatus;
+  /** Omitted by event-only provider webhooks. */
+  readonly agent?: SecurityAgentStatus;
   /**
    * Per-product inventory from a collector. When present it drives the
    * device-level agent state so posture and health reflect the best product,
@@ -206,6 +272,8 @@ export const recordSecurityReport = (input: {
   readonly providerId?: string | null;
   readonly providerKind: EndpointSecurityProviderKind;
   readonly now: Date;
+  /** Test seam; production uses SECURITY_LIMITS.maxEventsPerDevice. */
+  readonly maxEventsPerDevice?: number;
 }): Effect.Effect<
   {
     readonly accepted: number;
@@ -217,18 +285,96 @@ export const recordSecurityReport = (input: {
 > =>
   Effect.gen(function* () {
     const now = input.now;
-    const checkedInAt = input.agent.checkedInAt
+    const checkedInAt = input.agent?.checkedInAt
       ? clampToPast(mysqlSafe(new Date(input.agent.checkedInAt)), now)
       : now;
     const reportedProducts =
       input.products === undefined ? null : normaliseReportedProducts(input.products);
-    const agentStatus =
-      reportedProducts === null ? input.agent : primaryAgent(reportedProducts, checkedInAt);
-    const primaryCatalogueId =
-      reportedProducts === null
-        ? null
-        : (selectPrimaryEndpointProduct(reportedProducts)?.catalogueId ?? null);
+    const requestedAgent: AgentStatus | null =
+      reportedProducts !== null
+        ? ({
+            ...primaryAgent(reportedProducts, checkedInAt),
+            catalogueProductId: selectPrimaryEndpointProduct(reportedProducts)?.catalogueId ?? null,
+            known: (selectPrimaryEndpointProduct(reportedProducts)?.catalogueId ?? null) !== null,
+          } satisfies AgentStatus)
+        : (input.agent ?? null);
 
+    const existingRows = yield* input.db
+      .select()
+      .from(securityAgent)
+      .where(
+        and(
+          eq(securityAgent.organizationId, input.organizationId),
+          eq(securityAgent.deviceId, input.deviceId),
+        ),
+      )
+      .limit(1);
+    const previous = existingRows[0] ?? null;
+
+    // Detections-only provider reports must not create or rewrite agent state.
+    const preserveCollectorEvidence =
+      input.providerKind !== "mattrax-agent" && reportedProducts === null && previous !== null;
+
+    let agentToWrite: AgentRow | null = null;
+    const previousStatus = previous === null ? null : agentStatusFromRow(previous);
+
+    if (requestedAgent !== null && !preserveCollectorEvidence) {
+      let catalogueProductId = requestedAgent.catalogueProductId ?? null;
+      let known: boolean;
+      let signature = requestedAgent.signature ?? "unknown";
+
+      if (reportedProducts === null) {
+        const resolved = previous?.catalogueProductId
+          ? { id: previous.catalogueProductId }
+          : summaryCatalogueProduct(requestedAgent.product);
+
+        // Never let a provider or legacy summary replace collector evidence.
+        catalogueProductId = previous?.catalogueProductId ?? resolved?.id ?? null;
+        known = previous?.known ?? resolved !== null;
+        signature = previous?.signature ?? "unknown";
+      } else {
+        known = catalogueProductId !== null;
+      }
+
+      agentToWrite = {
+        deviceId: input.deviceId,
+        organizationId: input.organizationId,
+        platform: input.platform,
+        product: requestedAgent.product.trim(),
+        version: requestedAgent.version?.trim() || null,
+        installed: requestedAgent.installed,
+        running: requestedAgent.running,
+        source:
+          requestedAgent.source ??
+          (input.providerKind === "mattrax-agent"
+            ? ("mattrax-agent" as const)
+            : ("provider" as const)),
+        catalogueProductId,
+        known,
+        signature,
+        lastCheckInAt: mysqlSafe(checkedInAt),
+        lastDetectionAt: previous?.lastDetectionAt ?? null,
+        lastDetectionSeverity: previous?.lastDetectionSeverity ?? null,
+        // Recovery clears the episode guard only when the state is genuinely
+        // protected; threat/unverified/stopped keep it so the sweep does not
+        // repeat the alert every run.
+        notifiedUnhealthyAt: agentIsVerified({
+          installed: requestedAgent.installed,
+          running: requestedAgent.running,
+          known,
+          signature,
+        })
+          ? null
+          : (previous?.notifiedUnhealthyAt ?? null),
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+      };
+    }
+
+    const effectiveStatus = agentToWrite === null ? previousStatus : agentStatusFromRow(agentToWrite);
+
+    // Keep the most severe detection in the critical window, not merely the
+    // last one: a critical hit followed by a benign block must still alert.
     const validEvents: Array<{ event: SecurityReportEvent; dedupeKey: string }> = [];
     let rejected = 0;
 
@@ -242,14 +388,13 @@ export const recordSecurityReport = (input: {
         event,
         dedupeKey: securityEventDedupeKey({
           providerKind: input.providerKind,
+          providerId: input.providerId ?? null,
           deviceId: input.deviceId,
           event,
         }),
       });
     }
 
-    // A detection newer than the agent's clock still proves the agent spoke to
-    // us; use the report receive time as the lower bound for "last check-in".
     const latestEventAt = validEvents.reduce<Date | null>((latest, entry) => {
       const at = new Date(entry.event.occurredAt);
 
@@ -258,14 +403,6 @@ export const recordSecurityReport = (input: {
     const lastCheckInAt =
       latestEventAt && latestEventAt > checkedInAt ? latestEventAt : checkedInAt;
 
-    const existing = yield* input.db
-      .select()
-      .from(securityAgent)
-      .where(eq(securityAgent.deviceId, input.deviceId))
-      .limit(1);
-
-    // Keep the most severe detection in the critical window, not merely the
-    // last one: a critical hit followed by a benign block must still alert.
     const recentCriticalEvents = validEvents.filter(
       ({ event }) =>
         event.severity === "critical" &&
@@ -273,6 +410,11 @@ export const recordSecurityReport = (input: {
           SECURITY_LIMITS.criticalDetectionWindowDays * DAY_MS,
     );
     const recentCritical = recentCriticalEvents.length > 0;
+    const previousCriticalFresh =
+      previous?.lastDetectionSeverity === "critical" &&
+      previous.lastDetectionAt !== null &&
+      now.getTime() - previous.lastDetectionAt.getTime() <=
+        SECURITY_LIMITS.criticalDetectionWindowDays * DAY_MS;
     const lastEvent = [...validEvents].sort((left, right) => {
       const severity = compareSecuritySeverity(left.event.severity, right.event.severity);
 
@@ -280,174 +422,217 @@ export const recordSecurityReport = (input: {
 
       return right.event.occurredAt.localeCompare(left.event.occurredAt);
     })[0];
-    const previous = existing[0] ?? null;
-    const lastDetectionAt = recentCritical
-      ? new Date(
-          Math.max(
-            ...recentCriticalEvents.map(({ event }) => new Date(event.occurredAt).getTime()),
-          ),
-        )
-      : lastEvent
-        ? new Date(lastEvent.event.occurredAt)
-        : (previous?.lastDetectionAt ?? null);
-    const lastDetectionSeverity: SecurityEventSeverity | null = recentCritical
-      ? "critical"
-      : (lastEvent?.event.severity ?? previous?.lastDetectionSeverity ?? null);
 
-    const agent = {
-      deviceId: input.deviceId,
-      organizationId: input.organizationId,
-      platform: input.platform,
-      product: agentStatus.product.trim(),
-      version: agentStatus.version?.trim() || null,
-      installed: agentStatus.installed,
-      running: agentStatus.running,
-      source:
-        agentStatus.source ??
-        (input.providerKind === "mattrax-agent"
-          ? ("mattrax-agent" as const)
-          : ("provider" as const)),
-      catalogueProductId: primaryCatalogueId,
-      known: reportedProducts === null || primaryCatalogueId !== null,
-      signature: agentStatus.signature ?? "unknown",
-      lastCheckInAt: mysqlSafe(lastCheckInAt),
-      lastDetectionAt: lastDetectionAt ? mysqlSafe(lastDetectionAt) : null,
-      lastDetectionSeverity,
-      // Recovery clears the episode guard so a later failure alerts again.
-      notifiedUnhealthyAt:
-        agentStatus.installed && agentStatus.running && agentStatus.signature !== "mismatch"
-          ? null
-          : (previous?.notifiedUnhealthyAt ?? null),
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-    };
+    let lastDetectionAt: Date | null;
+    let lastDetectionSeverity: SecurityEventSeverity | null;
 
-    yield* input.db.insert(securityAgent).values(agent).onDuplicateKeyUpdate({ set: agent });
+    if (recentCritical) {
+      lastDetectionAt = new Date(
+        Math.max(...recentCriticalEvents.map(({ event }) => new Date(event.occurredAt).getTime())),
+      );
+      lastDetectionSeverity = "critical";
+    } else if (previousCriticalFresh) {
+      // A later benign event must not erase a critical detection still inside
+      // the alert window.
+      lastDetectionAt = previous.lastDetectionAt;
+      lastDetectionSeverity = "critical";
+    } else {
+      lastDetectionAt = lastEvent ? new Date(lastEvent.event.occurredAt) : null;
+      lastDetectionSeverity = lastEvent?.event.severity ?? null;
+    }
 
-    yield* input.db
-      .update(device)
-      .set({
-        endpointSecurityProduct: agent.product,
-        endpointSecurityVersion: agent.version,
-        endpointSecurityInstalled: agent.installed,
-        endpointSecurityRunning: agent.running,
-        endpointSecuritySource: agent.source,
-        endpointSecuritySignature: agent.signature,
-        endpointSecurityCheckedInAt: agent.lastCheckInAt,
-        endpointSecurityLastDetectionAt: agent.lastDetectionAt,
-        endpointSecurityLastDetectionSeverity: agent.lastDetectionSeverity,
-      })
-      .where(and(eq(device.id, input.deviceId), eq(device.organizationId, input.organizationId)));
-
-    if (reportedProducts !== null) {
-      yield* input.db
-        .delete(securityAgentProduct)
-        .where(eq(securityAgentProduct.deviceId, input.deviceId));
-
-      if (reportedProducts.length > 0)
-        yield* input.db.insert(securityAgentProduct).values(
-          reportedProducts.map((product) => ({
-            deviceId: input.deviceId,
-            organizationId: input.organizationId,
-            productId: productKey(product),
-            catalogueProductId: product.catalogueId,
-            name: product.name.slice(0, SECURITY_LIMITS.maxProductLength),
-            vendor: product.vendor,
-            bundleId: product.bundleId,
-            executable: product.executable,
-            version: product.version,
-            installed: product.installed,
-            running: product.running,
-            teamId: product.teamId,
-            signature: product.signature,
-            lastSeenAt: now,
-            createdAt: now,
-            updatedAt: now,
-          })),
-        );
+    if (agentToWrite) {
+      agentToWrite = {
+        ...agentToWrite,
+        lastCheckInAt: mysqlSafe(lastCheckInAt),
+        lastDetectionAt: lastDetectionAt ? mysqlSafe(lastDetectionAt) : null,
+        lastDetectionSeverity,
+      };
     }
 
     let accepted = 0;
     let duplicates = 0;
 
-    if (validEvents.length > 0) {
-      const keys = [...new Set(validEvents.map((entry) => entry.dedupeKey))];
-      const prior = yield* input.db
-        .select({
-          id: securityEvent.id,
-          dedupeKey: securityEvent.dedupeKey,
-          occurrenceCount: securityEvent.occurrenceCount,
-        })
-        .from(securityEvent)
-        .where(
-          and(
-            eq(securityEvent.organizationId, input.organizationId),
-            inArray(securityEvent.dedupeKey, keys),
-          ),
-        );
-      const priorByKey = new Map(prior.map((row) => [row.dedupeKey, row]));
+    yield* input.db.transaction((tx) =>
+      Effect.gen(function* () {
+        if (agentToWrite) {
+          yield* tx.insert(securityAgent).values(agentToWrite).onDuplicateKeyUpdate({
+            set: agentToWrite,
+          });
 
-      for (const entry of validEvents) {
-        const before = priorByKey.get(entry.dedupeKey);
-
-        if (before) {
-          duplicates += 1;
-          yield* input.db
-            .update(securityEvent)
+          yield* tx
+            .update(device)
             .set({
-              occurrenceCount: before.occurrenceCount + 1,
-              receivedAt: now,
-              updatedAt: now,
+              endpointSecurityProduct: agentToWrite.product,
+              endpointSecurityVersion: agentToWrite.version,
+              endpointSecurityInstalled: agentToWrite.installed,
+              endpointSecurityRunning: agentToWrite.running,
+              endpointSecuritySource: agentToWrite.source,
+              endpointSecuritySignature: agentToWrite.signature,
+              endpointSecurityProductKnown: agentToWrite.known,
+              endpointSecurityCatalogueProductId: agentToWrite.catalogueProductId,
+              endpointSecurityCheckedInAt: agentToWrite.lastCheckInAt,
+              endpointSecurityLastDetectionAt: agentToWrite.lastDetectionAt,
+              endpointSecurityLastDetectionSeverity: agentToWrite.lastDetectionSeverity,
             })
             .where(
               and(
-                eq(securityEvent.id, before.id),
-                eq(securityEvent.organizationId, input.organizationId),
+                eq(device.id, input.deviceId),
+                eq(device.organizationId, input.organizationId),
               ),
             );
-          continue;
         }
 
-        const occurredAt = clampToPast(mysqlSafe(new Date(entry.event.occurredAt)), now);
+        if (reportedProducts !== null) {
+          yield* tx
+            .delete(securityAgentProduct)
+            .where(
+              and(
+                eq(securityAgentProduct.organizationId, input.organizationId),
+                eq(securityAgentProduct.deviceId, input.deviceId),
+              ),
+            );
 
-        yield* input.db.insert(securityEvent).values({
-          id: SecurityEventId.make(),
-          organizationId: input.organizationId,
-          deviceId: input.deviceId,
-          providerId: input.providerId ?? null,
-          providerKind: input.providerKind,
-          dedupeKey: entry.dedupeKey,
-          externalId: entry.event.externalId?.trim() || null,
-          threatName: entry.event.threatName.trim().slice(0, SECURITY_LIMITS.maxThreatNameLength),
-          path: entry.event.path?.trim() || null,
-          action: entry.event.action,
-          severity: entry.event.severity,
-          occurredAt,
-          receivedAt: now,
-          product:
-            entry.event.product?.trim().slice(0, SECURITY_LIMITS.maxProductLength) ?? agent.product,
-          productVersion:
-            entry.event.productVersion?.trim().slice(0, SECURITY_LIMITS.maxProductVersionLength) ??
-            agent.version,
-          detail: entry.event.detail?.trim().slice(0, SECURITY_LIMITS.maxDetailLength) || null,
-          occurrenceCount: 1,
-          notifiedAt: null,
-          createdAt: now,
-          updatedAt: now,
-        });
+          if (reportedProducts.length > 0)
+            yield* tx.insert(securityAgentProduct).values(
+              reportedProducts.map((product) => ({
+                deviceId: input.deviceId,
+                organizationId: input.organizationId,
+                productId: productKey(product),
+                catalogueProductId: product.catalogueId,
+                name: product.name.slice(0, SECURITY_LIMITS.maxProductLength),
+                vendor: product.vendor,
+                bundleId: product.bundleId,
+                executable: product.executable,
+                version: product.version,
+                installed: product.installed,
+                running: product.running,
+                teamId: product.teamId,
+                signature: product.signature,
+                lastSeenAt: now,
+                createdAt: now,
+                updatedAt: now,
+              })),
+            );
+        }
 
-        priorByKey.set(entry.dedupeKey, {
-          id: "pending",
-          dedupeKey: entry.dedupeKey,
-          occurrenceCount: 1,
-        });
-        accepted += 1;
-      }
-    }
+        if (validEvents.length > 0) {
+          const keys = [...new Set(validEvents.map((entry) => entry.dedupeKey))];
+          const prior = yield* tx
+            .select({
+              id: securityEvent.id,
+              dedupeKey: securityEvent.dedupeKey,
+              occurrenceCount: securityEvent.occurrenceCount,
+            })
+            .from(securityEvent)
+            .where(
+              and(
+                eq(securityEvent.organizationId, input.organizationId),
+                eq(securityEvent.deviceId, input.deviceId),
+                inArray(securityEvent.dedupeKey, keys),
+              ),
+            );
+          const priorByKey = new Map(prior.map((row) => [row.dedupeKey, row]));
+
+          for (const entry of validEvents) {
+            const before = priorByKey.get(entry.dedupeKey);
+
+            if (before) {
+              duplicates += 1;
+              yield* tx
+                .update(securityEvent)
+                .set({
+                  occurrenceCount: before.occurrenceCount + 1,
+                  receivedAt: now,
+                  updatedAt: now,
+                })
+                .where(
+                  and(
+                    eq(securityEvent.id, before.id),
+                    eq(securityEvent.organizationId, input.organizationId),
+                  ),
+                );
+              continue;
+            }
+
+            const occurredAt = clampToPast(mysqlSafe(new Date(entry.event.occurredAt)), now);
+
+            yield* tx.insert(securityEvent).values({
+              id: SecurityEventId.make(),
+              organizationId: input.organizationId,
+              deviceId: input.deviceId,
+              providerId: input.providerId ?? null,
+              providerKind: input.providerKind,
+              dedupeKey: entry.dedupeKey,
+              externalId: entry.event.externalId?.trim() || null,
+              threatName: entry.event.threatName
+                .trim()
+                .slice(0, SECURITY_LIMITS.maxThreatNameLength),
+              path: entry.event.path?.trim() || null,
+              action: entry.event.action,
+              severity: entry.event.severity,
+              occurredAt,
+              receivedAt: now,
+              product:
+                entry.event.product?.trim().slice(0, SECURITY_LIMITS.maxProductLength) ??
+                effectiveStatus?.product ??
+                null,
+              productVersion:
+                entry.event.productVersion
+                  ?.trim()
+                  .slice(0, SECURITY_LIMITS.maxProductVersionLength) ??
+                effectiveStatus?.version ??
+                null,
+              detail: entry.event.detail?.trim().slice(0, SECURITY_LIMITS.maxDetailLength) || null,
+              occurrenceCount: 1,
+              notifiedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+
+            priorByKey.set(entry.dedupeKey, {
+              id: "pending",
+              dedupeKey: entry.dedupeKey,
+              occurrenceCount: 1,
+            });
+            accepted += 1;
+          }
+        }
+
+        // Bounded per-device history: the retention sweep is tenant-wide and
+        // may run daily, so a chatty reporter is capped at write time.
+        const cap = input.maxEventsPerDevice ?? SECURITY_LIMITS.maxEventsPerDevice;
+        const stored = yield* tx
+          .select({ id: securityEvent.id })
+          .from(securityEvent)
+          .where(
+            and(
+              eq(securityEvent.organizationId, input.organizationId),
+              eq(securityEvent.deviceId, input.deviceId),
+            ),
+          )
+          .orderBy(asc(securityEvent.occurredAt))
+          .limit(cap + 1);
+
+        if (stored.length > cap)
+          yield* tx.delete(securityEvent).where(
+            inArray(
+              securityEvent.id,
+              stored.slice(0, stored.length - cap).map((row) => row.id),
+            ),
+          );
+      }),
+    );
 
     const settings = yield* loadSecuritySettings(input.db, input.organizationId);
+    const postureAgent =
+      agentToWrite !== null
+        ? agentStatusFromRow(agentToWrite)
+        : previous === null
+          ? null
+          : agentStatusFromRow(previous);
     const posture = deriveSecurityPosture({
-      agent: agentInfo(agent as AgentRow),
+      agent: postureAgent,
       required: settings.requireEndpointProtection,
       now,
     });

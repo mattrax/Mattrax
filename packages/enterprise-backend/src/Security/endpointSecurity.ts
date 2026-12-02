@@ -8,6 +8,7 @@ import { dispatchWebhookEvent } from "@mattrax/mdm-core";
 import {
   SECURITY_LIMITS,
   deriveSecurityPosture,
+  securityAgentProductsProblem,
   normalizeNotificationEmails,
   securityAgentStatusProblem,
   securityPlatformCapability,
@@ -713,21 +714,19 @@ export const ingestSecurityWebhook = (input: {
 
     if (!device) return { ok: false, reason: "device_not_found" };
 
-    const existing = yield* loadSecurityAgent(input.db, provider.organizationId, device.id);
-    const agent = input.payload.agent ?? {
-      product: existing?.product ?? provider.name,
-      version: existing?.version ?? undefined,
-      installed: existing?.installed ?? false,
-      running: existing?.running ?? false,
-      source: "provider" as const,
-    };
+    const productsProblem = securityAgentProductsProblem(input.payload.products ?? []);
+
+    if (productsProblem) return { ok: false, reason: productsProblem };
 
     const result = yield* recordSecurityReport({
       db: input.db,
       organizationId: provider.organizationId,
       deviceId: device.id,
       platform: device.proto,
-      agent,
+      // Omitted when the provider sends detections only. The core leaves the
+      // collector's agent row and signature evidence untouched in that case.
+      agent: input.payload.agent,
+      products: input.payload.products,
       events: input.payload.events,
       providerId: provider.id,
       providerKind: provider.kind,
@@ -907,6 +906,11 @@ export const notifySecuritySignals = (input: {
         required: settings.requireEndpointProtection,
         now,
       });
+
+      // Turning the requirement off stops alerts for stale or never-inventory
+      // devices. Do not mark the episode notified: re-enabling the policy should
+      // alert once for the state it finds.
+      if (!settings.requireEndpointProtection) continue;
 
       if (posture.posture === "protected" || !device) {
         yield* markSecurityAgentNotified(input.db, agent.deviceId, now);

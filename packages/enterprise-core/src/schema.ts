@@ -2937,6 +2937,12 @@ export const device = mysqlTable(
       length: 16,
       enum: ["verified", "mismatch", "unknown"],
     }),
+    /** False when the primary product is not in the catalogue. */
+    endpointSecurityProductKnown: boolean("endpoint_security_product_known"),
+    /** Catalogue id of the primary product, when known. */
+    endpointSecurityCatalogueProductId: varchar("endpoint_security_catalogue_product_id", {
+      length: 64,
+    }),
     endpointSecurityCheckedInAt: timestamp("endpoint_security_checked_in_at"),
     endpointSecurityLastDetectionAt: timestamp("endpoint_security_last_detection_at"),
     endpointSecurityLastDetectionSeverity: varchar("endpoint_security_last_detection_severity", {

@@ -32,6 +32,8 @@ export * from "./assets.js";
 
 export * from "./profiles.js";
 
+export * from "./endpointProtection.js";
+
 export * from "./failure-log.js";
 
 export * from "./service.js";
