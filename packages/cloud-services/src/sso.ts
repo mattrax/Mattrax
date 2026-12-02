@@ -187,7 +187,6 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
       if (!configured) return completionFailure(options.origin, "sso_unavailable");
       const url = new URL(request.url, "http://localhost");
       const code = url.searchParams.get("code");
-      const state = url.searchParams.get("state");
       const db = yield* Db;
 
       /**
@@ -238,45 +237,69 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
           return response;
         });
 
+      const verifyStateCookie = <Purpose extends "sso-state" | typeof APPLE_BYOD_STATE_PURPOSE>(
+        token: string | undefined,
+        purpose: Purpose,
+      ) =>
+        token === undefined
+          ? Effect.succeed(undefined)
+          : verifyToken(options.authSecret!, token, purpose).pipe(
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            );
+
       // Entra answers a denied consent or a failed policy with `error` instead
       // of a code. Log the provider codes, never their description.
       const providerError = url.searchParams.get("error");
+      const queryState = url.searchParams.get("state");
+
+      // The transaction (including the PKCE verifier) stays in the HttpOnly
+      // cookie. The IdP only sees its opaque `state`, so the verifier is never
+      // sent to the provider or exposed in a URL.
+      const dashboardState = yield* verifyStateCookie(
+        request.cookies["__Host-sso_state"],
+        "sso-state",
+      );
+      const byodState = yield* verifyStateCookie(
+        request.cookies[BYOD_STATE_COOKIE],
+        APPLE_BYOD_STATE_PURPOSE,
+      );
+
+      const dashboardOwner =
+        dashboardState !== undefined &&
+        queryState !== null &&
+        dashboardState.transaction.state === queryState
+          ? dashboardState
+          : undefined;
+      const byodOwner =
+        byodState !== undefined && queryState !== null && byodState.transaction.state === queryState
+          ? byodState
+          : undefined;
+      const payload = dashboardOwner ?? byodOwner;
       // The cookie identifies the browser flow that started this sign-in. Only
       // a callback presenting that same state may expire it; otherwise a second
       // tab would wipe the state the first tab still needs.
-      const stateMatches = Boolean(
-        state &&
-        (request.cookies["__Host-sso_state"] === state ||
-          request.cookies[BYOD_STATE_COOKIE] === state),
-      );
+      const stateMatches = payload !== undefined;
 
       if (providerError)
         yield* Effect.logWarning(
           `Azure SSO provider returned an error: ${JSON.stringify(providerError.slice(0, 100))}`,
         );
 
-      if (!code || !state) {
-        // A cancelled BYOD web view returns no code but still carries the
-        // signed state. Detect that purpose so the failure stays in Apple's
-        // authentication session instead of redirecting to the dashboard.
-        if (!code && state) {
-          const possible = yield* verifyToken(
-            options.authSecret!,
-            state,
-            "apple-byod-sso-state",
-          ).pipe(Effect.catch(() => Effect.succeed(undefined)));
-
-          if (possible)
-            return appleByodFailure(
-              providerError
-                ? "idp_rejected"
-                : possible.exp <= Date.now()
-                  ? "state_expired"
-                  : "invalid_request",
-              400,
-              stateMatches,
-            );
-        }
+      if (!code || !queryState) {
+        // A cancelled BYOD web view returns no code. Keep the failure in
+        // Apple's authentication session instead of redirecting to the
+        // dashboard, even when the presented state is not the one this cookie
+        // owns.
+        if (!code && byodState !== undefined)
+          return appleByodFailure(
+            providerError
+              ? "idp_rejected"
+              : byodState.exp <= Date.now()
+                ? "state_expired"
+                : "invalid_request",
+            400,
+            stateMatches,
+          );
 
         return yield* reject({
           code: providerError ? "idp_rejected" : "invalid_request",
@@ -285,31 +308,12 @@ export const ssoRoutes = (options: SsoRoutesOptions) => {
         });
       }
 
-      if (!stateMatches)
+      if (payload === undefined)
         return yield* reject({
           code: "state_mismatch",
           reason: "sso_rejected",
           clearState: false,
         });
-
-      const verified = yield* verifyToken(options.authSecret!, state, [
-        "apple-byod-sso-state",
-        "sso-state",
-      ] as const).pipe(
-        Effect.map((payload) => ({ ok: true as const, payload })),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Azure SSO state verification failed", cause).pipe(
-            Effect.as({ ok: false as const }),
-          ),
-        ),
-      );
-
-      if (!verified.ok)
-        return yield* reject({
-          code: "state_mismatch",
-          reason: "sso_rejected",
-        });
-      const payload = verified.payload;
 
       // Apple account-driven enrollment shares this callback so deployments do
       // not need a second Entra redirect URI. The signed state names the BYOD

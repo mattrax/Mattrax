@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { describe, expect, it } from "vitest";
 import { Db } from "@mattrax/enterprise-core";
@@ -17,7 +17,7 @@ import {
   appleRemotemanagementRedirect,
 } from "./appleByod.js";
 
-const oidcTransaction = (overrides: Record<string, unknown> = {}) => ({
+const oidcTransaction = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
   issuer: "https://login.microsoftonline.com/entra-tenant/v2.0",
   clientId: "client-id",
   state: "state-1",
@@ -28,7 +28,7 @@ const oidcTransaction = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const idTokenClaims = (overrides: Record<string, unknown> = {}) => ({
+const idTokenClaims = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
   iss: "https://login.microsoftonline.com/entra-tenant/v2.0",
   aud: "client-id",
   sub: "subject",
@@ -42,7 +42,7 @@ const idTokenClaims = (overrides: Record<string, unknown> = {}) => ({
 });
 
 type OidcOverrides = {
-  readonly claims?: Record<string, unknown>;
+  readonly claims?: Record<string, Schema.Json | undefined>;
   readonly authorize?: () => Effect.Effect<unknown, unknown>;
   readonly callback?: () => Effect.Effect<unknown, unknown>;
 };
@@ -390,7 +390,9 @@ const byodCallbackRows = () => ({
 describe("BYOD callback security", () => {
   // The callback's IdP exchange uses the shared fetch port, so a fake layer
   // replaces the network without touching globalThis.
-  const runCallback = (input: { readonly oidc?: unknown } & Record<string, unknown>) =>
+  type CallbackInput = ReturnType<typeof callbackInput>["input"];
+
+  const runCallback = (input: CallbackInput) =>
     Effect.runPromise(
       handleAppleByodSsoCallback(input as never).pipe(
         Effect.provideService(AzureOidc, (input.oidc ?? oidc()) as never),

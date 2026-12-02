@@ -1,5 +1,5 @@
 import { AccountId, CredentialId, MemberId, RevisionId } from "@mattrax/crypto";
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
 import type { OAuthError, Oidc } from "effect/oauth";
 import { and, eq } from "drizzle-orm";
 import { authCredentials, schema } from "@mattrax/enterprise-core";
@@ -17,7 +17,7 @@ export type SsoIdentityFailure = {
 
 type AccountRow = typeof schema.account.$inferSelect;
 
-const stringClaim = (claims: Readonly<Record<string, unknown>>, key: string) => {
+const stringClaim = (claims: Readonly<Record<string, Schema.Json>>, key: string) => {
   const value = claims[key];
 
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -68,10 +68,13 @@ export const identityFromIdToken = (
 ):
   | { readonly ok: true; readonly identity: SsoIdentity }
   | { readonly ok: false; readonly failure: SsoIdentityFailure } => {
+  // Id-token claims are JSON by definition; the schema keeps the standard
+  // members typed and leaves provider-specific ones as JSON values.
+  const raw = claims as Readonly<Record<string, Schema.Json>>;
   const email = safeEmail({
-    email: stringClaim(claims, "email"),
-    preferred_username: stringClaim(claims, "preferred_username"),
-    upn: stringClaim(claims, "upn"),
+    email: stringClaim(raw, "email"),
+    preferred_username: stringClaim(raw, "preferred_username"),
+    upn: stringClaim(raw, "upn"),
   });
 
   if (!email)
@@ -80,7 +83,7 @@ export const identityFromIdToken = (
       failure: { code: "unknown_account", reason: "unknown_account", email: null },
     };
 
-  const objectId = stringClaim(claims, "oid") ?? claims.sub;
+  const objectId = stringClaim(raw, "oid") ?? claims.sub;
 
   if (!objectId)
     return {
@@ -88,7 +91,7 @@ export const identityFromIdToken = (
       failure: { code: "idp_rejected", reason: "sso_rejected", email },
     };
 
-  const name = stringClaim(claims, "name");
+  const name = stringClaim(raw, "name");
 
   return {
     ok: true,

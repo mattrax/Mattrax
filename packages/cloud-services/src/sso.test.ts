@@ -202,7 +202,9 @@ const identity = (overrides: Row = {}) => ({
   ...overrides,
 });
 
-const oidcTransaction = (overrides: Record<string, unknown> = {}) => ({
+const TRANSACTION_STATE = "state-1";
+
+const oidcTransaction = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
   issuer: "https://login.microsoftonline.com/entra-tenant/v2.0",
   clientId: "client-id",
   state: "state-1",
@@ -213,7 +215,7 @@ const oidcTransaction = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const oidcClaims = (overrides: Record<string, unknown> = {}) => ({
+const oidcClaims = (overrides: Record<string, Schema.Json | undefined> = {}) => ({
   iss: "https://login.microsoftonline.com/entra-tenant/v2.0",
   aud: "client-id",
   sub: "subject",
@@ -347,9 +349,11 @@ const expectFailure = (
 };
 
 const signedState = async (overrides: Row = {}) => {
-  const state = await stateToken(overrides);
+  const token = await stateToken(overrides);
+  const transaction =
+    (overrides.transaction as { state?: string } | undefined) ?? oidcTransaction();
 
-  return { state, cookie: cookie(state) };
+  return { state: transaction.state ?? TRANSACTION_STATE, token, cookie: cookie(token) };
 };
 
 describe("Entra SSO callback failures", () => {
@@ -397,16 +401,16 @@ describe("Entra SSO callback failures", () => {
   });
 
   it("rejects a foreign signed BYOD state without clearing the victim BYOD cookie", async () => {
-    const state = await stateToken({
+    const victimState = await stateToken({
       purpose: "apple-byod-sso-state",
       tenantId,
       challengeId: "challenge-1",
     });
-    const victimCookie = `__Host-byod_sso_state=${encodeURIComponent("victim-state")}`;
+    const victimCookie = `__Host-byod_sso_state=${encodeURIComponent(victimState)}`;
 
     const response = await serve({
       db: makeDb(),
-      request: callbackRequest(`state=${state}`, victimCookie),
+      request: callbackRequest("state=foreign-state", victimCookie),
       routeOptions: { ...options, origin: "https://verified.example" },
     });
 
@@ -422,7 +426,7 @@ describe("Entra SSO callback failures", () => {
       request: callbackRequest(`code=code&state=${forged}`, cookie(forged)),
     });
 
-    expectFailure(response, "state_mismatch", [forged]);
+    expectFailure(response, "state_mismatch", [forged], { clearsCookie: false });
   });
 
   it("redirects an expired state", async () => {
@@ -829,15 +833,17 @@ describe("No-code Apple BYOD callback", () => {
   });
 
   it("leaves the victim cookies intact so the victim flow still completes", async () => {
-    const attackerState = await byodState({ nonce: "attacker-nonce" });
     const victimState = await byodState();
-    const dashboardState = await stateToken({ nonce: "dashboard-nonce" });
+    const dashboardState = await stateToken({
+      nonce: "dashboard-nonce",
+      transaction: oidcTransaction({ state: "dashboard-state" }),
+    });
     const victimCookies = `${byodCookie(victimState)}; ${cookie(dashboardState)}`;
     const db = makeDb(byodRows());
 
     const attack = await serve({
       db,
-      request: callbackRequest(`state=${attackerState}`, victimCookies),
+      request: callbackRequest("state=attacker-state", victimCookies),
       routeOptions: byodOptions,
     });
 
@@ -852,7 +858,7 @@ describe("No-code Apple BYOD callback", () => {
 
     const completed = await serve({
       db,
-      request: callbackRequest(`code=code&state=${victimState}`, victimCookies),
+      request: callbackRequest(`code=code&state=${TRANSACTION_STATE}`, victimCookies),
       routeOptions: byodOptions,
       oidc: oidc({ callback: () => Effect.succeed({ claims: oidcClaims() }) }),
     });
@@ -875,7 +881,10 @@ describe("No-code Apple BYOD callback", () => {
 
   it("refuses enrollment when the credential cannot be stored", async () => {
     const state = await byodState();
-    const dashboardState = await stateToken({ nonce: "dashboard-nonce" });
+    const dashboardState = await stateToken({
+      nonce: "dashboard-nonce",
+      transaction: oidcTransaction({ state: "dashboard-state" }),
+    });
     const db = makeDb(byodRows());
     const originalInsert = db.insert;
 
@@ -889,7 +898,7 @@ describe("No-code Apple BYOD callback", () => {
       const response = await serve({
         db,
         request: callbackRequest(
-          `code=code&state=${state}`,
+          `code=code&state=${TRANSACTION_STATE}`,
           `${byodCookie(state)}; ${cookie(dashboardState)}`,
         ),
         routeOptions: byodOptions,
@@ -915,7 +924,7 @@ describe("No-code Apple BYOD callback", () => {
     const state = await byodState({ exp: NOW - 1 });
     const response = await serve({
       db: makeDb(),
-      request: callbackRequest(`state=${state}`, byodCookie(state)),
+      request: callbackRequest(`state=${TRANSACTION_STATE}`, byodCookie(state)),
       routeOptions: byodOptions,
     });
 
@@ -931,7 +940,7 @@ describe("No-code Apple BYOD callback", () => {
     const response = await serve({
       db: makeDb(),
       request: callbackRequest(
-        `state=${state}`,
+        `state=${TRANSACTION_STATE}`,
         `${byodCookie(state)}; ${cookie("dashboard-state")}`,
       ),
       routeOptions: byodOptions,
@@ -1114,12 +1123,14 @@ describe("Entra SSO callback success and replay", () => {
     // Tab A is mid sign-in and owns the cookie. Tab B's callback presents its
     // own signed state, which does not match the cookie. Rejecting B must not
     // expire A's state.
-    const { state: tabA } = await signedState();
-    const { state: tabB } = await signedState({ nonce: "nonce-2" });
+    const { state: tabA, cookie: tabACookie } = await signedState();
+    const { state: tabB } = await signedState({
+      transaction: oidcTransaction({ state: "state-2", nonce: "nonce-2" }),
+    });
 
     const response = await serve({
       db,
-      request: callbackRequest(`code=code&state=${tabB}`, cookie(tabA)),
+      request: callbackRequest(`code=code&state=${tabB}`, tabACookie),
     });
 
     expectFailure(response, "state_mismatch", [tabA, tabB], { clearsCookie: false });
@@ -1128,7 +1139,7 @@ describe("Entra SSO callback success and replay", () => {
 
     const completed = await serve({
       db,
-      request: callbackRequest(`code=code&state=${tabA}`, cookie(tabA)),
+      request: callbackRequest(`code=code&state=${tabA}`, tabACookie),
     });
 
     expect(completed.status).toBe(302);
