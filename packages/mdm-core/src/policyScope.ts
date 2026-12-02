@@ -169,6 +169,8 @@ export type PolicyScopeDevice = {
   readonly osVersion?: string | null;
   readonly osBuild?: string | null;
   readonly declarationMode?: string | null;
+  /** Apple enrollment mode; only User Enrollment is BYOD. */
+  readonly enrollmentMode?: string | null;
 };
 
 export type PolicyScopeDeviceAssignment = {
@@ -818,6 +820,7 @@ const classifyPolicyOnChannel = async (args: {
         osEdition: device.osEdition,
         osVersion: device.osVersion,
         osBuild: device.osBuild,
+        enrollmentMode: device.enrollmentMode,
       },
       devicePlatform(device) === "apple"
         ? device.declarationMode === "legacy"

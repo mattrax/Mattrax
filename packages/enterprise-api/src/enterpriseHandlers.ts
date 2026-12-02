@@ -12453,12 +12453,13 @@ const createEnterpriseServiceImpl = ({
                 kind: schema.configuration.kind,
                 scope: schema.configuration.scope,
                 hash: schema.configuration.hash,
-                // Only OS rules need their payload for declarability. Keeping
-                // other configuration bodies out of the page projection avoids
-                // transferring every policy's full JSON just for counts.
+                // Only kinds whose declarability depends on their payload
+                // need it here. Keeping other configuration bodies out of the
+                // page projection avoids transferring every policy's JSON just
+                // for counts.
                 data: sql<
                   unknown | null
-                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' THEN ${schema.configuration.data} ELSE NULL END`,
+                >`CASE WHEN ${schema.configuration.kind} LIKE 'mttx.apple.osUpdate.%' OR ${schema.configuration.kind} = 'mttx.appProtection' THEN ${schema.configuration.data} ELSE NULL END`,
                 // JSON_SEARCH only walks string values, which is exactly what
                 // `containsPolicyVariables` does; the payload never leaves SQL.
                 hasVariables: sql<number>`JSON_SEARCH(${schema.configuration.data}, 'one', '%\${%') IS NOT NULL`,
@@ -13195,7 +13196,14 @@ const createEnterpriseServiceImpl = ({
   const requireApproval = (ctx: ApprovalActor, request: HttpServerRequest, gate: ApprovalGate) =>
     Effect.gen(function* () {
       const at = now();
-      const policies = yield* approvalPoliciesFor(ctx.organization.id, gate.action);
+      let policies = yield* approvalPoliciesFor(ctx.organization.id, gate.action);
+
+      // Selective wipe is a wipe of organisation data. A tenant that already
+      // gates device.wipe must not be able to bypass that gate by choosing the
+      // BYOD-specific action because neither a dedicated policy nor a migration
+      // exists yet.
+      if (policies.length === 0 && gate.action === "device.selective-wipe")
+        policies = yield* approvalPoliciesFor(ctx.organization.id, "device.wipe");
 
       if (policies.length === 0) return;
 
@@ -27017,17 +27025,6 @@ const createEnterpriseServiceImpl = ({
           // Apple: retire the User Enrollment. Removing the MDM profile removes
           // the managed apps, their data and the organisation's key. The
           // device row stays auditable while the device acknowledges.
-          if (device.status === "enrolled")
-            yield* db
-              .update(schema.device)
-              .set({ status: "unenrolling" })
-              .where(
-                and(
-                  eq(schema.device.id, device.id),
-                  eq(schema.device.organizationId, ctx.organization.id),
-                  eq(schema.device.status, "enrolled"),
-                ),
-              );
 
           // Nothing queued can run after the device leaves management; a
           // pending wipe especially must not fire on the way out.
@@ -27047,7 +27044,42 @@ const createEnterpriseServiceImpl = ({
               ),
             );
 
-          yield* applePush.pushAppleDevice(device.id, true);
+          // A User Enrollment has its own APNs token and push magic on the
+          // user channel; waking device_apple would silently skip the device.
+          const userChannels = yield* db
+            .select({
+              deviceId: schema.deviceAppleUser.deviceId,
+              userId: schema.deviceAppleUser.userId,
+            })
+            .from(schema.deviceAppleUser)
+            .where(
+              and(
+                eq(schema.deviceAppleUser.deviceId, device.id),
+                isNotNull(schema.deviceAppleUser.token),
+              ),
+            );
+
+          let pushed = false;
+
+          for (const channel of userChannels)
+            if (yield* applePush.pushAppleUserChannel(channel.deviceId, channel.userId))
+              pushed = true;
+
+          // Push while the device still counts as enrolled; the user-channel
+          // push service refuses an unenrolling device. The row is marked
+          // before returning either way so the next check-in retires it.
+          if (device.status === "enrolled")
+            yield* db
+              .update(schema.device)
+              .set({ status: "unenrolling" })
+              .where(
+                and(
+                  eq(schema.device.id, device.id),
+                  eq(schema.device.organizationId, ctx.organization.id),
+                  eq(schema.device.status, "enrolled"),
+                ),
+              );
+
           const revoked = yield* revokeDeviceCertificates(ctx.organization.id, [device]);
 
           yield* audit(ctx, "device.unenrolled", "device", device.id, {
@@ -27055,8 +27087,17 @@ const createEnterpriseServiceImpl = ({
             mode: "user-enrollment",
             platform: "apple",
             revokedCertificates: revoked,
+            push: pushed ? "pushed" : "skipped",
           });
           yield* reportSeatsInBackground(ctx.organization.id, ctx.account.id);
+
+          if (!pushed)
+            return yield* Effect.fail(
+              new EnterpriseConflict({
+                message:
+                  "Selective wipe was recorded and the device is marked unenrolling, but no user-channel APNs push could be sent. It leaves management on its next check-in. Check the User Enrollment channel and the tenant APNs certificate.",
+              }),
+            );
 
           return { status: "ok" as const };
         }
@@ -32141,6 +32182,33 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
+        // A deployment snapshot is stored JSON, not a trusted write. Re-run
+        // the same per-kind validation the save path uses so a rollback cannot
+        // reintroduce unknown or platform-invalid settings.
+        if (entries.length > 0) {
+          const scopes = Object.fromEntries(
+            entries.map(([kind]) => [kind, snapshotScopes[kind] ?? "device"]),
+          );
+          const kinds = entries.map(([kind]) => kind);
+          const escrow = yield* tenantEscrowFingerprint(ctx.organization.id);
+
+          yield* Effect.forEach(
+            entries,
+            ([kind, data]) =>
+              validateConfiguration(kind, data, {
+                escrowCertificateFingerprintSha256: escrow,
+                scope: scopes[kind] ?? "device",
+                configurationKinds: kinds,
+                configurationScopes: scopes,
+              }).pipe(
+                Effect.mapError(
+                  (message) => new EnterpriseBadRequest({ message: `Cannot roll back "${kind}": ${message}` }),
+                ),
+              ),
+            { concurrency: 1 },
+          );
+        }
+
         // Material rows are not versioned with the configuration snapshot. A
         // rollback that claims an old certificate would leave the current PFX
         // in place and silently deliver the wrong identity, so refuse it.
@@ -35236,18 +35304,6 @@ const createEnterpriseServiceImpl = ({
           );
 
         const body: { name?: string } = payload;
-        const newId = PolicyId.make();
-        yield* db.insert(schema.policy).values({
-          id: newId,
-          organizationId: ctx.organization.id,
-          name: body.name ?? `${source.name} [duplicated]`,
-          notes: source.notes,
-          priority: source.priority ?? 0,
-          enabled: source.enabled ?? true,
-          createdAt: now(),
-          updatedAt: now(),
-        });
-
         const configurations = yield* db
           .select()
           .from(schema.configuration)
@@ -35267,6 +35323,50 @@ const createEnterpriseServiceImpl = ({
               roleKind: ctx.role.roleKind,
             }),
           );
+
+        // Reject a stale or hand-edited row before the duplicate exists, so a
+        // rejected copy cannot leave an empty policy behind.
+        if (configurations.length > 0) {
+          const scopes = Object.fromEntries(
+            configurations.map((configuration) => [
+              configuration.kind,
+              configuration.scope ?? "device",
+            ]),
+          );
+          const kinds = configurations.map((configuration) => configuration.kind);
+          const escrow = yield* tenantEscrowFingerprint(ctx.organization.id);
+
+          yield* Effect.forEach(
+            configurations,
+            (configuration) =>
+              validateConfiguration(configuration.kind, configuration.data as Schema.Json, {
+                escrowCertificateFingerprintSha256: escrow,
+                scope: scopes[configuration.kind] ?? "device",
+                configurationKinds: kinds,
+                configurationScopes: scopes,
+              }).pipe(
+                Effect.mapError(
+                  (message) =>
+                    new EnterpriseBadRequest({
+                      message: `Cannot duplicate "${configuration.kind}": ${message}`,
+                    }),
+                ),
+              ),
+            { concurrency: 1 },
+          );
+        }
+
+        const newId = PolicyId.make();
+        yield* db.insert(schema.policy).values({
+          id: newId,
+          organizationId: ctx.organization.id,
+          name: body.name ?? `${source.name} [duplicated]`,
+          notes: source.notes,
+          priority: source.priority ?? 0,
+          enabled: source.enabled ?? true,
+          createdAt: now(),
+          updatedAt: now(),
+        });
 
         if (configurations.length) {
           const timestamp = now();

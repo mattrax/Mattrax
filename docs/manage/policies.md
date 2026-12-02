@@ -282,9 +282,9 @@ The policy is device-scoped. Mattrax projects it per platform:
 
 | Setting                  | Apple User Enrollment                                              | Android work profile                                                   |
 | ------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `blockCopyPaste`         | `allowOpenFromManagedToUnmanaged`, `allowOpenFromUnmanagedToManaged` false, `requireManagedPasteboard` true | `crossProfilePolicies.crossProfileCopyPaste` = `COPY_FROM_WORK_TO_PERSONAL_DISALLOWED` |
+| `blockCopyPaste`         | `allowOpenFromManagedToUnmanaged`, `allowOpenFromUnmanagedToManaged` false, `requireManagedPasteboard` true | Already the work-profile default (`COPY_FROM_WORK_TO_PERSONAL_DISALLOWED`); Mattrax adds no switch |
 | `blockSaveAs`            | `allowOpenFromManagedToUnmanaged` false                            | `crossProfilePolicies.crossProfileDataSharing` = `CROSS_PROFILE_DATA_SHARING_DISALLOWED` |
-| `requireWorkProfileLock` | Not available; needs an app SDK                                     | `passwordRequirements` with `SCOPE_PROFILE`, `REQUIRE_SEPARATE_WORK_LOCK` and a required password |
+| `requireWorkProfileLock` | Not available; needs an app SDK                                     | A `passwordPolicies` entry with `SCOPE_PROFILE` and `REQUIRE_SEPARATE_WORK_LOCK`; a device-scoped passcode is left untouched |
 | `encryptWorkData`        | Already provided; iOS encrypts managed app data under the user's passcode | `encryptionPolicy` = `ENABLED_WITH_PASSWORD`                   |
 
 Apple's settings are delivered as a `com.apple.applicationaccess` profile (through the
@@ -298,7 +298,9 @@ App protection combines with the tenant's `mttx.android.policy.*` fragments usin
 **stricter-wins** semantics: a work-profile lock, encryption or cross-profile restriction
 in another policy is never lowered. A missing field means "leave the platform default",
 not "disable", and applying the app-protection policy before or after the device policy
-produces the same result.
+produces the same result. A `SCOPE_DEVICE` passcode is never edited to carry the
+profile-only `unifiedLockSettings`; the separate work lock is added as its own
+profile-scoped `passwordPolicies` entry.
 
 Windows app protection (MAM) needs Intune or a wrapped app. The Windows OMA-DM channel
 cannot protect data inside an application, so this policy delivers nothing to Windows and

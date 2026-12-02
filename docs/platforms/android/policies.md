@@ -104,9 +104,9 @@ alone, and applying the policies in either order produces the same result:
 
 | Setting                  | AMAPI field                                                             |
 | ------------------------ | ----------------------------------------------------------------------- |
-| `blockCopyPaste`         | `crossProfilePolicies.crossProfileCopyPaste` = `COPY_FROM_WORK_TO_PERSONAL_DISALLOWED` |
+| `blockCopyPaste`         | Already the work-profile default (`COPY_FROM_WORK_TO_PERSONAL_DISALLOWED`); Mattrax adds no switch |
 | `blockSaveAs`            | `crossProfilePolicies.crossProfileDataSharing` = `CROSS_PROFILE_DATA_SHARING_DISALLOWED` |
-| `requireWorkProfileLock` | `passwordRequirements.passwordScope` = `SCOPE_PROFILE`, `unifiedLockSettings` = `REQUIRE_SEPARATE_WORK_LOCK`, `passwordQuality` = `SOMETHING` |
+| `requireWorkProfileLock` | A `passwordPolicies` entry with `passwordScope` = `SCOPE_PROFILE`, `unifiedLockSettings` = `REQUIRE_SEPARATE_WORK_LOCK`, `passwordQuality` = `SOMETHING` |
 | `encryptWorkData`        | `encryptionPolicy` = `ENABLED_WITH_PASSWORD`                           |
 
 The work profile is the data boundary: these protections apply to every managed app in

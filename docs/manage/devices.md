@@ -870,10 +870,16 @@ organisation data:
 - **Android**: deleting the Google enterprise device removes the work profile and its
   data. The personal profile is untouched.
 
-The action requires a step-up confirmation, can be gated by a
-`device.selective-wipe` four-eyes policy, and is recorded on the device timeline with
-`selectiveWipe: true`. Removed work data cannot be recovered and the device must be
-enrolled again to use work apps.
+The action requires a step-up confirmation and can be gated by a
+`device.selective-wipe` four-eyes policy. If a tenant only has a `device.wipe` policy,
+selective wipe inherits it so the BYOD action cannot bypass the existing wipe gate. The
+action is recorded on the device timeline with `selectiveWipe: true`.
+
+Apple User Enrollment has its own APNs token on the user channel; Mattrax wakes that
+channel rather than the device channel. If no user-channel push can be sent, the request
+reports a conflict (the device is already marked `unenrolling` and leaves management on
+its next check-in) instead of claiming the wipe was delivered. Removed work data cannot be
+recovered and the device must be enrolled again to use work apps.
 
 ## Unenroll and delete
 

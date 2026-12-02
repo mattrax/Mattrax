@@ -305,6 +305,14 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
   if (kind === APP_PROTECTION_CONFIGURATION_KIND) {
     const policy = parseAppProtectionPolicy(record);
     const enabled = APP_PROTECTION_FEATURES.filter((feature) => policy?.[feature] === true);
+    const platforms = new Set<"apple" | "android">();
+
+    for (const feature of enabled) {
+      if (APP_PROTECTION_PLATFORM_SUPPORT.apple.features[feature].status === "supported")
+        platforms.add("apple");
+      if (APP_PROTECTION_PLATFORM_SUPPORT.android.features[feature].status === "supported")
+        platforms.add("android");
+    }
 
     return {
       title: "App protection",
@@ -314,14 +322,12 @@ const describe = (kind: string, data: Schema.Json | undefined) => {
           : enabled.map((feature) => APP_PROTECTION_FEATURE_LABELS[feature]).join(" · "),
       collections: enabled.map((feature) => ({
         label: APP_PROTECTION_FEATURE_LABELS[feature],
-        platform: "android" as const,
+        platform:
+          APP_PROTECTION_PLATFORM_SUPPORT.apple.features[feature].status === "supported"
+            ? ("apple" as const)
+            : ("android" as const),
       })),
-      platforms: [
-        ...(policy?.blockCopyPaste === true || policy?.blockSaveAs === true
-          ? ["apple" as const]
-          : []),
-        "android" as const,
-      ],
+      platforms: [...platforms],
     };
   }
 

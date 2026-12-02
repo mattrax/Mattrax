@@ -642,3 +642,50 @@ describe("derivePolicyPlatformSupport for certificate profiles", () => {
     expect(support.channels).toEqual(["device"]);
   });
 });
+
+describe("app protection scope is User Enrollment only", () => {
+  const scopeFor = (enrollmentMode: "user" | "device", osEdition = "iOS") =>
+    resolvePolicyScope(
+      input({
+        policies: [policy("policy-a")],
+        configurations: [
+          configuration("policy-a", "mttx.appProtection", {
+            data: { blockSaveAs: true },
+          }),
+        ],
+        devices: [device("device-1", { osEdition, enrollmentMode })],
+        deviceAssignments: [{ deviceId: "device-1", policyId: "policy-a", mode: "include" }],
+      }),
+      "policy-a",
+    );
+
+  it("applies to a User Enrollment iOS device", async () => {
+    const scope = await scopeFor("user");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "applies",
+      kinds: ["mttx.appProtection"],
+      unsupportedKinds: [],
+    });
+  });
+
+  it("reports the policy unsupported on supervised iOS", async () => {
+    const scope = await scopeFor("device");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "unsupported-os",
+      reason: "os-unsupported",
+      kinds: [],
+      unsupportedKinds: ["mttx.appProtection"],
+    });
+  });
+
+  it("reports macOS as unsupported even with User Enrollment mode", async () => {
+    const scope = await scopeFor("user", "macOS 15");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "unsupported-os",
+      unsupportedKinds: ["mttx.appProtection"],
+    });
+  });
+});

@@ -40,7 +40,12 @@ describe("deviceAvailableActions", () => {
   });
 
   it("offers Android's full command set including retirement", () => {
-    const actions = deviceAvailableActions({ proto: "android", status: "enrolled" });
+    const actions = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "COMPANY_OWNED",
+      managementMode: "PROFILE_OWNER",
+    });
 
     expect(actions).toEqual(
       expect.arrayContaining([
@@ -161,6 +166,40 @@ describe("deviceAvailableActions", () => {
 
     expect(androidByod).toContain("selective-wipe");
     expect(androidByod).not.toContain("wipe");
+  });
+
+  it("fails closed when Android ownership or management mode is unknown", () => {
+    const unknown = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: null,
+      managementMode: null,
+    });
+
+    expect(unknown).not.toContain("wipe");
+    expect(unknown).not.toContain("selective-wipe");
+
+    const profileOwnerWithoutOwnership = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: null,
+      managementMode: "PROFILE_OWNER",
+    });
+
+    expect(profileOwnerWithoutOwnership).not.toContain("selective-wipe");
+  });
+
+  it("keeps selective wipe when a device reports an unrelated capability list", () => {
+    const actions = deviceAvailableActions({
+      proto: "apple",
+      status: "enrolled",
+      enrollmentMode: "user",
+      capabilities: ["lock", "restart"],
+    });
+
+    expect(actions).toContain("selective-wipe");
+    expect(actions).not.toContain("wipe");
+    expect(actions).not.toContain("return-to-service");
   });
 
   it("refuses selective wipe on an Android Device Owner", () => {

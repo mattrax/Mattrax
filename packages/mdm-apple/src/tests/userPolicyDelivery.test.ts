@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HttpClientTest } from "./httpClient.js";
 import { Effect } from "effect";
+import type { Schema } from "effect";
 import { schema } from "@mattrax/enterprise-core";
 import { MdmOrigin } from "@mattrax/management-backend";
 import { ManagementBackendEnterpriseLive } from "@mattrax/mdm-apple";
@@ -42,9 +43,9 @@ const device = (id: string, udid: string) => ({
   lastSeenAt: now,
 });
 
-const appleState = (deviceId: string) => ({
+const appleState = (deviceId: string, enrollmentMode: "device" | "user" = "device") => ({
   deviceId,
-  enrollmentMode: "device",
+  enrollmentMode,
   token: "646576696365",
   pushMagic: "device-magic",
   topic: "com.apple.mgmt.External.org-1",
@@ -90,6 +91,9 @@ const setup = (options: {
   identitySource?: "manual" | "managed-apple-account";
   seedUserChannel?: boolean;
   channelUserId?: string;
+  enrollmentMode?: "device" | "user";
+  osEdition?: string;
+  configuration?: Row;
 }) => {
   const db = makeDb({
     [tableName(schema.organization)]: [organization("org-1")],
@@ -97,9 +101,12 @@ const setup = (options: {
       {
         ...device("device-1", "udid-1"),
         ...(options.sharedIpad ? { osEdition: "iPadOS 18.4" } : {}),
+        ...(options.osEdition ? { osEdition: options.osEdition } : {}),
       },
     ],
-    [tableName(schema.deviceApple)]: [appleState("device-1")],
+    [tableName(schema.deviceApple)]: [
+      appleState("device-1", options.enrollmentMode ?? "device"),
+    ],
     [tableName(schema.scepIssuedCertificate)]: [
       {
         serial: "a1b2c3",
@@ -111,7 +118,9 @@ const setup = (options: {
       },
     ],
     [tableName(schema.policy)]: [policy],
-    [tableName(schema.configuration)]: [userConfiguration(options.scope ?? "user")],
+    [tableName(schema.configuration)]: [
+      options.configuration ?? userConfiguration(options.scope ?? "user"),
+    ],
     [tableName(schema.devicePolicy)]: [
       { deviceId: "device-1", policyId: "policy-1", mode: "include" },
     ],
@@ -404,5 +413,76 @@ describe("user channel identity", () => {
 
     expect(items.configurations).toEqual([]);
     expect(items.activations).toEqual([]);
+  });
+});
+
+describe("app protection on the Apple user channel", () => {
+  const kind = "mttx.appProtection";
+  const identifier = configurationDeclarationIdentifier("policy-1", kind);
+
+  const appProtectionConfiguration = (data: Schema.JsonObject): Row => ({
+    policyId: "policy-1",
+    kind,
+    scope: "user",
+    data,
+    hash: "hash-app-protection",
+  });
+
+  it("serves an Apple projection to an iOS User Enrollment channel", async () => {
+    const { backend } = setup({
+      bound: true,
+      enrollmentMode: "user",
+      osEdition: "iOS 18.1",
+      configuration: appProtectionConfiguration({ blockSaveAs: true }),
+    });
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations.map((item) => item.identifier)).toContain(identifier);
+  });
+
+  it("does not serve it to a supervised Shared iPad user channel", async () => {
+    const { backend } = setup({
+      bound: true,
+      sharedIpad: true,
+      enrollmentMode: "device",
+      configuration: appProtectionConfiguration({ blockSaveAs: true }),
+    });
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations.map((item) => item.identifier)).not.toContain(identifier);
+    expect(
+      await run(backend.getAppleDeclaration(userScope, "configuration", identifier)),
+    ).toBeNull();
+  });
+
+  it("does not serve it to a macOS user channel", async () => {
+    const { backend } = setup({
+      bound: true,
+      enrollmentMode: "user",
+      osEdition: "macOS 15",
+      configuration: appProtectionConfiguration({ blockSaveAs: true }),
+    });
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations.map((item) => item.identifier)).not.toContain(identifier);
+  });
+
+  it("does not advertise an Android-only configuration as an Apple declaration", async () => {
+    const { backend } = setup({
+      bound: true,
+      enrollmentMode: "user",
+      osEdition: "iOS 18.1",
+      configuration: appProtectionConfiguration({ requireWorkProfileLock: true }),
+    });
+
+    const items = await run(backend.getAppleDeclarationItems(userScope));
+
+    expect(items.configurations.map((item) => item.identifier)).not.toContain(identifier);
+    expect(
+      await run(backend.getAppleDeclaration(userScope, "configuration", identifier)),
+    ).toBeNull();
   });
 });

@@ -155,7 +155,9 @@ export const APP_PROTECTION_PLATFORM_SUPPORT: Record<
     summary:
       "A personally-owned Android device is managed through its work profile. The work profile can have its own lock, and copy/paste and file sharing between the work and personal profiles can be blocked.",
     features: {
-      blockCopyPaste: supported,
+      blockCopyPaste: inherent(
+        "Android already blocks copying from a work app into a personal app by default; Mattrax does not add another switch for it.",
+      ),
       blockSaveAs: supported,
       requireWorkProfileLock: supported,
       encryptWorkData: supported,
@@ -291,9 +293,9 @@ export const androidAppProtectionPolicy = (value: unknown): Schema.JsonObject | 
 
   const crossProfilePolicies: Record<string, Schema.Json> = {};
 
-  if (policy.blockCopyPaste === true)
-    crossProfilePolicies["crossProfileCopyPaste"] = "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED";
-
+  // COPY_FROM_WORK_TO_PERSONAL_DISALLOWED is AMAPI's default, so blockCopyPaste
+  // is inherent to the work profile and must not emit a switch that looks like
+  // it added the protection.
   if (policy.blockSaveAs === true)
     crossProfilePolicies["crossProfileDataSharing"] = "CROSS_PROFILE_DATA_SHARING_DISALLOWED";
 
@@ -304,13 +306,16 @@ export const androidAppProtectionPolicy = (value: unknown): Schema.JsonObject | 
 
   // A separate work lock is the Android equivalent of an app PIN: the person
   // unlocks work before a work app opens, while the personal profile keeps its
-  // own lock.
+  // own lock. This belongs in passwordPolicies: the legacy passwordRequirements
+  // object is deprecated and rejects unifiedLockSettings.
   if (policy.requireWorkProfileLock === true)
-    fragment["passwordRequirements"] = {
-      passwordScope: "SCOPE_PROFILE",
-      unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
-      passwordQuality: "SOMETHING",
-    };
+    fragment["passwordPolicies"] = [
+      {
+        passwordScope: "SCOPE_PROFILE",
+        unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+        passwordQuality: "SOMETHING",
+      },
+    ];
 
   if (policy.encryptWorkData === true) fragment["encryptionPolicy"] = "ENABLED_WITH_PASSWORD";
 
@@ -325,48 +330,18 @@ const asJsonObject = (value: Schema.Json | undefined): JsonObject | undefined =>
 const asString = (value: Schema.Json | undefined): string | undefined =>
   Schema.is(Schema.String)(value) ? value : undefined;
 
-/** Combine the two directional AMAPI copy/paste restrictions. */
-const stricterCopyPaste = (
-  left: Schema.Json | undefined,
-  right: Schema.Json | undefined,
-): string | undefined => {
-  const restrictions = new Set<"work-to-personal" | "personal-to-work">();
+const ANDROID_CROSS_PROFILE_COPY_PASTE_STRICTNESS = new Map<string, number>([
+  ["CROSS_PROFILE_COPY_PASTE_UNSPECIFIED", 0],
+  ["CROSS_PROFILE_COPY_PASTE_ALLOWED", 0],
+  ["COPY_FROM_WORK_TO_PERSONAL_DISALLOWED", 1],
+]);
 
-  for (const value of [asString(left), asString(right)]) {
-    if (value === "CROSS_PROFILE_COPY_PASTE_DISALLOWED") return value;
-    if (value === "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED") restrictions.add("work-to-personal");
-    if (value === "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED") restrictions.add("personal-to-work");
-  }
-
-  if (restrictions.size === 2) return "CROSS_PROFILE_COPY_PASTE_DISALLOWED";
-  if (restrictions.has("work-to-personal")) return "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED";
-  if (restrictions.has("personal-to-work")) return "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED";
-
-  return asString(left) ?? asString(right);
-};
-
-/** Combine the two directional AMAPI data-sharing restrictions. */
-const stricterDataSharing = (
-  left: Schema.Json | undefined,
-  right: Schema.Json | undefined,
-): string | undefined => {
-  const restrictions = new Set<"work-to-personal" | "personal-to-work">();
-
-  for (const value of [asString(left), asString(right)]) {
-    if (value === "CROSS_PROFILE_DATA_SHARING_DISALLOWED") return value;
-    if (value === "DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED")
-      restrictions.add("work-to-personal");
-    if (value === "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED")
-      restrictions.add("personal-to-work");
-  }
-
-  if (restrictions.size === 2) return "CROSS_PROFILE_DATA_SHARING_DISALLOWED";
-  if (restrictions.has("work-to-personal")) return "DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED";
-  if (restrictions.has("personal-to-work"))
-    return "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED";
-
-  return asString(left) ?? asString(right);
-};
+const ANDROID_CROSS_PROFILE_DATA_SHARING_STRICTNESS = new Map<string, number>([
+  ["CROSS_PROFILE_DATA_SHARING_UNSPECIFIED", 0],
+  ["CROSS_PROFILE_DATA_SHARING_ALLOWED", 0],
+  ["DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED", 1],
+  ["CROSS_PROFILE_DATA_SHARING_DISALLOWED", 2],
+]);
 
 const ANDROID_ENCRYPTION_STRICTNESS = new Map<string, number>([
   ["ENCRYPTION_POLICY_UNSPECIFIED", 0],
@@ -387,14 +362,6 @@ const ANDROID_PASSWORD_QUALITY_STRICTNESS = new Map<string, number>([
   ["ALPHABETIC", 4],
   ["ALPHANUMERIC", 5],
   ["COMPLEX", 6],
-]);
-
-const ANDROID_PASSWORD_SCOPE_STRICTNESS = new Map<string, number>([
-  ["SCOPE_UNSPECIFIED", 0],
-  ["SCOPE_PROFILE", 1],
-  // A device-wide passcode constrains more than a work-profile-only lock, so
-  // it survives when an app-protection policy asks for the profile scope.
-  ["SCOPE_DEVICE", 2],
 ]);
 
 const ANDROID_UNIFIED_LOCK_STRICTNESS = new Map<string, number>([
@@ -429,6 +396,77 @@ const stricterString = (
  * policy produces the same policy. A missing field in either document means
  * "leave the platform default", not "disable".
  */
+const passwordPolicyScope = (entry: JsonObject): string =>
+  asString(entry["passwordScope"]) ?? "SCOPE_UNSPECIFIED";
+
+/**
+ * Merge one password policy entry without moving a profile-only lock onto a
+ * device-scoped requirement. AMAPI rejects unifiedLockSettings unless the
+ * entry's passwordScope is SCOPE_PROFILE, so a device-scoped entry is left
+ * exactly as the device policy wrote it and a separate profile entry carries
+ * the app-protection lock.
+ */
+const mergePasswordPolicy = (device: JsonObject, protection: JsonObject): JsonObject => {
+  const scope = passwordPolicyScope(protection);
+  const merged = { ...device };
+
+  for (const [key, value] of Object.entries(protection)) {
+    if (key === "passwordQuality")
+      merged[key] =
+        stricterString(merged[key], value, ANDROID_PASSWORD_QUALITY_STRICTNESS) ?? value;
+    else if (key === "unifiedLockSettings") {
+      if (scope === "SCOPE_PROFILE")
+        merged[key] =
+          stricterString(merged[key], value, ANDROID_UNIFIED_LOCK_STRICTNESS) ?? value;
+    } else if (merged[key] === undefined) merged[key] = value;
+  }
+
+  return merged;
+};
+
+const mergePasswordPolicies = (
+  existing: Schema.Json | undefined,
+  protection: ReadonlyArray<JsonObject>,
+): Array<Schema.Json> => {
+  const policies = Array.isArray(existing)
+    ? existing.map((entry) =>
+        entry !== null && Schema.is(Schema.JsonObject)(entry) ? { ...entry } : entry,
+      )
+    : [];
+
+  for (const entry of protection) {
+    const scope = passwordPolicyScope(entry);
+    const index = policies.findIndex(
+      (candidate) =>
+        candidate !== null &&
+        Schema.is(Schema.JsonObject)(candidate) &&
+        passwordPolicyScope(candidate) === scope,
+    );
+
+    if (index >= 0) {
+      const current = policies[index];
+
+      if (current !== null && Schema.is(Schema.JsonObject)(current))
+        policies[index] = mergePasswordPolicy(current, entry);
+    } else policies.push({ ...entry });
+  }
+
+  // Deterministic order keeps the compiled policy byte-identical whichever
+  // document was merged first. AMAPI treats the entries as a set by scope.
+  const order = (entry: Schema.Json) =>
+    entry !== null && Schema.is(Schema.JsonObject)(entry)
+      ? passwordPolicyScope(entry) === "SCOPE_DEVICE"
+        ? 0
+        : passwordPolicyScope(entry) === "SCOPE_UNSPECIFIED"
+          ? 1
+          : 2
+      : 3;
+
+  policies.sort((left, right) => order(left) - order(right));
+
+  return policies;
+};
+
 export const mergeAndroidAppProtectionPolicy = (
   policy: JsonObject,
   protection: JsonObject,
@@ -444,9 +482,19 @@ export const mergeAndroidAppProtectionPolicy = (
 
   for (const [key, value] of Object.entries(protectionCross)) {
     if (key === "crossProfileCopyPaste")
-      cross[key] = stricterCopyPaste(baseCross[key], value) ?? value;
+      cross[key] =
+        stricterString(
+          baseCross[key],
+          value,
+          ANDROID_CROSS_PROFILE_COPY_PASTE_STRICTNESS,
+        ) ?? value;
     else if (key === "crossProfileDataSharing")
-      cross[key] = stricterDataSharing(baseCross[key], value) ?? value;
+      cross[key] =
+        stricterString(
+          baseCross[key],
+          value,
+          ANDROID_CROSS_PROFILE_DATA_SHARING_STRICTNESS,
+        ) ?? value;
     else if (cross[key] === undefined) cross[key] = value;
   }
 
@@ -460,27 +508,20 @@ export const mergeAndroidAppProtectionPolicy = (
 
   if (encryption !== undefined) result["encryptionPolicy"] = encryption;
 
-  const basePassword = asJsonObject(policy["passwordRequirements"]);
-  const protectionPassword = asJsonObject(protection["passwordRequirements"]);
+  // passwordRequirements is deprecated and forbids unifiedLockSettings, so the
+  // projection never writes it. Existing device requirements are untouched and
+  // the work-profile lock lives in passwordPolicies.
+  const protectionPassword = Array.isArray(protection["passwordPolicies"])
+    ? protection["passwordPolicies"].filter((entry): entry is JsonObject =>
+        entry !== null && Schema.is(Schema.JsonObject)(entry),
+      )
+    : [];
 
-  if (basePassword || protectionPassword) {
-    const password = { ...(basePassword ?? {}) };
-
-    for (const [key, value] of Object.entries(protectionPassword ?? {})) {
-      if (key === "passwordQuality")
-        password[key] =
-          stricterString(password[key], value, ANDROID_PASSWORD_QUALITY_STRICTNESS) ?? value;
-      else if (key === "passwordScope")
-        password[key] =
-          stricterString(password[key], value, ANDROID_PASSWORD_SCOPE_STRICTNESS) ?? value;
-      else if (key === "unifiedLockSettings")
-        password[key] =
-          stricterString(password[key], value, ANDROID_UNIFIED_LOCK_STRICTNESS) ?? value;
-      else if (password[key] === undefined) password[key] = value;
-    }
-
-    result["passwordRequirements"] = password;
-  }
+  if (protectionPassword.length > 0)
+    result["passwordPolicies"] = mergePasswordPolicies(
+      policy["passwordPolicies"],
+      protectionPassword,
+    );
 
   return result;
 };

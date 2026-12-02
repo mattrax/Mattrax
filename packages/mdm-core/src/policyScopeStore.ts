@@ -239,6 +239,7 @@ export const loadPolicyScopeResolutionInput = (
             osVersion: s.device.osVersion,
             osBuild: s.device.osBuild,
             declarationMode: s.deviceApple.declarationMode,
+            enrollmentMode: s.deviceApple.enrollmentMode,
           })
           .from(s.device)
           .leftJoin(s.deviceApple, eq(s.deviceApple.deviceId, s.device.id))

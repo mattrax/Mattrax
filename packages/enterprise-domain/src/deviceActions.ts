@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { APP_PROTECTION_CONFIGURATION_KIND } from "./appProtection.js";
 import { isMacOsDevice } from "./deviceHealth.js";
 import { normalizeAppleDeviceName } from "./deviceInventory.js";
 import {
@@ -488,8 +489,10 @@ const supportsReturnToService = (input: DeviceActionInput): boolean => {
 const fullWipeSupported = (input: DeviceActionInput): boolean => {
   if (input.proto === "apple") return input.enrollmentMode !== "user";
 
+  // Fail closed: an Android device with no reported ownership is not known to
+  // be company-owned, so it must not be offered a full erase.
   if (input.proto === "android")
-    return input.ownership?.trim().toUpperCase() !== "PERSONALLY_OWNED";
+    return input.ownership?.trim().toUpperCase() === "COMPANY_OWNED";
 
   return true;
 };
@@ -510,9 +513,10 @@ export const selectiveWipeSupported = (input: DeviceActionInput): boolean => {
     const managementMode = input.managementMode?.trim().toUpperCase();
 
     // Deleting the work profile only makes sense on a personally-owned,
-    // profile-owner device. A Device Owner (fully managed or provisioned)
-    // device has no work profile to delete and must use a device wipe instead.
-    return ownership === "PERSONALLY_OWNED" && managementMode !== "DEVICE_OWNER";
+    // profile-owner device. Require both positively: an unknown mode is not
+    // proof that a work profile exists, and a Device Owner (fully managed or
+    // provisioned) has no work profile to delete.
+    return ownership === "PERSONALLY_OWNED" && managementMode === "PROFILE_OWNER";
   }
 
   return false;
@@ -631,6 +635,12 @@ export const deviceAvailableActions = (
     !actions.includes("unenroll")
   )
     actions.push("unenroll");
+
+  // A capability list describes the commands a device implements; it does not
+  // list Mattrax's selective wipe lifecycle, so keep the BYOD action when the
+  // device qualifies even if the list narrowed everything else.
+  if (status === "enrolled" && selectiveWipeSupported(input) && !actions.includes("selective-wipe"))
+    actions.push("selective-wipe");
 
   if (status === "unenrolling")
     return actions.filter((action) => action === "unenroll" || action === "sync");
@@ -914,7 +924,9 @@ export const APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND = "mttx.apple.lockScre
  * an imperative command and never has a declaration report.
  */
 export const isDeclarableAppleConfigurationKind = (kind: string): boolean =>
-  kind === "mttx.apple.device" || /^mttx\.apple\.(custom|certificate|declaration)\..+/.test(kind);
+  kind === "mttx.apple.device" ||
+  kind === APP_PROTECTION_CONFIGURATION_KIND ||
+  /^mttx\.apple\.(custom|certificate|declaration)\..+/.test(kind);
 
 /** Normalise line endings, trim the message and reject an empty value. */
 export const normalizeAppleLockScreenMessage = (

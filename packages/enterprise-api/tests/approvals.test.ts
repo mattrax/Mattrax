@@ -1,7 +1,9 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+import { makeApnsService } from "@mattrax/apns";
+import { sealSecret } from "@mattrax/crypto";
 import { createEnterpriseService, scriptWritePayloadHash } from "@mattrax/enterprise-api";
-import { EnterpriseBadRequest } from "@mattrax/enterprise-domain";
+import { EnterpriseBadRequest, EnterpriseConflict } from "@mattrax/enterprise-domain";
 import {
   makeDb,
   request,
@@ -36,7 +38,7 @@ const submit = <A, E>(effect: Effect.Effect<A, E, any>) => runEffect(Effect.resu
 
 const isFailure = (outcome: any) => outcome._tag === "Failure";
 
-const makeContext = (options: { solo?: boolean } = {}) => {
+const makeContext = (options: { solo?: boolean; apns?: any } = {}) => {
   const db = makeDb();
 
   for (const key of Object.keys(accounts) as AccountKey[]) {
@@ -150,6 +152,7 @@ const makeContext = (options: { solo?: boolean } = {}) => {
       // SAFETY: the fake implements only the auth methods these tests exercise.
       auth: auth as any,
       authSecret,
+      apns: options.apns,
     }),
   );
 
@@ -978,6 +981,159 @@ describe("BYOD destructive actions", () => {
     expect(isFailure(outcome)).toBe(true);
     expect((outcome as any).failure).toBeInstanceOf(EnterpriseBadRequest);
     expect((outcome as any).failure.message).toContain("Apple User Enrollment");
+  });
+});
+
+describe("BYOD selective wipe approvals", () => {
+  it("inherits a tenant device.wipe approval policy", async () => {
+    const context = makeContext();
+    context.db.store.device.push({
+      id: "device-1",
+      organizationId: "org-1",
+      proto: "apple",
+      status: "enrolled",
+      name: "Personal iPhone",
+      serial: "SERIAL-1",
+      model: "iPhone15,2",
+      dmIdentifier: "enrollment-1",
+      osEdition: "iOS",
+      osVersion: "18.1",
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+    context.db.store.device_apple.push({
+      deviceId: "device-1",
+      organizationId: "org-1",
+      enrollmentMode: "user",
+    });
+    seedPolicy(context, { action: "device.wipe" });
+
+    const outcome = await submit(
+      context.service.deviceAction(request(headers("owner")), "org-1", "device-1", {
+        action: "selective-wipe",
+      }),
+    );
+
+    expect(isFailure(outcome)).toBe(true);
+    expect((outcome as any).failure._tag).toBe("ApprovalRequired");
+    expect(context.db.store.approval_request).toHaveLength(1);
+  });
+});
+
+describe("BYOD selective wipe delivery", () => {
+  const seedByod = (context: Context, options: { channel: boolean }) => {
+    context.db.store.device.push({
+      id: "device-1",
+      organizationId: "org-1",
+      proto: "apple",
+      status: "enrolled",
+      name: "Personal iPhone",
+      serial: "SERIAL-1",
+      model: "iPhone15,2",
+      dmIdentifier: "enrollment-1",
+      osEdition: "iOS",
+      osVersion: "18.1",
+      enrolledAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+    context.db.store.device_apple.push({
+      deviceId: "device-1",
+      organizationId: "org-1",
+      enrollmentMode: "user",
+      declarationMode: "ddm",
+    });
+    context.db.store.device_command.push({
+      id: "erase-1",
+      organizationId: "org-1",
+      deviceId: "device-1",
+      requestType: "EraseDevice",
+      status: "queued",
+      payload: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    if (options.channel)
+      context.db.store.device_apple_user.push({
+        deviceId: "device-1",
+        userId: "user-1",
+        token: "75736572",
+        pushMagic: "user-magic",
+        topic: "com.apple.mgmt.External.org-1",
+      });
+  };
+
+  const seedApnsCertificate = async (context: Context) => {
+    const key = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    const jwk = await crypto.subtle.exportKey("jwk", key.privateKey);
+    const encryptedKey = await sealSecret(authSecret, JSON.stringify(jwk));
+    const table = Object.keys(context.db.store).find((name) => name.includes("push_certificate"));
+
+    if (!table) throw new Error("push certificate table not found");
+    context.db.store[table]!.push({
+      organizationId: "org-1",
+      certPem: "CERT",
+      encryptedKey,
+      topic: "com.apple.mgmt.External.org-1",
+    });
+  };
+
+  it("pushes the User Enrollment channel, marks unenrolling and cancels pending erase", async () => {
+    const pushes: Array<{ pushToken: string; pushMagic: string }> = [];
+    const context = makeContext({
+      apns: makeApnsService({
+        name: "test",
+        available: true,
+        push: (request) =>
+          Effect.sync(() => {
+            pushes.push({ pushToken: request.pushToken, pushMagic: request.pushMagic });
+          }),
+      }),
+    });
+    seedByod(context, { channel: true });
+    await seedApnsCertificate(context);
+
+    const outcome = await submit(
+      context.service.deviceAction(request(headers("owner")), "org-1", "device-1", {
+        action: "selective-wipe",
+      }),
+    );
+
+    expect(isFailure(outcome)).toBe(false);
+    expect(pushes).toEqual([{ pushToken: "75736572", pushMagic: "user-magic" }]);
+    expect(context.db.store.device.find((row: any) => row.id === "device-1")).toMatchObject({
+      status: "unenrolling",
+    });
+    expect(context.db.store.device_command.find((row: any) => row.id === "erase-1")).toMatchObject({
+      status: "cancelled",
+    });
+  });
+
+  it("does not report success when no user-channel push can be made", async () => {
+    const context = makeContext();
+    seedByod(context, { channel: false });
+
+    const outcome = await submit(
+      context.service.deviceAction(request(headers("owner")), "org-1", "device-1", {
+        action: "selective-wipe",
+      }),
+    );
+
+    expect(isFailure(outcome)).toBe(true);
+    expect((outcome as any).failure).toBeInstanceOf(EnterpriseConflict);
+    expect((outcome as any).failure.message).toContain("no user-channel APNs push");
+    expect(context.db.store.device.find((row: any) => row.id === "device-1")).toMatchObject({
+      status: "unenrolling",
+    });
   });
 });
 

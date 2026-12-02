@@ -24,30 +24,36 @@ describe("app protection policy", () => {
       }),
     ).toEqual({
       crossProfilePolicies: {
-        crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
         crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
       },
-      passwordRequirements: {
-        passwordScope: "SCOPE_PROFILE",
-        unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
-        passwordQuality: "SOMETHING",
-      },
+      passwordPolicies: [
+        {
+          passwordScope: "SCOPE_PROFILE",
+          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+          passwordQuality: "SOMETHING",
+        },
+      ],
       encryptionPolicy: "ENABLED_WITH_PASSWORD",
     });
   });
 
   it("only emits the Android settings that were turned on", () => {
-    expect(androidAppProtectionPolicy({ blockCopyPaste: true })).toEqual({
+    // COPY_FROM_WORK_TO_PERSONAL_DISALLOWED is AMAPI's default, so the policy
+    // adds nothing for blockCopyPaste.
+    expect(androidAppProtectionPolicy({ blockCopyPaste: true })).toBeNull();
+    expect(androidAppProtectionPolicy({ blockSaveAs: true })).toEqual({
       crossProfilePolicies: {
-        crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
+        crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
       },
     });
     expect(androidAppProtectionPolicy({ requireWorkProfileLock: true })).toEqual({
-      passwordRequirements: {
-        passwordScope: "SCOPE_PROFILE",
-        unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
-        passwordQuality: "SOMETHING",
-      },
+      passwordPolicies: [
+        {
+          passwordScope: "SCOPE_PROFILE",
+          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+          passwordQuality: "SOMETHING",
+        },
+      ],
     });
   });
 
@@ -118,16 +124,17 @@ describe("app protection policy", () => {
 
   describe("stricter-wins merge", () => {
     const device = {
-      passwordRequirements: {
-        passwordScope: "SCOPE_DEVICE",
-        unifiedLockSettings: "ALLOW_UNIFIED_WORK_AND_PERSONAL_LOCK",
-        passwordQuality: "COMPLEX",
-        passwordMinimumLength: 12,
-      },
+      passwordPolicies: [
+        {
+          passwordScope: "SCOPE_DEVICE",
+          passwordQuality: "COMPLEX",
+          passwordMinimumLength: 12,
+        },
+      ],
       encryptionPolicy: "ENABLED_WITHOUT_PASSWORD",
       crossProfilePolicies: {
-        crossProfileCopyPaste: "COPY_FROM_PERSONAL_TO_WORK_DISALLOWED",
-        crossProfileDataSharing: "DATA_SHARING_FROM_PERSONAL_TO_WORK_DISALLOWED",
+        crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_ALLOWED",
+        crossProfileDataSharing: "DATA_SHARING_FROM_WORK_TO_PERSONAL_DISALLOWED",
         crossProfileIntentFilters: [],
       },
     };
@@ -138,22 +145,54 @@ describe("app protection policy", () => {
       encryptWorkData: true,
     })!;
 
-    it("keeps the stricter device password, encryption and sharing controls", () => {
+    it("leaves the device passcode and adds a separate profile lock", () => {
       expect(mergeAndroidAppProtectionPolicy(device, protection)).toMatchObject({
-        passwordRequirements: {
-          // The stricter device-wide passcode survives; the separate work lock
-          // and the stronger password quality survive alongside it.
-          passwordScope: "SCOPE_DEVICE",
-          unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
-          passwordQuality: "COMPLEX",
-          passwordMinimumLength: 12,
-        },
+        // The device-scoped policy is never mutated to carry a profile-only
+        // unifiedLockSettings (AMAPI rejects that combination).
+        passwordPolicies: [
+          {
+            passwordScope: "SCOPE_DEVICE",
+            passwordQuality: "COMPLEX",
+            passwordMinimumLength: 12,
+          },
+          {
+            passwordScope: "SCOPE_PROFILE",
+            unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+            passwordQuality: "SOMETHING",
+          },
+        ],
         encryptionPolicy: "ENABLED_WITH_PASSWORD",
         crossProfilePolicies: {
-          crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_DISALLOWED",
+          // blockCopyPaste is Android's default, so app protection does not
+          // emit a copy/paste switch and the device policy value survives.
+          crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_ALLOWED",
           crossProfileDataSharing: "CROSS_PROFILE_DATA_SHARING_DISALLOWED",
           crossProfileIntentFilters: [],
         },
+      });
+      expect("passwordRequirements" in device).toBe(false);
+    });
+
+    it("keeps a stricter same-scope profile policy and adds the work lock", () => {
+      const profileDevice = {
+        passwordPolicies: [
+          {
+            passwordScope: "SCOPE_PROFILE",
+            passwordQuality: "COMPLEX",
+            passwordMinimumLength: 12,
+          },
+        ],
+      };
+
+      expect(mergeAndroidAppProtectionPolicy(profileDevice, protection)).toMatchObject({
+        passwordPolicies: [
+          {
+            passwordScope: "SCOPE_PROFILE",
+            passwordQuality: "COMPLEX",
+            passwordMinimumLength: 12,
+            unifiedLockSettings: "REQUIRE_SEPARATE_WORK_LOCK",
+          },
+        ],
       });
     });
 
@@ -172,10 +211,10 @@ describe("app protection policy", () => {
       });
 
       expect(merged).toMatchObject({
-        passwordRequirements: device.passwordRequirements,
+        passwordPolicies: device.passwordPolicies,
         encryptionPolicy: "ENABLED_WITHOUT_PASSWORD",
         crossProfilePolicies: {
-          crossProfileCopyPaste: "CROSS_PROFILE_COPY_PASTE_DISALLOWED",
+          crossProfileCopyPaste: "COPY_FROM_WORK_TO_PERSONAL_DISALLOWED",
         },
       });
     });
@@ -192,6 +231,11 @@ describe("app protection policy", () => {
     expect(appProtectionPlatformConfigured("windows", policy)).toBe(false);
 
     expect(appProtectionPlatformConfigured("apple", { blockCopyPaste: false })).toBe(false);
+
+    // Android's work profile already blocks copy from work to personal, so
+    // that setting adds no switch and must not be reported as configured.
+    expect(appProtectionPlatformConfigured("android", { blockCopyPaste: true })).toBe(false);
+    expect(appProtectionPlatformConfigured("apple", { blockCopyPaste: true })).toBe(true);
   });
 
   it("states the limits of each platform", () => {
@@ -202,6 +246,7 @@ describe("app protection policy", () => {
     expect(APP_PROTECTION_PLATFORM_SUPPORT.android.features.requireWorkProfileLock.status).toBe(
       "supported",
     );
+    expect(APP_PROTECTION_PLATFORM_SUPPORT.android.features.blockCopyPaste.status).toBe("inherent");
 
     for (const feature of [
       "blockCopyPaste",

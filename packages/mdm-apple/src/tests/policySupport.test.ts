@@ -136,7 +136,12 @@ describe("scopeConfigurationsToDevice", () => {
 
   it("scopes app protection to iOS/iPadOS and reports macOS as unsupported", async () => {
     const data = { blockCopyPaste: true, blockSaveAs: true };
-    const iphone = { proto: "apple", osEdition: "iOS", osVersion: "18.1" };
+    const iphone = {
+      proto: "apple",
+      osEdition: "iOS",
+      osVersion: "18.1",
+      enrollmentMode: "user" as const,
+    };
 
     const supported = await scopeConfigurationsToDevice(
       [configuration("mttx.appProtection", data)],

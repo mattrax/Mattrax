@@ -2802,6 +2802,56 @@ describe("enterprise service policy flow", () => {
     });
   });
 
+  it("re-validates app protection on rollback and duplicate", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const policy = await runEffect(
+      service.createPolicy(request(headers), tenant.id, { name: "BYOD" }),
+    );
+
+    await runEffect(
+      service.patchPolicy(request(headers), tenant.id, policy.id, {
+        configurations: {
+          "mttx.appProtection": { blockCopyPaste: true, requireWorkProfileLock: true },
+        },
+      }),
+    );
+
+    db.store.policy_deployment.push({
+      id: "bad-app-protection",
+      organizationId: tenant.id,
+      policyId: policy.id,
+      version: 1000,
+      snapshot: { "mttx.appProtection": { blockCopyPaste: true, pin: "1234" } },
+      createdByAccountId: null,
+      createdAt: new Date(NOW),
+    });
+
+    await expect(
+      runEffect(
+        service.rollbackPolicy(request(headers), tenant.id, policy.id, "bad-app-protection"),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    // A stored row can also predate validation. Duplication re-checks it
+    // before creating the copy.
+    const stored = db.store.configuration.find(
+      (row: any) => row.policyId === policy.id && row.kind === "mttx.appProtection",
+    );
+    stored.data = { blockCopyPaste: true, pin: "1234" };
+
+    await expect(
+      runEffect(
+        service.duplicatePolicy(request(headers), tenant.id, policy.id, { name: "Copy" }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    expect(db.store.policy.filter((row: any) => row.name === "Copy")).toHaveLength(0);
+  });
+
   it("rejects patching policies outside the tenant", async () => {
     const { db, service, headers } = await makeContext();
 

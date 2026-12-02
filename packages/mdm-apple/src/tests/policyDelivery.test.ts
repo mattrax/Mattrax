@@ -265,6 +265,69 @@ describe("Apple app protection delivery", () => {
     // A supervised iOS device is not BYOD and gets no inert profile either.
     expect(await identifiers("iOS", "device")).not.toContain(identifier);
   });
+
+  it("serves the profile behind the legacy declaration to a BYOD device", async () => {
+    const backend = ManagementBackendEnterpriseLive.make({
+      db: make("iOS", "user", { blockCopyPaste: true, blockSaveAs: true }) as any,
+      origin,
+      authSecret,
+    });
+    const identifier = configurationDeclarationIdentifier("policy-1", kind);
+    const declaration = await run(
+      backend.getAppleDeclaration(appleScope, "configuration", identifier),
+    );
+
+    expect(declaration?.Payload).toMatchObject({
+      ProfileURL: expect.stringContaining(
+        `/mdm/apple/profiles/device-1/policy-1/${kind}?token=`,
+      ),
+    });
+
+    const profile = await run(
+      backend.getAppleProfile!("policy-1" as never, kind, "device-1" as never),
+    );
+    expect(profile).not.toBeNull();
+
+    const text = new TextDecoder().decode(profile!.content);
+    expect(text).toContain("com.apple.applicationaccess");
+    expect(text).toContain("allowOpenFromManagedToUnmanaged");
+    expect(text).toContain("requireManagedPasteboard");
+  });
+
+  it("does not serve the app-protection profile to a non-BYOD device", async () => {
+    for (const [osEdition, enrollmentMode] of [
+      ["iOS", "device"],
+      ["macOS 15", "user"],
+    ] as const) {
+      const backend = ManagementBackendEnterpriseLive.make({
+        db: make(osEdition, enrollmentMode) as any,
+        origin,
+        authSecret,
+      });
+
+      expect(
+        await run(backend.getAppleProfile!("policy-1" as never, kind, "device-1" as never)),
+      ).toBeNull();
+    }
+  });
+
+  it("does not advertise an Android-only configuration on Apple", async () => {
+    const identifier = configurationDeclarationIdentifier("policy-1", kind);
+    const backend = ManagementBackendEnterpriseLive.make({
+      db: make("iOS", "user", { requireWorkProfileLock: true }) as any,
+      origin,
+      authSecret,
+    });
+    const items = await run(backend.getAppleDeclarationItems(appleScope));
+
+    expect(items.configurations.map((item) => item.identifier)).not.toContain(identifier);
+    expect(
+      await run(backend.getAppleDeclaration(appleScope, "configuration", identifier)),
+    ).toBeNull();
+    expect(
+      await run(backend.getAppleProfile!("policy-1" as never, kind, "device-1" as never)),
+    ).toBeNull();
+  });
 });
 
 describe("Windows command delivery uses resolved policy", () => {

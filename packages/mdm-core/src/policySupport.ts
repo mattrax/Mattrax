@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import { appleAppProtectionPayload } from "@mattrax/enterprise-domain";
 import { parseConfigurationKind } from "./configuration.ts";
 import { compareOsVersion } from "./version.ts";
 
@@ -66,7 +67,27 @@ export type PolicyDeliveryDevice = {
   readonly osEdition?: string | null;
   readonly osVersion?: string | null;
   readonly osBuild?: string | null;
+  /** Apple enrollment mode; only User Enrollment is BYOD. */
+  readonly enrollmentMode?: string | null;
 };
+
+/**
+ * Whether one app-protection configuration can be delivered to an Apple
+ * device.
+ *
+ * Apple's projection is managed open-in, which only exists for a personally
+ * owned iOS/iPadOS User Enrollment. A missing Apple projection payload means
+ * the configuration only carries Android settings, so Apple must not advertise
+ * a declaration identifier it cannot serve.
+ */
+export const appleAppProtectionDeliverable = (input: {
+  readonly osFamily: AppleOsFamily | null;
+  readonly enrollmentMode?: string | null;
+  readonly data: Schema.Json | undefined;
+}): boolean =>
+  input.osFamily === "iOS" &&
+  input.enrollmentMode?.trim().toLowerCase() === "user" &&
+  appleAppProtectionPayload(input.data) !== null;
 
 const appleDeviceOs = (device: PolicyDeliveryDevice, support?: ApplePolicySupport) => ({
   family: support?.osFamily(device.osEdition) ?? null,
@@ -211,11 +232,22 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
     // Enrollment has a managed open-in subset. macOS, watchOS, tvOS and
     // visionOS must not be given an inert applicationaccess profile.
     if (parsed.type === "appProtection") {
-      if (apple.family !== null && apple.family !== "iOS") {
+      if (
+        !appleAppProtectionDeliverable({
+          osFamily: apple.family,
+          enrollmentMode: device.enrollmentMode,
+          data: configuration.data,
+        })
+      ) {
         skipped.push({
           policyId: configuration.policyId,
           kind: configuration.kind,
-          reason: "app protection is only available on iOS/iPadOS User Enrollment",
+          reason:
+            apple.family !== "iOS"
+              ? "app protection is only available on iOS/iPadOS User Enrollment"
+              : device.enrollmentMode !== "user"
+                ? "app protection is only delivered to an Apple User Enrollment (BYOD) device"
+                : "this app protection configuration has no Apple projection (its settings only apply to Android)",
         });
         continue;
       }
