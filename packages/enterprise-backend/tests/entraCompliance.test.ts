@@ -11,7 +11,7 @@ import {
 } from "../src/Compliance/entraCompliance.ts";
 import { schema as s } from "../src/schema.ts";
 import type { EnterpriseDevice } from "../src/schema.ts";
-import { makeDb } from "./helpers.js";
+import { defaultTables, makeDb } from "./helpers.js";
 
 const now = new Date("2026-11-20T12:00:00.000Z");
 
@@ -587,7 +587,7 @@ describe("Entra compliance ordered rules in the reporting pipeline", () => {
       syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
     );
 
-    expect(first).toMatchObject({ status: "ok", evaluated: 1, changed: 1, reported: 0, skipped: 1 });
+    expect(first).toMatchObject({ status: "ok", evaluated: 1, changed: 0, reported: 0, skipped: 1 });
     expect(calls).toEqual([]);
     expect(patches).toEqual([]);
     expect(db.store.entra_compliance_device).toEqual([]);
@@ -824,5 +824,199 @@ it("reads requiredProfile evidence from the device's effective policy scope", as
       previewTenantEntraCompliance({ db, organizationId: "org-1", now, deviceId: "device-2" }),
     );
     expect(single.devices.map((item) => item.deviceId)).toEqual(["device-2"]);
+  });
+});
+
+describe("Entra compliance review regressions", () => {
+  const webhook = (db: ReturnType<typeof makeDb>, organizationId: string) =>
+    db.store.webhook_endpoint.push({
+      id: "webhook-1",
+      organizationId,
+      url: "https://hooks.example.com/entra",
+      secret: "sealed",
+      secretPrefix: "whsec_test",
+      description: null,
+      eventFilters: [ENTRA_COMPLIANCE_WEBHOOK_EVENT],
+      enabled: true,
+      lastDeliveryAt: null,
+      lastDeliveryStatus: null,
+      consecutiveFailures: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+  it("backfills Graph after a webhook-only report when the ack is turned on", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { reportWebhook: true, windowsGraphAcknowledged: false });
+    device(db, "org-1");
+    webhook(db, "org-1");
+    const { graph, calls, patches } = fakeGraph();
+
+    const first = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(first).toMatchObject({ status: "ok", reported: 1, failed: 0 });
+    expect(calls).toEqual([]);
+    expect(db.store.entra_compliance_device[0]!.lastWebhookState).toBe("compliant");
+    expect(db.store.entra_compliance_device[0]!.lastGraphState ?? null).toBeNull();
+
+    db.store.entra_compliance_config[0]!.windowsGraphAcknowledged = true;
+    const second = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        graph,
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(second).toMatchObject({ status: "ok", changed: 1, reported: 1 });
+    expect(calls).toEqual([
+      { tenantId: "11111111-1111-1111-1111-111111111111", deviceId: "aad-device-1" },
+    ]);
+    expect(patches).toEqual([
+      {
+        tenantId: "11111111-1111-1111-1111-111111111111",
+        objectId: "entra-object-1",
+        isCompliant: true,
+        isManaged: true,
+      },
+    ]);
+    expect(db.store.entra_compliance_device[0]!.lastGraphState).toBe("compliant");
+    // The webhook already held this state, so it must not be sent twice.
+    expect(db.store.webhook_delivery).toHaveLength(1);
+  });
+
+  it("clears a stale Entra compliance value when the device becomes unknown", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1");
+    const { graph, patches } = fakeGraph();
+
+    await run(syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }));
+    db.store.device[0]!.status = undefined;
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", graph, now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", reported: 1 });
+    expect(patches.at(-1)).toMatchObject({ isCompliant: false, isManaged: false });
+    expect(db.store.entra_compliance_device[0]!.lastGraphState).toBe("unknown");
+  });
+
+  it("keeps a legacy BYOD device compliant when rules were never migrated", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      includeOsPolicy: false,
+      rules: null,
+      platforms: ["ios"],
+      reportWebhook: false,
+      reportWindowsGraph: false,
+    });
+    device(db, "org-1", {
+      id: "device-ios",
+      name: "Phone",
+      proto: "apple",
+      osEdition: "iOS",
+      serial: "SERIAL-IOS",
+      entraDeviceId: null,
+    });
+    db.store.device_apple.push({
+      deviceId: "device-ios",
+      enrollmentId: "BYOD-1",
+      enrollmentMode: "user",
+      awaitingConfiguration: false,
+      configured: true,
+    });
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+    const phone = preview.devices[0]!;
+
+    expect(phone.reportedState).toBe("compliant");
+    expect(phone.ruleStates).toEqual([]);
+    expect(phone.reasons.map((reason) => reason.code)).not.toContain("rule.managed.failed");
+  });
+
+  it("evaluates only one device for a single-device preview", async () => {
+    const deviceReads: number[] = [];
+    const db = makeDb({}, defaultTables, (table, rows) => {
+      if (table === "device") deviceReads.push(rows.length);
+    });
+    configure(db, "org-1");
+    device(db, "org-1");
+    device(db, "org-1", { id: "device-2", name: "Other", serial: "SERIAL-2" });
+
+    const preview = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, deviceId: "device-1" }),
+    );
+
+    expect(preview.devices.map((item) => item.deviceId)).toEqual(["device-1"]);
+    expect(deviceReads.length).toBeGreaterThan(0);
+    expect(Math.max(...deviceReads)).toBe(1);
+  });
+
+  it("paginates the fleet preview and reports truncation", async () => {
+    const db = makeDb();
+    configure(db, "org-1");
+    device(db, "org-1", { id: "device-1", name: "A" });
+    device(db, "org-1", { id: "device-2", name: "B", serial: "SERIAL-2" });
+    device(db, "org-1", { id: "device-3", name: "C", serial: "SERIAL-3" });
+
+    const first = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, limit: 2 }),
+    );
+    const second = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, limit: 2, offset: 2 }),
+    );
+
+    expect(first.devices.map((item) => item.name)).toEqual(["A", "B"]);
+    expect(first.truncated).toBe(true);
+    expect(second.devices.map((item) => item.name)).toEqual(["C"]);
+    expect(second.truncated).toBe(false);
+  });
+
+  it("audits a reason-only change without a state transition", async () => {
+    const db = makeDb();
+    configure(db, "org-1", { reportWebhook: true, reportWindowsGraph: false });
+    device(db, "org-1");
+    webhook(db, "org-1");
+
+    await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", authSecret: "test-secret", now }),
+    );
+    // Keep every channel's reported state but change the explanation, as a
+    // tenant rule edit would.
+    const journal = db.store.entra_compliance_device[0]!;
+    journal.lastReasons = [{ code: "rule.old", label: "Old", source: "rule", severity: "info" }];
+
+    const outcome = await run(
+      syncTenantEntraCompliance({ db, organizationId: "org-1", authSecret: "test-secret", now }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", changed: 0, skipped: 1 });
+    expect(
+      db.store.audit_log.filter((row: any) => row.action === "entra.compliance_reasons_changed"),
+    ).toHaveLength(1);
+  });
+
+  it("reports a tenant-level sweep error as errored, not disabled", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      rules: [{ id: "from-a-newer-build", enabled: true, graceMinutes: 0 }],
+    });
+    device(db, "org-1");
+
+    const scheduled = await run(runScheduledEntraCompliance({ db, now, concurrency: 1 }));
+
+    expect(scheduled).toMatchObject({ due: 1, succeeded: 0, errored: 1, disabled: 0 });
   });
 });

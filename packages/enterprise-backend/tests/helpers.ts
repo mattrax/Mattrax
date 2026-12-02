@@ -72,7 +72,7 @@ const isDrizzleTable = (value: unknown): value is DrizzleTable => isTable(value)
 const columnKeys = new WeakMap<object, string>();
 
 // oxlint-disable-next-line quality/no-chained-type-assertions -- Entries are filtered by the runtime table predicate immediately above.
-const defaultTables = Object.fromEntries(
+export const defaultTables = Object.fromEntries(
   Object.entries(schema).filter(([, value]) => isDrizzleTable(value)),
 ) as unknown as Record<string, DrizzleTable>;
 

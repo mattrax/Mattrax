@@ -142,8 +142,12 @@ export const ENTRA_COMPLIANCE_RULE_LABELS: Readonly<Record<EntraComplianceRuleId
   osMinimum: "OS minimum",
 };
 
+/**
+ * Migrated defaults. The legacy configuration only ever enforced health plus
+ * the OS minimum, so the rule list must not add `managed` implicitly: doing so
+ * would newly fail Apple BYOD devices without the tenant opting in.
+ */
 export const DEFAULT_ENTRA_COMPLIANCE_RULES: ReadonlyArray<EntraComplianceRule> = [
-  { id: "managed", enabled: true, graceMinutes: 0 },
   { id: "osMinimum", enabled: true, graceMinutes: 0 },
 ];
 
@@ -276,17 +280,16 @@ const clamp = (value: number | undefined, fallback: number, maximum: number) => 
   return Math.min(Math.max(Math.trunc(value), 0), maximum);
 };
 
-/** Keep the first rule for an id; a duplicate is rejected before merge. */
-const uniqueRules = (rules: ReadonlyArray<EntraComplianceRule>): EntraComplianceRule[] => {
+/** Duplicates are a policy ambiguity, not something to silently collapse. */
+const assertUniqueRules = (rules: ReadonlyArray<EntraComplianceRule>): void => {
   const seen = new Set<string>();
 
-  return rules.filter((rule) => {
-    if (seen.has(rule.id)) return false;
+  for (const rule of rules) {
+    if (seen.has(rule.id))
+      throw new Error(`The "${rule.id}" compliance rule appears more than once.`);
 
     seen.add(rule.id);
-
-    return true;
-  });
+  }
 };
 
 /** Enable/disable the OS-minimum rule so the legacy field cannot drift. */
@@ -321,9 +324,11 @@ export const mergeEntraComplianceConfig = (
   current: EntraComplianceConfig,
   patch: PatchEntraComplianceRequest,
 ): EntraComplianceConfig => {
+  if (patch.rules !== undefined) assertUniqueRules(patch.rules);
+
   const rules =
     patch.rules !== undefined
-      ? uniqueRules(patch.rules).map(completeEntraComplianceRule)
+      ? patch.rules.map(completeEntraComplianceRule)
       : patch.includeOsPolicy !== undefined
         ? setOsMinimumRule(current.rules, patch.includeOsPolicy)
         : current.rules.map(completeEntraComplianceRule);
@@ -370,6 +375,11 @@ export const entraComplianceRuleProblem = (rule: EntraComplianceRule): string | 
   )
     return `${rule.id}: grace must be a whole number of minutes between 0 and ${MAX_ENTRA_COMPLIANCE_GRACE_MINUTES}.`;
 
+  const usesThreshold = rule.id === "staleCheckIn" || rule.id === "diskSpace";
+
+  if (rule.threshold !== undefined && !usesThreshold)
+    return `${rule.id}: this rule does not use a threshold.`;
+
   if (rule.id === "staleCheckIn" && rule.threshold !== undefined) {
     if (
       !Number.isInteger(rule.threshold) ||
@@ -388,7 +398,12 @@ export const entraComplianceRuleProblem = (rule: EntraComplianceRule): string | 
       return `diskSpace: free GB must be a whole number between 1 and ${MAX_ENTRA_COMPLIANCE_DISK_GB}.`;
   }
 
-  if (entraComplianceRuleNeedsTarget(rule.id) && !rule.target?.trim())
+  const usesTarget = entraComplianceRuleNeedsTarget(rule.id);
+
+  if (rule.target !== undefined && !usesTarget)
+    return `${rule.id}: this rule does not use a target.`;
+
+  if (usesTarget && !rule.target?.trim())
     return `${rule.id}: choose the ${rule.id === "requiredApp" ? "bundle or package id" : "configuration kind"} to require.`;
 
   if (rule.target !== undefined && rule.target.trim().length > 255)
@@ -1084,7 +1099,16 @@ export const deriveEntraCompliance = (input: DeriveEntraComplianceInput): EntraC
       ...healthReasons(input.health),
     );
   } else {
-    baselineReasons.push(reason("health.healthy", "Device health is healthy.", "health", "info"));
+    baselineReasons.push(
+      reason(
+        "health.healthy",
+        input.health.level === "healthy"
+          ? "Device health is healthy."
+          : `Device health is ${input.health.level}, which this tenant treats as compliant.`,
+        "health",
+        "info",
+      ),
+    );
   }
 
   const baselineState: EntraComplianceState = baselineReasons.some(
@@ -1413,6 +1437,8 @@ export const EntraComplianceDeviceStatus = Schema.Struct({
   lastState: Schema.NullOr(EntraComplianceState),
   lastReportedAt: Schema.NullOr(Schema.String),
   lastError: Schema.NullOr(Schema.String),
+  /** Set when this device could not be evaluated at all. */
+  error: Schema.NullOr(Schema.String),
   nextAttemptAt: Schema.NullOr(Schema.String),
 });
 
@@ -1438,7 +1464,11 @@ export const EntraComplianceStatusResponse = Schema.Struct({
   nextSyncAt: Schema.NullOr(Schema.String),
   lastRunAt: Schema.NullOr(Schema.String),
   lastError: Schema.NullOr(Schema.String),
+  /** Changes on every saved configuration; the UI uses it to reset its draft once. */
+  updatedAt: Schema.NullOr(Schema.String),
   counts: EntraComplianceCounts,
+  /** The counts cover only the evaluated page, not the whole fleet. */
+  truncated: Schema.Boolean,
   capabilities: Schema.Array(EntraComplianceCapabilitySchema),
 });
 

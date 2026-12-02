@@ -84,12 +84,19 @@ export default function EntraCompliancePage() {
   const [healthLevels, setHealthLevels] = createSignal<ReadonlySet<HealthLevel>>(new Set());
   const [rules, setRules] = createSignal<ReadonlyArray<EntraComplianceRule>>([]);
   const [newRuleId, setNewRuleId] = createSignal<EntraComplianceRuleId | "">("");
+  const [initialisedVersion, setInitialisedVersion] = createSignal<string | null>(null);
 
   createEffect(
     () => status.data,
     (data) => {
       if (!data) return;
 
+      // Refetches should not overwrite a draft. Only a new saved configuration
+      // (a changed updatedAt) re-initialises the editor.
+      const version = data.updatedAt ?? "unsaved";
+      if (initialisedVersion() === version) return;
+
+      setInitialisedVersion(version);
       setGrace(data.gracePeriodMinutes);
       setInterval(data.syncIntervalMinutes);
       setPlatforms(new Set(data.platforms as ReadonlyArray<Platform>));
@@ -116,10 +123,20 @@ export default function EntraCompliancePage() {
     meta: { inlineError: true },
     mutationFn: () => enterprise.syncEntraCompliance(params.tenantId),
     onSuccess: (result) => {
+      const graphActive = Boolean(
+        status.data?.reportWindowsGraph && status.data?.windowsGraphAcknowledged,
+      );
+
       toast.success(
-        result.reported > 0 ? "Compliance sent to Entra" : "No compliance changes to send",
+        result.reported > 0
+          ? graphActive
+            ? "Compliance sent to Entra"
+            : "Compliance transitions exported"
+          : "No compliance changes to send",
         {
-          description: `${result.evaluated} evaluated · ${result.changed} changed · ${result.reported} reported · ${result.failed} failed`,
+          description: graphActive
+            ? `${result.evaluated} evaluated · ${result.changed} changed · ${result.reported} reported · ${result.failed} failed`
+            : `${result.evaluated} evaluated · ${result.changed} changed · ${result.reported} exported · ${result.failed} failed. This is a signed webhook export; Apple and Android need Microsoft partner onboarding before Entra can gate access.`,
         },
       );
       void invalidate();

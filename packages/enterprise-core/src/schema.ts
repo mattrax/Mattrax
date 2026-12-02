@@ -1956,6 +1956,16 @@ export const entraComplianceDevice = mysqlTable(
       length: 16,
       enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
     }),
+    /** Last state successfully written to the Entra device object. */
+    lastGraphState: varchar("last_graph_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
+    /** Last state successfully exported to tenant webhooks. */
+    lastWebhookState: varchar("last_webhook_state", {
+      length: 16,
+      enum: ["compliant", "non-compliant", "not-applicable", "unknown"],
+    }),
     /** Last evaluated state before the grace period, for diagnostics. */
     lastEvaluatedState: varchar("last_evaluated_state", {
       length: 16,

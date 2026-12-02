@@ -184,11 +184,19 @@ export const createDirectoryClient = () => ({
         payload,
       }),
     ),
-  previewEntraCompliance: (tenantId: RouteParam, deviceId?: string) =>
+  previewEntraCompliance: (
+    tenantId: RouteParam,
+    deviceId?: string,
+    page?: { readonly limit?: number; readonly offset?: number },
+  ) =>
     identityEndpoint((api) =>
       api.previewEntraCompliance({
         params: { tenantId: required(tenantId, "tenantId") },
-        query: deviceId ? { deviceId } : {},
+        query: {
+          ...(deviceId ? { deviceId } : {}),
+          ...(page?.limit !== undefined ? { limit: page.limit } : {}),
+          ...(page?.offset !== undefined ? { offset: page.offset } : {}),
+        },
       }),
     ),
   syncEntraCompliance: (tenantId: RouteParam) =>

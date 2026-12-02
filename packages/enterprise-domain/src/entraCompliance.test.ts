@@ -783,6 +783,8 @@ describe("Entra compliance rule validation and migration", () => {
     expect(
       entraComplianceRuleProblem(rule({ id: "requiredApp", target: "x".repeat(256) })),
     ).toContain("255");
+    expect(entraComplianceRuleProblem(rule({ threshold: 5 }))).toContain("does not use");
+    expect(entraComplianceRuleProblem(rule({ target: "x" }))).toContain("does not use");
     expect(entraComplianceRulesProblem([rule(), rule({ id: "osMinimum" })])).toBeNull();
     expect(entraComplianceConfigProblem({ rules: [rule({ id: "managed" })] })).toBeNull();
     expect(
@@ -790,14 +792,16 @@ describe("Entra compliance rule validation and migration", () => {
         rules: [rule({ id: "managed" }), rule({ id: "managed" })],
       }),
     ).toContain("more than once");
+    expect(() =>
+      mergeEntraComplianceConfig(config(), {
+        rules: [rule({ id: "managed" }), rule({ id: "managed" })],
+      }),
+    ).toThrow(/more than once/);
   });
 
   it("migrates the OS toggle into the rule list and keeps the legacy default", () => {
     expect(DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules).toEqual(DEFAULT_ENTRA_COMPLIANCE_RULES);
-    expect(DEFAULT_ENTRA_COMPLIANCE_RULES.map((entry) => entry.id)).toEqual([
-      "managed",
-      "osMinimum",
-    ]);
+    expect(DEFAULT_ENTRA_COMPLIANCE_RULES.map((entry) => entry.id)).toEqual(["osMinimum"]);
 
     const disabled = mergeEntraComplianceConfig(config(), { includeOsPolicy: false });
     expect(disabled.includeOsPolicy).toBe(false);
@@ -815,5 +819,17 @@ describe("Entra compliance rule validation and migration", () => {
       rules: [rule({ id: "staleCheckIn" })],
     });
     expect(completed.rules[0]?.threshold).toBe(7);
+  });
+
+  it("labels a tenant-accepted health level without claiming it is healthy", () => {
+    const result = deriveWith({
+      config: { compliantHealthLevels: ["attention"], rules: [] },
+      health: { level: "attention", reasons: [] },
+    });
+
+    expect(result.state).toBe("compliant");
+    expect(result.reasons.find((reason) => reason.code === "health.healthy")?.label).toBe(
+      "Device health is attention, which this tenant treats as compliant.",
+    );
   });
 });

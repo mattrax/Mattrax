@@ -155,7 +155,20 @@ inherits the tenant grace period.
 require `windowsGraphAcknowledged`, because Microsoft only accepts
 `isCompliant`/`isManaged` writes from Intune or an approved MDM app. Until
 it is acknowledged the Windows Graph channel is skipped and the transition can
-still be exported through a webhook.
+still be exported through a webhook. Turning the acknowledgment on backfills
+the current state to Graph even when a webhook already reported it, because the
+two channels keep separate delivery state.
+
+A device that becomes `unknown` or `not-applicable` after a successful Graph
+report clears the stale Entra value (`isCompliant: false`) instead of leaving a
+compliant device object behind. A first-time unknown/not-applicable result does
+not create a blocking report.
+
+Reason-only changes do not push, but they do write a distinct
+`entra.compliance_reasons_changed` audit entry so a rule edit is traceable.
+The settings status shows a bounded sample of the fleet and reports
+`truncated`; `preview` accepts `deviceId`, `limit` and `offset` so a
+single-device view never evaluates the rest of the tenant.
 
 ### Delivery paths
 
@@ -191,12 +204,15 @@ settings status, not by an Entra-side expiry that Mattrax controls.
 ```text
 GET   /api/v1/tenants/:tenantId/identity/compliance
 PATCH /api/v1/tenants/:tenantId/identity/compliance
-GET   /api/v1/tenants/:tenantId/identity/compliance/preview
+GET   /api/v1/tenants/:tenantId/identity/compliance/preview?deviceId=&limit=&offset=
 POST  /api/v1/tenants/:tenantId/identity/compliance/sync
 ```
 
 Reads need `identity.read`; configuration and manual sync need
-`identity.write`. The hourly cron evaluates due tenants. A failed delivery
+`identity.write`, and sync also requires step-up (`sso-policy`). The global
+auth policy treats an account API token or MCP OAuth token as its own proof of
+possession, so those callers do not need a browser step-up grant; a session
+caller without a recent grant receives `StepUpRequired`. The hourly cron evaluates due tenants. A failed delivery
 backs off exponentially from 30 seconds to one hour, and retries on the next
 run without treating the device as already reported.
 

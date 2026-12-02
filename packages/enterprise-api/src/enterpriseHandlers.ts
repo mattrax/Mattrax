@@ -7563,6 +7563,9 @@ const createEnterpriseServiceImpl = ({
    * same live preview the operator inspects, so a settings card cannot show a
    * different fleet than the preview table.
    */
+  // Status is a bounded sample, not another full-fleet run on every GET/PATCH.
+  const ENTRA_COMPLIANCE_STATUS_PAGE_SIZE = 500;
+
   const entraComplianceStatusFor = (organizationId: string) =>
     Effect.gen(function* () {
       const [loaded, linked, preview] = yield* Effect.all(
@@ -7575,7 +7578,11 @@ const createEnterpriseServiceImpl = ({
               .where(eq(schema.ssoConfig.organizationId, organizationId))
               .limit(1),
           ),
-          previewTenantEntraCompliance({ db, organizationId, limit: 10_000 }),
+          previewTenantEntraCompliance({
+            db,
+            organizationId,
+            limit: ENTRA_COMPLIANCE_STATUS_PAGE_SIZE,
+          }),
         ],
         { concurrency: "unbounded" },
       );
@@ -7600,7 +7607,9 @@ const createEnterpriseServiceImpl = ({
         nextSyncAt: row?.nextSyncAt ? iso(row.nextSyncAt) : null,
         lastRunAt: row?.lastRunAt ? iso(row.lastRunAt) : null,
         lastError: row?.lastError ?? null,
+        updatedAt: row?.updatedAt ? iso(row.updatedAt) : null,
         counts: entraComplianceCounts(preview.devices),
+        truncated: preview.truncated,
         capabilities: Object.values(ENTRA_COMPLIANCE_CAPABILITIES),
       };
     });
@@ -17057,6 +17066,8 @@ const createEnterpriseServiceImpl = ({
 
         if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
 
+        const current = yield* loadEntraComplianceConfig(db, ctx.organization.id);
+
         yield* patchEntraComplianceConfig({
           db,
           organizationId: ctx.organization.id,
@@ -17074,6 +17085,7 @@ const createEnterpriseServiceImpl = ({
           reportWebhook: payload.reportWebhook ?? null,
           reportWindowsGraph: payload.reportWindowsGraph ?? null,
           windowsGraphAcknowledged: payload.windowsGraphAcknowledged ?? null,
+          previousWindowsGraphAcknowledged: current.config.windowsGraphAcknowledged,
           syncIntervalMinutes: payload.syncIntervalMinutes ?? null,
         });
 
@@ -17088,6 +17100,8 @@ const createEnterpriseServiceImpl = ({
           organizationId: ctx.organization.id,
           now: now(),
           deviceId: query?.deviceId ?? null,
+          limit: query?.limit,
+          offset: query?.offset,
         });
       }),
     syncEntraCompliance: (request, tenantId) =>

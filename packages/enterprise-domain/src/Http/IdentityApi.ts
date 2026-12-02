@@ -79,14 +79,18 @@ export const enterpriseIdentityApi = HttpApiGroup.make("EnterpriseIdentity")
       {
         error: EnterpriseTenantReadErrors,
         params: TenantParam,
-        query: Schema.Struct({ deviceId: Schema.optional(Schema.String) }),
+        query: Schema.Struct({
+          deviceId: Schema.optional(Schema.String),
+          limit: Schema.optional(Schema.Number),
+          offset: Schema.optional(Schema.Number),
+        }),
         success: EntraCompliancePreviewResponse,
       },
     ),
   )
   .add(
     HttpApiEndpoint.post("syncEntraCompliance", "/v1/tenants/:tenantId/identity/compliance/sync", {
-      error: EnterpriseTenantWriteErrors,
+      error: [...EnterpriseTenantWriteErrors, ...EnterpriseStepUpRequired],
       params: TenantParam,
       success: EntraComplianceSyncResult,
     }),

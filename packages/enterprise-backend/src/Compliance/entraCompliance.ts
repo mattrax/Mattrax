@@ -7,7 +7,8 @@ import {
   buildEntraComplianceReport,
   completeEntraComplianceRule,
   deriveEntraCompliance,
-  entraComplianceStateChanged,
+  entraComplianceReasonFingerprint,
+  entraDeviceMapping,
   mergeEntraComplianceConfig,
   osPolicyPlatformForDevice,
   osPolicyRuleFromRow,
@@ -34,7 +35,7 @@ export type EntraComplianceGraph = Pick<
   "findEntraDeviceByAzureAdDeviceId" | "setEntraDeviceCompliance"
 >;
 import { enqueueWebhookEvent } from "@mattrax/mdm-core";
-import { resolveEffectivePolicyForDevice, systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
+import { resolveEffectivePoliciesForDevices, systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb, EnterpriseDevice } from "../schema.ts";
 import { loadDeviceSnapshots } from "../Dashboard/dashboardQuery.ts";
@@ -95,22 +96,42 @@ const HEALTH_LEVELS = new Set(["healthy", "attention", "missing", "critical", "u
 const stringArray = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
-/** Decode the stored rule list, dropping a row written by a newer build. */
-const rulesFromColumn = (value: unknown): ReadonlyArray<EntraComplianceConfig["rules"][number]> => {
-  if (!Array.isArray(value)) return DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules;
-
+/**
+ * Decode a stored rule list. A row written by a newer build is an explicit
+ * failure rather than a silent fallback to defaults: dropping the operator's
+ * policy would change compliance without anyone asking.
+ */
+const rulesFromColumn = (
+  value: ReadonlyArray<unknown>,
+): ReadonlyArray<EntraComplianceConfig["rules"][number]> => {
+  const unknown: string[] = [];
   const decoded = value.flatMap((item) => {
     const rule = Option.getOrUndefined(Schema.decodeUnknownOption(EntraComplianceRule)(item));
 
-    return rule ? [completeEntraComplianceRule(rule)] : [];
+    if (rule) return [completeEntraComplianceRule(rule)];
+
+    unknown.push(
+      item && typeof item === "object" && "id" in item ? String(item.id) : "unreadable rule",
+    );
+
+    return [];
   });
 
-  // An explicitly empty list means "no rules"; only a missing/invalid column
-  // falls back to the defaults.
-  return value.length > 0 && decoded.length === 0
-    ? DEFAULT_ENTRA_COMPLIANCE_CONFIG.rules
-    : decoded;
+  if (unknown.length > 0)
+    throw new Error(`Unrecognised Entra compliance rule ids: ${unknown.join(", ")}.`);
+
+  return decoded;
 };
+
+/**
+ * The legacy rule list is built from `includeOsPolicy` alone. The old mapping
+ * never enforced `managed`, so adding it here would newly fail Apple BYOD
+ * devices for a tenant that never opted in.
+ */
+const legacyRules = (includeOsPolicy: boolean): EntraComplianceConfig["rules"] =>
+  includeOsPolicy
+    ? [completeEntraComplianceRule({ id: "osMinimum", enabled: true, graceMinutes: 0 })]
+    : [];
 
 const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
   if (!row) return DEFAULT_ENTRA_COMPLIANCE_CONFIG;
@@ -127,13 +148,20 @@ const configFromRow = (row: ConfigRow | undefined): EntraComplianceConfig => {
     row.compliantHealthLevels === null || row.compliantHealthLevels === undefined
       ? [...DEFAULT_ENTRA_COMPLIANCE_CONFIG.compliantHealthLevels]
       : stringArray(row.compliantHealthLevels).filter((value) => HEALTH_LEVELS.has(value));
-  const rules = rulesFromColumn(row.rules);
+  const storedRules = Array.isArray(row.rules) ? rulesFromColumn(row.rules) : null;
+  const rules = storedRules ?? legacyRules(row.includeOsPolicy);
+  // The rule list is authoritative once it exists, so a legacy `includeOsPolicy`
+  // cannot contradict a disabled/enabled `osMinimum` rule.
+  const includeOsPolicy =
+    storedRules === null
+      ? row.includeOsPolicy
+      : storedRules.some((rule) => rule.id === "osMinimum" && rule.enabled);
 
   return {
     enabled: row.enabled,
     platforms,
     compliantHealthLevels: healthLevels as EntraComplianceConfig["compliantHealthLevels"],
-    includeOsPolicy: row.includeOsPolicy,
+    includeOsPolicy,
     unknownIsNonCompliant: row.unknownIsNonCompliant,
     gracePeriodMinutes: row.gracePeriodMinutes,
     rules,
@@ -158,7 +186,10 @@ export const loadEntraComplianceConfig = (
       .where(eq(s.entraComplianceConfig.organizationId, organizationId))
       .limit(1);
 
-    return { row: rows[0] ?? null, config: configFromRow(rows[0]) };
+    return yield* Effect.try({
+      try: () => ({ row: rows[0] ?? null, config: configFromRow(rows[0]) }),
+      catch: (error) => error,
+    });
   });
 
 /** A crashed isolate must not wedge a tenant's reporting slot forever. */
@@ -312,13 +343,23 @@ const loadOsPolicyRules = (
 const loadDeviceState = (
   db: EnterpriseDb,
   organizationId: string,
+  deviceIds?: ReadonlyArray<string>,
 ): Effect.Effect<ReadonlyMap<string, DeviceStateRow>, unknown> =>
   Effect.map(
     queryEffect(
       db
         .select()
         .from(s.entraComplianceDevice)
-        .where(eq(s.entraComplianceDevice.organizationId, organizationId)),
+        .where(
+          deviceIds === undefined
+            ? eq(s.entraComplianceDevice.organizationId, organizationId)
+            : and(
+                eq(s.entraComplianceDevice.organizationId, organizationId),
+                deviceIds.length > 0
+                  ? inArray(s.entraComplianceDevice.deviceId, [...deviceIds])
+                  : undefined,
+              ),
+        ),
     ),
     (rows) => new Map(rows.map((row) => [row.deviceId, row] as const)),
   );
@@ -326,11 +367,15 @@ const loadDeviceState = (
 type EvaluatedDevice = {
   readonly device: EnterpriseDevice;
   readonly status: EntraComplianceDeviceStatus;
-  readonly platform: EntraCompliancePlatform;
+  readonly platform: EntraCompliancePlatform | null;
   readonly reasons: EntraComplianceDeviceStatus["reasons"];
   readonly mapping: ReturnType<typeof deriveEntraCompliance>["mapping"];
   readonly nonCompliantSince: Date | null;
   readonly ruleNonCompliantSince: Readonly<Record<string, string>>;
+  readonly lastGraphState: EntraComplianceState | null;
+  readonly lastWebhookState: EntraComplianceState | null;
+  /** Set when this device failed evaluation; sync must skip its delivery. */
+  readonly error: string | null;
 };
 
 const TRUE_ATTRIBUTE_VALUES = new Set([
@@ -379,6 +424,249 @@ const ruleGraceFromRow = (value: unknown): Record<string, string> =>
 
 const enabledRuleIds = (config: EntraComplianceConfig) =>
   new Set(config.rules.filter((rule) => rule.enabled).map((rule) => rule.id));
+
+/**
+ * Resolve every candidate device's effective configuration kinds in one pass.
+ *
+ * The per-device resolver re-reads the assignment graph for each device, which
+ * turns a fleet preview into an N+1. This loads the tenant's graph once and
+ * runs the same pure resolver over the candidate set, so the result is
+ * identical to delivery but bounded by one query wave.
+ */
+const loadProfileKindsForDevices = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly devices: ReadonlyArray<EnterpriseDevice>;
+}): Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>, unknown> =>
+  Effect.gen(function* () {
+    const devices = input.devices;
+    const ids = devices.map((device) => device.id);
+
+    if (ids.length === 0) return new Map<string, ReadonlyArray<string>>();
+
+    const [
+      policies,
+      groups,
+      groupDeviceRows,
+      exclusionRows,
+      groupPolicyRows,
+      devicePolicyRows,
+      deviceUserRows,
+      userGroups,
+      userGroupMemberRows,
+      userPolicyRows,
+      userGroupPolicyRows,
+    ] = yield* Effect.all(
+      [
+        queryEffect(
+          input.db
+            .select({
+              id: s.policy.id,
+              name: s.policy.name,
+              priority: s.policy.priority,
+              enabled: s.policy.enabled,
+              updatedAt: s.policy.updatedAt,
+            })
+            .from(s.policy)
+            .where(eq(s.policy.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({ id: s.enterpriseGroup.id, name: s.enterpriseGroup.name })
+            .from(s.enterpriseGroup)
+            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({ groupId: s.groupDevice.groupId, deviceId: s.groupDevice.deviceId })
+            .from(s.groupDevice)
+            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupDevice.groupId))
+            .where(
+              and(
+                eq(s.enterpriseGroup.organizationId, input.organizationId),
+                inArray(s.groupDevice.deviceId, ids),
+              ),
+            ),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              groupId: s.groupExclusion.groupId,
+              target: s.groupExclusion.target,
+              targetId: s.groupExclusion.targetId,
+            })
+            .from(s.groupExclusion)
+            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupExclusion.groupId))
+            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              groupId: s.groupPolicy.groupId,
+              policyId: s.groupPolicy.policyId,
+              mode: s.groupPolicy.mode,
+            })
+            .from(s.groupPolicy)
+            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupPolicy.groupId))
+            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              deviceId: s.devicePolicy.deviceId,
+              policyId: s.devicePolicy.policyId,
+              mode: s.devicePolicy.mode,
+            })
+            .from(s.devicePolicy)
+            .innerJoin(s.device, eq(s.device.id, s.devicePolicy.deviceId))
+            .where(
+              and(
+                eq(s.device.organizationId, input.organizationId),
+                inArray(s.devicePolicy.deviceId, ids),
+              ),
+            ),
+        ),
+        queryEffect(
+          input.db
+            .select({ deviceId: s.deviceUser.deviceId, userId: s.deviceUser.userId })
+            .from(s.deviceUser)
+            .where(
+              and(
+                eq(s.deviceUser.organizationId, input.organizationId),
+                inArray(s.deviceUser.deviceId, ids),
+              ),
+            ),
+        ),
+        queryEffect(
+          input.db
+            .select({ id: s.userGroup.id, name: s.userGroup.name })
+            .from(s.userGroup)
+            .where(eq(s.userGroup.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              groupId: s.userGroupMember.groupId,
+              userId: s.userGroupMember.userId,
+            })
+            .from(s.userGroupMember)
+            .innerJoin(s.userGroup, eq(s.userGroup.id, s.userGroupMember.groupId))
+            .where(eq(s.userGroup.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              userId: s.userPolicy.userId,
+              policyId: s.userPolicy.policyId,
+              mode: s.userPolicy.mode,
+            })
+            .from(s.userPolicy)
+            .where(eq(s.userPolicy.organizationId, input.organizationId)),
+        ),
+        queryEffect(
+          input.db
+            .select({
+              groupId: s.userGroupPolicy.groupId,
+              policyId: s.userGroupPolicy.policyId,
+              mode: s.userGroupPolicy.mode,
+            })
+            .from(s.userGroupPolicy)
+            .where(eq(s.userGroupPolicy.organizationId, input.organizationId)),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    const policyIds = new Set(policies.map((policy) => policy.id));
+    const groupIds = new Set(groups.map((group) => group.id));
+    const userGroupIds = new Set(userGroups.map((group) => group.id));
+    const deviceIds = new Set(ids);
+    const groupDeviceExclusions = new Set(
+      exclusionRows
+        .filter((row) => row.target === "device")
+        .map((row) => row.groupId + ":" + row.targetId),
+    );
+    const groupMembers = groupDeviceRows.filter(
+      (row) =>
+        groupIds.has(row.groupId) &&
+        deviceIds.has(row.deviceId) &&
+        !groupDeviceExclusions.has(row.groupId + ":" + row.deviceId),
+    );
+    const linkedUsers = deviceUserRows.filter((row) => deviceIds.has(row.deviceId));
+    const configurationRows = policyIds.size
+      ? yield* queryEffect(
+          input.db
+            .select({
+              policyId: s.configuration.policyId,
+              kind: s.configuration.kind,
+              scope: s.configuration.scope,
+              data: s.configuration.data,
+            })
+            .from(s.configuration)
+            .where(inArray(s.configuration.policyId, [...policyIds])),
+        )
+      : [];
+    const configurations = configurationRows.flatMap((configuration) => {
+      const data = Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.Json)(configuration.data),
+      );
+
+      return data === undefined ? [] : [{ ...configuration, data }];
+    });
+
+    const scopeDevices = devices.map((device) => ({
+      id: device.id,
+      name: device.name,
+      proto: device.proto,
+      osEdition: device.osEdition,
+      osVersion: device.osVersion,
+      osBuild: device.osBuild,
+    }));
+    const effective = resolveEffectivePoliciesForDevices(
+      {
+        policies,
+        configurations,
+        devices: scopeDevices,
+        groups,
+        groupAssignments: groupPolicyRows
+          .filter((row) => groupIds.has(row.groupId) && policyIds.has(row.policyId))
+          .map((row) => ({
+            groupId: row.groupId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        groupMembers,
+        groupUserExclusions: exclusionRows
+          .filter((row) => row.target === "user" && groupIds.has(row.groupId))
+          .map((row) => ({ groupId: row.groupId, userId: row.targetId })),
+        deviceAssignments: devicePolicyRows
+          .filter((row) => policyIds.has(row.policyId))
+          .map((row) => ({
+            deviceId: row.deviceId,
+            policyId: row.policyId,
+            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
+          })),
+        users: [],
+        deviceUsers: linkedUsers,
+        userGroups,
+        userGroupMembers: userGroupMemberRows.filter(
+          (row) => userGroupIds.has(row.groupId) && linkedUsers.some((u) => u.userId === row.userId),
+        ),
+        userAssignments: userPolicyRows.filter((row) => policyIds.has(row.policyId)),
+        userGroupAssignments: userGroupPolicyRows.filter(
+          (row) => userGroupIds.has(row.groupId) && policyIds.has(row.policyId),
+        ),
+      },
+      scopeDevices,
+    );
+
+    return new Map(
+      [...effective].map(([deviceId, policy]) => [
+        deviceId,
+        policy.configurations.map((configuration) => configuration.kind),
+      ]),
+    );
+  });
 
 /**
  * Build the evidence every rule reads: Apple enrollment state, tenant
@@ -453,26 +741,26 @@ const loadEntraComplianceEvidence = (input: {
             .where(inArray(s.deviceApple.deviceId, ids)),
         ),
         needsProfileKinds
-          ? Effect.forEach(
-              input.snapshots,
-              (snapshot) =>
-                queryEffect(
-                  resolveEffectivePolicyForDevice(input.db, {
-                    id: snapshot.row.id,
+          ? loadProfileKindsForDevices({
+              db: input.db,
+              organizationId: input.organizationId,
+              devices: input.snapshots.map((snapshot) => snapshot.row),
+            }).pipe(
+              // A broken assignment graph must not abort the whole tenant. The
+              // rule then reports unknown per device instead of failing every
+              // other device's compliance result.
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  yield* Effect.logWarning("Entra requiredProfile resolution failed", {
                     organizationId: input.organizationId,
-                  }),
-                ).pipe(
-                  Effect.map(
-                    (effective) =>
-                      [
-                        snapshot.row.id,
-                        effective.configurations.map((configuration) => configuration.kind),
-                      ] as const,
-                  ),
-                ),
-              { concurrency: 4 },
+                    error: String(error).slice(0, 300),
+                  });
+
+                  return new Map<string, ReadonlyArray<string>>();
+                }),
+              ),
             )
-          : Effect.succeed([]),
+          : Effect.succeed(new Map<string, ReadonlyArray<string>>()),
       ],
       { concurrency: "unbounded" },
     );
@@ -550,22 +838,120 @@ const daysSinceCheckIn = (lastSeenAt: Date | string | null, now: Date): number |
   return Math.max(0, (now.getTime() - seen.getTime()) / (24 * 60 * 60 * 1000));
 };
 
+/** Load only the devices this evaluation is allowed to touch. */
+const loadEvaluationDevices = (input: {
+  readonly db: EnterpriseDb;
+  readonly organizationId: string;
+  readonly deviceId?: string | null;
+  readonly limit?: number;
+  readonly offset?: number;
+}): Effect.Effect<ReadonlyArray<EnterpriseDevice>, unknown> => {
+  const where =
+    input.deviceId !== null && input.deviceId !== undefined
+      ? and(
+          eq(s.device.organizationId, input.organizationId),
+          eq(s.device.id, input.deviceId),
+        )
+      : eq(s.device.organizationId, input.organizationId);
+
+  // A non-positive limit is never a request to load everything.
+  if (input.limit === undefined)
+    return queryEffect(
+      input.db
+        .select()
+        .from(s.device)
+        .where(where)
+        .orderBy(asc(s.device.name), asc(s.device.id))
+        .offset(Math.max(0, input.offset ?? 0)),
+    );
+
+  return queryEffect(
+    input.db
+      .select()
+      .from(s.device)
+      .where(where)
+      .orderBy(asc(s.device.name), asc(s.device.id))
+      .limit(Math.max(0, input.limit))
+      .offset(Math.max(0, input.offset ?? 0)),
+  );
+};
+
+const evaluationErrorStatus = (input: {
+  readonly device: EnterpriseDevice;
+  readonly error: string;
+  readonly previous: DeviceStateRow | undefined;
+}): EntraComplianceDeviceStatus => {
+  const mapping = entraDeviceMapping(input.device);
+
+  return {
+    deviceId: input.device.id,
+    name: input.device.name,
+    platform: osPolicyPlatformForDevice(input.device) as EntraCompliancePlatform | null,
+    state: "unknown",
+    reportedState: "unknown",
+    ruleStates: [],
+    reasons: [
+      {
+        code: "capability.evaluation_failed",
+        label: "This device could not be evaluated.",
+        source: "capability",
+        severity: "error",
+      },
+    ],
+    mapping: {
+      status: mapping.status,
+      method: mapping.method,
+      entraDeviceId: mapping.entraDeviceId,
+      serial: mapping.serial,
+    },
+    lastState: input.previous?.lastState ?? null,
+    lastReportedAt: input.previous?.lastReportedAt
+      ? new Date(input.previous.lastReportedAt).toISOString()
+      : null,
+    lastError: input.error.slice(0, 2_000),
+    error: input.error.slice(0, 2_000),
+    nextAttemptAt: input.previous?.nextAttemptAt
+      ? new Date(input.previous.nextAttemptAt).toISOString()
+      : null,
+  };
+};
+
 const evaluateTenantDevices = (input: {
   readonly db: EnterpriseDb;
   readonly organizationId: string;
   readonly config: EntraComplianceConfig;
   readonly now: Date;
-}): Effect.Effect<ReadonlyArray<EvaluatedDevice>, unknown> =>
+  readonly deviceId?: string | null;
+  readonly limit?: number;
+  readonly offset?: number;
+}): Effect.Effect<{ readonly devices: ReadonlyArray<EvaluatedDevice>; readonly truncated: boolean }, unknown> =>
   Effect.gen(function* () {
     const rules = enabledRuleIds(input.config);
+    // Ask for one extra row so truncation is a fact, not a guess.
+    const candidateLimit =
+      input.limit === undefined || input.deviceId ? input.limit : input.limit + 1;
+    const candidates = yield* loadEvaluationDevices({
+      db: input.db,
+      organizationId: input.organizationId,
+      deviceId: input.deviceId,
+      limit: candidateLimit,
+      offset: input.offset,
+    });
+    const truncated =
+      input.limit !== undefined && !input.deviceId && candidates.length > input.limit;
+    const devices = truncated ? candidates.slice(0, input.limit) : candidates;
     const [snapshots, osRules, stateByDevice] = yield* Effect.all(
       [
-        loadDeviceSnapshots(input.db, input.organizationId, undefined, {
+        loadDeviceSnapshots(input.db, input.organizationId, devices, {
           includeApplications: rules.has("requiredApp"),
           now: input.now,
         }),
         loadOsPolicyRules(input.db, input.organizationId),
-        loadDeviceState(input.db, input.organizationId),
+        loadDeviceState(
+          input.db,
+          input.organizationId,
+          devices.map((device) => device.id),
+        ),
       ],
       { concurrency: "unbounded" },
     );
@@ -576,80 +962,86 @@ const evaluateTenantDevices = (input: {
       snapshots,
       now: input.now,
     });
+    const evaluated: EvaluatedDevice[] = [];
 
-    return snapshots.flatMap((snapshot) => {
+    for (const snapshot of snapshots) {
       const row = snapshot.row;
-      const platform = osPolicyPlatformForDevice(row) as EntraCompliancePlatform | null;
-
-      if (!platform) return [];
-
-      const attributes = evidence.attributes.get(row.id) ?? new Map<string, string>();
-      const apple = evidence.apple.get(row.id);
-      const compromised = booleanAttribute(
-        attributes,
-        platform === "android"
-          ? ["rooted", "root", "compromised"]
-          : ["jailbroken", "jailbreak", "compromised"],
-      );
-      const osCompliance = deriveOsCompliance(
-        {
-          proto: row.proto,
-          osVersion: row.osVersion,
-          osEdition: row.osEdition,
-          model: row.model,
-          osUpdateInstallState: row.osUpdateInstallState,
-          osUpdatePendingVersion: row.osUpdatePendingVersion,
-        },
-        osRules,
-        null,
-      );
-      const result = deriveEntraCompliance({
-        device: row,
-        health: snapshot.health,
-        osCompliance,
-        config: input.config,
-        evidence: {
-          appleEnrollmentMode:
-            apple?.enrollmentMode === "user" || apple?.enrollmentMode === "device"
-              ? apple.enrollmentMode
-              : null,
-          awaitingConfiguration: apple?.awaitingConfiguration ?? null,
-          supervised: booleanAttribute(attributes, ["supervised", "apple_supervised"]),
-          encryption: diskEncryptionEvidence(row, platform, attributes),
-          passcodeSet:
-            row.passcodePresent !== null && row.passcodePresent !== undefined
-              ? row.passcodePresent
-              : (row.passcodeCompliant ?? booleanAttribute(attributes, ["passcode", "passcode_set"])),
-          firewallEnabled: booleanAttribute(attributes, ["firewall", "firewall_enabled"]),
-          compromised,
-          daysSinceCheckIn: daysSinceCheckIn(row.lastSeenAt, input.now),
-          freeDiskGb: freeDiskGb(row),
-          installedAppIds: snapshot.applications.map((application) => application.bundleId),
-          appInventoryReported:
-            snapshot.applications.length > 0 || row.applicationsUpdatedAt != null,
-          profileKinds: evidence.profileKinds.get(row.id) ?? null,
-        },
-      });
-
-      if (!result.platform) return [];
-
       const previous = stateByDevice.get(row.id);
-      const grace = applyEntraComplianceRuleGrace({
-        result,
-        config: input.config,
-        nonCompliantSince: previous?.nonCompliantSince ?? null,
-        ruleNonCompliantSince: ruleGraceFromRow(previous?.ruleNonCompliantSince),
-        now: input.now,
-      });
 
-      return [
-        {
+      try {
+        const platform = osPolicyPlatformForDevice(row) as EntraCompliancePlatform | null;
+
+        if (!platform) continue;
+
+        const attributes = evidence.attributes.get(row.id) ?? new Map<string, string>();
+        const apple = evidence.apple.get(row.id);
+        const compromised = booleanAttribute(
+          attributes,
+          platform === "android"
+            ? ["rooted", "root", "compromised"]
+            : ["jailbroken", "jailbreak", "compromised"],
+        );
+        const osCompliance = deriveOsCompliance(
+          {
+            proto: row.proto,
+            osVersion: row.osVersion,
+            osEdition: row.osEdition,
+            model: row.model,
+            osUpdateInstallState: row.osUpdateInstallState,
+            osUpdatePendingVersion: row.osUpdatePendingVersion,
+          },
+          osRules,
+          null,
+        );
+        const result = deriveEntraCompliance({
+          device: row,
+          health: snapshot.health,
+          osCompliance,
+          config: input.config,
+          evidence: {
+            appleEnrollmentMode:
+              apple?.enrollmentMode === "user" || apple?.enrollmentMode === "device"
+                ? apple.enrollmentMode
+                : null,
+            awaitingConfiguration: apple?.awaitingConfiguration ?? null,
+            supervised: booleanAttribute(attributes, ["supervised", "apple_supervised"]),
+            encryption: diskEncryptionEvidence(row, platform, attributes),
+            passcodeSet:
+              row.passcodePresent !== null && row.passcodePresent !== undefined
+                ? row.passcodePresent
+                : (row.passcodeCompliant ??
+                  booleanAttribute(attributes, ["passcode", "passcode_set"])),
+            firewallEnabled: booleanAttribute(attributes, ["firewall", "firewall_enabled"]),
+            compromised,
+            daysSinceCheckIn: daysSinceCheckIn(row.lastSeenAt, input.now),
+            freeDiskGb: freeDiskGb(row),
+            installedAppIds: snapshot.applications.map((application) => application.bundleId),
+            appInventoryReported:
+              snapshot.applications.length > 0 || row.applicationsUpdatedAt != null,
+            profileKinds: evidence.profileKinds.get(row.id) ?? null,
+          },
+        });
+
+        if (!result.platform) continue;
+
+        const grace = applyEntraComplianceRuleGrace({
+          result,
+          config: input.config,
+          nonCompliantSince: previous?.nonCompliantSince ?? null,
+          ruleNonCompliantSince: ruleGraceFromRow(previous?.ruleNonCompliantSince),
+          now: input.now,
+        });
+
+        evaluated.push({
           device: row,
           platform: result.platform,
           reasons: grace.reasons,
           mapping: result.mapping,
           nonCompliantSince: grace.nonCompliantSince,
           ruleNonCompliantSince: grace.ruleNonCompliantSince,
+          lastGraphState: previous?.lastGraphState ?? null,
+          lastWebhookState: previous?.lastWebhookState ?? null,
+          error: null,
           status: {
             deviceId: row.id,
             name: row.name,
@@ -672,13 +1064,37 @@ const evaluateTenantDevices = (input: {
               ? new Date(previous.lastReportedAt).toISOString()
               : null,
             lastError: previous?.lastError ?? null,
+            error: null,
             nextAttemptAt: previous?.nextAttemptAt
               ? new Date(previous.nextAttemptAt).toISOString()
               : null,
           } satisfies EntraComplianceDeviceStatus,
-        },
-      ];
-    });
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const status = evaluationErrorStatus({ device: row, error: message, previous });
+
+        evaluated.push({
+          device: row,
+          platform: osPolicyPlatformForDevice(row) as EntraCompliancePlatform | null,
+          reasons: status.reasons,
+          mapping: {
+            status: status.mapping.status,
+            method: status.mapping.method,
+            entraDeviceId: status.mapping.entraDeviceId,
+            serial: status.mapping.serial,
+          },
+          nonCompliantSince: previous?.nonCompliantSince ?? null,
+          ruleNonCompliantSince: ruleGraceFromRow(previous?.ruleNonCompliantSince),
+          lastGraphState: previous?.lastGraphState ?? null,
+          lastWebhookState: previous?.lastWebhookState ?? null,
+          error: message,
+          status,
+        });
+      }
+    }
+
+    return { devices: evaluated, truncated };
   });
 
 export type EntraCompliancePreview = {
@@ -693,30 +1109,30 @@ export const previewTenantEntraCompliance = (input: {
   readonly organizationId: string;
   readonly now?: Date;
   readonly limit?: number;
-  /** Restrict the projection to one device; evaluation stays tenant-wide. */
+  readonly offset?: number;
+  /** Restrict evaluation to one device; no other device row is loaded. */
   readonly deviceId?: string | null;
 }): Effect.Effect<EntraCompliancePreview, unknown> =>
   Effect.gen(function* () {
     const now = input.now ?? new Date();
     const limit = Math.max(1, Math.min(input.limit ?? 200, 10_000));
+    const offset = Math.max(0, input.offset ?? 0);
     const { config } = yield* loadEntraComplianceConfig(input.db, input.organizationId);
     const evaluated = yield* evaluateTenantDevices({
       db: input.db,
       organizationId: input.organizationId,
       config,
       now,
+      deviceId: input.deviceId ?? null,
+      // A single-device view is exactly one row and never needs a page probe.
+      limit: input.deviceId ? undefined : limit,
+      offset: input.deviceId ? 0 : offset,
     });
-    const selected = input.deviceId
-      ? evaluated.filter((item) => item.device.id === input.deviceId)
-      : evaluated;
-    const devices = selected
-      .map((item) => item.status)
-      .sort((left, right) => left.name.localeCompare(right.name));
 
     return {
       generatedAt: now.toISOString(),
-      truncated: devices.length > limit,
-      devices: devices.slice(0, limit),
+      truncated: input.deviceId ? false : evaluated.truncated,
+      devices: evaluated.devices.map((item) => item.status),
     };
   });
 
@@ -901,6 +1317,9 @@ const writeDeviceState = (input: {
   readonly nonCompliantSince: Date | null;
   readonly ruleNonCompliantSince: Readonly<Record<string, string>>;
   readonly now: Date;
+  /** Channel state to advance only when that channel actually reported. */
+  readonly graphState?: EntraComplianceState;
+  readonly webhookState?: EntraComplianceState;
   readonly outcome: "reported" | "failed";
   readonly error?: string;
 }): Effect.Effect<void, unknown> =>
@@ -927,6 +1346,8 @@ const writeDeviceState = (input: {
       attempts,
       nextAttemptAt,
       updatedAt: input.now,
+      ...(input.graphState !== undefined ? { lastGraphState: input.graphState } : {}),
+      ...(input.webhookState !== undefined ? { lastWebhookState: input.webhookState } : {}),
       ...(input.outcome === "reported"
         ? { lastState: input.status.reportedState, lastReportedAt: input.now }
         : {}),
@@ -1024,26 +1445,65 @@ export const syncTenantEntraCompliance = (input: {
     // would let one fleet member overwrite another's Entra compliance state.
     const claims = new Map<string, number>();
 
-    for (const item of evaluated) {
+    for (const item of evaluated.devices) {
       const entraDeviceId = item.device.entraDeviceId?.trim();
 
       if (entraDeviceId) claims.set(entraDeviceId, (claims.get(entraDeviceId) ?? 0) + 1);
     }
 
-    for (const item of evaluated) {
+    for (const item of evaluated.devices) {
       const previous = stateByDevice.get(item.device.id);
-      const isTransition = entraComplianceStateChanged(
-        previous?.lastState ?? null,
-        item.status.reportedState,
-      );
 
-      // A device that has not changed does not need another Graph/webhook
-      // push. An explicit failure leaves lastState at the last success, so the
-      // next run still sees a transition.
-      if (!isTransition) {
-        // The state Entra holds already matches, so no push is due. Still
-        // refresh diagnostics and any grace clock, otherwise the preview shows
-        // stale reasons and a recovered device keeps an old grace start.
+      if (item.error) {
+        yield* auditEntraCompliance(input.db, {
+          organizationId: input.organizationId,
+          action: "entra.compliance_evaluation_failed",
+          deviceId: item.device.id,
+          deviceName: item.device.name,
+          state: "unknown",
+          previous: previous?.lastState ?? null,
+          reasons: item.reasons,
+          now,
+          error: item.error,
+        });
+        skipped++;
+        continue;
+      }
+
+      if (!item.platform) {
+        skipped++;
+        continue;
+      }
+
+      const graphEligible =
+        item.platform === "windows" && config.reportWindowsGraph && config.windowsGraphAcknowledged;
+      const knownState =
+        item.status.reportedState === "compliant" ||
+        item.status.reportedState === "non-compliant";
+      // Clear a stale Entra value when a previously-reported device becomes
+      // unknown/not-applicable, but never create a first-time blocking report.
+      const graphNeeded =
+        graphEligible &&
+        item.lastGraphState !== item.status.reportedState &&
+        (knownState || item.lastGraphState !== null);
+      const webhookNeeded =
+        config.reportWebhook && item.lastWebhookState !== item.status.reportedState;
+
+      const previousFingerprint = Array.isArray(previous?.lastReasons)
+        ? previous.lastReasons
+            .flatMap((reason: unknown) =>
+              reason && typeof reason === "object" && "code" in reason
+                ? [String(reason.code)]
+                : [],
+            )
+            .sort()
+            .join("|")
+        : "";
+      const nextFingerprint = entraComplianceReasonFingerprint(item.reasons);
+
+      if (!graphNeeded && !webhookNeeded) {
+        // The channels that matter already hold this state. Still refresh
+        // diagnostics and the grace clocks, otherwise the preview goes stale.
         if (previous) {
           yield* input.db
             .update(s.entraComplianceDevice)
@@ -1066,6 +1526,18 @@ export const syncTenantEntraCompliance = (input: {
                 eq(s.entraComplianceDevice.deviceId, item.device.id),
               ),
             );
+
+          if (previousFingerprint !== nextFingerprint)
+            yield* auditEntraCompliance(input.db, {
+              organizationId: input.organizationId,
+              action: "entra.compliance_reasons_changed",
+              deviceId: item.device.id,
+              deviceName: item.device.name,
+              state: item.status.reportedState,
+              previous: previous.lastState ?? null,
+              reasons: item.reasons,
+              now,
+            });
         }
 
         skipped++;
@@ -1085,37 +1557,33 @@ export const syncTenantEntraCompliance = (input: {
 
       const outcomes: DeliveryResult[] = [];
 
-      if (
-        item.platform === "windows" &&
-        config.reportWindowsGraph &&
-        config.windowsGraphAcknowledged &&
-        (item.status.reportedState === "compliant" || item.status.reportedState === "non-compliant")
-      )
+      if (graphNeeded)
         outcomes.push(
-          yield* deliverGraph({
-            graph: input.graph,
-            azureTenantId,
-            device: item.device,
-            state: item.status.reportedState,
-            duplicateClaim:
-              (claims.get(item.device.entraDeviceId?.trim() ?? "") ?? 0) > 1,
-            now,
-          }),
+          yield*
+            deliverGraph({
+              graph: input.graph,
+              azureTenantId,
+              device: item.device,
+              state: item.status.reportedState,
+              duplicateClaim: (claims.get(item.device.entraDeviceId?.trim() ?? "") ?? 0) > 1,
+              now,
+            }),
         );
 
-      if (config.reportWebhook)
+      if (webhookNeeded)
         outcomes.push(
-          yield* deliverWebhook({
-            db: input.db,
-            organizationId: input.organizationId,
-            authSecret: input.authSecret,
-            device: item.device,
-            platform: item.platform,
-            status: item.status,
-            reasons: item.reasons,
-            mapping: item.mapping,
-            now,
-          }),
+          yield*
+            deliverWebhook({
+              db: input.db,
+              organizationId: input.organizationId,
+              authSecret: input.authSecret,
+              device: item.device,
+              platform: item.platform,
+              status: item.status,
+              reasons: item.reasons,
+              mapping: item.mapping,
+              now,
+            }),
         );
 
       if (outcomes.length === 0) {
@@ -1125,10 +1593,15 @@ export const syncTenantEntraCompliance = (input: {
 
       const successes = outcomes.filter((outcome) => outcome.status === "reported");
       const failures = outcomes.filter((outcome) => outcome.status === "failed");
+      const graphSucceeded = successes.some((outcome) => outcome.channel === "graph");
+      const webhookSucceeded = successes.some((outcome) => outcome.channel === "webhook");
+      const channelStates = {
+        ...(graphSucceeded ? { graphState: item.status.reportedState } : {}),
+        ...(webhookSucceeded ? { webhookState: item.status.reportedState } : {}),
+      };
 
-      // Every enabled channel is part of the transition. A successful webhook
-      // must not hide a failed Graph update, or lastState would advance and the
-      // device would never be retried.
+      // A successful webhook must not hide a failed Graph update: the Graph
+      // channel keeps its previous state so the next run retries it.
       if (failures.length > 0) {
         failed++;
         const error = failures
@@ -1144,6 +1617,7 @@ export const syncTenantEntraCompliance = (input: {
           evaluatedState: item.status.state,
           nonCompliantSince: item.nonCompliantSince,
           ruleNonCompliantSince: item.ruleNonCompliantSince,
+          ...channelStates,
           now,
           outcome: "failed",
           error,
@@ -1171,6 +1645,7 @@ export const syncTenantEntraCompliance = (input: {
           evaluatedState: item.status.state,
           nonCompliantSince: item.nonCompliantSince,
           ruleNonCompliantSince: item.ruleNonCompliantSince,
+          ...channelStates,
           now,
           outcome: "reported",
         });
@@ -1202,7 +1677,7 @@ export const syncTenantEntraCompliance = (input: {
         lastError: null,
         nextSyncAt,
         lastCounts: {
-          evaluated: evaluated.length,
+          evaluated: evaluated.devices.length,
           changed,
           reported,
           failed,
@@ -1214,7 +1689,7 @@ export const syncTenantEntraCompliance = (input: {
 
     return {
       status: "ok",
-      evaluated: evaluated.length,
+      evaluated: evaluated.devices.length,
       changed,
       reported,
       failed,
@@ -1246,6 +1721,8 @@ export type ScheduledEntraComplianceResult = {
   readonly due: number;
   readonly succeeded: number;
   readonly failed: number;
+  /** Tenants that returned an explicit error; never folded into `disabled`. */
+  readonly errored: number;
   readonly disabled: number;
 };
 
@@ -1292,7 +1769,7 @@ export const runScheduledEntraCompliance = (input: {
         }).pipe(
           Effect.catch((error) =>
             Effect.succeed({
-              status: "disabled" as const,
+              status: "error" as const,
               message: String(error),
             }),
           ),
@@ -1304,7 +1781,16 @@ export const runScheduledEntraCompliance = (input: {
       graphConfigured: input.graph !== undefined,
       due: due.length,
       succeeded: outcomes.filter((outcome) => outcome.status === "ok").length,
-      failed: outcomes.filter((outcome) => outcome.status === "ok" && outcome.failed > 0).length,
-      disabled: outcomes.filter((outcome) => outcome.status !== "ok").length,
+      failed: outcomes.filter(
+        (outcome) =>
+          outcome.status === "error" || (outcome.status === "ok" && outcome.failed > 0),
+      ).length,
+      errored: outcomes.filter((outcome) => outcome.status === "error").length,
+      disabled: outcomes.filter(
+        (outcome) =>
+          outcome.status === "disabled" ||
+          outcome.status === "not_configured" ||
+          outcome.status === "locked",
+      ).length,
     };
   });

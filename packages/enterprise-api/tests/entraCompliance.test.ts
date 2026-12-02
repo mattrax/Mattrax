@@ -4,6 +4,7 @@ import {
   EnterpriseBadRequest,
   EnterprisePermissionDenied,
   EnterpriseUnauthorized,
+  StepUpRequired,
 } from "@mattrax/enterprise-domain";
 import { permissionForMethod } from "@mattrax/enterprise-identity";
 import { createEnterpriseService } from "@mattrax/enterprise-api";
@@ -22,7 +23,7 @@ const authSecret = "enterprise-test-secret";
 
 const now = new Date("2026-11-20T12:00:00.000Z");
 
-const makeContext = async () => {
+const makeContext = async (options: { readonly stepUpError?: boolean } = {}) => {
   const db = makeDb();
 
   db.store.account.push({
@@ -48,7 +49,16 @@ const makeContext = async () => {
     revokeApiToken: () => Effect.succeed({ status: "ok" }),
     requestEmailChange: () => Effect.succeed({ status: "ok" }),
     verifyEmailChange: () => Effect.succeed({ status: "ok" }),
-    requireStepUp: () => Effect.void,
+    requireStepUp: () =>
+      options.stepUpError
+        ? Effect.fail(
+            new StepUpRequired({
+              message: "Step up is required.",
+              action: "sso-policy",
+              methods: [],
+            }),
+          )
+        : Effect.void,
   };
 
   const service = createEnterpriseService(
@@ -105,7 +115,8 @@ describe("Entra compliance API", () => {
       reportWindowsGraph: true,
       windowsGraphAcknowledged: false,
     });
-    expect(status.rules.map((rule) => rule.id)).toEqual(["managed", "osMinimum"]);
+    expect(status.rules.map((rule) => rule.id)).toEqual(["osMinimum"]);
+    expect(status.truncated).toBe(false);
     expect(status.capabilities).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ platform: "windows", directGraph: true }),
@@ -232,6 +243,40 @@ describe("Entra compliance API", () => {
     expect(preview.devices[0]?.reasons.map((reason) => reason.code)).toEqual(
       expect.arrayContaining(["rule.encryption.ok", "rule.managed.ok"]),
     );
+  });
+
+it("declares step-up on sync and maps a missing grant to StepUpRequired", async () => {
+    const { service, headers } = await makeContext({ stepUpError: true });
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await expect(
+      runEffect(service.syncEntraCompliance(request(headers), tenant.id)),
+    ).rejects.toMatchObject({ _tag: "StepUpRequired", action: "sso-policy" });
+  });
+
+  it("audits the acknowledgment transition with its previous value", async () => {
+    const { db, service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    await runEffect(
+      service.patchEntraCompliance(request(headers), tenant.id, {
+        windowsGraphAcknowledged: true,
+      }),
+    );
+
+    const audit = db.store.audit_log.find(
+      (row: any) =>
+        row.organizationId === tenant.id && row.action === "entra.compliance_updated",
+    );
+
+    expect(audit?.metadata).toMatchObject({
+      windowsGraphAcknowledged: true,
+      previousWindowsGraphAcknowledged: false,
+    });
   });
 
   it("rejects an invalid grace period", async () => {
