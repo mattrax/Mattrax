@@ -35,7 +35,12 @@ export type EntraComplianceGraph = Pick<
   "findEntraDeviceByAzureAdDeviceId" | "setEntraDeviceCompliance"
 >;
 import { enqueueWebhookEvent } from "@mattrax/mdm-core";
-import { resolveEffectivePoliciesForDevices, systemAuditId, systemAuditValues } from "@mattrax/mdm-core";
+import {
+  loadTenantPolicyResolutionInputs,
+  resolveEffectivePolicy,
+  systemAuditId,
+  systemAuditValues,
+} from "@mattrax/mdm-core";
 import { schema as s } from "../schema.ts";
 import type { EnterpriseDb, EnterpriseDevice } from "../schema.ts";
 import { loadDeviceSnapshots } from "../Dashboard/dashboardQuery.ts";
@@ -439,233 +444,30 @@ const loadProfileKindsForDevices = (input: {
   readonly devices: ReadonlyArray<EnterpriseDevice>;
 }): Effect.Effect<ReadonlyMap<string, ReadonlyArray<string>>, unknown> =>
   Effect.gen(function* () {
-    const devices = input.devices;
-    const ids = devices.map((device) => device.id);
+    if (input.devices.length === 0) return new Map<string, ReadonlyArray<string>>();
 
-    if (ids.length === 0) return new Map<string, ReadonlyArray<string>>();
+    // The shared loader reads the tenant graph once and assembles the same
+    // per-device input delivery resolves: linked (enabled, tenant) users,
+    // user/user-group assignments and the implicit OS-update policy included.
+    const tenantInputs = yield* loadTenantPolicyResolutionInputs(
+      input.db,
+      input.organizationId,
+    );
+    const kinds = new Map<string, ReadonlyArray<string>>();
 
-    const [
-      policies,
-      groups,
-      groupDeviceRows,
-      exclusionRows,
-      groupPolicyRows,
-      devicePolicyRows,
-      deviceUserRows,
-      userGroups,
-      userGroupMemberRows,
-      userPolicyRows,
-      userGroupPolicyRows,
-    ] = yield* Effect.all(
-      [
-        queryEffect(
-          input.db
-            .select({
-              id: s.policy.id,
-              name: s.policy.name,
-              priority: s.policy.priority,
-              enabled: s.policy.enabled,
-              updatedAt: s.policy.updatedAt,
-            })
-            .from(s.policy)
-            .where(eq(s.policy.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({ id: s.enterpriseGroup.id, name: s.enterpriseGroup.name })
-            .from(s.enterpriseGroup)
-            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({ groupId: s.groupDevice.groupId, deviceId: s.groupDevice.deviceId })
-            .from(s.groupDevice)
-            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupDevice.groupId))
-            .where(
-              and(
-                eq(s.enterpriseGroup.organizationId, input.organizationId),
-                inArray(s.groupDevice.deviceId, ids),
-              ),
-            ),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              groupId: s.groupExclusion.groupId,
-              target: s.groupExclusion.target,
-              targetId: s.groupExclusion.targetId,
-            })
-            .from(s.groupExclusion)
-            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupExclusion.groupId))
-            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              groupId: s.groupPolicy.groupId,
-              policyId: s.groupPolicy.policyId,
-              mode: s.groupPolicy.mode,
-            })
-            .from(s.groupPolicy)
-            .innerJoin(s.enterpriseGroup, eq(s.enterpriseGroup.id, s.groupPolicy.groupId))
-            .where(eq(s.enterpriseGroup.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              deviceId: s.devicePolicy.deviceId,
-              policyId: s.devicePolicy.policyId,
-              mode: s.devicePolicy.mode,
-            })
-            .from(s.devicePolicy)
-            .innerJoin(s.device, eq(s.device.id, s.devicePolicy.deviceId))
-            .where(
-              and(
-                eq(s.device.organizationId, input.organizationId),
-                inArray(s.devicePolicy.deviceId, ids),
-              ),
-            ),
-        ),
-        queryEffect(
-          input.db
-            .select({ deviceId: s.deviceUser.deviceId, userId: s.deviceUser.userId })
-            .from(s.deviceUser)
-            .where(
-              and(
-                eq(s.deviceUser.organizationId, input.organizationId),
-                inArray(s.deviceUser.deviceId, ids),
-              ),
-            ),
-        ),
-        queryEffect(
-          input.db
-            .select({ id: s.userGroup.id, name: s.userGroup.name })
-            .from(s.userGroup)
-            .where(eq(s.userGroup.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              groupId: s.userGroupMember.groupId,
-              userId: s.userGroupMember.userId,
-            })
-            .from(s.userGroupMember)
-            .innerJoin(s.userGroup, eq(s.userGroup.id, s.userGroupMember.groupId))
-            .where(eq(s.userGroup.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              userId: s.userPolicy.userId,
-              policyId: s.userPolicy.policyId,
-              mode: s.userPolicy.mode,
-            })
-            .from(s.userPolicy)
-            .where(eq(s.userPolicy.organizationId, input.organizationId)),
-        ),
-        queryEffect(
-          input.db
-            .select({
-              groupId: s.userGroupPolicy.groupId,
-              policyId: s.userGroupPolicy.policyId,
-              mode: s.userGroupPolicy.mode,
-            })
-            .from(s.userGroupPolicy)
-            .where(eq(s.userGroupPolicy.organizationId, input.organizationId)),
-        ),
-      ],
-      { concurrency: "unbounded" },
-    );
+    for (const device of input.devices) {
+      const resolutionInput = tenantInputs.inputFor(device.id);
 
-    const policyIds = new Set(policies.map((policy) => policy.id));
-    const groupIds = new Set(groups.map((group) => group.id));
-    const userGroupIds = new Set(userGroups.map((group) => group.id));
-    const deviceIds = new Set(ids);
-    const groupDeviceExclusions = new Set(
-      exclusionRows
-        .filter((row) => row.target === "device")
-        .map((row) => row.groupId + ":" + row.targetId),
-    );
-    const groupMembers = groupDeviceRows.filter(
-      (row) =>
-        groupIds.has(row.groupId) &&
-        deviceIds.has(row.deviceId) &&
-        !groupDeviceExclusions.has(row.groupId + ":" + row.deviceId),
-    );
-    const linkedUsers = deviceUserRows.filter((row) => deviceIds.has(row.deviceId));
-    const configurationRows = policyIds.size
-      ? yield* queryEffect(
-          input.db
-            .select({
-              policyId: s.configuration.policyId,
-              kind: s.configuration.kind,
-              scope: s.configuration.scope,
-              data: s.configuration.data,
-            })
-            .from(s.configuration)
-            .where(inArray(s.configuration.policyId, [...policyIds])),
-        )
-      : [];
-    const configurations = configurationRows.flatMap((configuration) => {
-      const data = Option.getOrUndefined(
-        Schema.decodeUnknownOption(Schema.Json)(configuration.data),
+      if (!resolutionInput) continue;
+
+      const effective = resolveEffectivePolicy(resolutionInput);
+      kinds.set(
+        device.id,
+        effective.configurations.map((configuration) => configuration.kind),
       );
+    }
 
-      return data === undefined ? [] : [{ ...configuration, data }];
-    });
-
-    const scopeDevices = devices.map((device) => ({
-      id: device.id,
-      name: device.name,
-      proto: device.proto,
-      osEdition: device.osEdition,
-      osVersion: device.osVersion,
-      osBuild: device.osBuild,
-    }));
-    const effective = resolveEffectivePoliciesForDevices(
-      {
-        policies,
-        configurations,
-        devices: scopeDevices,
-        groups,
-        groupAssignments: groupPolicyRows
-          .filter((row) => groupIds.has(row.groupId) && policyIds.has(row.policyId))
-          .map((row) => ({
-            groupId: row.groupId,
-            policyId: row.policyId,
-            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
-          })),
-        groupMembers,
-        groupUserExclusions: exclusionRows
-          .filter((row) => row.target === "user" && groupIds.has(row.groupId))
-          .map((row) => ({ groupId: row.groupId, userId: row.targetId })),
-        deviceAssignments: devicePolicyRows
-          .filter((row) => policyIds.has(row.policyId))
-          .map((row) => ({
-            deviceId: row.deviceId,
-            policyId: row.policyId,
-            mode: row.mode === "exclude" ? ("exclude" as const) : ("include" as const),
-          })),
-        users: [],
-        deviceUsers: linkedUsers,
-        userGroups,
-        userGroupMembers: userGroupMemberRows.filter(
-          (row) => userGroupIds.has(row.groupId) && linkedUsers.some((u) => u.userId === row.userId),
-        ),
-        userAssignments: userPolicyRows.filter((row) => policyIds.has(row.policyId)),
-        userGroupAssignments: userGroupPolicyRows.filter(
-          (row) => userGroupIds.has(row.groupId) && policyIds.has(row.policyId),
-        ),
-      },
-      scopeDevices,
-    );
-
-    return new Map(
-      [...effective].map(([deviceId, policy]) => [
-        deviceId,
-        policy.configurations.map((configuration) => configuration.kind),
-      ]),
-    );
+    return kinds;
   });
 
 /**

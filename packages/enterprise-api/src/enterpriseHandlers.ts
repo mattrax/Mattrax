@@ -17094,6 +17094,14 @@ const createEnterpriseServiceImpl = ({
     previewEntraCompliance: (request, tenantId, query) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
+        const pageProblem = (name: "limit" | "offset", value: number | undefined) =>
+          value !== undefined && (!Number.isInteger(value) || value < 0)
+            ? `${name} must be a non-negative whole number.`
+            : null;
+        const problem =
+          pageProblem("limit", query?.limit) ?? pageProblem("offset", query?.offset);
+
+        if (problem) return yield* Effect.fail(new EnterpriseBadRequest({ message: problem }));
 
         return yield* previewTenantEntraCompliance({
           db,

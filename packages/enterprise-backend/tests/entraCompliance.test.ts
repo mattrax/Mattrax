@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { AzureGraphRequestFailed } from "@mattrax/azure-graph";
+import { OS_UPDATE_SYSTEM_POLICY_KEY } from "@mattrax/enterprise-domain";
 import type { EntraComplianceGraph } from "../src/Compliance/entraCompliance.ts";
 import {
   ENTRA_COMPLIANCE_WEBHOOK_EVENT,
@@ -476,6 +477,8 @@ describe("Entra compliance reporting", () => {
       attempts: 0,
       lastError: null,
     });
+    // Only the failed Graph channel retried; the webhook already held it.
+    expect(db.store.webhook_delivery).toHaveLength(1);
   });
 
   it("locks a tenant while a run owns the slot and takes over a stale lock", async () => {
@@ -1018,5 +1021,210 @@ describe("Entra compliance review regressions", () => {
     const scheduled = await run(runScheduledEntraCompliance({ db, now, concurrency: 1 }));
 
     expect(scheduled).toMatchObject({ due: 1, succeeded: 0, errored: 1, disabled: 0 });
+  });
+
+  const profilePolicy = (
+    db: ReturnType<typeof makeDb>,
+    organizationId: string,
+    id: string,
+    kind: string,
+    options: { readonly systemKey?: string | null } = {},
+  ) => {
+    db.store.policy.push({
+      id,
+      organizationId,
+      name: id,
+      notes: null,
+      priority: 0,
+      systemKey: options.systemKey ?? null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      kind,
+      policyId: id,
+      scope: "device",
+      data: {},
+      hash: `hash-${id}`,
+    });
+  };
+
+  it("counts a user-assigned profile as applied in preview and sync", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      reportWebhook: true,
+      reportWindowsGraph: false,
+      rules: [
+        { id: "requiredProfile", enabled: true, graceMinutes: 0, target: "mttx.test.user.profile" },
+      ],
+    });
+    device(db, "org-1");
+    webhook(db, "org-1");
+    db.store.user.push({
+      id: "user-1",
+      organizationId: "org-1",
+      name: "User",
+      email: "user@example.com",
+      externalId: null,
+      source: "manual",
+      disabled: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.device_user.push({
+      organizationId: "org-1",
+      deviceId: "device-1",
+      userId: "user-1",
+      source: "manual",
+      createdAt: now,
+    });
+    profilePolicy(db, "org-1", "policy-user", "mttx.test.user.profile");
+    db.store.user_policy.push({
+      organizationId: "org-1",
+      userId: "user-1",
+      policyId: "policy-user",
+      mode: "include",
+      createdAt: now,
+    });
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+
+    expect(preview.devices[0]?.ruleStates).toEqual([
+      { id: "requiredProfile", state: "compliant" },
+    ]);
+
+    const outcome = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        authSecret: "test-secret",
+        now,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", reported: 1 });
+    expect(db.store.webhook_delivery[0]!.payload).toMatchObject({
+      data: { compliance: { state: "compliant" } },
+    });
+  });
+
+  it("counts the implicit OS-update policy kind", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      rules: [
+        { id: "requiredProfile", enabled: true, graceMinutes: 0, target: "mttx.test.implicit" },
+      ],
+    });
+    device(db, "org-1");
+    profilePolicy(db, "org-1", "policy-implicit", "mttx.test.implicit", {
+      systemKey: OS_UPDATE_SYSTEM_POLICY_KEY,
+    });
+
+    const preview = await run(previewTenantEntraCompliance({ db, organizationId: "org-1", now }));
+
+    expect(preview.devices[0]?.ruleStates).toEqual([
+      { id: "requiredProfile", state: "compliant" },
+    ]);
+  });
+
+  it("ignores a disabled or foreign user's policy assignment", async () => {
+    const seed = (input: { readonly disabled: boolean; readonly organizationId: string }) => {
+      const db = makeDb();
+      configure(db, "org-1", {
+        rules: [
+          {
+            id: "requiredProfile",
+            enabled: true,
+            graceMinutes: 0,
+            target: "mttx.test.denied.profile",
+          },
+        ],
+      });
+      device(db, "org-1");
+      db.store.user.push({
+        id: "user-1",
+        organizationId: input.organizationId,
+        name: "User",
+        email: "user@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: input.disabled,
+        createdAt: now,
+        updatedAt: now,
+      });
+      db.store.device_user.push({
+        organizationId: "org-1",
+        deviceId: "device-1",
+        userId: "user-1",
+        source: "manual",
+        createdAt: now,
+      });
+      profilePolicy(db, "org-1", "policy-denied", "mttx.test.denied.profile");
+      db.store.user_policy.push({
+        organizationId: "org-1",
+        userId: "user-1",
+        policyId: "policy-denied",
+        mode: "include",
+        createdAt: now,
+      });
+
+      return db;
+    };
+
+    for (const input of [
+      { disabled: true, organizationId: "org-1" },
+      { disabled: false, organizationId: "org-2" },
+    ]) {
+      const preview = await run(
+        previewTenantEntraCompliance({ db: seed(input), organizationId: "org-1", now }),
+      );
+
+      expect(preview.devices[0]?.ruleStates).toEqual([
+        { id: "requiredProfile", state: "non-compliant" },
+      ]);
+    }
+  });
+
+  it("isolates one device's evaluation failure from the rest of the fleet", async () => {
+    const db = makeDb();
+    configure(db, "org-1", {
+      reportWebhook: false,
+      reportWindowsGraph: false,
+      rules: [{ id: "requiredApp", enabled: true, graceMinutes: 0, target: "com.example.app" }],
+    });
+    device(db, "org-1", { id: "device-1", name: "Good" });
+    device(db, "org-1", { id: "device-2", name: "Bad", serial: "SERIAL-2" });
+    db.store.device_application.push({
+      organizationId: "org-1",
+      deviceId: "device-2",
+      bundleId: { toString: () => { throw new Error("broken bundle"); } },
+      name: "Broken",
+    });
+
+    const preview = await run(
+      previewTenantEntraCompliance({ db, organizationId: "org-1", now, limit: 10 }),
+    );
+    const good = preview.devices.find((item) => item.deviceId === "device-1")!;
+    const bad = preview.devices.find((item) => item.deviceId === "device-2")!;
+
+    expect(good.error).toBeNull();
+    expect(bad.error).toContain("trim");
+    expect(bad.reasons.map((reason) => reason.code)).toContain("capability.evaluation_failed");
+
+    const outcome = await run(
+      syncTenantEntraCompliance({
+        db,
+        organizationId: "org-1",
+        now,
+      }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ok", skipped: 2 });
+    expect(
+      db.store.audit_log.filter(
+        (row: any) => row.action === "entra.compliance_evaluation_failed",
+      ),
+    ).toHaveLength(1);
   });
 });

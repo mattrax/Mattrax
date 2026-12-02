@@ -75,8 +75,16 @@ export default function EntraCompliancePage() {
   const { can } = useCan();
   const writable = () => can("identity.write");
 
+  const PREVIEW_PAGE_SIZE = 25;
+
   const status = useQuery(() => enterpriseQueries.entraCompliance(params.tenantId));
-  const preview = useQuery(() => enterpriseQueries.entraCompliancePreview(params.tenantId));
+  const [previewOffset, setPreviewOffset] = createSignal(0);
+  const preview = useQuery(() =>
+    enterpriseQueries.entraCompliancePreview(params.tenantId, undefined, {
+      limit: PREVIEW_PAGE_SIZE,
+      offset: previewOffset(),
+    }),
+  );
 
   const [grace, setGrace] = createSignal(0);
   const [interval, setInterval] = createSignal(0);
@@ -108,7 +116,10 @@ export default function EntraCompliancePage() {
   const invalidate = async () => {
     await qc.invalidateQueries({ queryKey: enterpriseKeys.entraCompliance(params.tenantId) });
     await qc.invalidateQueries({
-      queryKey: enterpriseKeys.entraCompliancePreview(params.tenantId),
+      queryKey: enterpriseKeys.entraCompliancePreview(params.tenantId, undefined, {
+        limit: PREVIEW_PAGE_SIZE,
+        offset: previewOffset(),
+      }),
     });
   };
 
@@ -739,11 +750,33 @@ export default function EntraCompliancePage() {
                     </tbody>
                   </table>
                 </div>
-                <Show when={value().truncated}>
-                  <p class="mt-2 text-xs text-muted-foreground">
-                    Showing the first {value().devices.length} devices.
-                  </p>
-                </Show>
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    Showing {value().devices.length === 0 ? 0 : previewOffset() + 1}–
+                    {previewOffset() + value().devices.length}
+                    {value().truncated ? "+" : ""}
+                  </span>
+                  <div class="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={previewOffset() === 0 || preview.isFetching}
+                      onClick={() =>
+                        setPreviewOffset((offset) => Math.max(0, offset - PREVIEW_PAGE_SIZE))
+                      }
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!value().truncated || preview.isFetching}
+                      onClick={() => setPreviewOffset((offset) => offset + PREVIEW_PAGE_SIZE)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
               </Show>
             </>
           )}

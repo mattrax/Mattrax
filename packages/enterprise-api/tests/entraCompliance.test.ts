@@ -213,6 +213,29 @@ describe("Entra compliance API", () => {
     expect(saved.windowsGraphAcknowledged).toBe(true);
   });
 
+it("rejects fractional or negative preview pagination", async () => {
+    const { service, headers } = await makeContext();
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    for (const query of [
+      { limit: 1.5 },
+      { offset: -1 },
+      { limit: Number.NaN },
+    ]) {
+      await expect(
+        runEffect(service.previewEntraCompliance(request(headers), tenant.id, query as any)),
+      ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+    }
+
+    const valid = await runEffect(
+      service.previewEntraCompliance(request(headers), tenant.id, { limit: 10, offset: 0 }),
+    );
+
+    expect(valid.devices).toEqual([]);
+  });
+
   it("previews ordered rule output for one device", async () => {
     const { db, service, headers } = await makeContext();
     const tenant = await runEffect(
