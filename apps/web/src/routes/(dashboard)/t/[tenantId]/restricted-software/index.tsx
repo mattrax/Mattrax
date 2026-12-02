@@ -14,8 +14,11 @@ import {
 import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { enterpriseQueries } from "~/lib/enterprise";
-import type { RestrictedSoftwareRuleInfo, RestrictedSoftwareViolationInfo } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type {
+  RestrictedSoftwareRuleInfo,
+  RestrictedSoftwareViolationInfo,
+} from "@mattrax/enterprise-domain/client";
 import {
   RESTRICTED_SOFTWARE_ACTION_LABELS,
   RESTRICTED_SOFTWARE_MATCH_LABELS,

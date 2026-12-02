@@ -1,3 +1,27 @@
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { Effect, Option, Schema } from "effect";
+import type { HttpClient } from "effect/http";
+import { recordApplicationInstall, schema } from "@mattrax/enterprise-core";
+import type { EnterpriseDb } from "@mattrax/enterprise-core";
+import {
+  ACTIVE_COMMAND_STATUSES,
+  COMMAND_EXPIRED_DETAIL,
+  DEVICE_COMMAND_ACTIVE_LIMIT,
+  RECONCILED_RESULT_STATUS,
+  SYSTEM_AUDIT_ACTIONS,
+  isWindowsAgentApplicationRequest,
+  planCommandDeliveryBatch,
+  writeSystemAudit,
+} from "@mattrax/mdm-core";
+import {
+  WindowsAppAgentSyncResponse,
+  WindowsAppCommandPayload,
+  WindowsAppOutcome,
+  WindowsAppResultRequest,
+  WindowsAppResultResponse,
+} from "@mattrax/enterprise-domain";
+import type { WindowsAppAgentCommand, WindowsDetectionRule } from "@mattrax/enterprise-domain";
+
 /**
  * Windows application install delivery over OMA-DM.
  *
@@ -204,9 +228,6 @@ export const windowsPackageKindFor = (input: {
 export const windowsPackageKindUnsupportedReason = (
   kind: WindowsPackageKind | undefined,
 ): string | undefined => {
-  if (kind === "win32")
-    return "Win32 (.exe/.intunewin) packages need the mattraxd management extension (the Intune Management Extension equivalent) or Microsoft Intune. Windows MDM has no CSP that runs an installer, so no command was queued.";
-
   if (!kind)
     return "This Windows installer has no recognised package type. Use an .msi, .msix/.appx, Microsoft Store package family name, or a Win32 entry with install commands.";
 
@@ -370,3 +391,497 @@ export const windowsMsiUninstallPayload = (input: {
   data: "/quiet /norestart",
   format: "chr",
 });
+
+
+/**
+ * Build the payload for a Win32 install or uninstall.
+ *
+ * The package is fetched by the agent, so an install needs an absolute HTTPS
+ * URL and its SHA-256. The registry/command context is always `system`: v1
+ * does not run a per-user install in a user's session, and pretending to would
+ * leave the app in a profile the inventory never sees.
+ */
+export const windowsWin32CommandPayload = (input: {
+  readonly kind: "install" | "uninstall";
+  readonly applicationId: string;
+  readonly installerId?: string | null;
+  readonly name: string;
+  readonly bundleId: string;
+  readonly version?: string | null;
+  readonly url?: string | null;
+  readonly sha256?: string | null;
+  readonly fileName?: string | null;
+  readonly command: string;
+  readonly workingDirectory?: string | null;
+  readonly successReturnCodes?: ReadonlyArray<number> | null;
+  readonly rebootReturnCodes?: ReadonlyArray<number> | null;
+  readonly detectionRules?: ReadonlyArray<WindowsDetectionRule> | null;
+  readonly timeoutSeconds?: number | null;
+}): WindowsAppCommandPayload => {
+  const rules = (input.detectionRules ?? []).flatMap((rule) => {
+    const normalised: WindowsDetectionRule = {
+      type: rule.type,
+      ...(rule.path?.trim() ? { path: rule.path.trim() } : {}),
+      ...(rule.key?.trim() ? { key: rule.key.trim() } : {}),
+      ...(rule.valueName?.trim() ? { valueName: rule.valueName.trim() } : {}),
+      ...(rule.productCode?.trim() ? { productCode: rule.productCode.trim() } : {}),
+      ...(rule.exists === null || rule.exists === undefined ? {} : { exists: rule.exists }),
+      ...(rule.equals?.trim() ? { equals: rule.equals.trim() } : {}),
+      ...(rule.version?.trim() ? { version: rule.version.trim() } : {}),
+    };
+
+    return [normalised];
+  });
+
+  const success = (input.successReturnCodes ?? [0]).filter((code) => Number.isSafeInteger(code));
+  const reboot = (input.rebootReturnCodes ?? [3010]).filter((code) =>
+    Number.isSafeInteger(code),
+  );
+
+  return {
+    kind: input.kind,
+    applicationId: input.applicationId,
+    installerId: input.installerId?.trim() || null,
+    name: input.name,
+    bundleId: input.bundleId,
+    version: input.version?.trim() || null,
+    ...(input.kind === "install"
+      ? {
+          url: input.url?.trim() || null,
+          sha256: input.sha256?.trim().toLowerCase() || null,
+          fileName: input.fileName?.trim() || null,
+        }
+      : {}),
+    command: input.command,
+    workingDirectory: input.workingDirectory?.trim() || null,
+    successExitCodes: success.length > 0 ? success : [0],
+    rebootExitCodes: reboot.length > 0 ? reboot : [3010],
+    detectionRules: rules,
+    context: "system" as const,
+    // An installer is allowed a generous but bounded wall clock; the server's
+    // command budget still expires a device that never reports back.
+    timeoutSeconds:
+      input.timeoutSeconds && input.timeoutSeconds > 0
+        ? Math.min(Math.trunc(input.timeoutSeconds), 4 * 60 * 60)
+        : 60 * 60,
+  };
+};
+
+/** Why a Win32 command payload cannot be queued, or undefined when it can. */
+export const windowsWin32PayloadProblem = (input: {
+  readonly kind: "install" | "uninstall";
+  readonly url?: string | null;
+  readonly sha256?: string | null;
+  readonly command: string;
+  readonly detectionRules?: ReadonlyArray<WindowsDetectionRule> | null;
+}): string | undefined => {
+  if (!input.command.trim()) return "A Win32 command needs a command line.";
+
+  if (input.kind === "install") {
+    const url = input.url?.trim();
+
+    if (!url) return "A Win32 install needs a package URL.";
+
+    try {
+      if (new URL(url).protocol !== "https:")
+        return "A Win32 package URL must be an absolute HTTPS URL.";
+    } catch {
+      return "A Win32 package URL must be an absolute HTTPS URL.";
+    }
+
+    if (!/^[0-9a-f]{64}$/i.test(input.sha256?.trim() ?? ""))
+      return "A Win32 package needs its SHA-256 so the agent can verify the download.";
+  }
+
+  return undefined;
+};
+
+const WIN32_RESULT_DETAIL_LIMIT = 2_000;
+
+const boundedDetail = (value: string | null | undefined): string | null => {
+  const trimmed = value?.replaceAll(/\s+/g, " ").trim();
+
+  return trimmed ? trimmed.slice(0, WIN32_RESULT_DETAIL_LIMIT) : null;
+};
+
+const payloadOf = (
+  value: Schema.Json | null | undefined,
+): WindowsAppCommandPayload | undefined => {
+  const decoded = Schema.decodeUnknownOption(WindowsAppCommandPayload)(value);
+
+  return Option.isSome(decoded) ? decoded.value : undefined;
+};
+
+const resultDetailFor = (input: WindowsAppResultRequest): string | null =>
+  boundedDetail(
+    [
+      input.detail,
+      input.exitCode !== null && input.exitCode !== undefined ? `exit ${input.exitCode}` : null,
+      input.rebootRequired ? "reboot required" : null,
+      input.stderr?.trim() ? input.stderr : null,
+      input.stdout?.trim() ? input.stdout : null,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · "),
+  );
+
+const detectionSummary = (input: WindowsAppResultRequest): string | null => {
+  const parts = input.detection.map(
+    (rule) => `${rule.rule}: ${rule.detected ? "detected" : "not detected"}`,
+  );
+
+  return parts.length > 0 ? boundedDetail(parts.join("; ")) : null;
+};
+
+/**
+ * Pending Win32 install/uninstall commands for one device.
+ *
+ * These are ordinary `device_command` rows, so de-duplication, expiry and
+ * audit are shared with every other command. They are excluded from SyncML
+ * delivery because Windows MDM cannot execute them; the agent polls here and
+ * acknowledges each row as it is handed out.
+ */
+export const windowsAgentApplicationCommands = (
+  db: EnterpriseDb,
+  organizationId: string,
+  deviceId: string,
+  now: Date,
+): Effect.Effect<WindowsAppAgentSyncResponse, unknown> =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select()
+      .from(schema.deviceCommand)
+      .where(
+        and(
+          eq(schema.deviceCommand.organizationId, organizationId),
+          eq(schema.deviceCommand.deviceId, deviceId),
+          inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+        ),
+      )
+      .orderBy(asc(schema.deviceCommand.createdAt))
+      .limit(DEVICE_COMMAND_ACTIVE_LIMIT);
+
+    const plan = planCommandDeliveryBatch(
+      rows.filter((row) => isWindowsAgentApplicationRequest(row.requestType)),
+      now,
+    );
+
+    if (plan.expire.length > 0)
+      yield* db
+        .update(schema.deviceCommand)
+        .set({
+          status: "expired",
+          dedupeKey: null,
+          resultStatus: RECONCILED_RESULT_STATUS,
+          resultDetail: COMMAND_EXPIRED_DETAIL,
+          updatedAt: now,
+        })
+        .where(inArray(schema.deviceCommand.id, [...plan.expire]));
+
+    if (plan.requeue.length > 0)
+      yield* db
+        .update(schema.deviceCommand)
+        .set({ status: "queued", updatedAt: now })
+        .where(inArray(schema.deviceCommand.id, [...plan.requeue]));
+
+    const commands: Array<WindowsAppAgentCommand> = [];
+
+    for (const row of plan.deliver) {
+      const payload = payloadOf(row.payload);
+
+      if (!payload) {
+        yield* db
+          .update(schema.deviceCommand)
+          .set({
+            status: "failed",
+            dedupeKey: null,
+            resultStatus: "unreadable_payload",
+            resultDetail: "The queued Win32 command payload is unreadable.",
+            updatedAt: now,
+          })
+          .where(eq(schema.deviceCommand.id, row.id));
+        continue;
+      }
+
+      commands.push({ ...payload, commandId: row.id });
+
+      yield* db
+        .update(schema.deviceCommand)
+        .set({ status: "sent", updatedAt: now })
+        .where(eq(schema.deviceCommand.id, row.id));
+    }
+
+    return { commands };
+  });
+
+/** The terminal outcome a duplicate report should echo back. */
+const terminalOutcome = (
+  row: { readonly requestType: string; readonly resultStatus: string | null },
+): WindowsAppOutcome => {
+  if (row.resultStatus === "installed") return "installed";
+  if (row.resultStatus === "removed") return "removed";
+
+  return "failed";
+};
+
+/**
+ * Record one agent result against its command, the application provenance and
+ * the device timeline.
+ *
+ * The agent is authenticated as a device, but the result is still bounded and
+ * re-derived here: a compromised device must not be able to mark an arbitrary
+ * application installed, write an oversized detail or double-count a retry.
+ */
+export const recordWindowsAgentApplicationResult = (
+  db: EnterpriseDb,
+  device: { readonly id: string; readonly organizationId: string },
+  input: WindowsAppResultRequest,
+  now: Date,
+): Effect.Effect<
+    WindowsAppResultResponse | { readonly problem: string },
+    unknown,
+    HttpClient.HttpClient
+  > =>
+  Effect.gen(function* () {
+    const [row] = yield* db
+      .select()
+      .from(schema.deviceCommand)
+      .where(
+        and(
+          eq(schema.deviceCommand.id, input.commandId),
+          eq(schema.deviceCommand.deviceId, device.id),
+          eq(schema.deviceCommand.organizationId, device.organizationId),
+        ),
+      )
+      .limit(1);
+
+    if (!row)
+      return { problem: "The command does not belong to this device." };
+
+    if (!isWindowsAgentApplicationRequest(row.requestType))
+      return { problem: "This command is not a Windows application command." };
+
+    const payload = payloadOf(row.payload);
+
+    if (!payload) return { problem: "The queued command payload is unreadable." };
+
+    if (payload.applicationId !== input.applicationId || payload.kind !== input.kind)
+      return { problem: "The result does not match the queued command." };
+
+    if (row.status === "succeeded" || row.status === "failed") {
+      return {
+        status: "ok" as const,
+        duplicate: true,
+        outcome: terminalOutcome(row),
+      };
+    }
+
+    const detail = resultDetailFor(input);
+    const detection = detectionSummary(input);
+
+    // 1618 means another installation owns the installer mutex. The command
+    // stays active and the agent polls again after the deferred retry window,
+    // rather than reporting a failure an operator would chase.
+    if (input.retryable === true) {
+      yield* db
+        .update(schema.deviceCommand)
+        .set({
+          status: "deferred",
+          dedupeKey: null,
+          resultStatus: "retryable",
+          resultDetail:
+            detail ??
+            "Another installation is in progress (1618); the agent will retry after the deferred window.",
+          updatedAt: now,
+        })
+        .where(eq(schema.deviceCommand.id, row.id));
+
+      yield* writeSystemAudit(
+        db,
+        {
+          organizationId: device.organizationId,
+          action: SYSTEM_AUDIT_ACTIONS.commandNotNow,
+          targetType: "device_command",
+          targetId: row.id,
+          deviceId: device.id,
+          protocol: "win",
+          metadata: {
+            platform: "win",
+            bundleId: payload.bundleId,
+            reason: "Another installation is in progress; the agent will retry.",
+          },
+        },
+        {},
+      );
+
+      return { status: "ok" as const, duplicate: false, outcome: input.outcome };
+    }
+
+    const succeeded =
+      (payload.kind === "install" && input.outcome === "installed") ||
+      (payload.kind === "uninstall" && input.outcome === "removed");
+
+    const resultStatus =
+      payload.kind === "install"
+        ? input.outcome === "installed"
+          ? "installed"
+          : "failed"
+        : input.outcome === "removed"
+          ? "removed"
+          : "failed";
+
+    const resultDetail = [
+      succeeded ? null : "The command did not satisfy its detection rules.",
+      detail,
+      detection,
+      input.rebootRequired ? "A reboot is required to finish the install." : null,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+
+    yield* db
+      .update(schema.deviceCommand)
+      .set({
+        status: succeeded ? "succeeded" : "failed",
+        dedupeKey: null,
+        resultStatus,
+        resultDetail: boundedDetail(resultDetail),
+        updatedAt: now,
+      })
+      .where(eq(schema.deviceCommand.id, row.id));
+
+    if (succeeded && payload.kind === "install") {
+      yield* recordApplicationInstall(db, {
+        organizationId: device.organizationId,
+        deviceId: device.id,
+        applicationId: payload.applicationId,
+        installerId: payload.installerId ?? null,
+        platform: "win",
+        bundleId: payload.bundleId,
+        at: now,
+      });
+
+      // The Win32 inventory cannot see every installer, so the detection
+      // result is the freshest version evidence available for this app.
+      const version = input.version?.trim() || payload.version;
+
+      yield* db
+        .insert(schema.deviceApplication)
+        .values({
+          deviceId: device.id,
+          organizationId: device.organizationId,
+          bundleId: payload.bundleId,
+          name: payload.name,
+          version,
+          shortVersion: null,
+          publisher: null,
+          bundleSize: null,
+          dynamicSize: null,
+          hasUpdateAvailable: false,
+          isManaged: true,
+          lastReportedAt: now,
+        })
+        .onDuplicateKeyUpdate({
+          set: {
+            name: payload.name,
+            version,
+            isManaged: true,
+            lastReportedAt: now,
+          },
+        });
+
+      // A queued removal is obsolete the moment a reinstall proves the app is
+      // present again.
+      yield* db
+        .delete(schema.applicationUninstall)
+        .where(
+          and(
+            eq(schema.applicationUninstall.deviceId, device.id),
+            eq(schema.applicationUninstall.applicationId, payload.applicationId),
+            eq(schema.applicationUninstall.status, "queued"),
+          ),
+        );
+    }
+
+    if (succeeded && payload.kind === "uninstall") {
+      yield* db
+        .delete(schema.applicationInstall)
+        .where(
+          and(
+            eq(schema.applicationInstall.deviceId, device.id),
+            eq(schema.applicationInstall.applicationId, payload.applicationId),
+          ),
+        );
+
+      yield* db
+        .delete(schema.deviceApplication)
+        .where(
+          and(
+            eq(schema.deviceApplication.deviceId, device.id),
+            eq(schema.deviceApplication.bundleId, payload.bundleId),
+          ),
+        );
+    }
+
+    const [uninstall] = yield* db
+      .select({
+        applicationId: schema.applicationUninstall.applicationId,
+        status: schema.applicationUninstall.status,
+      })
+      .from(schema.applicationUninstall)
+      .where(
+        and(
+          eq(schema.applicationUninstall.commandId, row.id),
+          eq(schema.applicationUninstall.deviceId, device.id),
+        ),
+      )
+      .limit(1);
+
+    if (uninstall && uninstall.status === "queued")
+      yield* db
+        .update(schema.applicationUninstall)
+        .set({
+          status: succeeded ? "succeeded" : "failed",
+          resultDetail:
+            boundedDetail(resultDetail) ??
+            (succeeded
+              ? "The agent confirmed the uninstall command and its detection rules."
+              : "The agent reported the uninstall did not complete."),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.applicationUninstall.commandId, row.id),
+            eq(schema.applicationUninstall.deviceId, device.id),
+            eq(schema.applicationUninstall.status, "queued"),
+          ),
+        );
+
+    yield* writeSystemAudit(
+      db,
+      {
+        organizationId: device.organizationId,
+        action: succeeded ? SYSTEM_AUDIT_ACTIONS.mdmCommandResult : SYSTEM_AUDIT_ACTIONS.commandFailed,
+        targetType: "device_command",
+        targetId: row.id,
+        deviceId: device.id,
+        protocol: "win",
+        metadata: {
+          platform: "win",
+          bundleId: payload.bundleId,
+          ...(input.version?.trim() ? { version: input.version.trim() } : {}),
+          ...(input.rebootRequired ? { rebootRequired: true } : {}),
+          ...(succeeded
+            ? {}
+            : { reason: boundedDetail(detail) ?? input.outcome }),
+        },
+      },
+      {},
+    );
+
+    return {
+      status: "ok" as const,
+      duplicate: false,
+      outcome: succeeded ? (payload.kind === "install" ? "installed" : "removed") : input.outcome,
+    };
+  });

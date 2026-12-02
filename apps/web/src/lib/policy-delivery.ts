@@ -260,7 +260,6 @@ export const policyDeliverySortRank = (state: PolicyDeliveryState | undefined) =
  */
 export const isPolicyEnabled = (policy: { readonly enabled?: boolean }) => policy.enabled !== false;
 
-/** Label, tone and explanation for a policy's enable/disable state. */
 export const policyStatePresentation = (policy: { readonly enabled?: boolean }) =>
   isPolicyEnabled(policy)
     ? {

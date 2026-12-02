@@ -15,7 +15,6 @@ import { HttpApiSchema } from "effect/http-api";
 import { OpenApi } from "effect/http-api";
 import { PatchDashboardRequest } from "../dashboard.js";
 import { PatchDashboardWidgetRequest } from "../dashboard.js";
-import { SidebarPreference, SidebarPreferenceResponse } from "../Sidebar.js";
 import { PatchTenantRoleRequest } from "../rbac.js";
 import { PatchWebhookEndpointRequest } from "../webhooks.js";
 import { RotateWebhookSecretResponse } from "../webhooks.js";
@@ -50,10 +49,6 @@ import { PatchApplicationStorefrontsRequest } from "../Application.js";
 import { RefreshApplicationStorefrontsRequest } from "../Application.js";
 import { UnlinkApplicationRequest } from "../Application.js";
 import { UnlinkApplicationResult } from "../Application.js";
-import { ApplicationInventoryQuery } from "../Device.js";
-import { ApplicationInventoryResponse } from "../Device.js";
-import { ApplicationListResponse } from "../Application.js";
-import { ApplicationNode } from "../Application.js";
 import { ApproveAccountRecoveryRequest } from "../Account.js";
 import { AssignAutopilotProfileRequest } from "../Autopilot.js";
 import { AuditExportQuery } from "../Audit.js";
@@ -75,8 +70,6 @@ import { BillingPortalRequest } from "../Billing.js";
 import { BillingPortalResponse } from "../Billing.js";
 import { BillingSummary } from "../Tenant.js";
 import { StorageUsageQuery, StorageUsageResponse } from "../storageUsage.js";
-import { BulkOperationResult } from "../Common.js";
-import { CreateApplicationRequest } from "../Application.js";
 import { CreateAutopilotProfileRequest } from "../Autopilot.js";
 import { CreateInvitationResponse } from "../Audit.js";
 import { CreatePolicyRequest } from "../Policy.js";
@@ -91,6 +84,7 @@ import { DeviceHealthResponse } from "../Device.js";
 import { DeviceHealthSummaryResponse } from "../Device.js";
 import { DeviceIdentityRevokeResponse } from "../Device.js";
 import { DeviceListResponse } from "../Search.js";
+import { LegacyListQuery } from "../Search.js";
 import { DeviceLocalAdminResponse } from "../Device.js";
 import { DevicePreRegistrationImportRequest } from "../Search.js";
 import { DevicePreRegistrationImportResponse } from "../Search.js";
@@ -170,7 +164,6 @@ import { RequestTenantOwnershipTransferRequest } from "../Tenant.js";
 import { RequestTenantOwnershipTransferResponse } from "../Tenant.js";
 import { TenantOwnershipTransferResponse } from "../Tenant.js";
 
-import { SaveApplicationRequest } from "../Application.js";
 import { PatchDeviceRequest } from "../Device.js";
 import { PatchEntraDirectorySyncRequest } from "../Tenant.js";
 import { PatchGoogleDirectorySyncRequest } from "../Tenant.js";
@@ -1185,6 +1178,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDevices", "/v1/tenants/:tenantId/devices", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DeviceListResponse,
     }),
   )
@@ -1201,21 +1195,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
       success: DashboardListResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("getSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantParam,
-      success: SidebarPreferenceResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.put("saveSidebarPreference", "/v1/tenants/:tenantId/sidebar-preference", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantParam,
-      payload: SidebarPreference,
-      success: SidebarPreferenceResponse,
     }),
   )
   .add(
@@ -1571,6 +1550,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listDirectory", "/v1/tenants/:tenantId/directory", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: DirectoryResponse,
     }),
   )
@@ -1600,6 +1580,7 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
     HttpApiEndpoint.get("listPolicies", "/v1/tenants/:tenantId/policies", {
       error: EnterpriseTenantReadErrors,
       params: TenantParam,
+      query: LegacyListQuery,
       success: PolicyListResponse,
     }),
   )
@@ -1648,52 +1629,6 @@ export const enterpriseApi = HttpApiGroup.make("EnterpriseApi")
         success: DownloadPolicyApplicationResponse,
       },
     ),
-  )
-  .add(
-    HttpApiEndpoint.get("listApplications", "/v1/tenants/:tenantId/applications", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantParam,
-      success: ApplicationListResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("getApplicationInventory", "/v1/tenants/:tenantId/applications/inventory", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantParam,
-      query: ApplicationInventoryQuery,
-      success: ApplicationInventoryResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.get("getApplication", "/v1/tenants/:tenantId/applications/:id", {
-      error: EnterpriseTenantReadErrors,
-      params: TenantApplicationParam,
-      success: ApplicationNode,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("createApplication", "/v1/tenants/:tenantId/applications", {
-      error: EnterpriseApplicationErrors,
-      params: TenantParam,
-      payload: CreateApplicationRequest,
-      success: IdResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.patch("saveApplication", "/v1/tenants/:tenantId/applications/:id", {
-      error: EnterpriseConditionalWriteErrors,
-      params: TenantApplicationParam,
-      payload: SaveApplicationRequest,
-      success: OkResponse,
-    }),
-  )
-  .add(
-    HttpApiEndpoint.delete("deleteApplications", "/v1/tenants/:tenantId/applications", {
-      error: EnterpriseTenantWriteErrors,
-      params: TenantParam,
-      payload: IdsRequest,
-      success: BulkOperationResult,
-    }),
   )
   .add(
     HttpApiEndpoint.patch(

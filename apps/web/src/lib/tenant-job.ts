@@ -1,5 +1,5 @@
 import type { TenantJobInfo } from "@mattrax/enterprise-domain/client";
-import { enterprise } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
 import { downloadBlob } from "~/lib/download";
 import { responseFailure } from "~/components/settings/http-failure";
 

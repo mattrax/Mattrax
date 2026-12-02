@@ -193,11 +193,28 @@ Uninstall deletes the MSI `Uninstall` node, or `AppManagement/nonStore/{PFN}` /
 `Win32AppInventory`, so their removal is confirmed by the CSP command result
 (`verification: command`) rather than a later inventory.
 
-An `.exe`/`.intunewin` is a Win32 package. Its install/uninstall commands, detection rules,
-context and success exit codes are stored on the installer, but Windows MDM has no CSP that
-runs them: the install endpoint reports that they need the `mattraxd` management extension
-(the Intune Management Extension equivalent) instead of queueing a command. See
-[Applications](/manage/applications#windows).
+An `.exe` is a Win32 package. Windows MDM has no CSP that runs an installer, so the
+install endpoint queues a `WindowsWin32Install` command and the enrolled device's
+`mattraxd` agent executes it. The agent polls `GET /api/v1/windows-agent/apps` with the
+device bearer token, downloads the package over HTTPS into a per-app temp directory,
+verifies the installer's SHA-256, runs the command as SYSTEM with a timeout, caps stdout and
+stderr, and posts the result to `POST /api/v1/windows-agent/apps/results`.
+
+The result records the installed version, whether a reboot is required, and a per-rule
+detection report. Detection rules are file existence and optional minimum file version,
+registry key/value existence or equality, and MSI ProductCode presence. Exit `3010` (or any
+configured reboot code) is a success with `rebootRequired`; `1618` is a retryable failure
+and the command stays deferred; every other code not in the accepted list fails. A command
+is idempotent: before running it the agent evaluates the detection rules, so a check-in does
+not reinstall an app that is already present.
+
+Win32 is **SYSTEM context only** in this release. A per-user installer is rejected, and
+`.intunewin` archives are not unpacked — upload the installer the command expects or host
+a vendor `.exe` URL with its SHA-256. See [Applications](/manage/applications#windows).
+
+The agent reads its server URL and device token from `MATTRAX_SERVER_URL` and
+`MATTRAX_DEVICE_TOKEN`. Without both it does not poll; the release workflow publishes the
+binary but there is no Windows installer that provisions them yet.
 
 Autopilot metadata is separate and still available from the Autopilot pages.
 
@@ -455,7 +472,9 @@ the API for support rather than being shown as an unexplained integer.
   documented as mobile-only), so storage health may be unavailable for some laptops.
 - Inventory depends on the device answering `Get`; no push channel wakes it early.
 - No remote lock, shutdown or per-device policy push.
-- Only MSI application installs are supported; `.exe`/`.intunewin` and Store apps are not.
+- MSI, MSIX/AppX and Store packages are delivered over OMA-DM. Win32 installs need
+  `mattraxd` with a provisioned device token, run as SYSTEM only, and do not unpack
+  `.intunewin` archives.
 - Scripts are not delivered: the Windows build of `mattraxd` does not implement
   `GET /api/v1/script-agent/scripts` yet, so script runs and script-collected device
   attributes are unsupported on Windows. The API reports that instead of queueing a run
@@ -483,6 +502,8 @@ the API for support rather than being shown as an unexplained integer.
 | `GET`       | `/api/v1/tenants/:tenantId/devices/:id/commands`                        |
 | `GET`       | `/api/v1/tenants/:tenantId/devices/:id/health`                          |
 | `POST`      | `/api/v1/windows-agent/activation`                                      |
+| `GET`       | `/api/v1/windows-agent/apps`                                            |
+| `POST`      | `/api/v1/windows-agent/apps/results`                                    |
 | `PUT/POST`  | `/api/v1/windows-diagnostics/upload`                                    |
 | `GET`       | `/api/v1/tenants/:tenantId/devices/:id/windows-security`                |
 | `GET`       | `/api/v1/tenants/:tenantId/devices/:id/laps-password`                   |

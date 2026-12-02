@@ -24,7 +24,8 @@ import { flagOf, regionName } from "~/components/region-label";
 import { LOGO_UPLOAD_MAX_BYTES, readLogoDataUrl } from "~/lib/logo-upload";
 import { deleteTenantConfirmationMatches } from "~/lib/tenant-deletion";
 import { useTenantProfileDraft } from "~/components/settings/tenant-profile-draft";
-import { enterprise, enterpriseKeys } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { ReadOnlyNotice, useCan } from "~/lib/permissions";
 
 /**
@@ -100,6 +101,12 @@ export default function GeneralSettingsPage() {
     setAppStoreRegion,
     autoUnlink,
     setAutoUnlink,
+    applicationUsageEnabled,
+    setApplicationUsageEnabled,
+    applicationUsageRetentionDays,
+    setApplicationUsageRetentionDays,
+    appleWatchEnrollmentEnabled,
+    setAppleWatchEnrollmentEnabled,
     brandingErrors,
     tenant,
   } = draft;
@@ -402,6 +409,52 @@ export default function GeneralSettingsPage() {
                   />
                 </Loading>
               </Show>
+            </FieldRow>
+            <FieldRow
+              label="Application usage telemetry"
+              hint="When on, enrolled macOS devices report aggregate foreground time per application. No window titles or document names are collected. Turn it off to discard new usage reports; installed inventory and licence comparisons still work."
+            >
+              <label class="flex items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  disabled={!canWrite()}
+                  checked={applicationUsageEnabled()}
+                  onCheckedChange={(checked) => setApplicationUsageEnabled(checked === true)}
+                />
+                Collect per-application usage
+              </label>
+            </FieldRow>
+            <FieldRow
+              label="Usage retention"
+              hint="Days per-application usage is kept before the daily maintenance sweep deletes it. Between 30 and 730 days."
+            >
+              <Input
+                type="number"
+                min="30"
+                max="730"
+                disabled={!canWrite()}
+                value={applicationUsageRetentionDays()}
+                onInput={(e) =>
+                  setApplicationUsageRetentionDays(
+                    Math.min(
+                      730,
+                      Math.max(30, Number.parseInt(e.currentTarget.value || "365", 10) || 365),
+                    ),
+                  )
+                }
+              />
+            </FieldRow>
+            <FieldRow
+              label="Apple Watch enrollment"
+              hint="Advertise the watch pairing capability in enrollment profiles. Off by default: the same capability makes Managed Apple Account sign-in ask for a MAID token this deployment does not issue. Validate on real hardware before enabling."
+            >
+              <label class="flex items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  disabled={!canWrite()}
+                  checked={appleWatchEnrollmentEnabled()}
+                  onCheckedChange={(checked) => setAppleWatchEnrollmentEnabled(checked === true)}
+                />
+                Allow Apple Watch pairing for this tenant
+              </label>
             </FieldRow>
             <FieldRow
               label="Unlink unavailable apps"

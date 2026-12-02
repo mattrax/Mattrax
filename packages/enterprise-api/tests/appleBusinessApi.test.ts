@@ -115,6 +115,9 @@ const makeFetch = () => {
     if (url.includes("/orgDeviceActivities"))
       return jsonResponse({ data: { id: "activity-1", attributes: { status: "IN_PROGRESS" } } });
 
+    if (url.includes("/v2/status"))
+      return jsonResponse({ eventStatus: "COMPLETE", numCompleted: 1, failures: [] });
+
     if (url.includes("/v2/assets/associate")) return jsonResponse({ eventId: "associate-event-1" });
 
     if (url.includes("/v2/assets/disassociate"))
@@ -499,6 +502,117 @@ describe("Apple Business Manager API flow", () => {
 
     expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
     expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+  it("assigns a user licence to the person's Apple Account and installs on their linked device", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-directory-1",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "user-directory-1",
+      source: "manual",
+      createdAt: at,
+    });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ status: "ok", assigned: 1, queued: 1, failed: 0 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({
+      organizationId,
+      userId: "user-directory-1",
+      adamId: "361309726",
+      clientUserId: "alice@example.com",
+      state: "assigned",
+    });
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 4, assignedLicenses: 1 });
+    expect(db.store.device_command[0]).toMatchObject({
+      requestType: "InstallApplication",
+      deviceId: "device-1",
+    });
+
+    const listed = await runEffect(
+      service.listVppAssignments(request(headers), organizationId),
+    );
+    expect(listed.userAssignments).toEqual([
+      expect.objectContaining({
+        userId: "user-directory-1",
+        userEmail: "alice@example.com",
+        applicationName: "Pages",
+        state: "assigned",
+      }),
+    ]);
+
+    const released = await runEffect(
+      service.releaseVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(released).toMatchObject({ status: "ok", released: 1, failed: 0 });
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "revoked" });
+    expect(db.store.vpp_asset[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+  it("assigns a book licence without queueing an MDM install", async () => {
+    const { db, service, headers } = await makeContext();
+    const at = new Date();
+
+    db.store.user.push({
+      id: "user-directory-1",
+      organizationId,
+      name: "Alice",
+      email: "alice@example.com",
+      source: "manual",
+      disabled: false,
+      externalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "user-directory-1",
+      source: "manual",
+      createdAt: at,
+    });
+
+    await runEffect(
+      service.uploadVppToken(request(headers), organizationId, { content: vppToken() }),
+    );
+    await runEffect(service.syncVpp(request(headers), organizationId));
+    db.store.vpp_asset[0]!.productType = "Book";
+
+    const assigned = await runEffect(
+      service.assignVppUsers(request(headers), organizationId, "361309726", {
+        users: ["user-directory-1"],
+      }),
+    );
+
+    expect(assigned).toMatchObject({ status: "ok", assigned: 1, queued: 0, failed: 0 });
+    expect(assigned.message).toMatch(/Books app/);
+    expect(db.store.device_command).toHaveLength(0);
   });
 
   it("reports a tenant-wide VPP failure per device instead of aborting the install", async () => {
@@ -943,7 +1057,7 @@ describe("Apple Business Manager API flow", () => {
     );
 
     expect(result).toMatchObject({ queued: 0 });
-    expect(result.message).toContain("Intune Management Extension");
+    expect(result.message).toContain("install command");
     expect(db.store.device_command).toHaveLength(0);
   });
 
@@ -1160,9 +1274,10 @@ describe("Apple Business Manager API flow", () => {
     );
   });
 
-  it("reports a Win32 package instead of queueing work Windows MDM cannot run", async () => {
+  it("queues a Win32 package for the mattraxd agent", async () => {
     const { db, service, headers } = await makeContext();
     const now = new Date();
+    const sha256 = "ab".repeat(32);
 
     db.store.device.push({
       id: "win-1",
@@ -1181,7 +1296,8 @@ describe("Apple Business Manager API flow", () => {
       platform: "win",
       bundleId: "Vendor.Tool",
       version: "3.0",
-      source: "upload",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
       createdAt: now,
       updatedAt: now,
     });
@@ -1190,11 +1306,14 @@ describe("Apple Business Manager API flow", () => {
       organizationId,
       applicationId: "win-win32",
       platform: "win",
-      source: "upload",
+      source: "manifest",
       bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256,
       windowsKind: "win32",
       installCommand: "setup.exe /silent",
       uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
       detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
       successReturnCodes: [0, 3010],
       priority: 0,
@@ -1207,9 +1326,26 @@ describe("Apple Business Manager API flow", () => {
       service.installApplication(request(headers), organizationId, "win-win32"),
     );
 
-    expect(result).toMatchObject({ queued: 0, skipped: 1 });
-    expect(result.message).toContain("mattraxd");
-    expect(db.store.device_command).toHaveLength(0);
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+
+    const command = db.store.device_command[0]!;
+    expect(command.requestType).toBe("WindowsWin32Install");
+    expect(command.payload).toMatchObject({
+      kind: "install",
+      applicationId: "win-win32",
+      installerId: "installer-win32",
+      bundleId: "Vendor.Tool",
+      url: "https://cdn.example.test/tool.exe",
+      sha256,
+      command: "setup.exe /silent",
+      context: "system",
+      successExitCodes: [0, 3010],
+      rebootExitCodes: [3010],
+    });
+    expect(command.payload.detectionRules).toEqual([
+      { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+    ]);
+    expect(db.store.application_install).toHaveLength(1);
   });
 
   it("does not claim Android success when Android Management is not configured", async () => {

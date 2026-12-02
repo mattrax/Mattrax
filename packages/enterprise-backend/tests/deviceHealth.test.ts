@@ -5,7 +5,7 @@ import {
   deriveDeviceHealth,
   groupDeviceHealthReasons,
   DEVICE_STALE_AFTER_DAYS,
-} from "../src/Device/deviceHealth.ts";
+} from "@mattrax/enterprise-domain";
 
 const now = new Date("2026-11-10T12:00:00.000Z");
 

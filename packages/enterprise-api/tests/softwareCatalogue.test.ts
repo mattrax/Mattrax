@@ -622,6 +622,342 @@ describe("software catalogue API", () => {
     expect(other.additions).toEqual([]);
   });
 
+
+  it("returns the versioned release feed on a title", async () => {
+    const { service, headers } = makeContext();
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+
+    expect(detail.releaseFeed).toMatchObject({
+      origin: "bundled",
+      status: "never",
+      stale: false,
+    });
+    expect(detail.releases.length).toBeGreaterThan(0);
+    expect(detail.releases[0]).toMatchObject({
+      titleId: "zoom-workplace",
+      methodId: "macos-pkg",
+      artifact: "pkg",
+      installable: true,
+    });
+  });
+
+  it("converts the latest feed release into a hash-pinned installer", async () => {
+    const { db, service, headers } = makeContext();
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+
+    const applicationId = added.applications[0]!.id;
+
+    expect(added.applications[0]).toMatchObject({
+      created: true,
+      releaseId: release.id,
+      version: release.version,
+    });
+    expect(db.store.application[0]).toMatchObject({
+      catalogueTitleId: "zoom-workplace",
+      catalogueMethodId: "macos-pkg",
+      catalogueKind: "apple-pkg",
+      manifestUrl: release.downloadUrl,
+      version: release.version,
+    });
+    expect(db.store.application_installer[0]).toMatchObject({
+      manifestUrl: release.downloadUrl,
+      version: release.version,
+      sha256: release.sha256,
+      minOsVersion: release.minOsVersion,
+    });
+
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+
+    const installed = await runEffect(
+      service.installApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(installed).toMatchObject({ status: "ok", queued: 1, skipped: 0 });
+    // SAFETY: the feed path builds an inline InstallEnterpriseApplication manifest.
+    const payload = db.store.device_command.at(-1)!.payload as any;
+    expect(payload.Manifest.items[0].assets[0]).toMatchObject({
+      url: release.downloadUrl,
+      sha256: release.sha256,
+    });
+    expect(payload.Manifest.items[0].metadata["bundle-identifier"]).toBe("us.zoom.xos");
+  });
+
+  it("pins an older feed version when asked", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+
+    await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams", {
+        methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: release.id }],
+      }),
+    );
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      version: release.version,
+      sha256: release.sha256,
+    });
+  });
+
+  it("defaults a feed-only method to the latest installable release", async () => {
+    const { db, service, headers } = makeContext();
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "nordvpn", {
+        methods: [{ methodId: "macos-pkg" }],
+      }),
+    );
+
+    expect(added.applications[0]).toMatchObject({ created: true });
+    expect(db.store.application_installer[0]).toMatchObject({
+      source: "manifest",
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("refuses a pinned release that is no longer current", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const release = detail.releases.find((row: any) => row.installable)!;
+    const at = new Date("2026-12-01T00:00:00Z");
+
+    db.store.catalogue_release.push({
+      id: release.id,
+      titleId: release.titleId,
+      methodId: release.methodId,
+      source: release.source,
+      caskToken: release.caskToken,
+      version: release.version,
+      downloadUrl: release.downloadUrl,
+      sha256: release.sha256,
+      bundleId: release.bundleId,
+      minOsVersion: release.minOsVersion,
+      signingTeamId: release.signingTeamId,
+      signingTeamIdSource: release.signingTeamIdSource,
+      artifact: release.artifact,
+      autoUpdates: release.autoUpdates,
+      deprecated: release.deprecated,
+      disabled: release.disabled,
+      deprecationReason: release.deprecationReason,
+      uninstall: release.uninstall,
+      releaseNotesUrl: release.releaseNotesUrl,
+      homepage: release.homepage,
+      sourceRevision: release.sourceRevision,
+      firstSeenAt: at,
+      lastSeenAt: at,
+      missingAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    await expect(
+      runEffect(
+        service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+          methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: release.id }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("lets a reader see releases but not add one", async () => {
+    const { service, headers } = makeContext("member");
+
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    expect(detail.releases.length).toBeGreaterThan(0);
+
+    await expect(
+      runEffect(
+        service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+          methods: [{ methodId: "macos-pkg", channel: "latest" }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+  });
+
+
+  it("re-adding a feed method advances or rolls back the existing installer", async () => {
+    const { db, service, headers } = makeContext();
+    const detail = await runEffect(
+      service.getSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace"),
+    );
+    const current = detail.releases.find((row: any) => row.installable)!;
+    const older = {
+      ...current,
+      id: "zoom-workplace@macos-pkg@7.2.4.1",
+      version: "7.2.4.1",
+      downloadUrl: "https://cdn.zoom.us/prod/7.2.4.1/arm64/zoomusInstallerFull.pkg",
+      sha256: "a".repeat(64),
+    };
+    const at = new Date();
+
+    for (const release of [older, current])
+      db.store.catalogue_release.push({
+        id: release.id,
+        titleId: release.titleId,
+        methodId: release.methodId,
+        source: release.source,
+        caskToken: release.caskToken,
+        version: release.version,
+        downloadUrl: release.downloadUrl,
+        sha256: release.sha256,
+        bundleId: release.bundleId,
+        minOsVersion: release.minOsVersion,
+        signingTeamId: release.signingTeamId,
+        signingTeamIdSource: release.signingTeamIdSource,
+        artifact: release.artifact,
+        autoUpdates: release.autoUpdates,
+        deprecated: release.deprecated,
+        disabled: release.disabled,
+        deprecationReason: release.deprecationReason,
+        uninstall: release.uninstall,
+        releaseNotesUrl: release.releaseNotesUrl,
+        homepage: release.homepage,
+        sourceRevision: release.sourceRevision,
+        firstSeenAt: at,
+        lastSeenAt: at,
+        missingAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+    const first = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "pinned", releaseId: older.id }],
+      }),
+    );
+    const applicationId = first.applications[0]!.id;
+    const installerId = db.store.application_installer[0]!.id;
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      id: installerId,
+      version: "7.2.4.1",
+      sha256: "a".repeat(64),
+    });
+
+    const second = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+
+    expect(second.applications).toMatchObject([
+      { id: applicationId, created: false, version: current.version },
+    ]);
+    expect(db.store.application).toHaveLength(1);
+    expect(db.store.application_installer).toHaveLength(1);
+    expect(db.store.application_installer[0]).toMatchObject({
+      id: installerId,
+      version: current.version,
+      sha256: current.sha256,
+    });
+  });
+
+
+  it("derives per-device catalogue state on the application and device pages", async () => {
+    const { db, service, headers } = makeContext();
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    );
+    const applicationId = added.applications[0]!.id;
+
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+    db.store.device_application.push({
+      deviceId: "device-1",
+      organizationId,
+      bundleId: "us.zoom.xos",
+      name: "Zoom",
+      version: "1.0.0",
+      shortVersion: "1.0.0",
+      hasUpdateAvailable: true,
+      isManaged: true,
+      lastReportedAt: new Date(),
+    });
+
+    const detail = await runEffect(
+      service.getApplication(request(headers), organizationId, applicationId),
+    );
+
+    expect(detail.catalogueTitleId).toBe("zoom-workplace");
+    expect(detail.catalogueSummary).toMatchObject({ total: 1, behind: 1 });
+    expect(detail.catalogueDevices?.[0]).toMatchObject({
+      deviceId: "device-1",
+      installedVersion: "1.0.0",
+      state: "behind",
+      behind: true,
+    });
+
+    const device = await runEffect(
+      service.listDeviceApplications(request(headers), organizationId, "device-1"),
+    );
+    expect(device.catalogue).toMatchObject([
+      { applicationId, titleId: "zoom-workplace", installedVersion: "1.0.0", state: "behind" },
+    ]);
+
+    const search = await runEffect(
+      service.searchSoftwareCatalogue(request(headers), organizationId, { q: "zoom" }),
+    );
+    expect(search.catalogueUsage).toMatchObject({ devicesBehind: 1, titlesBehind: 1 });
+  });
+
+  it("lets a reader see catalogue device state", async () => {
+    const { db, service, headers } = makeContext("member");
+
+    const added = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "zoom-workplace", {
+        methods: [{ methodId: "macos-pkg", channel: "latest" }],
+      }),
+    ).catch(() => undefined);
+
+    // The member cannot add, but with a seeded catalogue application the read
+    // paths still return state.
+    const applicationId = added?.applications[0]?.id ?? "seeded-app";
+    db.store.application.push({
+      id: applicationId,
+      organizationId,
+      name: "Zoom",
+      platform: "apple",
+      source: "manifest",
+      bundleId: "us.zoom.xos",
+      version: "7.2.5",
+      catalogueTitleId: "zoom-workplace",
+      catalogueMethodId: "macos-pkg",
+      catalogueTarget: "macos",
+      catalogueKind: "apple-pkg",
+      availability: "unknown",
+      removeOnUnassign: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    db.store.application_device.push({ deviceId: "device-1", applicationId });
+
+    const detail = await runEffect(
+      service.getApplication(request(headers), organizationId, applicationId),
+    );
+    expect(detail.catalogueDevices).toHaveLength(1);
+  });
+
   it("reports an unknown title as missing", async () => {
     const { service, headers } = makeContext();
 

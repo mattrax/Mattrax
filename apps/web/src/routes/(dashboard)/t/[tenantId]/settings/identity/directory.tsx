@@ -14,7 +14,9 @@ import { Input, NativeSelect } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import { ArrowUpRight, RotateCcw } from "~/components/ui/app-icons";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { bulkFailureReason, bulkReport, runBulkBatches } from "~/lib/bulk-members";
 import type { BulkFailure } from "~/lib/bulk-members";
 import { optimisticUpdate } from "~/lib/optimistic";
@@ -71,6 +73,14 @@ export default function DirectorySyncPage() {
 
   const directoryUsers = () => directory.data?.users ?? [];
   const userGroups = () => directory.data?.groups ?? [];
+  /**
+   * The legacy directory endpoint serves one bounded page of people and
+   * groups. Selection and bulk actions therefore cover the page, not the whole
+   * directory; say so instead of implying completeness.
+   */
+  const directoryTruncated = () =>
+    (directory.data?.totalUsers ?? 0) > directoryUsers().length ||
+    (directory.data?.totalGroups ?? 0) > userGroups().length;
   const membersWritable = () => can("members.write");
   const usersSelectable = () => membersWritable() && userGroups().length > 0;
 
@@ -941,6 +951,13 @@ export default function DirectorySyncPage() {
         title="Synced users and groups"
         description="Directory users are available for per-user policy assignment. Groups can be assigned policies as user groups. Adding users to a group is a manual change; a synced group is refreshed from its directory, so the provider may replace it."
       >
+        <Show when={directoryTruncated()}>
+          <p class="mb-3 rounded-lg border border-warning/30 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed text-warning-foreground">
+            Showing {directoryUsers().length} of {directory.data?.totalUsers} people and{" "}
+            {userGroups().length} of {directory.data?.totalGroups} groups. Selection covers this
+            page only; the directory and the API can page through the rest.
+          </p>
+        </Show>
         <Show
           when={directory.data}
           fallback={

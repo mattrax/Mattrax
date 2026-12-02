@@ -6,15 +6,14 @@ import * as pkijs from "pkijs";
 import { Db, R2 } from "@mattrax/enterprise-core";
 import { TestConsole } from "effect/testing";
 import { pruneWebhookDeliveries } from "@mattrax/mdm-core";
+import { WebhookDestinationPolicyTest } from "@mattrax/mdm-core/testing";
 import { sweepWindowsStateCommands } from "@mattrax/mdm-windows";
 import { createApnsCsrDer, importApnsKeyJwk } from "@mattrax/apns";
 import { openSecret, sealSecret } from "@mattrax/crypto";
 import { generateScepCa, sealCaPrivateKey } from "@mattrax/scep";
-import {
-  MAINTENANCE_DELETE_BATCH_SIZE,
-  runMaintenance,
-  VPP_CLIENT_LOAD_FAILED,
-} from "../src/Tenant/maintenance.ts";
+import { MAINTENANCE_DELETE_BATCH_SIZE } from "../src/Tenant/sweeps/shared.ts";
+import { runMaintenance } from "../src/Tenant/maintenance.ts";
+import { VPP_CLIENT_LOAD_FAILED } from "../src/Tenant/sweeps/vpp.ts";
 import { ServerCertificateProbeError } from "../src/Scep/serverCertificate.ts";
 import { makeDb, makeTestR2, runEffect } from "./helpers.js";
 
@@ -764,7 +763,11 @@ describe("maintenance webhook deliveries", () => {
         credentialAlerts: false,
         dynamicGroups: false,
         webhookAuthSecret: "maintenance-secret",
-      }).pipe(Effect.provide(Layer.mergeAll(transport, Layer.succeed(Db, db as never)))),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(transport, Layer.succeed(Db, db as never), WebhookDestinationPolicyTest),
+        ),
+      ),
     );
 
     expect(result.webhookRetries).toBe(1);

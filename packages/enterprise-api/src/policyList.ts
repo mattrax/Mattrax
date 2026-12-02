@@ -1,3 +1,4 @@
+import { parseOsUpdateConfiguration } from "@mattrax/enterprise-domain";
 import type { PolicyDeliveryInfo, PolicyDeliveryState } from "@mattrax/enterprise-domain";
 import {
   configurationDeclarationIdentifier,
@@ -242,6 +243,8 @@ export type PolicyDeclarationReport = {
 export type PolicyDeliveryConfiguration = {
   readonly kind: string;
   readonly hash: string;
+  /** Payload, used to tell an enforcing OS rule from a warn/off one. */
+  readonly data?: unknown;
   /**
    * True when the payload contains policy variables. The stored hash is the
    * template hash while the published declaration token is the resolved hash,
@@ -277,13 +280,30 @@ export type PolicyDeliveryInput = {
  * installed imperatively (they never publish a declaration), so none of those
  * kinds can ever produce delivery evidence.
  */
-export const isDeclarableAppleKind = (kind: string) => {
-  switch (parseConfigurationKind(kind).type) {
+export const isDeclarableAppleKind = (kind: string, data?: unknown) => {
+  const parsed = parseConfigurationKind(kind);
+
+  switch (parsed.type) {
     case "device":
     case "custom":
     case "certificate":
     case "declaration":
       return true;
+    case "osUpdate": {
+      if (
+        parsed.platform !== "macos" &&
+        parsed.platform !== "ios" &&
+        parsed.platform !== "ipados"
+      )
+        return false;
+
+      // A warn/off rule exists for compliance but emits no declaration.
+      if (data === undefined) return true;
+
+      const rule = parseOsUpdateConfiguration(data);
+
+      return rule.ok && rule.value.enforcement === "enforce";
+    }
     default:
       return false;
   }
@@ -490,7 +510,9 @@ export const derivePolicyDelivery = (input: PolicyDeliveryInput): PolicyDelivery
 
   if (trackedDevices === 0) return state("not-tracked");
 
-  const configurations = input.configurations.filter((row) => isDeclarableAppleKind(row.kind));
+  const configurations = input.configurations.filter((row) =>
+    isDeclarableAppleKind(row.kind, row.data),
+  );
 
   if (configurations.length === 0)
     return state(input.hasUserScopedConfigurations ? "user-channel" : "no-configurations");

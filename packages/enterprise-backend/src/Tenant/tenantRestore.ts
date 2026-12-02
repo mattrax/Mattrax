@@ -87,8 +87,6 @@ export const redactAuditObjectKeys = (value: unknown, depth = 0): AuditJson => {
   return output;
 };
 
-export { TenantRestoreError } from "./restoreError.ts";
-
 export type TenantRestoreResult = {
   readonly backupId: string;
   /** Pinned snapshot taken immediately before the restore, for rollback. */
@@ -135,6 +133,8 @@ export type ParsedBundle = {
   metadata: string | null;
   enrollment?: {
     code: string | null;
+    enrollmentAccess?: "open" | "account" | "directory";
+    directoryEnrollmentEnabled?: boolean;
     enabledApple?: boolean;
     enabledWindows?: boolean;
     enabledAndroid?: boolean;
@@ -731,6 +731,8 @@ export const parseTenantRestoreBundle = (
     if (enrollment)
       parsed.enrollment = {
         code: enrollment.code?.trim() || null,
+        enrollmentAccess: enrollment.enrollmentAccess,
+        directoryEnrollmentEnabled: enrollment.directoryEnrollmentEnabled,
         enabledApple: enrollment.enabledApple,
         enabledWindows: enrollment.enabledWindows,
         enabledAndroid: enrollment.enabledAndroid,

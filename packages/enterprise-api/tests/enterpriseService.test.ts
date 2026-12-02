@@ -3043,6 +3043,172 @@ describe("enterprise service policy flow", () => {
       failed: [{ id: "missing-policy", reason: "notFound" }],
     });
   });
+
+  it("protects product-owned system policies from the generic policy API", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const now = new Date();
+
+    db.store.policy.push({
+      id: "policy-system",
+      organizationId: tenant.id,
+      name: "OS updates",
+      notes: null,
+      priority: -1000,
+      systemKey: "os-updates",
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const list = await runEffect(service.listPolicies(request(headers), tenant.id));
+    expect(list.rows.map((row: any) => row.id)).not.toContain("policy-system");
+
+    await expect(
+      runEffect(
+        service.patchPolicy(request(headers), tenant.id, "policy-system", { name: "Renamed" }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    await expect(
+      runEffect(
+        service.duplicatePolicy(request(headers), tenant.id, "policy-system", { name: "Copy" }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    db.store.device.push({
+      id: "device-os-exclude",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Excluded Mac",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    await runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+        assign: [{ id: "device-os-exclude", mode: "exclude" }],
+      }),
+    );
+
+    await expect(
+      runEffect(
+        service.patchPolicyAssignments(request(headers), tenant.id, "policy-system", {
+          assign: [{ id: "device-os-exclude", mode: "include" }],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    const deleted = await runEffect(
+      service.deletePolicies(request(headers), tenant.id, ["policy-system"]),
+    );
+
+    expect(deleted).toEqual({
+      deleted: [],
+      failed: [{ id: "policy-system", reason: "system" }],
+    });
+  });
+
+  it("requires scripts.write to duplicate or roll back a script policy", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+    const now = new Date();
+
+    db.store.script.push({
+      id: "sc_review",
+      organizationId: tenant.id,
+      name: "Review script",
+      description: null,
+      language: "bash",
+      body: "echo ok",
+      runAs: "root",
+      timeoutSeconds: 300,
+      environment: [],
+      triggerType: "manual",
+      intervalSeconds: null,
+      cronExpression: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const policy = { id: "policy-script-review" };
+
+    db.store.policy.push({
+      id: policy.id,
+      organizationId: tenant.id,
+      name: "Script policy",
+      notes: null,
+      priority: 0,
+      systemKey: null,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.configuration.push({
+      policyId: policy.id,
+      kind: "mttx.apple.script.sc_review",
+      scope: "device",
+      data: {},
+      hash: "script-hash",
+    });
+
+    db.store.policy_deployment.push({
+      id: "dep_script",
+      organizationId: tenant.id,
+      policyId: policy.id,
+      version: 1,
+      snapshot: { "mttx.apple.script.sc_review": {} },
+      createdByAccountId: null,
+      createdAt: now,
+    });
+
+    const role = await runEffect(
+      service.createTenantRole(request(headers), tenant.id, {
+        name: "Policy editor",
+        permissions: ["tenant.read", "policies.read", "policies.write"],
+      }),
+    );
+
+    db.store.member[0].customRoleId = role.id;
+
+    const duplicate = runEffect(
+      service.duplicatePolicy(request(headers), tenant.id, policy.id, { name: "Copy" }),
+    );
+    await expect(duplicate).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(duplicate).rejects.toMatchObject({ permission: "scripts.write" });
+
+    const rollback = runEffect(
+      service.rollbackPolicy(request(headers), tenant.id, policy.id, "dep_script"),
+    );
+    await expect(rollback).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(rollback).rejects.toMatchObject({ permission: "scripts.write" });
+
+    db.store.device.push({
+      id: "device-assign",
+      organizationId: tenant.id,
+      proto: "apple",
+      status: "enrolled",
+      name: "Assign target",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+
+    const assignment = runEffect(
+      service.patchPolicyAssignments(request(headers), tenant.id, policy.id, {
+        assign: [{ id: "device-assign", mode: "include" }],
+      }),
+    );
+    await expect(assignment).rejects.toBeInstanceOf(EnterprisePermissionDenied);
+    await expect(assignment).rejects.toMatchObject({ permission: "scripts.write" });
+  });
 });
 
 describe("enterprise service policy list", () => {
@@ -7238,6 +7404,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       enabledAndroid: false,
@@ -7276,6 +7443,68 @@ describe("enterprise policy validation and enrollment", () => {
     expect(profile).toContain("com.apple.mdm.per-user-connections");
   });
 
+  it("advertises the watch capability only when the flag and ABM are both present", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const tenant = await runEffect(
+      service.createTenant(request(headers), { name: "Acme", slug: "acme" }),
+    );
+
+    Object.assign(db.store.enterprise_enrollment[0], {
+      // This test exercises the profile capability, not the access gate.
+      enrollmentAccess: "open",
+      enabledApple: true,
+      enabledWindows: true,
+      enabledAndroid: false,
+      enabledAssetTag: false,
+      maxDevices: 100,
+    });
+    db.store.apple_push_certificate.push({
+      organizationId: tenant.id,
+      email: "admin@example.com",
+      topic: "com.apple.mgmt.External.acme",
+      certPem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+      encryptedKey: null,
+      updatedAt: new Date(NOW),
+    });
+    const organization = db.store.organization.find((row: any) => row.id === tenant.id);
+    organization.appleWatchEnrollmentEnabled = true;
+    db.store.apple_business_manager.push({
+      organizationId: tenant.id,
+      credentialType: "abm_api",
+      encryptedToken: "sealed",
+      status: "active",
+      createdAt: new Date(NOW),
+      updatedAt: new Date(NOW),
+    });
+
+    const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
+    const result = await runEffect(service.getEnrollment(enrollment.id, undefined));
+
+    if (
+      !result.authenticated ||
+      typeof result.apple !== "object" ||
+      result.apple === null ||
+      !("profile" in result.apple)
+    )
+      throw new Error("expected profile");
+
+    expect(result.apple.profile).toContain("com.apple.mdm.token");
+
+    organization.appleWatchEnrollmentEnabled = false;
+    const off = await runEffect(service.getEnrollment(enrollment.id, undefined));
+
+    if (
+      !off.authenticated ||
+      typeof off.apple !== "object" ||
+      off.apple === null ||
+      !("profile" in off.apple)
+    )
+      throw new Error("expected profile");
+
+    expect(off.apple.profile).not.toContain("com.apple.mdm.token");
+  });
+
   it("brands the Apple enrollment profile and enrollment payload", async () => {
     const { db, service, headers } = await makeContext();
 
@@ -7291,6 +7520,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       enabledAndroid: false,
@@ -7344,6 +7574,7 @@ describe("enterprise policy validation and enrollment", () => {
     );
 
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -7381,6 +7612,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     // A finite cap of 1 is already used, so enrollment is blocked.
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledWindows: true,
       maxDevices: 1,
     });
@@ -7392,7 +7624,7 @@ describe("enterprise policy validation and enrollment", () => {
     });
 
     // 0 means unlimited, even with devices already enrolled.
-    Object.assign(db.store.enterprise_enrollment[0], { maxDevices: 0 });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", maxDevices: 0 });
     const unlimited = await runEffect(service.getEnrollment(tenant.id, undefined));
 
     if (!unlimited.authenticated) throw new Error("expected authenticated enrollment");
@@ -7828,6 +8060,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       enabledApple: true,
       enabledWindows: true,
       maxDevices: 100,
@@ -7936,6 +8169,7 @@ describe("enterprise policy validation and enrollment", () => {
 
     const enrollment = await runEffect(service.getTenantEnrollment(request(headers), tenant.id));
     Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
       code: "secret-code",
       enabledApple: true,
       enabledWindows: true,
@@ -7952,7 +8186,7 @@ describe("enterprise policy validation and enrollment", () => {
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "apple" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "no_apns" });
 
-    Object.assign(db.store.enterprise_enrollment[0], { enabledWindows: false });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledWindows: false });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({
       outcome: "disabled",
@@ -7969,7 +8203,7 @@ describe("enterprise policy validation and enrollment", () => {
       enrolledAt: now,
       lastSeenAt: now,
     });
-    Object.assign(db.store.enterprise_enrollment[0], { maxDevices: 1 });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", maxDevices: 1 });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "limit" });
   });
@@ -8051,6 +8285,7 @@ describe("Apple enrollment profile download", () => {
     );
 
     Object.assign(context.db.store.enterprise_enrollment[0], {
+        enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -8165,7 +8400,7 @@ describe("Apple enrollment profile download", () => {
 
   it("rejects a bad password and disabled/APNs-missing enrollments", async () => {
     const { db, service, enrollment } = await setupEnrollment();
-    Object.assign(db.store.enterprise_enrollment[0], { code: "secret" });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", code: "secret" });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "wrong", { ip: "profile-bad-code" }),
@@ -8180,7 +8415,7 @@ describe("Apple enrollment profile download", () => {
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
-    Object.assign(db.store.enterprise_enrollment[0], { enabledApple: false });
+    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledApple: false });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "secret", { ip: "profile-disabled" }),
@@ -8603,7 +8838,11 @@ describe("tenant SCEP CA", () => {
       (row: any) => row.organizationId === tenant.id,
     )!;
 
-    Object.assign(enrollmentRow, { enabledApple: true, maxDevices: 100 });
+    Object.assign(enrollmentRow, {
+      enrollmentAccess: "open",
+      enabledApple: true,
+      maxDevices: 100,
+    });
     context.db.store.apple_push_certificate.push({
       organizationId: tenant.id,
       email: `admin@${slug}.test`,
@@ -9546,6 +9785,104 @@ describe("tenant ownership error mapping", () => {
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
   });
 
+  it("rejects a link write that names only a disabled directory user", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push(
+      {
+        id: "user-enabled",
+        organizationId: first.id,
+        name: "Current Person",
+        email: "current@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "user-disabled",
+        organizationId: first.id,
+        name: "Former Person",
+        email: "former@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    db.store.device_user.push({
+      organizationId: first.id,
+      deviceId: "own-device",
+      userId: "user-enabled",
+      source: "manual",
+      createdAt: now,
+    });
+
+    const error = await errorOf(
+      runEffect(
+        service.setDeviceUsers(request(headers), first.id, "own-device", {
+          userIds: ["user-disabled"],
+        }),
+      ),
+    );
+
+    expect(error).toMatchObject({
+      _tag: "EnterpriseBadRequest",
+      message: "A disabled directory user cannot be linked to a device.",
+    });
+    expect(db.store.device_user).toEqual([
+      expect.objectContaining({ userId: "user-enabled" }),
+    ]);
+  });
+
+  it("prunes disabled ids from a mixed link write and clears on an empty one", async () => {
+    const { db, service, headers, first } = await setup();
+    const now = new Date();
+
+    db.store.user.push(
+      {
+        id: "mixed-enabled",
+        organizationId: first.id,
+        name: "Current",
+        email: "current-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "mixed-disabled",
+        organizationId: first.id,
+        name: "Former",
+        email: "former-mixed@example.com",
+        externalId: null,
+        source: "manual",
+        disabled: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    );
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", {
+        userIds: ["mixed-enabled", "mixed-disabled"],
+      }),
+    );
+
+    expect(db.store.device_user.map((row: any) => row.userId)).toEqual(["mixed-enabled"]);
+
+    await runEffect(
+      service.setDeviceUsers(request(headers), first.id, "own-device", { userIds: [] }),
+    );
+
+    expect(db.store.device_user).toEqual([]);
+  });
+
   it("answers a foreign directory group id with 400 BadRequest", async () => {
     const { service, headers, first } = await setup();
     const error = await errorOf(
@@ -9579,5 +9916,166 @@ describe("tenant ownership error mapping", () => {
       message: "One or more child groups are not part of this tenant.",
     });
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+});
+
+describe("Windows Win32 application agent", () => {
+  const authorization = async (deviceId: string) => ({
+    authorization: `Bearer ${await scriptAgentToken(deviceId, authSecret)}`,
+  });
+
+  const tenantFor = async () => {
+    const context = await makeContext();
+
+    const tenant = await runEffect(
+      context.service.createTenant(request(context.headers), { name: "Acme", slug: "acme" }),
+    );
+
+    return { ...context, tenantId: tenant.id };
+  };
+
+  const seedDevice = (db: any, organizationId: string, id = "win-1") => {
+    const now = new Date(NOW);
+
+    db.store.device.push({
+      id,
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: id,
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+  };
+
+  const commandPayload = {
+    kind: "install",
+    applicationId: "app-1",
+    installerId: "installer-1",
+    name: "Vendor Tool",
+    bundleId: "Vendor.Tool",
+    version: "3.2",
+    url: "https://cdn.example.test/tool.exe",
+    sha256: "ab".repeat(32),
+    fileName: "tool.exe",
+    command: "tool.exe /S",
+    workingDirectory: null,
+    successExitCodes: [0],
+    rebootExitCodes: [3010],
+    detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+    context: "system",
+    timeoutSeconds: 3600,
+  };
+
+  const seedCommand = (db: any, organizationId: string, overrides: any = {}) => {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+    db.store.device_command.push({
+      id: "win32-command-1",
+      organizationId,
+      deviceId: "win-1",
+      requestType: "WindowsWin32Install",
+      payload: commandPayload,
+      userId: null,
+      status: "queued",
+      dedupeKey: "win32-dedupe",
+      expiresAt,
+      resultStatus: null,
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    });
+  };
+
+  it("hands a queued Win32 command to the authenticated Windows device", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+    seedCommand(db, tenantId);
+
+    const result = await runEffect(
+      service.syncWindowsAgentApps(request(await authorization("win-1"))),
+    );
+
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands[0]).toMatchObject({
+      commandId: "win32-command-1",
+      kind: "install",
+      bundleId: "Vendor.Tool",
+      context: "system",
+    });
+    expect(db.store.device_command[0]).toMatchObject({ status: "sent" });
+  });
+
+  it("records the reported install result against the command", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+    seedCommand(db, tenantId, { status: "sent" });
+
+    const result = await runEffect(
+      service.reportWindowsAgentAppResult(request(await authorization("win-1")), {
+        commandId: "win32-command-1",
+        applicationId: "app-1",
+        kind: "install",
+        outcome: "installed",
+        exitCode: 0,
+        version: "3.2.1",
+        rebootRequired: false,
+        detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: true }],
+        stdout: "done",
+        stderr: "",
+        detail: null,
+        durationMs: 1200,
+      }),
+    );
+
+    expect(result).toMatchObject({ status: "ok", duplicate: false, outcome: "installed" });
+    expect(db.store.device_command[0]).toMatchObject({
+      status: "succeeded",
+      resultStatus: "installed",
+    });
+    expect(db.store.application_install[0]).toMatchObject({
+      deviceId: "win-1",
+      applicationId: "app-1",
+      bundleId: "Vendor.Tool",
+    });
+    expect(db.store.device_application[0]).toMatchObject({
+      bundleId: "Vendor.Tool",
+      version: "3.2.1",
+    });
+  });
+
+  it("refuses a non-Windows device and a foreign command", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+
+    db.store.device.push({
+      id: "mac-1",
+      organizationId: tenantId,
+      proto: "apple",
+      status: "enrolled",
+      name: "Mac",
+      enrolledAt: new Date(NOW),
+      lastSeenAt: new Date(NOW),
+    });
+
+    await expect(
+      runEffect(service.syncWindowsAgentApps(request(await authorization("mac-1")))),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    seedCommand(db, tenantId, { status: "sent" });
+
+    await expect(
+      runEffect(
+        service.reportWindowsAgentAppResult(request(await authorization("mac-1")), {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "installed",
+          detection: [],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 });

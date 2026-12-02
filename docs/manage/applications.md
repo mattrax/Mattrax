@@ -6,7 +6,7 @@ platform has a real delivery path:
 | Platform | Delivery                                                                                                          |
 | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | Apple    | `InstallApplication` (manifest, App Store or uploaded `.ipa`) or `InstallEnterpriseApplication` (uploaded `.pkg`) |
-| Windows  | `EnterpriseDesktopAppManagement` MSI, or `EnterpriseModernAppManagement` MSIX/AppX/Store over SyncML              |
+| Windows  | `EnterpriseDesktopAppManagement` MSI, `EnterpriseModernAppManagement` MSIX/AppX/Store over SyncML, or a Win32 command through `mattraxd` |
 | Android  | Assigned apps are merged into the Managed Google Play policy                                                      |
 
 Apps can also be attached to a policy (`mttx.apple.application.<id>`), which installs them
@@ -19,8 +19,8 @@ school and consumer titles with vendor, identifiers, supported platforms and dep
 Adding a title creates ordinary application entries with the right source for each platform; it
 does not introduce a second installer. Catalogue-created Apple entries also record their OS target,
 so a macOS App Store title is not queued on an iPhone or vice versa. See [Software catalogue](/manage/software-catalogue) for
-the platform matrix, the data contract and the limits (notably Win32 execution and #589 for
-versioned vendor feeds).
+the platform matrix, the data contract, the macOS versioned release feed and the limits (notably
+#561 for updating installed titles).
 
 ## Sources
 
@@ -168,8 +168,9 @@ Nothing is reported as successful without a queued command or policy push.
 - A **manifest** entry queues `InstallApplication` with `ManifestURL`, `InstallAsManaged`
   and `ManagementFlags: 1`. If the URL ends in `.pkg` (or the entry came from the catalogue's
   `apple-pkg` method), Mattrax instead queues `InstallEnterpriseApplication` with an inline
-  manifest and the device downloads the vendor package. The vendor controls those bytes and no
-  SHA-256 is recorded; use an uploaded package when hash pinning is required.
+  manifest and the device downloads the vendor package. A catalogue release feed adds the
+  published SHA-256 to that manifest, so changed vendor bytes fail the install. A hand-typed
+  vendor "latest" URL still has no digest; upload a package when hash pinning is required.
 - A **store** entry consumes a VPP licence when Apps & Books is configured, then queues
   `InstallApplication` with `iTunesStoreID` and `PurchaseMethod: 1`. A configured but
   inactive token fails closed instead of silently using an Apple ID install.
@@ -205,7 +206,7 @@ Windows package types are selected per installer and validated before the app is
 | `msi`           | `EnterpriseDesktopAppManagement`                                    |
 | `msix` / `appx` | `EnterpriseModernAppManagement/AppInstallation/{PFN}/HostedInstall` |
 | `store`         | `EnterpriseModernAppManagement/AppInstallation/{PFN}/StoreInstall`  |
-| `win32`         | **Not over OMA-DM** — needs the mattraxd management extension       |
+| `win32`         | **Not over OMA-DM** — a queued command for the `mattraxd` agent    |
 
 **MSI.** The entry must be an MSI (`.msi` file name, MSI content type, or an `.msi`
 installer URL) with the ProductCode in `bundleId`. The install endpoint queues a SyncML
@@ -234,11 +235,23 @@ therefore carry the family name in `bundleId` (the product id may stay in `store
 metadata). The endpoint queues an `Exec` against the StoreInstall node. The Store install
 runs asynchronously on the device.
 
-**Win32.** An `.exe` or `.intunewin` cannot be installed over OMA-DM. The entry records the
-install/uninstall command, success exit codes (default `0, 3010`), install context and
-detection rules so it can be delivered by `mattraxd`. Until that application channel
-exists, the install endpoint reports the limitation explicitly instead of queueing a command
-that can never succeed. Microsoft's own equivalent is the Intune Management Extension.
+**Win32.** An `.exe` cannot be installed over OMA-DM, so it is delivered to `mattraxd`
+instead. The entry records the install and uninstall command, success exit codes (default
+`0`), reboot exit codes (default `3010`), a SHA-256 and at least one detection rule. The
+install endpoint queues a `WindowsWin32Install` command; the agent polls
+`GET /api/v1/windows-agent/apps`, downloads the package over HTTPS into a per-app temp
+directory, verifies the digest, runs the command as SYSTEM with a timeout and evaluates the
+detection rules. It posts the outcome to
+`POST /api/v1/windows-agent/apps/results`, which records the installed version, reboot flag,
+provenance and device timeline entry.
+
+Win32 is **SYSTEM context only**: a per-user installer is rejected instead of being run in
+the wrong session. Mattrax does not unpack `.intunewin` archives, so upload the installer
+the command expects (or host a vendor `.exe` URL with its SHA-256). Detection rules support
+a file path (optionally a minimum version), a registry key/value (optionally an expected
+value) and an MSI ProductCode. Exit `1618` ("another installation is in progress") is a
+retryable failure and the server leaves the command deferred; `3010` and any configured
+reboot code succeed and set `rebootRequired`.
 
 The command result is visible in device command history. MSI installs are reconciled with the
 daily `EnterpriseDesktopAppManagement/MSI?list=StructData` inventory. Packaged (MSIX/Store)
@@ -298,7 +311,8 @@ Per platform:
   `EnterpriseDesktopAppManagement/MSI/{ProductCode}/Uninstall` with `/quiet /norestart`.
   MSIX/AppX deletes `AppManagement/nonStore/{PackageFamilyName}` and Store deletes
   `AppManagement/AppStore/{PackageFamilyName}` (device or user context as configured).
-  A Win32 entry is reported `failed` because its uninstall command needs `mattraxd`.
+  A Win32 entry queues a `WindowsWin32Uninstall` command for `mattraxd`, which runs the
+  uninstall command and confirms removal through the detection rules.
   Packaged-app removals are confirmed by the CSP command result, because Windows does not
   include MSIX/Store packages in the application inventory; the uninstall row records
   `verification: command` and the result detail says so. An MSI that does not implement a
@@ -449,6 +463,12 @@ Inventory is collected from every platform without an administrator pressing any
 Each refresh replaces the device's rows, and the device page shows when the last report
 arrived and whether it is stale. `publisher` is reported by Windows inventory.
 
+Installed inventory is not usage. The **Usage & licences** tab compares what is
+installed with aggregate foreground time from the endpoint agent and with the
+seats the tenant owns. See [Application usage and software
+licences](/manage/software-licences) for the report contract, privacy rules and
+platform limits.
+
 ## Limitations
 
 - An uploaded `.ipa` is installed as-is: Mattrax does not re-sign it, so an expired or
@@ -456,9 +476,9 @@ arrived and whether it is stale. `publisher` is reported by Windows inventory.
   catalogue shows the profile expiry when it can be read.
 - Apple User Enrollment (BYOD) devices cannot install a managed `.ipa` or have a managed app
   removed; Mattrax refuses those requests instead of queueing a command Apple ignores.
-- A Windows `.exe`/`.intunewin` needs the mattraxd management extension (or Intune's IME).
-  Windows MDM has no CSP that runs an installer, so the Win32 fields are stored but not
-  delivered yet.
+- A Windows `.exe` needs the `mattraxd` agent (the equivalent of Intune's IME) and a
+  device token provisioned at install time. Windows MDM has no CSP that runs an installer.
+  Win32 installs are SYSTEM-only and `.intunewin` archives are not unpacked.
 - Microsoft Store packaging is addressed by Package Family Name, not the numeric Store
   product id. The catalogue records the product id; add the family name when creating the
   application.

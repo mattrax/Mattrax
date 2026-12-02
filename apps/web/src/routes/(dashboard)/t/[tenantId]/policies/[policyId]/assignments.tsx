@@ -22,7 +22,9 @@ import PagedPicker, {
 } from "~/components/mdm/paged-picker";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import { isPolicyEnabled, policyStatePresentation } from "~/lib/policy-delivery";
 import { preloadPageWithPermissions } from "~/lib/route-preload";
 import { queryClient } from "~/lib/query-client";

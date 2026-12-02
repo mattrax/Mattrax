@@ -86,7 +86,6 @@ export const createAccessClient = () => ({
   /** Public preview of an invitation token; safe to call while signed out. */
   previewInvitation: (token: string) =>
     endpoint((api) => api.previewInvitation({ query: { token } })),
-  /** Accept an invitation for the signed-in account. */
   acceptInvitation: (token: string) =>
     endpoint((api) => api.acceptInvitation({ payload: { token } })),
   getOwnershipTransfer: (tenantId: RouteParam) =>

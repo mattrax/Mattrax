@@ -76,7 +76,9 @@ Worker secrets (never in source):
   the ingestion proxy. The proxy rejects any other project key.
 - `POSTHOG_ENVIRONMENT` — optional environment tag.
 - `CLOUD_APPLE_VENDOR_CERT` — Apple MDM vendor certificate for self-hosted
-  APNs CSR signing. PEM; exactly one CERTIFICATE block, no private key.
+  APNs CSR signing. PEM; exactly one CERTIFICATE block, no private key. The validator accepts every Apple
+  Worldwide Developer Relations intermediate currently published (G2–G6) and
+  returns the matching chain to Apple.
 - `CLOUD_APPLE_VENDOR_KEY` — matching unencrypted PKCS#8 RSA private key.
   Only sign/verify nonces and CSRs; it is never returned or logged.
 

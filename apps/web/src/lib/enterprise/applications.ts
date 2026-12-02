@@ -1,15 +1,18 @@
 import type {
   ApplicationInstallerInput,
   CreateApplicationRequest,
+  LicensedSoftwareInput,
   PatchApplicationAssignmentsRequest,
   PatchApplicationStorefrontsRequest,
   RefreshApplicationStorefrontsRequest,
   SaveApplicationRequest,
+  LegacyListQuery,
   UnlinkApplicationRequest,
 } from "@mattrax/enterprise-domain/client";
 import { InstallerId } from "@mattrax/crypto";
 import type { RouteParam } from "./transport";
-import { required, endpoint } from "./transport";
+import { required, endpoint, softwareComplianceEndpoint } from "./transport";
+import { COMPLETE_LIST_PAGE } from "./search";
 import { ApplicationId, DeviceId, GroupId } from "@mattrax/crypto";
 
 /** Applications, their installers, assignments and storefronts. */
@@ -43,9 +46,42 @@ const assignmentPayloads = (assignments: PatchApplicationAssignmentsRequest) => 
 });
 
 export const createApplicationsClient = () => ({
-  listApplications: (tenantId: RouteParam) =>
+  getApplicationCompliance: (tenantId: RouteParam, applicationId: string) =>
+    softwareComplianceEndpoint((api) =>
+      api.getApplicationCompliance({
+        params: {
+          tenantId: required(tenantId, "tenantId"),
+          applicationId: required(applicationId, "applicationId"),
+        },
+      }),
+    ),
+  getSoftwareCompliance: (tenantId: RouteParam) =>
+    softwareComplianceEndpoint((api) =>
+      api.getSoftwareCompliance({ params: { tenantId: required(tenantId, "tenantId") } }),
+    ),
+  createLicensedSoftware: (tenantId: RouteParam, payload: LicensedSoftwareInput) =>
+    softwareComplianceEndpoint((api) =>
+      api.createLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId") },
+        payload,
+      }),
+    ),
+  patchLicensedSoftware: (tenantId: RouteParam, id: string, payload: LicensedSoftwareInput) =>
+    softwareComplianceEndpoint((api) =>
+      api.patchLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+        payload,
+      }),
+    ),
+  deleteLicensedSoftware: (tenantId: RouteParam, id: string) =>
+    softwareComplianceEndpoint((api) =>
+      api.deleteLicensedSoftware({
+        params: { tenantId: required(tenantId, "tenantId"), id: required(id, "id") },
+      }),
+    ),
+  listApplications: (tenantId: RouteParam, query: LegacyListQuery = COMPLETE_LIST_PAGE) =>
     endpoint((api) =>
-      api.listApplications({ params: { tenantId: required(tenantId, "tenantId") } }),
+      api.listApplications({ params: { tenantId: required(tenantId, "tenantId") }, query }),
     ),
   getApplication: (tenantId: RouteParam, id: RouteParam) =>
     endpoint((api) =>

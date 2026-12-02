@@ -356,6 +356,7 @@ describe("enrolment handoff", () => {
           id: enrollmentId,
           organizationId: orgId,
           code: null,
+          enrollmentAccess: "open",
           enabledApple: true,
           enabledWindows: true,
           enabledAndroid: false,

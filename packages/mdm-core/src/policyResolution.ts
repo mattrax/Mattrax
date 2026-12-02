@@ -108,6 +108,8 @@ export type PolicyResolutionConfiguration = {
   /** Full configuration payload. Delivery needs it to build declarations. */
   readonly data?: Schema.Json;
   readonly hash?: string;
+  /** When the providing policy was last saved. */
+  readonly updatedAt?: Date | string;
 };
 
 export type PolicyResolutionGroup = {
@@ -198,6 +200,13 @@ export type PolicyResolutionInput = {
   }>;
   readonly userAssignments?: ReadonlyArray<PolicyResolutionUserAssignment>;
   readonly userGroupAssignments?: ReadonlyArray<PolicyResolutionUserGroupAssignment>;
+  /**
+   * Policies the product includes for every device without an assignment row
+   * (currently the tenant's default OS-update policy). They act like the
+   * weakest group include: a direct include or group include wins, and an
+   * explicit device or group exclude still removes them.
+   */
+  readonly implicitIncludes?: ReadonlyArray<string>;
   readonly policies: ReadonlyArray<PolicyResolutionPolicy>;
   readonly configurations: ReadonlyArray<PolicyResolutionConfiguration>;
 };
@@ -222,6 +231,8 @@ export type ResolvedConfiguration = {
   readonly userGroupNames?: ReadonlyArray<string>;
   readonly data?: Schema.Json;
   readonly hash?: string;
+  /** When the providing policy was last saved; anchors OS deferral windows. */
+  readonly updatedAt?: Date | string;
 };
 
 export type ContributingPolicy = {
@@ -290,6 +301,8 @@ type InternalCandidate = {
   readonly groups: ReadonlyArray<PolicyResolutionGroup>;
   readonly users: ReadonlyArray<PolicyResolutionUser>;
   readonly userGroups: ReadonlyArray<PolicyResolutionUserGroup>;
+  /** Product-owned fallback policy; always loses to an explicit assignment. */
+  readonly implicit?: boolean;
 };
 
 const compareText = (left: string, right: string) => left.localeCompare(right);
@@ -309,6 +322,10 @@ const timestamp = (value: Date | string): number => {
  * ties (for example duplicated policies created in the same millisecond).
  */
 const compareCandidates = (left: InternalCandidate, right: InternalCandidate): number => {
+  // A product-owned fallback is a tier below every explicit assignment, even
+  // if an operator gives an explicit policy a very low priority.
+  if (Boolean(left.implicit) !== Boolean(right.implicit)) return left.implicit ? 1 : -1;
+
   const priority = (right.policy.priority ?? 0) - (left.policy.priority ?? 0);
 
   if (priority !== 0) return priority;
@@ -471,6 +488,36 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
 
     const groupCandidates: Array<InternalCandidate> = [];
 
+    for (const policyId of input.implicitIncludes ?? []) {
+      const policy = policies.get(policyId);
+
+      if (!policy) continue;
+
+      // An explicit edge always replaces the implicit one, including an
+      // exclusion. Direct includes still outrank this candidate because the
+      // resolver only uses group candidates when no direct candidate exists.
+      if (
+        directIncludes.has(policyId) ||
+        directExcludes.has(policyId) ||
+        groupIncludes.has(policyId) ||
+        groupExcludes.has(policyId)
+      )
+        continue;
+
+      const configuration = withKind(policyId);
+
+      if (!configuration) continue;
+      groupCandidates.push({
+        policy,
+        configuration,
+        scope: "group",
+        groups: [],
+        users: [],
+        userGroups: [],
+        implicit: true,
+      });
+    }
+
     for (const [policyId, includedGroups] of groupIncludes) {
       // A direct exclude is absolute, and any group exclusion vetoes group
       // delivery for that policy even when another group includes it.
@@ -507,6 +554,9 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
       groupNames: winner.groups.map((group) => group.name),
       data: winner.configuration.data,
       hash: winner.configuration.hash,
+      ...(winner.configuration.updatedAt !== undefined
+        ? { updatedAt: winner.configuration.updatedAt }
+        : {}),
     });
 
     // A direct winner is stronger than every group candidate regardless of
@@ -717,6 +767,9 @@ export const resolveEffectivePolicy = (input: PolicyResolutionInput): EffectiveP
       userGroupNames: winner.userGroups.map((group) => group.name),
       data: winner.configuration.data,
       hash: winner.configuration.hash,
+      ...(winner.configuration.updatedAt !== undefined
+        ? { updatedAt: winner.configuration.updatedAt }
+        : {}),
     };
 
     if (deviceKinds.has(kind)) {

@@ -35,7 +35,9 @@ import {
 import { Input, NativeSelect } from "@mattrax/ui";
 import { CheckCircle2, CircleAlert, Plus, RotateCcw } from "~/components/ui/app-icons";
 import { errorMessage, raisedFailure } from "~/lib/errors";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
 import {
   optimisticallyRemoveCollectionItems,
   optimisticallyUpdateCollection,

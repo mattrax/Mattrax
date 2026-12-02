@@ -15,7 +15,12 @@ import {
   windowsPackageKindUnsupportedReason,
   windowsStoreInstallPayload,
   windowsStoreUninstallPayload,
+  recordWindowsAgentApplicationResult,
+  windowsAgentApplicationCommands,
+  windowsWin32CommandPayload,
+  windowsWin32PayloadProblem,
 } from "../src/Device/windowsApplications.ts";
+import { makeDb, runEffect } from "./helpers.js";
 
 const productId = "1803A630-3C38-4D2B-9B9A-0CB37243539C";
 
@@ -165,13 +170,71 @@ describe("Windows MSI application delivery", () => {
     });
   });
 
-  it("reports Win32 rather than queueing an install Windows cannot run", () => {
-    const reason = windowsPackageKindUnsupportedReason("win32");
-
-    expect(reason).toContain("mattraxd");
-    expect(reason).toContain("no CSP");
+  it("treats Win32 as a supported package kind", () => {
+    expect(windowsPackageKindUnsupportedReason("win32")).toBeUndefined();
     expect(windowsPackageKindUnsupportedReason("msix")).toBeUndefined();
     expect(windowsPackageKindUnsupportedReason(undefined)).toContain("recognised package type");
+  });
+
+  it("builds a SYSTEM Win32 command with defaults and detection rules", () => {
+    const payload = windowsWin32CommandPayload({
+      kind: "install",
+      applicationId: "app-1",
+      installerId: "installer-1",
+      name: "Vendor Tool",
+      bundleId: "Vendor.Tool",
+      version: "3.2",
+      url: "https://cdn.example.test/tool.exe",
+      sha256: "AB".repeat(32),
+      fileName: "tool.exe",
+      command: "tool.exe /S",
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe`, version: "3.0" },
+        { type: "msi", productCode: productId },
+      ],
+    });
+
+    expect(payload).toMatchObject({
+      kind: "install",
+      applicationId: "app-1",
+      installerId: "installer-1",
+      context: "system",
+      successExitCodes: [0],
+      rebootExitCodes: [3010],
+      sha256: "ab".repeat(32),
+      timeoutSeconds: 3600,
+    });
+    expect(payload.detectionRules).toEqual([
+      { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe`, version: "3.0" },
+      { type: "msi", productCode: productId },
+    ]);
+  });
+
+  it("refuses a Win32 install without HTTPS and a SHA-256", () => {
+    expect(
+      windowsWin32PayloadProblem({
+        kind: "install",
+        url: "http://cdn.example.test/tool.exe",
+        sha256: "ab".repeat(32),
+        command: "setup.exe /silent",
+      }),
+    ).toContain("HTTPS");
+
+    expect(
+      windowsWin32PayloadProblem({
+        kind: "install",
+        url: "https://cdn.example.test/tool.exe",
+        sha256: null,
+        command: "setup.exe /silent",
+      }),
+    ).toContain("SHA-256");
+
+    expect(
+      windowsWin32PayloadProblem({
+        kind: "uninstall",
+        command: "setup.exe /uninstall /silent",
+      }),
+    ).toBeUndefined();
   });
 
   it("escapes values placed in the job XML", () => {
@@ -184,5 +247,302 @@ describe("Windows MSI application delivery", () => {
     expect(job).toContain("app&lt;1&gt;");
     expect(job).toContain("a=1&amp;b=2");
     expect(job).not.toContain("<FileHash>");
+  });
+});
+
+describe("Windows Win32 agent delivery", () => {
+  const now = new Date("2026-12-01T10:00:00.000Z");
+  const organizationId = "org-1";
+  const deviceId = "win-1";
+
+  const installPayload = () =>
+    windowsWin32CommandPayload({
+      kind: "install",
+      applicationId: "app-1",
+      installerId: "installer-1",
+      name: "Vendor Tool",
+      bundleId: "Vendor.Tool",
+      version: "3.2",
+      url: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      fileName: "tool.exe",
+      command: "tool.exe /S",
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+      ],
+    });
+
+  const commandRow = (
+    overrides: {
+      id?: string;
+      requestType?: string;
+      payload?: ReturnType<typeof installPayload>;
+      status?: string;
+      resultStatus?: string | null;
+    } = {},
+  ) => ({
+    id: "win32-command-1",
+    organizationId,
+    deviceId,
+    requestType: "WindowsWin32Install",
+    payload: installPayload(),
+    userId: null,
+    status: "queued",
+    dedupeKey: "dedupe-1",
+    expiresAt: null,
+    resultStatus: null,
+    resultDetail: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  it("hands out queued commands and marks them sent", async () => {
+    const db = makeDb({ device_command: [commandRow()] });
+
+    const result = await runEffect(
+      windowsAgentApplicationCommands(db, organizationId, deviceId, now),
+    );
+
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands[0]).toMatchObject({
+      commandId: "win32-command-1",
+      applicationId: "app-1",
+      kind: "install",
+      context: "system",
+      successExitCodes: [0],
+      rebootExitCodes: [3010],
+    });
+    expect(db.store.device_command![0]).toMatchObject({ status: "sent" });
+  });
+
+  it("records an installed result, version and provenance", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "installed",
+          exitCode: 0,
+          version: "3.2.1",
+          rebootRequired: false,
+          detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: true }],
+          stdout: "done",
+          stderr: "",
+          detail: null,
+          durationMs: 1200,
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", duplicate: false, outcome: "installed" });
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "succeeded",
+      resultStatus: "installed",
+      dedupeKey: null,
+    });
+    expect(db.store.application_install![0]).toMatchObject({
+      deviceId,
+      applicationId: "app-1",
+      installerId: "installer-1",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+    });
+    expect(db.store.device_application![0]).toMatchObject({
+      deviceId,
+      bundleId: "Vendor.Tool",
+      version: "3.2.1",
+      isManaged: true,
+    });
+    expect(
+      db.store.audit_log!.filter((row) => row.action === "mdm.command_result"),
+    ).toHaveLength(1);
+  });
+
+  it("is idempotent: a replayed result does not double-write", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+    const payload = {
+      commandId: "win32-command-1",
+      applicationId: "app-1",
+      kind: "install" as const,
+      outcome: "installed" as const,
+      exitCode: 0,
+      version: "3.2.1",
+      rebootRequired: false,
+      detection: [],
+    };
+
+    await runEffect(
+      recordWindowsAgentApplicationResult(db, { id: deviceId, organizationId }, payload, now),
+    );
+    const second = await runEffect(
+      recordWindowsAgentApplicationResult(db, { id: deviceId, organizationId }, payload, now),
+    );
+
+    expect(second).toMatchObject({ status: "ok", duplicate: true, outcome: "installed" });
+    expect(db.store.application_install).toHaveLength(1);
+    expect(
+      db.store.audit_log!.filter((row) => row.action === "mdm.command_result"),
+    ).toHaveLength(1);
+  });
+
+  it("defers 1618 so the agent retries another install in progress", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "failed",
+          exitCode: 1618,
+          retryable: true,
+          detection: [],
+          detail: "Another installation is in progress (1618).",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", duplicate: false, outcome: "failed" });
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "deferred",
+      resultStatus: "retryable",
+    });
+    expect(db.store.application_install ?? []).toHaveLength(0);
+    expect(
+      db.store.audit_log!.filter((row) => row.action === "device.command_not_now"),
+    ).toHaveLength(1);
+  });
+
+  it("records a failed detection as a failure with diagnostics", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+
+    await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "not-detected",
+          exitCode: 0,
+          detection: [
+            { rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false },
+          ],
+          detail: "The detection rules still report the app as absent.",
+        },
+        now,
+      ),
+    );
+
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "failed",
+      resultStatus: "failed",
+    });
+    expect(db.store.device_command![0]!.resultDetail).toContain("detection rules");
+    expect(db.store.application_install ?? []).toHaveLength(0);
+    expect(db.store.audit_log!.some((row) => row.action === "device.command_failed")).toBe(true);
+  });
+
+  it("removes provenance when the agent confirms an uninstall", async () => {
+    const payload = windowsWin32CommandPayload({
+      kind: "uninstall",
+      applicationId: "app-1",
+      installerId: "installer-1",
+      name: "Vendor Tool",
+      bundleId: "Vendor.Tool",
+      command: "tool.exe /uninstall",
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+      ],
+    });
+
+    const db = makeDb({
+      device_command: [
+        commandRow({
+          id: "win32-uninstall-1",
+          requestType: "WindowsWin32Uninstall",
+          payload,
+          status: "sent",
+        }),
+      ],
+      application_install: [
+        {
+          id: "install-1",
+          organizationId,
+          deviceId,
+          applicationId: "app-1",
+          installerId: "installer-1",
+          platform: "win",
+          bundleId: "Vendor.Tool",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      device_application: [
+        {
+          deviceId,
+          organizationId,
+          bundleId: "Vendor.Tool",
+          name: "Vendor Tool",
+          version: "3.2",
+          isManaged: true,
+          hasUpdateAvailable: false,
+          lastReportedAt: now,
+        },
+      ],
+      application_uninstall: [
+        {
+          id: "uninstall-1",
+          organizationId,
+          deviceId,
+          applicationId: "app-1",
+          installerId: "installer-1",
+          platform: "win",
+          bundleId: "Vendor.Tool",
+          commandId: "win32-uninstall-1",
+          status: "queued",
+          verification: "command",
+          requestedAt: now,
+          deadline: new Date(now.getTime() + 86_400_000),
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-uninstall-1",
+          applicationId: "app-1",
+          kind: "uninstall",
+          outcome: "removed",
+          exitCode: 0,
+          detection: [
+            { rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: false },
+          ],
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", outcome: "removed" });
+    expect(db.store.application_install).toHaveLength(0);
+    expect(db.store.device_application).toHaveLength(0);
+    expect(db.store.application_uninstall![0]).toMatchObject({ status: "succeeded" });
   });
 });

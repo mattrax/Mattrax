@@ -20,7 +20,7 @@ export const GLOBE_KEY_STEP_DEGREES = 15;
 const clamp = (value: number, minimum: number, maximum: number) =>
   Math.min(maximum, Math.max(minimum, value));
 
-/** Wrap a longitude into [-180, 180) so repeated drags cannot drift. */
+/** Wrap a longitude into (-180, 180] so repeated drags cannot drift. */
 export const wrapLongitude = (value: number) => {
   const wrapped = ((((value + 180) % 360) + 360) % 360) - 180;
 

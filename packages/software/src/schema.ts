@@ -5,10 +5,11 @@ import { Schema } from "effect";
  *
  * A title is vendor software an administrator may want on a managed fleet. It
  * carries only facts we can cite: vendor, identifiers, store ids and vendor
- * download pages. Installer versions and hashes are deliberately absent — a
- * vendor "latest" URL has neither, and inventing them would make the catalogue
- * look more certain than it is. Version pinning and released-package hashes
- * arrive with the catalogue feed in #589.
+ * download pages. Installer versions and hashes are deliberately absent from
+ * this hand-curated data — a vendor "latest" URL has neither, and inventing
+ * them would make the catalogue look more certain than it is. Concrete macOS
+ * releases (version, URL, SHA-256 and signing team) live in the generated feed
+ * in `releases.ts` and are attached to a title at add time.
  */
 
 export const CATALOGUE_PLATFORMS = [
@@ -152,6 +153,13 @@ export const CatalogueDeployment = Schema.Struct({
   requiresProductCode: Schema.optional(Schema.Boolean),
   /** Human-readable limits, packaging steps or channel caveats. */
   note: Schema.optional(Schema.String),
+  /**
+   * The method is delivered only from a generated release feed: there is no
+   * stable vendor URL to fall back on, so an administrator must pick a release.
+   * A method with both a feed and a URL can use the feed when it is available
+   * and keep the static URL as the offline fallback.
+   */
+  requiresRelease: Schema.optional(Schema.Boolean),
 });
 
 export type CatalogueDeployment = typeof CatalogueDeployment.Type;

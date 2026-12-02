@@ -29,6 +29,7 @@
     "@mattrax/mdm-windows": "workspace:*",
     "@mattrax/plist": "workspace:*",
     "@mattrax/scep": "workspace:*",
+    "@mattrax/software": "workspace:*",
     "@simplewebauthn/server": "catalog:",
     "@yielded/auth": "catalog:",
     "@yielded/auth-persistence": "catalog:",

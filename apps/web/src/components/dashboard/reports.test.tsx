@@ -9,8 +9,8 @@ import type { MeResponse } from "@mattrax/enterprise-domain/client";
 import { Schema } from "effect";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { enterpriseKeys } from "~/lib/enterprise";
-import type { DashboardReport } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import type { DashboardReport } from "@mattrax/enterprise-domain/client";
 import { ME_QUERY_KEY } from "~/lib/me-keys";
 import DashboardReportsPanel from "./reports";
 
@@ -158,7 +158,9 @@ afterEach(() => {
 
 describe("scheduled report send state", () => {
   it("only marks the report that was triggered as sending", async () => {
-    const host = mount(client([report("weekly", "Weekly digest"), report("monthly", "Monthly digest")]));
+    const host = mount(
+      client([report("weekly", "Weekly digest"), report("monthly", "Monthly digest")]),
+    );
 
     await vi.waitFor(() => expect(buttons(host, "Send now")).toHaveLength(2), { interval: 1 });
 

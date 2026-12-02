@@ -12,7 +12,8 @@ import type { CatalogueDeployment, CatalogueTitle } from "./schema.js";
  *   Blender MSI) are deliberately absent; their method points at the vendor page
  *   and says an administrator must supply the package.
  * - The catalogue never carries a SHA-256 or version. A vendor "latest" URL has
- *   neither, and a versioned URL would go stale the day it was written.
+ *   neither, and a versioned URL would go stale the day it was written. Concrete
+ *   macOS PKG releases live in the generated feed (`releases.ts`) instead.
  */
 
 const appStore = (
@@ -54,6 +55,26 @@ const appleUpload = (bundleId: string, url: string, note: string): CatalogueDepl
   note,
 });
 
+/**
+ * A macOS PKG delivered only from the generated release feed.
+ *
+ * There is no static "latest" URL to fall back on: the feed supplies the
+ * version, exact download URL, SHA-256 and expected signing team. When the feed
+ * has never been refreshed and the bundled snapshot is missing, the method is
+ * visible but cannot be selected.
+ */
+const applePkgFeed = (bundleId: string, note?: string): CatalogueDeployment => ({
+  id: "macos-pkg",
+  platform: "apple",
+  target: "macos",
+  kind: "apple-pkg",
+  bundleId,
+  requiresRelease: true,
+  note:
+    note ??
+    "Installed from the signed vendor PKG recorded in the versioned catalogue feed. Mattrax pins the feed's SHA-256 and records the expected Developer ID team; a changed package fails the install instead of quietly replacing the pinned bytes.",
+});
+
 const windowsMsi = (
   url: string,
   note = "MSI installed through EnterpriseDesktopAppManagement. Enter the ProductCode from the signed MSI; Google, Mozilla and others rotate it with the package.",
@@ -86,7 +107,7 @@ const windowsExe = (url: string, note?: string): CatalogueDeployment => ({
   url,
   note:
     note ??
-    "The vendor ships an EXE. Windows MDM cannot run it; add a Win32 installer with install/uninstall commands and detection rules once the mattraxd application channel is available.",
+    "The vendor ships an EXE. Add a Win32 installer with its SHA-256, install/uninstall commands and detection rules; the mattraxd agent downloads, verifies and runs it as SYSTEM.",
 });
 
 const windowsMsix = (url: string, note?: string): CatalogueDeployment => ({
@@ -258,7 +279,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
       windowsStore("9WZDNCRDK3WP"),
       windowsExe(
         "https://slack.com/downloads/windows",
-        "Slack publishes an enterprise MSI per release. Supply the MSI URL and ProductCode once Win32/MSI packaging is available (#568/#589).",
+        "Slack publishes an enterprise MSI per release. Supply the MSI URL and ProductCode, or an EXE URL with Win32 metadata and its SHA-256.",
       ),
       ...iosPlay("618783545", "com.tinyspeck.chatlyio", "com.Slack"),
     ],
@@ -406,7 +427,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     platforms: ["macos", "windows"],
     popularity: 97,
     notes:
-      "The macOS PKG is a multi-app distribution package. Mattrax records it under com.microsoft.Word so inventory has one bundle to reconcile; the package installs every Office app it contains. Windows ODT produces a setup.exe, not an MSI, so it is not deployable until the Win32 path (#568) or an administratively built MSI exists.",
+      "The macOS PKG is a multi-app distribution package. Mattrax records it under com.microsoft.Word so inventory has one bundle to reconcile; the package installs every Office app it contains. Windows ODT produces a setup.exe, so it needs a Win32 installer with its SHA-256 and detection rules, or an administratively built MSI.",
     deployments: [
       applePkg(
         "https://go.microsoft.com/fwlink/?linkid=525133",
@@ -417,7 +438,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://www.microsoft.com/microsoft-365/enterprise/office-deployment-tool",
-        "The Office Deployment Tool downloads and runs setup.exe. That needs the Win32 app path (#568), or an MSI built and signed by your packaging team.",
+        "The Office Deployment Tool downloads and runs setup.exe. Add it as a Win32 installer with its SHA-256 and detection rules, or use an MSI built and signed by your packaging team.",
       ),
     ],
   },
@@ -494,13 +515,16 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     name: "Microsoft OneDrive",
     vendor: "Microsoft",
     description:
-      "Microsoft's file sync client for iPhone, iPad and Android. Desktop OneDrive is installed by the Microsoft 365 Apps suite.",
+      "Microsoft's file sync client. The macOS desktop app is a standalone signed PKG; the Microsoft 365 Apps suite also installs it.",
     category: "utilities",
     aliases: ["onedrive", "ms onedrive", "file sync"],
     website: "https://www.microsoft.com/microsoft-365/onedrive",
-    platforms: ["ios", "ipados", "android", "web"],
+    platforms: ["macos", "ios", "ipados", "android", "web"],
     popularity: 75,
-    deployments: microsoftMobile("477537958", "com.microsoft.skydrive", "com.microsoft.skydrive"),
+    deployments: [
+      applePkgFeed("com.microsoft.OneDrive"),
+      ...microsoftMobile("477537958", "com.microsoft.skydrive", "com.microsoft.skydrive"),
+    ],
   },
   {
     id: "microsoft-onenote",
@@ -891,6 +915,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     notes:
       "VPN profiles and team credentials are provisioned in Nord's admin console; the installer alone does not enrol a device in a team.",
     deployments: [
+      applePkgFeed("com.nordvpn.macos"),
       vendorDownload(
         "macos",
         "apple",
@@ -925,7 +950,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://tailscale.com/download/windows",
-        "Tailscale publishes versioned MSIs. Supply a verified MSI URL and ProductCode once the Win32/MSI catalogue feed exists (#568/#589).",
+        "Tailscale publishes versioned MSIs. Supply a verified MSI URL and ProductCode, or a Win32 installer with its SHA-256.",
       ),
       ...iosPlay("1470499037", "io.tailscale.ipn.ios", "com.tailscale.ipn"),
     ],
@@ -1141,6 +1166,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
     notes:
       "Unattended access and corporate licensing are configured in the TeamViewer Management Console. The installer alone does not assign a device to your company profile.",
     deployments: [
+      applePkgFeed("com.teamviewer.TeamViewer"),
       appleUpload(
         "com.teamviewer.TeamViewer",
         "https://download.teamviewer.com/download/TeamViewer.dmg",
@@ -1287,7 +1313,7 @@ export const CATALOGUE_TITLES: ReadonlyArray<CatalogueTitle> = [
         "windows",
         "win",
         "https://education.minecraft.net/en-us/get-started/download",
-        "Microsoft publishes a Windows education installer. It is not an MSI, so it needs the Win32 path (#568) or an administratively packaged MSI.",
+        "Microsoft publishes a Windows education installer. It is not an MSI, so add it as a Win32 installer with its SHA-256, or use an administratively packaged MSI.",
       ),
       vendorDownload(
         "macos",

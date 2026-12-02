@@ -1,5 +1,5 @@
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
-import type { DeviceQuery, DynamicGroupRules } from "~/lib/enterprise";
+import type { DeviceQuery, DynamicGroupRules } from "@mattrax/enterprise-domain/client";
 
 /**
  * Dynamic groups use the same query language and builder as dashboards and
@@ -44,6 +44,8 @@ export default function GroupRuleBuilder(props: {
       query={query()}
       disabled={props.disabled}
       includeUserConditions
+      includeCatalogueConditions
+      includePatchConditions
       groupOptions={props.groups?.map((group) => ({ value: group.id, label: group.name }))}
       excludeGroupId={props.groupId}
       onChange={(next) =>

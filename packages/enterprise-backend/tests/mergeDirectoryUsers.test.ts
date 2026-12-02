@@ -187,6 +187,38 @@ const seedOverlap = (db: Db) => {
 };
 
 describe("merging duplicate directory users", () => {
+  it("refuses to merge a source that still holds an Apple user licence", async () => {
+    const db = makeDb();
+    seedUser(db, "target");
+    seedUser(db, "source");
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: "source",
+      adamId: "361309726",
+      clientUserId: "source@acme.test",
+      pricingParam: "STDQ",
+      state: "assigned",
+      eventId: "event-1",
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await expect(
+      runEffect(
+        mergeDirectoryUsers(db, {
+          organizationId,
+          targetId: "target",
+          sourceIds: ["source"],
+          confirmExternalIdMismatch: true,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    expect(db.store.user.map((row) => row.id).sort()).toEqual(["source", "target"]);
+    expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "assigned" });
+  });
+
   it("moves every edge and keeps the target's row when the edge exists on both", async () => {
     const db = makeDb();
     seedOverlap(db);

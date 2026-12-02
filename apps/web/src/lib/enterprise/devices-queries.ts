@@ -117,6 +117,12 @@ export const createDevicesQueries = (api: Enterprise) => {
       queryFn: () => api.getTenantOsPolicy(tenantId),
       enabled: Boolean(tenantId),
     }),
+  windowsUpdatePolicy: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.windowsUpdatePolicy(tenantId),
+      queryFn: () => api.getWindowsUpdatePolicy(tenantId),
+      enabled: Boolean(tenantId),
+    }),
   osFleet: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.osFleet(tenantId),

@@ -1,0 +1,1794 @@
+//! Win32 application execution for the Windows agent.
+//!
+//! Windows MDM has no CSP that runs an installer, so a Win32 package is handed
+//! to the daemon, downloaded, verified and executed here. The decision logic
+//! (exit-code classification, detection-rule evaluation, download/verify
+//! ordering) is pure and compiled on every host so it can be tested without
+//! Windows. Only the probe, fetcher and command runner are platform-specific;
+//! off Windows they report Unsupported rather than pretending they ran
+//! anything.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Windows Installer "success, reboot required".
+pub const REBOOT_REQUIRED_EXIT_CODE: i32 = 3010;
+
+/// Windows Installer "another installation is already in progress".
+pub const ANOTHER_INSTALL_IN_PROGRESS_EXIT_CODE: i32 = 1618;
+
+/// How long a command may run before the agent kills it. The server sets a
+/// per-command value; this is the ceiling the daemon accepts.
+pub const MAX_TIMEOUT_SECONDS: u64 = 4 * 60 * 60;
+
+/// How long a terminated child is given before an unconditional kill.
+#[cfg(windows)]
+const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitClass {
+    Success,
+    RebootRequired,
+    /// 1618: another installer owns the mutex; retry after the deferred window.
+    RetryableFailure,
+    Failure,
+}
+
+/// Classify a process exit code against the command's accepted codes.
+///
+/// A reboot code wins over an accepted success code: 3010 is a success *and*
+/// tells the server to expect a reboot, which is more useful than a plain
+/// success.
+pub fn classify_exit_code(code: i32, success: &[i32], reboot: &[i32]) -> ExitClass {
+    if reboot.contains(&code) {
+        return ExitClass::RebootRequired;
+    }
+
+    if success.contains(&code) {
+        return ExitClass::Success;
+    }
+
+    if code == ANOTHER_INSTALL_IN_PROGRESS_EXIT_CODE {
+        return ExitClass::RetryableFailure;
+    }
+
+    ExitClass::Failure
+}
+
+/// One detection rule as stored on the installer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionRule {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub value_name: Option<String>,
+    #[serde(default)]
+    pub product_code: Option<String>,
+    #[serde(default)]
+    pub exists: Option<bool>,
+    #[serde(default)]
+    pub equals: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+impl DetectionRule {
+    fn description(&self) -> String {
+        match self.kind.as_str() {
+            "file" => format!("file:{}", self.path.as_deref().unwrap_or("")),
+            "registry" => match self.value_name.as_deref().filter(|name| !name.is_empty()) {
+                Some(name) => format!("registry:{}\\{}", self.key.as_deref().unwrap_or(""), name),
+                None => format!("registry:{}", self.key.as_deref().unwrap_or("")),
+            },
+            "msi" => format!("msi:{}", self.product_code.as_deref().unwrap_or("")),
+            other => format!("{other}:unknown"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionResult {
+    pub rule: String,
+    pub detected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionEvaluation {
+    /// Every rule is satisfied. An empty rule list is never "detected": the
+    /// server refuses to queue a Win32 command without one.
+    pub detected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub results: Vec<DetectionResult>,
+}
+
+/// The small platform surface detection needs. Windows queries the file
+/// system, reg.exe and the MSI uninstall keys; other hosts return nothing.
+pub trait Probe {
+    fn file_exists(&self, path: &str) -> bool;
+    fn file_version(&self, path: &str) -> Option<String>;
+    /// Value data for key/value_name; None when the key or value is absent.
+    /// A value_name of None or "" means "does the key exist", which returns an
+    /// empty string when it does.
+    fn registry_value(&self, key: &str, value_name: Option<&str>) -> Option<String>;
+    fn msi_product_installed(&self, product_code: &str) -> bool;
+}
+
+fn rule_required(rule: &DetectionRule) -> bool {
+    rule.exists.unwrap_or(true)
+}
+
+fn version_at_least(actual: &str, required: &str) -> bool {
+    let parse = |value: &str| -> Option<Vec<u64>> {
+        let mut parts = Vec::new();
+
+        for component in value.trim().split('.') {
+            // A vendor suffix (1.2.3-beta) is not part of the numeric order.
+            let digits = component
+                .chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect::<String>();
+
+            if digits.is_empty() {
+                return None;
+            }
+
+            parts.push(digits.parse().ok()?);
+        }
+
+        (!parts.is_empty()).then_some(parts)
+    };
+
+    let Some(actual) = parse(actual) else {
+        return false;
+    };
+    let Some(required) = parse(required) else {
+        return false;
+    };
+
+    let length = actual.len().max(required.len());
+
+    for index in 0..length {
+        let left = actual.get(index).copied().unwrap_or(0);
+        let right = required.get(index).copied().unwrap_or(0);
+
+        if left != right {
+            return left > right;
+        }
+    }
+
+    true
+}
+
+fn evaluate_rule(
+    rule: &DetectionRule,
+    probe: &dyn Probe,
+    version: &mut Option<String>,
+) -> DetectionResult {
+    let description = rule.description();
+    let required = rule_required(rule);
+
+    let (present, observed) = match rule.kind.as_str() {
+        "file" => {
+            let path = rule.path.as_deref().unwrap_or("").trim();
+
+            if path.is_empty() {
+                return DetectionResult {
+                    rule: description,
+                    detected: false,
+                    detail: Some("The rule has no path.".into()),
+                };
+            }
+
+            let exists = probe.file_exists(path);
+            let file_version = exists.then(|| probe.file_version(path)).flatten();
+
+            if let Some(found) = file_version.as_ref() {
+                if version.is_none() {
+                    *version = Some(found.clone());
+                }
+            }
+
+            let satisfied = if !exists {
+                false
+            } else if let Some(required_version) =
+                rule.version.as_deref().filter(|value| !value.is_empty())
+            {
+                match file_version.as_deref() {
+                    Some(found) => version_at_least(found, required_version),
+                    None => false,
+                }
+            } else {
+                true
+            };
+
+            (satisfied, file_version)
+        }
+        "registry" => {
+            let key = rule.key.as_deref().unwrap_or("").trim();
+
+            if key.is_empty() {
+                return DetectionResult {
+                    rule: description,
+                    detected: false,
+                    detail: Some("The rule has no registry key.".into()),
+                };
+            }
+
+            let value_name = rule.value_name.as_deref().filter(|name| !name.is_empty());
+            let value = probe.registry_value(key, value_name);
+            let satisfied = match value.as_deref() {
+                Some(data) => {
+                    match rule
+                        .equals
+                        .as_deref()
+                        .filter(|expected| !expected.is_empty())
+                    {
+                        Some(expected) => data == expected,
+                        None => true,
+                    }
+                }
+                None => false,
+            };
+
+            (satisfied, value)
+        }
+        "msi" => {
+            let product_code = rule.product_code.as_deref().unwrap_or("").trim();
+
+            (probe.msi_product_installed(product_code), None)
+        }
+        other => {
+            return DetectionResult {
+                rule: description,
+                detected: false,
+                detail: Some(format!("Unsupported detection rule type '{other}'.")),
+            };
+        }
+    };
+
+    DetectionResult {
+        rule: description,
+        detected: present == required,
+        detail: observed.filter(|_| required),
+    }
+}
+
+/// Evaluate every rule. Detection is an AND across rules, matching Intune.
+pub fn evaluate_detection(rules: &[DetectionRule], probe: &dyn Probe) -> DetectionEvaluation {
+    let mut results = Vec::with_capacity(rules.len());
+    let mut version = None;
+
+    for rule in rules {
+        results.push(evaluate_rule(rule, probe, &mut version));
+    }
+
+    DetectionEvaluation {
+        detected: !results.is_empty() && results.iter().all(|result| result.detected),
+        version,
+        results,
+    }
+}
+
+/// One Win32 command as delivered by the server.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Win32Command {
+    pub command_id: String,
+    pub kind: String,
+    pub application_id: String,
+    #[serde(default)]
+    pub installer_id: Option<String>,
+    pub name: String,
+    pub bundle_id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub working_directory: Option<String>,
+    #[serde(default)]
+    pub success_exit_codes: Vec<i32>,
+    #[serde(default)]
+    pub reboot_exit_codes: Vec<i32>,
+    #[serde(default)]
+    pub detection_rules: Vec<DetectionRule>,
+    #[serde(default = "system_context")]
+    pub context: String,
+    #[serde(default = "default_timeout_seconds")]
+    pub timeout_seconds: u64,
+}
+
+fn system_context() -> String {
+    "system".into()
+}
+
+fn default_timeout_seconds() -> u64 {
+    3600
+}
+
+impl Win32Command {
+    fn is_install(&self) -> bool {
+        self.kind == "install"
+    }
+
+    fn success_codes(&self) -> Vec<i32> {
+        if self.success_exit_codes.is_empty() {
+            vec![0]
+        } else {
+            self.success_exit_codes.clone()
+        }
+    }
+
+    fn reboot_codes(&self) -> Vec<i32> {
+        if self.reboot_exit_codes.is_empty() {
+            vec![REBOOT_REQUIRED_EXIT_CODE]
+        } else {
+            self.reboot_exit_codes.clone()
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds.clamp(1, MAX_TIMEOUT_SECONDS))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionResult {
+    pub command_id: String,
+    pub application_id: String,
+    pub kind: String,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reboot_required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    pub detection: Vec<DetectionResult>,
+    pub stdout: String,
+    pub stderr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+}
+
+impl ExecutionResult {
+    fn failed(command: &Win32Command, detail: String, retryable: bool) -> Self {
+        Self {
+            command_id: command.command_id.clone(),
+            application_id: command.application_id.clone(),
+            kind: command.kind.clone(),
+            outcome: "failed".into(),
+            exit_code: None,
+            version: None,
+            reboot_required: None,
+            retryable: retryable.then_some(true),
+            detection: Vec::new(),
+            stdout: String::new(),
+            stderr: String::new(),
+            detail: Some(detail),
+            duration_ms: None,
+        }
+    }
+}
+
+/// Whether a URL is safe to fetch: HTTPS only, no whitespace or control bytes.
+pub fn is_https_url(value: &str) -> bool {
+    let trimmed = value.trim();
+
+    trimmed.starts_with("https://")
+        && trimmed.len() > "https://".len()
+        && !trimmed
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+pub fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+/// A path-safe directory name derived from an application id.
+pub fn temp_directory_name(application_id: &str) -> String {
+    let sanitised = application_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+
+    if sanitised.is_empty() {
+        "app".into()
+    } else {
+        sanitised
+    }
+}
+
+/// A path-safe file name that keeps its extension. The server supplies a
+/// display name, not a path, so any directory component is dropped.
+pub fn temp_file_name(file_name: &str) -> String {
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+
+    let sanitised = base
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character == '-'
+                || character == '_'
+                || character == '.'
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+
+    if sanitised.is_empty() || sanitised == "." || sanitised == ".." {
+        "package".into()
+    } else {
+        sanitised
+    }
+}
+
+/// Resolve the command's working directory inside the package temp directory.
+/// A relative path that escapes it is rejected rather than run against an
+/// arbitrary location.
+pub fn working_directory(root: &Path, requested: Option<&str>) -> Option<PathBuf> {
+    let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some(root.to_path_buf());
+    };
+
+    let text = requested;
+
+    // Path parsing follows the host, but a queued command may have been authored
+    // on Windows. Reject both separator styles and drive/UNC prefixes on every
+    // platform, then join the parts so a Windows path is still correct.
+    if text.starts_with('/')
+        || text.starts_with('\\')
+        || (text.len() >= 2 && text.as_bytes()[1] == b':')
+    {
+        return None;
+    }
+
+    let parts = text
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>();
+
+    if parts.contains(&"..") {
+        return None;
+    }
+
+    let mut path = root.to_path_buf();
+
+    for part in parts {
+        path.push(part);
+    }
+
+    Some(path)
+}
+
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+
+    loop {
+        let read = file.read(&mut buffer)?;
+
+        if read == 0 {
+            break;
+        }
+
+        hasher.update(&buffer[..read]);
+    }
+
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Download a package. The implementation must write to destination.
+pub trait PackageFetcher {
+    fn fetch(&self, url: &str, destination: &Path) -> Result<(), String>;
+}
+
+/// Run a command line in a directory with a timeout.
+pub trait CommandRunner {
+    fn run(&self, command: &str, directory: &Path, timeout: Duration) -> CommandOutput;
+}
+
+/// Download, verify, run and evaluate one command.
+///
+/// The sequence is the security boundary: an HTTPS URL is required, the bytes
+/// are hashed before they are executed, and the temp directory is removed even
+/// when the command fails. The temp directory is created under temp_root so the
+/// caller controls where package bytes may land.
+pub fn execute(
+    command: &Win32Command,
+    temp_root: &Path,
+    probe: &dyn Probe,
+    fetcher: &dyn PackageFetcher,
+    runner: &dyn CommandRunner,
+) -> ExecutionResult {
+    let started = Instant::now();
+
+    if command.context != "system" {
+        return ExecutionResult::failed(
+            command,
+            "Per-user Win32 installs are not supported; the agent only runs commands as SYSTEM."
+                .into(),
+            false,
+        );
+    }
+
+    if command.command.trim().is_empty() {
+        return ExecutionResult::failed(command, "The queued command line is empty.".into(), false);
+    }
+
+    if command.detection_rules.is_empty() {
+        return ExecutionResult::failed(
+            command,
+            "The queued command has no detection rules, so its result cannot be verified.".into(),
+            false,
+        );
+    }
+
+    let root = temp_root.join(temp_directory_name(&command.application_id));
+
+    if let Err(error) = fs::create_dir_all(&root) {
+        return ExecutionResult::failed(
+            command,
+            format!("Could not create the package temp directory: {error}"),
+            false,
+        );
+    }
+
+    let directory = match working_directory(&root, command.working_directory.as_deref()) {
+        Some(directory) => directory,
+        None => {
+            let _ = fs::remove_dir_all(&root);
+
+            return ExecutionResult::failed(
+                command,
+                "The working directory must be relative and stay inside the package directory."
+                    .into(),
+                false,
+            );
+        }
+    };
+
+    let result = execute_in(command, &root, &directory, probe, fetcher, runner, started);
+
+    let _ = fs::remove_dir_all(&root);
+
+    result
+}
+
+fn already_satisfied(
+    command: &Win32Command,
+    outcome: &str,
+    evaluation: DetectionEvaluation,
+    detail: &str,
+    started: Instant,
+) -> ExecutionResult {
+    ExecutionResult {
+        command_id: command.command_id.clone(),
+        application_id: command.application_id.clone(),
+        kind: command.kind.clone(),
+        outcome: outcome.into(),
+        exit_code: None,
+        version: evaluation.version.or_else(|| command.version.clone()),
+        reboot_required: None,
+        retryable: None,
+        detection: evaluation.results,
+        stdout: String::new(),
+        stderr: String::new(),
+        detail: Some(detail.into()),
+        duration_ms: Some(started.elapsed().as_millis() as i64),
+    }
+}
+
+fn execute_in(
+    command: &Win32Command,
+    root: &Path,
+    directory: &Path,
+    probe: &dyn Probe,
+    fetcher: &dyn PackageFetcher,
+    runner: &dyn CommandRunner,
+    started: Instant,
+) -> ExecutionResult {
+    // Idempotency: a check-in repeats the same command, so satisfy it from the
+    // detection rules before downloading or running anything. An installed app
+    // is not reinstalled and an absent app has nothing to uninstall.
+    let before = evaluate_detection(&command.detection_rules, probe);
+
+    if command.is_install() && before.detected {
+        return already_satisfied(
+            command,
+            "installed",
+            before,
+            "The detection rules already report the app as installed; the installer was not run.",
+            started,
+        );
+    }
+
+    if !command.is_install() && !before.detected {
+        return already_satisfied(
+            command,
+            "removed",
+            before,
+            "The detection rules already report the app as absent; the uninstall command was not run.",
+            started,
+        );
+    }
+
+    if command.is_install() {
+        let Some(url) = command.url.as_deref() else {
+            return ExecutionResult::failed(
+                command,
+                "The command has no package URL.".into(),
+                false,
+            );
+        };
+
+        if !is_https_url(url) {
+            return ExecutionResult::failed(
+                command,
+                "The package URL must be an absolute HTTPS URL.".into(),
+                false,
+            );
+        }
+
+        let Some(expected) = command
+            .sha256
+            .as_deref()
+            .filter(|value| is_sha256_hex(value))
+        else {
+            return ExecutionResult::failed(
+                command,
+                "The package needs a 64-character SHA-256 before it can be executed.".into(),
+                false,
+            );
+        };
+
+        let file_name = command
+            .file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(temp_file_name)
+            .unwrap_or_else(|| "package".into());
+        let destination = root.join(file_name);
+
+        if let Err(error) = fetcher.fetch(url, &destination) {
+            return ExecutionResult::failed(
+                command,
+                format!("The package could not be downloaded: {error}"),
+                false,
+            );
+        }
+
+        let actual = match sha256_file(&destination) {
+            Ok(actual) => actual,
+            Err(error) => {
+                return ExecutionResult::failed(
+                    command,
+                    format!("The downloaded package could not be hashed: {error}"),
+                    false,
+                );
+            }
+        };
+
+        if !actual.eq_ignore_ascii_case(expected) {
+            return ExecutionResult::failed(
+                command,
+                format!(
+                    "The package hash does not match the queued SHA-256 (expected {expected}, got {actual}). Nothing was executed."
+                ),
+                false,
+            );
+        }
+    }
+
+    let output = runner.run(&command.command, directory, command.timeout());
+    let class = match output.exit_code {
+        Some(code) => classify_exit_code(code, &command.success_codes(), &command.reboot_codes()),
+        None => ExitClass::Failure,
+    };
+
+    let evaluation = if output.error.is_none() && !output.timed_out {
+        evaluate_detection(&command.detection_rules, probe)
+    } else {
+        DetectionEvaluation {
+            detected: false,
+            version: None,
+            results: Vec::new(),
+        }
+    };
+
+    let (stdout, _) = crate::exec::capped(&output.stdout);
+    let (stderr, _) = crate::exec::capped(&output.stderr);
+
+    let (outcome, retryable, reboot_required) = match class {
+        ExitClass::RetryableFailure => ("failed", Some(true), None),
+        ExitClass::Failure => ("failed", None, None),
+        ExitClass::Success | ExitClass::RebootRequired => {
+            let reboot = (class == ExitClass::RebootRequired).then_some(true);
+            let satisfied = if command.is_install() {
+                evaluation.detected
+            } else {
+                !evaluation.detected
+            };
+
+            if satisfied {
+                (
+                    if command.is_install() {
+                        "installed"
+                    } else {
+                        "removed"
+                    },
+                    None,
+                    reboot,
+                )
+            } else {
+                ("not-detected", None, reboot)
+            }
+        }
+    };
+
+    let detail = if let Some(error) = output.error.as_deref() {
+        Some(error.to_owned())
+    } else if output.timed_out {
+        Some("The command exceeded its timeout and was stopped.".into())
+    } else if outcome == "not-detected" {
+        Some(if command.is_install() {
+            "The command exited successfully but the detection rules still report the app as absent."
+                .into()
+        } else {
+            "The uninstall command exited successfully but the detection rules still report the app as present."
+                .into()
+        })
+    } else if retryable == Some(true) {
+        Some("Another installation is in progress (1618); the agent will retry.".into())
+    } else {
+        None
+    };
+
+    ExecutionResult {
+        command_id: command.command_id.clone(),
+        application_id: command.application_id.clone(),
+        kind: command.kind.clone(),
+        outcome: outcome.into(),
+        exit_code: output.exit_code,
+        version: evaluation.version.or_else(|| command.version.clone()),
+        reboot_required,
+        retryable,
+        detection: evaluation.results,
+        stdout,
+        stderr,
+        detail,
+        duration_ms: Some(started.elapsed().as_millis() as i64),
+    }
+}
+
+/// Shared no-op probe for non-Windows hosts.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullProbe;
+
+impl Probe for NullProbe {
+    fn file_exists(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn file_version(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    fn registry_value(&self, _key: &str, _value_name: Option<&str>) -> Option<String> {
+        None
+    }
+
+    fn msi_product_installed(&self, _product_code: &str) -> bool {
+        false
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::thread;
+
+    pub struct SystemProbe;
+
+    fn reg_query(arguments: &[&str]) -> Option<String> {
+        let output = Command::new("reg.exe").args(arguments).output().ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    impl Probe for SystemProbe {
+        fn file_exists(&self, path: &str) -> bool {
+            Path::new(path).exists()
+        }
+
+        fn file_version(&self, path: &str) -> Option<String> {
+            // FileVersionInfo has no stable command-line surface, so PowerShell
+            // reads it. The path travels through the environment to keep
+            // quoting out of the command text.
+            let output = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$env:MATTRAX_DETECT_PATH | ForEach-Object { (Get-Item -LiteralPath $_ -ErrorAction Stop).VersionInfo.ProductVersion }",
+                ])
+                .env("MATTRAX_DETECT_PATH", path)
+                .output()
+                .ok()?;
+
+            if !output.status.success() {
+                return None;
+            }
+
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+
+            (!value.is_empty()).then_some(value)
+        }
+
+        fn registry_value(&self, key: &str, value_name: Option<&str>) -> Option<String> {
+            match value_name {
+                None => reg_query(&["query", key]).map(|_| String::new()),
+                Some(name) => {
+                    let output = reg_query(&["query", key, "/v", name])?;
+
+                    output.lines().find_map(|line| {
+                        let columns = line.split('\t').map(str::trim).collect::<Vec<_>>();
+
+                        (columns.len() >= 3 && columns[1].eq_ignore_ascii_case(name))
+                            .then(|| columns[2..].join(" "))
+                    })
+                }
+            }
+        }
+
+        fn msi_product_installed(&self, product_code: &str) -> bool {
+            let trimmed = product_code
+                .trim()
+                .trim_matches(|character| character == '{' || character == '}')
+                .to_uppercase();
+
+            if trimmed.is_empty() {
+                return false;
+            }
+
+            let code = format!("{{{trimmed}}}");
+
+            [
+                format!(
+                    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{code}"
+                ),
+                format!(
+                    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{code}"
+                ),
+                format!("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{code}"),
+            ]
+            .iter()
+            .any(|key| reg_query(&["query", key]).is_some())
+        }
+    }
+
+    pub struct CurlFetcher;
+
+    impl PackageFetcher for CurlFetcher {
+        fn fetch(&self, url: &str, destination: &Path) -> Result<(), String> {
+            let output = Command::new("curl.exe")
+                .args([
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--connect-timeout",
+                    "30",
+                    "--max-time",
+                    "3600",
+                    "--output",
+                ])
+                .arg(destination)
+                .arg(url)
+                .output()
+                .map_err(|error| format!("could not start curl: {error}"))?;
+
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr)
+                    .trim()
+                    .chars()
+                    .take(500)
+                    .collect())
+            }
+        }
+    }
+
+    pub struct SystemRunner;
+
+    impl CommandRunner for SystemRunner {
+        fn run(&self, command: &str, directory: &Path, timeout: Duration) -> CommandOutput {
+            let mut child = match Command::new("cmd.exe")
+                .args(["/D", "/S", "/C", command])
+                .current_dir(directory)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(error) => {
+                    return CommandOutput {
+                        exit_code: None,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        timed_out: false,
+                        error: Some(format!("could not start cmd.exe: {error}")),
+                    };
+                }
+            };
+
+            let stdout = child.stdout.take().map(|mut pipe| {
+                thread::spawn(move || {
+                    let mut data = Vec::new();
+                    let _ = pipe.read_to_end(&mut data);
+                    data
+                })
+            });
+            let stderr = child.stderr.take().map(|mut pipe| {
+                thread::spawn(move || {
+                    let mut data = Vec::new();
+                    let _ = pipe.read_to_end(&mut data);
+                    data
+                })
+            });
+
+            let timed_out = wait_with_timeout(&mut child, timeout);
+            let status = child.wait().ok();
+
+            CommandOutput {
+                exit_code: status.and_then(|status| status.code()),
+                stdout: stdout
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default(),
+                stderr: stderr
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default(),
+                timed_out,
+                error: None,
+            }
+        }
+    }
+
+    fn wait_with_timeout(child: &mut Child, timeout: Duration) -> bool {
+        let started = Instant::now();
+        let mut terminated_at: Option<Instant> = None;
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return terminated_at.is_some(),
+                Ok(None) => {}
+            }
+
+            if terminated_at.is_none() && started.elapsed() >= timeout {
+                let _ = child.kill();
+                terminated_at = Some(Instant::now());
+            } else if terminated_at.is_some_and(|at| at.elapsed() >= TERMINATE_GRACE) {
+                let _ = child.kill();
+                return true;
+            }
+
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::*;
+
+    pub struct SystemProbe;
+
+    impl Probe for SystemProbe {
+        fn file_exists(&self, _path: &str) -> bool {
+            false
+        }
+
+        fn file_version(&self, _path: &str) -> Option<String> {
+            None
+        }
+
+        fn registry_value(&self, _key: &str, _value_name: Option<&str>) -> Option<String> {
+            None
+        }
+
+        fn msi_product_installed(&self, _product_code: &str) -> bool {
+            false
+        }
+    }
+
+    pub struct CurlFetcher;
+
+    impl PackageFetcher for CurlFetcher {
+        fn fetch(&self, _url: &str, _destination: &Path) -> Result<(), String> {
+            Err("Windows package downloads are only supported on Windows.".into())
+        }
+    }
+
+    pub struct SystemRunner;
+
+    impl CommandRunner for SystemRunner {
+        fn run(&self, _command: &str, _directory: &Path, _timeout: Duration) -> CommandOutput {
+            CommandOutput {
+                exit_code: None,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                timed_out: false,
+                error: Some("Windows commands are only supported on Windows.".into()),
+            }
+        }
+    }
+}
+
+pub use platform::{CurlFetcher, SystemProbe, SystemRunner};
+
+/// Execute one command with the live platform implementations.
+///
+/// Off Windows this returns an unsupported failure so a development host and
+/// the server contract stay honest about what happened.
+pub fn run_live(command: &Win32Command) -> ExecutionResult {
+    if cfg!(not(windows)) {
+        return ExecutionResult::failed(
+            command,
+            "Win32 execution is only supported on Windows.".into(),
+            false,
+        );
+    }
+
+    let temp_root = std::env::temp_dir().join("mattrax-win32");
+
+    execute(
+        command,
+        &temp_root,
+        &SystemProbe,
+        &CurlFetcher,
+        &SystemRunner,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct FakeProbe {
+        files: HashMap<String, Option<String>>,
+        registry: HashMap<(String, Option<String>), Option<String>>,
+        msi: Vec<String>,
+    }
+
+    impl Probe for FakeProbe {
+        fn file_exists(&self, path: &str) -> bool {
+            self.files.contains_key(path)
+        }
+
+        fn file_version(&self, path: &str) -> Option<String> {
+            self.files.get(path).cloned().flatten()
+        }
+
+        fn registry_value(&self, key: &str, value_name: Option<&str>) -> Option<String> {
+            self.registry
+                .get(&(key.to_owned(), value_name.map(str::to_owned)))
+                .cloned()
+                .flatten()
+        }
+
+        fn msi_product_installed(&self, product_code: &str) -> bool {
+            self.msi.iter().any(|code| code == product_code)
+        }
+    }
+
+    /// File-system probe used when a test needs detection to change once the
+    /// fetcher writes the package.
+    struct FsProbe;
+
+    impl Probe for FsProbe {
+        fn file_exists(&self, path: &str) -> bool {
+            Path::new(path).exists()
+        }
+
+        fn file_version(&self, _path: &str) -> Option<String> {
+            None
+        }
+
+        fn registry_value(&self, _key: &str, _value_name: Option<&str>) -> Option<String> {
+            None
+        }
+
+        fn msi_product_installed(&self, _product_code: &str) -> bool {
+            false
+        }
+    }
+
+    fn file_rule(path: &str, version: Option<&str>) -> DetectionRule {
+        DetectionRule {
+            kind: "file".into(),
+            path: Some(path.into()),
+            key: None,
+            value_name: None,
+            product_code: None,
+            exists: None,
+            equals: None,
+            version: version.map(str::to_owned),
+        }
+    }
+
+    fn registry_rule(key: &str, value: &str, equals: Option<&str>) -> DetectionRule {
+        DetectionRule {
+            kind: "registry".into(),
+            path: None,
+            key: Some(key.into()),
+            value_name: Some(value.into()),
+            product_code: None,
+            exists: None,
+            equals: equals.map(str::to_owned),
+            version: None,
+        }
+    }
+
+    fn command(kind: &str) -> Win32Command {
+        Win32Command {
+            command_id: "cmd-1".into(),
+            kind: kind.into(),
+            application_id: "app/one".into(),
+            installer_id: Some("installer-1".into()),
+            name: "Vendor Tool".into(),
+            bundle_id: "Vendor.Tool".into(),
+            version: Some("3.0".into()),
+            url: Some("https://cdn.example.test/tool.exe".into()),
+            sha256: Some("ab".repeat(32)),
+            file_name: Some("tool.exe".into()),
+            command: "tool.exe /S".into(),
+            working_directory: None,
+            success_exit_codes: vec![0],
+            reboot_exit_codes: vec![3010],
+            detection_rules: vec![file_rule(r"C:\Program Files\Vendor\tool.exe", None)],
+            context: "system".into(),
+            timeout_seconds: 60,
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeFetcher {
+        bytes: Vec<u8>,
+        calls: RefCell<Vec<(String, PathBuf)>>,
+    }
+
+    impl PackageFetcher for FakeFetcher {
+        fn fetch(&self, url: &str, destination: &Path) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push((url.into(), destination.to_path_buf()));
+            fs::write(destination, &self.bytes).map_err(|error| error.to_string())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeRunner {
+        exit_code: Option<i32>,
+        calls: RefCell<Vec<String>>,
+        timeout: RefCell<bool>,
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn run(&self, command: &str, _directory: &Path, _timeout: Duration) -> CommandOutput {
+            self.calls.borrow_mut().push(command.into());
+
+            CommandOutput {
+                exit_code: self.exit_code,
+                stdout: b"installed".to_vec(),
+                stderr: Vec::new(),
+                timed_out: *self.timeout.borrow(),
+                error: None,
+            }
+        }
+    }
+
+    #[test]
+    fn classifies_installer_exit_codes() {
+        assert_eq!(classify_exit_code(0, &[0], &[3010]), ExitClass::Success);
+        assert_eq!(
+            classify_exit_code(3010, &[0], &[3010]),
+            ExitClass::RebootRequired
+        );
+        assert_eq!(
+            classify_exit_code(3010, &[0, 3010], &[3010]),
+            ExitClass::RebootRequired
+        );
+        assert_eq!(
+            classify_exit_code(1618, &[0], &[3010]),
+            ExitClass::RetryableFailure
+        );
+        assert_eq!(classify_exit_code(1, &[0], &[3010]), ExitClass::Failure);
+        assert_eq!(
+            classify_exit_code(1641, &[0, 1641], &[3010]),
+            ExitClass::Success
+        );
+    }
+
+    #[test]
+    fn compares_dotted_versions_numerically() {
+        assert!(version_at_least("1.2.10", "1.2.9"));
+        assert!(version_at_least("1.2", "1.2.0"));
+        assert!(version_at_least("2.0.0.0", "1.9.9"));
+        assert!(!version_at_least("1.2.9", "1.2.10"));
+        assert!(version_at_least("1.2.3-beta", "1.2.3"));
+        assert!(!version_at_least("", "1.0"));
+    }
+
+    #[test]
+    fn detects_a_file_at_or_above_a_version() {
+        let path = r"C:\Program Files\Vendor\tool.exe";
+        let mut probe = FakeProbe::default();
+        probe.files.insert(path.into(), Some("3.2.1.0".into()));
+
+        let evaluation = evaluate_detection(&[file_rule(path, Some("3.0"))], &probe);
+        assert!(evaluation.detected);
+        assert_eq!(evaluation.version.as_deref(), Some("3.2.1.0"));
+
+        let evaluation = evaluate_detection(&[file_rule(path, Some("4.0"))], &probe);
+        assert!(!evaluation.detected);
+    }
+
+    #[test]
+    fn detection_is_an_and_across_rules() {
+        let path = r"C:\Program Files\Vendor\tool.exe";
+        let mut probe = FakeProbe::default();
+        probe.files.insert(path.into(), None);
+        probe.registry.insert(
+            (r"HKLM\Software\Vendor".into(), Some("Version".into())),
+            Some("3.0".into()),
+        );
+        probe
+            .msi
+            .push("8A69D345-D564-463C-AFF1-A69D9E530F96".into());
+
+        let rules = vec![
+            file_rule(path, None),
+            registry_rule(r"HKLM\Software\Vendor", "Version", Some("3.0")),
+            DetectionRule {
+                kind: "msi".into(),
+                path: None,
+                key: None,
+                value_name: None,
+                product_code: Some("8A69D345-D564-463C-AFF1-A69D9E530F96".into()),
+                exists: None,
+                equals: None,
+                version: None,
+            },
+        ];
+
+        assert!(evaluate_detection(&rules, &probe).detected);
+
+        let rules = vec![
+            file_rule(path, None),
+            registry_rule(r"HKLM\Software\Vendor", "Version", Some("4.0")),
+        ];
+
+        assert!(!evaluate_detection(&rules, &probe).detected);
+    }
+
+    #[test]
+    fn an_absent_rule_requires_absence() {
+        let mut probe = FakeProbe::default();
+        probe.files.insert(r"C:\blocked.exe".into(), None);
+
+        let mut rule = file_rule(r"C:\blocked.exe", None);
+        rule.exists = Some(false);
+
+        assert!(!evaluate_detection(&[rule.clone()], &probe).detected);
+
+        probe.files.clear();
+        assert!(evaluate_detection(&[rule], &probe).detected);
+    }
+
+    #[test]
+    fn rejects_http_and_a_hash_mismatch_without_running_anything() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher {
+            bytes: b"payload".to_vec(),
+            ..Default::default()
+        };
+        let runner = FakeRunner::default();
+        let probe = FakeProbe::default();
+
+        let mut insecure = command("install");
+        insecure.url = Some("http://cdn.example.test/tool.exe".into());
+
+        let result = execute(&insecure, directory.path(), &probe, &fetcher, &runner);
+        assert_eq!(result.outcome, "failed");
+        assert!(result.detail.unwrap().contains("HTTPS"));
+        assert!(runner.calls.borrow().is_empty());
+
+        let mut mismatched = command("install");
+        mismatched.sha256 = Some("00".repeat(32));
+
+        let result = execute(&mismatched, directory.path(), &probe, &fetcher, &runner);
+        assert_eq!(result.outcome, "failed");
+        assert!(result.detail.unwrap().contains("hash does not match"));
+        assert!(runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn verifies_runs_and_cleans_up_a_successful_install() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let bytes = b"package-bytes".to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+
+        // The fetcher writes the package, so the detection rule sees it only
+        // after the install ran: pre-check is false, post-check is true.
+        let detected_path = directory
+            .path()
+            .join("app_one")
+            .join("tool.exe")
+            .to_string_lossy()
+            .into_owned();
+
+        let mut command = command("install");
+        command.sha256 = Some(digest);
+        command.detection_rules = vec![file_rule(&detected_path, None)];
+
+        let fetcher = FakeFetcher {
+            bytes,
+            ..Default::default()
+        };
+        let runner = FakeRunner {
+            exit_code: Some(0),
+            ..Default::default()
+        };
+
+        let result = execute(&command, directory.path(), &FsProbe, &fetcher, &runner);
+
+        assert_eq!(result.outcome, "installed");
+        assert_eq!(runner.calls.borrow().as_slice(), ["tool.exe /S"]);
+        assert!(!directory.path().join("app_one").exists());
+    }
+
+    #[test]
+    fn reboot_codes_succeed_with_a_reboot_flag() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let bytes = b"package-bytes".to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let detected_path = directory
+            .path()
+            .join("app_one")
+            .join("tool.exe")
+            .to_string_lossy()
+            .into_owned();
+        let mut command = command("install");
+        command.sha256 = Some(
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        );
+        command.detection_rules = vec![file_rule(&detected_path, None)];
+
+        let fetcher = FakeFetcher {
+            bytes,
+            ..Default::default()
+        };
+        let runner = FakeRunner {
+            exit_code: Some(3010),
+            ..Default::default()
+        };
+
+        let result = execute(&command, directory.path(), &FsProbe, &fetcher, &runner);
+        assert_eq!(result.outcome, "installed");
+        assert_eq!(result.reboot_required, Some(true));
+    }
+
+    #[test]
+    fn an_uninstall_succeeds_only_when_detection_is_absent() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner {
+            exit_code: Some(0),
+            ..Default::default()
+        };
+        let probe = FakeProbe::default();
+        let mut command = command("uninstall");
+        command.url = None;
+        command.sha256 = None;
+
+        let result = execute(&command, directory.path(), &probe, &fetcher, &runner);
+        assert_eq!(result.outcome, "removed");
+
+        let mut still_there = FakeProbe::default();
+        still_there
+            .files
+            .insert(r"C:\Program Files\Vendor\tool.exe".into(), None);
+        let result = execute(&command, directory.path(), &still_there, &fetcher, &runner);
+        assert_eq!(result.outcome, "not-detected");
+    }
+
+    #[test]
+    fn another_installer_in_progress_is_retryable() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner {
+            exit_code: Some(1618),
+            ..Default::default()
+        };
+        let mut probe = FakeProbe::default();
+        probe.files.insert(
+            r"C:\Program Files\Vendor\tool.exe".into(),
+            Some("3.1".into()),
+        );
+        let mut command = command("uninstall");
+        command.url = None;
+        command.sha256 = None;
+
+        let result = execute(&command, directory.path(), &probe, &fetcher, &runner);
+        assert_eq!(result.outcome, "failed");
+        assert_eq!(result.retryable, Some(true));
+    }
+
+    #[test]
+    fn per_user_installs_are_rejected() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner::default();
+        let mut command = command("install");
+        command.context = "user".into();
+
+        let result = execute(
+            &command,
+            directory.path(),
+            &FakeProbe::default(),
+            &fetcher,
+            &runner,
+        );
+        assert_eq!(result.outcome, "failed");
+        assert!(result.detail.unwrap().contains("SYSTEM"));
+        assert!(runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn temp_directories_and_working_directories_stay_inside_the_package() {
+        assert_eq!(temp_directory_name("app/one"), "app_one");
+        assert_eq!(temp_directory_name("../.."), "_____");
+        assert_eq!(temp_directory_name(""), "app");
+        assert_eq!(temp_file_name("tool.exe"), "tool.exe");
+        assert_eq!(temp_file_name(r"..\escape.exe"), "escape.exe");
+        assert_eq!(temp_file_name(""), "package");
+
+        let root = Path::new(r"C:\temp\app");
+        assert_eq!(working_directory(root, None), Some(root.to_path_buf()));
+        assert_eq!(working_directory(root, Some("bin")), Some(root.join("bin")));
+        assert_eq!(working_directory(root, Some("..\\other")), None);
+        assert_eq!(working_directory(root, Some(r"C:\Windows")), None);
+    }
+
+    #[test]
+    fn a_command_line_json_round_trips() {
+        let command = command("install");
+        let json = serde_json::to_string(&command).expect("serialises");
+        let decoded: Win32Command = serde_json::from_str(&json).expect("deserialises");
+
+        assert_eq!(decoded.command_id, command.command_id);
+        assert_eq!(decoded.success_exit_codes, vec![0]);
+        assert_eq!(decoded.detection_rules.len(), 1);
+    }
+
+    #[test]
+    fn an_install_already_detected_is_not_reinstalled() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner::default();
+        let mut probe = FakeProbe::default();
+        probe.files.insert(
+            r"C:\Program Files\Vendor\tool.exe".into(),
+            Some("3.1".into()),
+        );
+
+        let result = execute(
+            &command("install"),
+            directory.path(),
+            &probe,
+            &fetcher,
+            &runner,
+        );
+
+        assert_eq!(result.outcome, "installed");
+        assert_eq!(result.version.as_deref(), Some("3.1"));
+        assert!(result.detail.unwrap().contains("already report"));
+        assert!(fetcher.calls.borrow().is_empty());
+        assert!(runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_uninstall_already_absent_is_not_run() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner::default();
+        let probe = FakeProbe::default();
+        let mut command = command("uninstall");
+        command.url = None;
+        command.sha256 = None;
+
+        let result = execute(&command, directory.path(), &probe, &fetcher, &runner);
+
+        assert_eq!(result.outcome, "removed");
+        assert!(runner.calls.borrow().is_empty());
+    }
+}
+
+/// Configuration the agent reads to reach its device channel.
+///
+/// The Windows build has no installed profile store yet, so the server URL and
+/// device bearer token are provisioned as environment variables by whatever
+/// installs the binary. Without both the worker stays off and nothing is
+/// polled: the daemon never invents a server or a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentConfig {
+    pub server_url: String,
+    pub device_token: String,
+}
+
+pub const SERVER_URL_ENV: &str = "MATTRAX_SERVER_URL";
+pub const DEVICE_TOKEN_ENV: &str = "MATTRAX_DEVICE_TOKEN";
+pub const SYNC_PATH: &str = "/api/v1/windows-agent/apps";
+pub const RESULT_PATH: &str = "/api/v1/windows-agent/apps/results";
+pub const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+pub fn config_from_env() -> Option<AgentConfig> {
+    let server_url = std::env::var(SERVER_URL_ENV).ok()?.trim().to_owned();
+    let device_token = std::env::var(DEVICE_TOKEN_ENV).ok()?.trim().to_owned();
+
+    if !is_https_url(&server_url) || device_token.is_empty() {
+        return None;
+    }
+
+    Some(AgentConfig {
+        server_url,
+        device_token,
+    })
+}
+
+pub fn endpoint(server_url: &str, path: &str) -> String {
+    format!("{}{}", server_url.trim_end_matches('/'), path)
+}
+
+#[derive(Debug, Deserialize)]
+struct SyncResponse {
+    #[serde(default)]
+    commands: Vec<Win32Command>,
+}
+
+fn curl_request(arguments: &[String], body: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("curl")
+        .args(arguments)
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not start curl: {error}"))?;
+
+    if let Some(body) = body {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(body)
+                .map_err(|error| format!("could not write the request body: {error}"))?;
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("could not wait for curl: {error}"))?;
+
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(500)
+            .collect())
+    }
+}
+
+fn auth_arguments(server_url: &str, device_token: &str, path: &str) -> Vec<String> {
+    [
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "60",
+        "-H",
+        "accept: application/json",
+        "-H",
+        &format!("authorization: Bearer {device_token}"),
+        &endpoint(server_url, path),
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Fetch the pending commands for this device.
+pub fn sync_commands(config: &AgentConfig) -> Result<Vec<Win32Command>, String> {
+    let arguments = auth_arguments(&config.server_url, &config.device_token, SYNC_PATH);
+    let body = curl_request(&arguments, None)?;
+    let response: SyncResponse = serde_json::from_slice(&body)
+        .map_err(|error| format!("the command response was unreadable: {error}"))?;
+
+    Ok(response.commands)
+}
+
+/// Post one result. Every command ends here, including a failed attempt.
+pub fn report_result(config: &AgentConfig, result: &ExecutionResult) -> Result<(), String> {
+    let body = serde_json::to_vec(result)
+        .map_err(|error| format!("could not encode the result: {error}"))?;
+    let mut arguments = auth_arguments(&config.server_url, &config.device_token, RESULT_PATH);
+
+    // Replace the GET default with the POST shape.
+    let insert_at = arguments.len().saturating_sub(1);
+    arguments.splice(
+        insert_at..insert_at,
+        [
+            "-X".to_owned(),
+            "POST".to_owned(),
+            "-H".to_owned(),
+            "content-type: application/json".to_owned(),
+            "--data-binary".to_owned(),
+            "@-".to_owned(),
+        ],
+    );
+
+    curl_request(&arguments, Some(&body)).map(|_| ())
+}
+
+/// Sync, execute and report one round. Returns how many commands were run.
+pub fn run_once(config: &AgentConfig) -> Result<usize, String> {
+    let commands = sync_commands(config)?;
+    let mut ran = 0;
+
+    for command in &commands {
+        let result = run_live(command);
+        report_result(config, &result)?;
+        ran += 1;
+    }
+
+    Ok(ran)
+}
+
+/// Start the Windows-only polling worker. Off Windows this is a no-op thread
+/// so the daemon loop keeps the same shape on every platform.
+pub fn start_worker(config: Option<AgentConfig>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Some(config) = config else {
+            return;
+        };
+
+        let logger = crate::logging::Logger::system();
+
+        loop {
+            match run_once(&config) {
+                Ok(0) => {}
+                Ok(count) => logger.log(format!("win32: ran {count} application command(s)")),
+                Err(error) => logger.log(format!("win32: command poll failed: {error}")),
+            }
+
+            std::thread::sleep(WORKER_POLL_INTERVAL);
+        }
+    })
+}
+
+/// Read one command JSON from stdin, execute it and print the result JSON.
+/// The hidden agent subcommand uses this, which keeps the execution path
+/// testable without a server.
+pub fn run_from_stdin() -> u8 {
+    use std::io::Read;
+
+    let mut input = String::new();
+
+    if let Err(error) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("mattraxd: could not read the command: {error}");
+        return 2;
+    }
+
+    let command: Win32Command = match serde_json::from_str(&input) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("mattraxd: the command JSON is invalid: {error}");
+            return 2;
+        }
+    };
+
+    let result = run_live(&command);
+
+    match serde_json::to_string(&result) {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(error) => {
+            eprintln!("mattraxd: could not encode the result: {error}");
+            2
+        }
+    }
+}

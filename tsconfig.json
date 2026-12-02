@@ -28,6 +28,7 @@
     { "path": "./packages/ui" },
     { "path": "./packages/software" },
     { "path": "./packages/enterprise-domain" },
+    { "path": "./packages/scripts" },
     { "path": "./packages/email" },
     { "path": "./packages/enterprise-tokens" },
     { "path": "./packages/enterprise-identity" },

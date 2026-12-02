@@ -785,6 +785,32 @@ export const mergeDirectoryUsers = (
             }),
           );
 
+        // A user VPP seat follows the Apple Account, not the directory row.
+        // Deleting a source would cascade the local assignment and lose the
+        // only record of a seat Apple still holds.
+        const activeLicences = yield* tx
+          .select({ userId: schema.userVppAssignment.userId })
+          .from(schema.userVppAssignment)
+          .where(
+            and(
+              eq(schema.userVppAssignment.organizationId, input.organizationId),
+              inArray(
+                schema.userVppAssignment.userId,
+                sources.map((source) => source.id),
+              ),
+              eq(schema.userVppAssignment.state, "assigned"),
+            ),
+          )
+          .limit(1);
+
+        if (activeLicences.length > 0)
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message:
+                "Release the Apps & Books user licence for the source directory person before merging. The seat belongs to the Apple Account and cannot be transferred automatically.",
+            }),
+          );
+
         const plan = yield* planMerge(tx, {
           organizationId: input.organizationId,
           targetId: input.targetId,

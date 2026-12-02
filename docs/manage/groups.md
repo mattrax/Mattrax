@@ -84,6 +84,7 @@ no `none` condition may match. An empty rule set matches nothing.
 | `userExternalId`           | `contains`, `eq`, `ne`, `prefix`                                         |
 | `userSource`               | `eq`, `ne` (`entra`, `scim`, `manual`)                                   |
 | `group`                    | `in`, `notIn` (one or more tenant group ids)                             |
+| `catalogueRelease`        | `behind`, `current`, `unknown` (catalogue title id or bundle id)        |
 
 Missing device values never match.
 
@@ -137,6 +138,23 @@ referencing group never matches, even when it is a member of the referenced
 group. A device excluded from the referenced group is not in its materialised
 membership, so it does not match `in` either. Group references are
 tenant-scoped; cross-tenant ids are rejected.
+
+### Catalogue versions
+
+The **Catalogue version** criterion targets a catalogue app whose installed
+inventory is behind the version the tenant currently targets. Its value is a
+catalogue title id (for example `zoom-workplace`) or the app's bundle id.
+
+- `behind` matches an installed version older than the target, including a device
+  whose last update attempt failed.
+- `current` matches when the reported version is equal to the target.
+- `unknown` matches when inventory for that title is missing or cannot be compared.
+
+A device with no state for the referenced title fails every operator, so a rule
+cannot sweep in devices that do not have the catalogue app. This criterion is
+offered by the dynamic-group builder only; device tables do not load the
+per-device release state. The application page shows the same per-device state
+and counts.
 
 ### Conditions on linked people
 

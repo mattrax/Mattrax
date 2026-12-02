@@ -812,4 +812,235 @@ describe("dynamic groups referencing other groups", () => {
     expect(results[1]).toMatchObject({ matched: 750 });
     expect(db.store.group_device.filter((row) => row.groupId === "ring")).toHaveLength(750);
   }, 20_000);
+
+  it("matches catalogue release state through the resolver and preview", async () => {
+    const db = makeDb();
+
+    seedGroup(db, "group-1", {
+      kind: "dynamic",
+      rules: rules({
+        all: [{ field: "catalogueRelease", op: "behind", value: "zoom-workplace" }],
+      }),
+    });
+    for (const id of ["apple-current", "apple-behind", "apple-unknown"]) {
+      seedDevice(db, id);
+      const row = db.store.device.find((candidate: any) => candidate.id === id);
+
+      row!.name = id;
+      row!.applicationsUpdatedAt = now;
+    }
+
+    db.store.application.push({
+      id: "app-zoom",
+      organizationId: "org-1",
+      name: "Zoom",
+      platform: "apple",
+      source: "manifest",
+      bundleId: "us.zoom.xos",
+      version: "7.2.5",
+      manifestUrl: "https://cdn.zoom.us/prod/7.2.5/arm64/zoomusInstallerFull.pkg",
+      catalogueTitleId: "zoom-workplace",
+      catalogueMethodId: "macos-pkg",
+      catalogueTarget: "macos",
+      catalogueKind: "apple-pkg",
+      availability: "unknown",
+      removeOnUnassign: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-zoom",
+      organizationId: "org-1",
+      applicationId: "app-zoom",
+      platform: "apple",
+      source: "manifest",
+      bundleId: "us.zoom.xos",
+      version: "7.2.5",
+      manifestUrl: "https://cdn.zoom.us/prod/7.2.5/arm64/zoomusInstallerFull.pkg",
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const deviceId of ["apple-current", "apple-behind", "apple-unknown"])
+      db.store.application_device.push({ deviceId, applicationId: "app-zoom" });
+    db.store.device_application.push(
+      {
+        deviceId: "apple-current",
+        organizationId: "org-1",
+        bundleId: "us.zoom.xos",
+        name: "Zoom",
+        version: "7.2.5",
+        shortVersion: "7.2.5",
+        hasUpdateAvailable: false,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+      {
+        deviceId: "apple-behind",
+        organizationId: "org-1",
+        bundleId: "us.zoom.xos",
+        name: "Zoom",
+        version: "7.2.4",
+        shortVersion: "7.2.4",
+        hasUpdateAvailable: true,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+    );
+
+    const behind = await runEffect(syncDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(behind).toMatchObject({ matched: 1, added: 1 });
+    expect(db.store.group_device).toEqual([
+      { groupId: "group-1", deviceId: "apple-behind", source: "dynamic" },
+    ]);
+
+    const preview = await runEffect(previewDynamicGroup(db, "org-1", "group-1", { now }));
+    expect(preview).toMatchObject({
+      count: 1,
+      devices: [{ id: "apple-behind", name: "apple-behind" }],
+    });
+
+    // Unknown inventory is a distinct criterion: it matches only the device
+    // that has not reported the application at all.
+    db.store.enterprise_group[0].rules = rules({
+      all: [{ field: "catalogueRelease", op: "unknown", value: "us.zoom.xos" }],
+    });
+    const unknown = await runEffect(syncDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(unknown).toMatchObject({ matched: 1, added: 1, removed: 1 });
+    expect(db.store.group_device).toEqual([
+      { groupId: "group-1", deviceId: "apple-unknown", source: "dynamic" },
+    ]);
+
+    db.store.enterprise_group[0].rules = rules({
+      all: [{ field: "catalogueRelease", op: "current", value: "zoom-workplace" }],
+    });
+    const current = await runEffect(previewDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(current).toMatchObject({
+      count: 1,
+      devices: [{ id: "apple-current", name: "apple-current" }],
+    });
+  });
+
+  it("matches patch state through the shared resolver and preview", async () => {
+    const db = makeDb();
+
+    seedGroup(db, "group-1", {
+      kind: "dynamic",
+      rules: rules({ all: [{ field: "patchState", op: "behind", value: "app-chrome" }] }),
+    });
+    for (const id of ["patch-current", "patch-behind", "patch-unknown"]) seedDevice(db, id);
+
+    db.store.device_application.push(
+      {
+        deviceId: "patch-current",
+        organizationId: "org-1",
+        bundleId: "com.google.Chrome",
+        name: "Google Chrome",
+        version: "121.0",
+        hasUpdateAvailable: false,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+      {
+        deviceId: "patch-behind",
+        organizationId: "org-1",
+        bundleId: "com.google.Chrome",
+        name: "Google Chrome",
+        version: "119.0",
+        hasUpdateAvailable: false,
+        isManaged: true,
+        lastReportedAt: now,
+      },
+    );
+
+    for (const id of ["patch-current", "patch-behind"]) {
+      const row = db.store.device.find((candidate: any) => candidate.id === id);
+      row!.inventoryUpdatedAt = now;
+    }
+
+    db.store.application.push({
+      id: "app-chrome",
+      organizationId: "org-1",
+      name: "Google Chrome",
+      platform: "apple",
+      bundleId: "com.google.Chrome",
+      version: "120.0",
+      source: "manifest",
+      availability: "available",
+      removeOnUnassign: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-chrome",
+      organizationId: "org-1",
+      applicationId: "app-chrome",
+      platform: "apple",
+      source: "manifest",
+      bundleId: "com.google.Chrome",
+      version: "121.0",
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.patch_policy.push({
+      id: "patch-1",
+      organizationId: "org-1",
+      applicationId: "app-chrome",
+      name: "Chrome 121",
+      platform: "apple",
+      minimumVersion: "120.0",
+      targetVersion: "121.0",
+      allowDowngrade: false,
+      patchUnknown: false,
+      delivery: "automatic",
+      action: "enforce",
+      deferralDays: 0,
+      deadlineDays: 7,
+      retryLimit: 2,
+      enabled: true,
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const deviceId of ["patch-current", "patch-behind", "patch-unknown"])
+      db.store.patch_policy_assignment.push({
+        patchPolicyId: "patch-1",
+        organizationId: "org-1",
+        targetType: "device",
+        targetId: deviceId,
+        mode: "include",
+        createdAt: now,
+      });
+
+    const behind = await runEffect(syncDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(behind).toMatchObject({ matched: 1, added: 1 });
+    expect(db.store.group_device).toEqual([
+      { groupId: "group-1", deviceId: "patch-behind", source: "dynamic" },
+    ]);
+
+    db.store.enterprise_group[0].rules = rules({
+      all: [{ field: "patchState", op: "current", value: "com.google.Chrome" }],
+    });
+    const current = await runEffect(previewDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(current).toMatchObject({
+      count: 1,
+      devices: [{ id: "patch-current", name: "patch-current" }],
+    });
+
+    db.store.enterprise_group[0].rules = rules({
+      all: [{ field: "patchState", op: "unknown", value: "app-chrome" }],
+    });
+    const unknown = await runEffect(previewDynamicGroup(db, "org-1", "group-1", { now }));
+
+    expect(unknown).toMatchObject({
+      count: 1,
+      devices: [{ id: "patch-unknown", name: "patch-unknown" }],
+    });
+  });
 });

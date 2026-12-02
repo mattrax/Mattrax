@@ -14,6 +14,7 @@ import {
   InvitationId,
   JobId,
   MigrationEntryId,
+  PatchPolicyId,
   PolicyId,
   PreRegistrationId,
   ReportId,
@@ -65,6 +66,11 @@ export const TenantApplicationParam = {
 export const TenantScriptParam = {
   tenantId: TenantId.schema,
   id: ScriptId.schema,
+};
+
+export const TenantPatchPolicyParam = {
+  tenantId: TenantId.schema,
+  id: PatchPolicyId.schema,
 };
 
 export const TenantRestrictedSoftwareParam = {

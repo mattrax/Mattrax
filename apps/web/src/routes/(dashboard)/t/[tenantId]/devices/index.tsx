@@ -12,9 +12,10 @@ import {
 } from "solid-js";
 import { Match, Option, Schema } from "effect";
 import type { MdmColumn, MdmSortState } from "~/components/mdm/entity-table";
+import { attributeColumnHiddenByDefault } from "~/components/mdm/table-columns";
 import TimeHoverCard from "~/components/time-hover-card";
 import { Button } from "@mattrax/ui";
-import { Badge, EmptyState, FilterBar, Skeleton } from "@mattrax/ui";
+import { Badge, EmptyState, FilterBar, NativeSelect, Skeleton } from "@mattrax/ui";
 import type { FilterCondition, FilterField } from "@mattrax/ui";
 import {
   Activity,
@@ -34,20 +35,21 @@ import {
   UsersRound,
   Wifi,
 } from "~/components/ui/app-icons";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import { formatDeviceQueryText, parseDeviceQueryText } from "@mattrax/enterprise-domain/client";
 import {
-  enterpriseKeys,
-  enterpriseQueries,
-  formatDeviceQueryText,
-  parseDeviceQueryText,
-} from "~/lib/enterprise";
-import { DEVICE_SEARCH_MAX_OFFSET, WindowsActivationStatus } from "@mattrax/enterprise-domain/client";
+  DEVICE_SEARCH_MAX_OFFSET,
+  WindowsActivationStatus,
+} from "@mattrax/enterprise-domain/client";
 import type {
   DeviceHealthFilter,
   DeviceHealthLevel,
   DeviceHealthReason,
   DeviceQuery,
   DeviceRow,
-} from "~/lib/enterprise";
+} from "@mattrax/enterprise-domain/client";
+import type { DeviceSearchMatch } from "~/lib/device-view-query";
 import {
   DEVICE_IMPORT_MAX_ROWS,
   parseDeviceImportCsv,
@@ -63,6 +65,7 @@ import { downloadBlob } from "~/lib/download";
 import {
   DEVICE_LIST_DEFAULT_PAGE_SIZE,
   DEVICE_LIST_MAX_PAGE_SIZE,
+  DEVICE_SEARCH_DEFAULT_MATCH,
   deviceFilterConditions,
   deviceSearchQueryFromParams,
   staleDaysValue,
@@ -300,6 +303,9 @@ export default function DevicesPage() {
 
   const [q, setQ] = createSignal(search().q ?? "");
   const [debouncedQ, setDebouncedQ] = createSignal(search().q ?? "");
+  const [match, setMatch] = createSignal<DeviceSearchMatch>(
+    search().match ?? DEVICE_SEARCH_DEFAULT_MATCH,
+  );
   const [status, setStatus] = createSignal<DeviceRow["status"] | "">(initialStatus());
   const [proto, setProto] = createSignal<DeviceRow["proto"] | "">(initialProto());
   const [groupId, setGroupId] = createSignal(search().groupId ?? "");
@@ -356,9 +362,7 @@ export default function DevicesPage() {
 
     // A shared link past the offset ceiling is clamped, not sent to the API,
     // where it would be rejected and show an empty table.
-    return Number.isInteger(value) && value >= 1
-      ? clampPage(value - 1, initialPageSize())
-      : 0;
+    return Number.isInteger(value) && value >= 1 ? clampPage(value - 1, initialPageSize()) : 0;
   };
 
   const [page, setPage] = createSignal(initialPage());
@@ -497,6 +501,7 @@ export default function DevicesPage() {
   createEffect(
     () => ({
       q: debouncedQ(),
+      match: match(),
       status: status(),
       proto: proto(),
       groupId: groupId(),
@@ -529,6 +534,8 @@ export default function DevicesPage() {
       const next: Record<string, string> = {};
 
       if (state.q) next.q = state.q;
+
+      if (state.match !== DEVICE_SEARCH_DEFAULT_MATCH) next.match = state.match;
 
       if (state.status) next.status = state.status;
 
@@ -588,6 +595,7 @@ export default function DevicesPage() {
   // URL change and reverted to the last debounced value.
   const urlFilters = createMemo(() => ({
     q: search().q ?? "",
+    match: search().match ?? DEVICE_SEARCH_DEFAULT_MATCH,
     status: initialStatus(),
     proto: initialProto(),
     groupId: search().groupId ?? "",
@@ -618,6 +626,7 @@ export default function DevicesPage() {
       // the compute function would recreate the original feedback loop.
       const local = untrack(() => ({
         q: q(),
+        match: match(),
         status: status(),
         proto: proto(),
         groupId: groupId(),
@@ -643,6 +652,8 @@ export default function DevicesPage() {
         setDebouncedQ(filters.q);
         setPage(0);
       }
+
+      if (filters.match !== local.match) setMatch(filters.match);
 
       if (filters.status !== local.status) setStatus(filters.status);
 
@@ -743,6 +754,7 @@ export default function DevicesPage() {
 
   const filters = () => ({
     q: debouncedQ() || undefined,
+    match: match(),
     status: status() || undefined,
     proto: proto() || undefined,
     groupId: groupId() || undefined,
@@ -800,9 +812,8 @@ export default function DevicesPage() {
   );
 
   const groups = useQuery(() => ({
-    queryKey: enterpriseKeys.list(params.tenantId, "group"),
-    queryFn: () => enterprise.list(params.tenantId, "group"),
-    placeholderData: { rows: [] },
+    ...deps.enterpriseQueries.list(params.tenantId, "group"),
+    placeholderData: { rows: [], total: 0 },
   }));
 
   const attributeDefinitions = useQuery(() => ({
@@ -1085,13 +1096,19 @@ export default function DevicesPage() {
     setPage(0);
   };
 
-  /** One table column per visible custom attribute. */
+  /**
+   * One table column per visible custom attribute. Only the first few are
+   * shown by default: an attribute-heavy tenant would otherwise push the
+   * operational columns past the first viewport. The rest stay in the Columns
+   * menu and are still searchable.
+   */
   const attributeColumns = () =>
     (attributeDefinitions.data?.rows ?? [])
       .filter((definition) => definition.visibility === "visible")
-      .map((definition) => ({
+      .map((definition, index) => ({
         id: `attribute:${definition.key}`,
         header: definition.label,
+        defaultHidden: attributeColumnHiddenByDefault(index),
         search: (row: DeviceRow) => row.attributes?.[definition.key],
         cell: (row: DeviceRow) => {
           const value = row.attributes?.[definition.key];
@@ -1339,6 +1356,7 @@ export default function DevicesPage() {
   const clearFilters = () => {
     setQ("");
     setDebouncedQ("");
+    setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
     setStatus("");
     setProto("");
     setGroupId("");
@@ -1392,6 +1410,15 @@ export default function DevicesPage() {
             incomplete. Narrow the filters to see every device.
           </p>
         </Show>
+        <Show when={(groups.data?.rows.length ?? 0) < (groups.data?.total ?? 0)}>
+          <p
+            role="status"
+            class="rounded-md border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs text-warning-foreground"
+          >
+            Showing the first {groups.data?.rows.length} of {groups.data?.total} groups in the group
+            filter; the filter loads one page.
+          </p>
+        </Show>
         <MdmServerTable<DeviceRow>
           rows={deviceRows()}
           rowNumberStart={page() * pageSize()}
@@ -1421,7 +1448,28 @@ export default function DevicesPage() {
             setSort(value);
             setPage(0);
           }}
-          searchPlaceholder="Search name, serial, model, platform, group, notes…"
+          searchPlaceholder={
+            match() === "prefix"
+              ? "Search name, serial or management ID (starts with)…"
+              : "Search name, serial, model, platform, group, notes…"
+          }
+          searchAdornment={
+            <NativeSelect
+              aria-label="Free-text search match"
+              class="h-7 w-24 shrink-0 text-xs"
+              value={match()}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                // SAFETY: the two options below are the only values this
+                // control renders, and they match DeviceSearchMatch.
+                setMatch(next === "substring" ? "substring" : "prefix");
+                setPage(0);
+              }}
+            >
+              <option value="substring">Contains</option>
+              <option value="prefix">Starts with</option>
+            </NativeSelect>
+          }
           inlineToolbar={
             <FilterBar
               inline
@@ -1481,9 +1529,23 @@ export default function DevicesPage() {
               }
               action={
                 hasFilters() ? (
-                  <Button variant="outline" size="sm" onClick={clearFilters}>
-                    Clear filters
-                  </Button>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <Show when={match() === "prefix" && debouncedQ()}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setMatch(DEVICE_SEARCH_DEFAULT_MATCH);
+                          setPage(0);
+                        }}
+                      >
+                        Search contains instead
+                      </Button>
+                    </Show>
+                    <Button variant="outline" size="sm" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  </div>
                 ) : (
                   <Show when={can("enrollment.write")}>
                     <LinkButton
