@@ -1,6 +1,5 @@
 import { RelayPushTransport } from "@mattrax/apns";
 import { AzureGraph, AzureGraphLive } from "@mattrax/azure-graph";
-import { AzureOidc, AzureOidcLive } from "@mattrax/azure-oidc";
 import { makeEntitlementSync, makeRemoteBillingService } from "@mattrax/enterprise-billing";
 import { Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -41,7 +40,6 @@ describe("shared outbound HttpClient composition", () => {
         graphBaseUrl: "https://graph.microsoft.com/v1.0",
         loginBaseUrl: "https://login.microsoftonline.com",
       }).pipe(Layer.provide(clientLayer)),
-      AzureOidcLive().pipe(Layer.provide(clientLayer)),
     );
     const billing = makeRemoteBillingService({
       url: "https://billing.example.com",
@@ -74,8 +72,6 @@ describe("shared outbound HttpClient composition", () => {
         });
         const graph = yield* AzureGraph;
         yield* graph.get("tenant-1", "https://graph.microsoft.com/v1.0/test", GraphResult);
-        const oidc = yield* AzureOidc;
-        yield* oidc.discovery("tenant-1");
       }).pipe(Effect.provide(runtime)),
     );
 
@@ -85,7 +81,6 @@ describe("shared outbound HttpClient composition", () => {
         "https://cloud.example.com/api/internal/billing/entitlement",
         "https://services.example.com/v1/apns/push",
         "https://graph.microsoft.com/v1.0/test",
-        "https://login.microsoftonline.com/tenant-1/v2.0/.well-known/openid-configuration",
       ]),
     );
   });

@@ -188,15 +188,21 @@ snapshots:
 					"version": "5.20261129.1",
 				},
 				"@effect/platform-node": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "4.1.7",
 				},
-				"@effect/sql-d1": "4.1.5",
+				"@effect/sql-d1": {
+					"specifier": "^4.1.7",
+					"version": "4.1.7",
+				},
 				"@effect/sql-mysql2": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "4.1.7",
 				},
-				"@effect/sql-sqlite-node": "4.1.5",
+				"@effect/sql-sqlite-node": {
+					"specifier": "^4.1.7",
+					"version": "4.1.7",
+				},
 				"@effect/tsgo": "0.73.2",
 				"@fontsource-variable/geist": {
 					"specifier": "^5.3.0",
@@ -300,10 +306,7 @@ snapshots:
 				},
 				"drizzle-kit": "1.0.0-rc.5",
 				"drizzle-orm": "1.0.0-rc.5",
-				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
-				},
+				"effect": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				"email-verification-api": "0.2.0",
 				"fast-plist": {
 					"specifier": "^0.1.3",
@@ -452,7 +455,6 @@ snapshots:
 				"@effect/sql-mysql2": "catalog:",
 				"@mattrax/apns": "workspace:*",
 				"@mattrax/azure-graph": "workspace:*",
-				"@mattrax/azure-oidc": "workspace:*",
 				"@mattrax/cloud-services": "workspace:*",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-android": "workspace:*",
@@ -664,20 +666,9 @@ snapshots:
 			},
 		},
 
-		"packages/azure-oidc": {
-			"name": "@mattrax/azure-oidc",
-			"dependencies": {
-				"effect": "catalog:",
-			},
-			"devDependencies": {
-				"@types/node": "catalog:",
-			},
-		},
-
 		"packages/cloud-services": {
 			"name": "@mattrax/cloud-services",
 			"dependencies": {
-				"@mattrax/azure-oidc": "workspace:*",
 				"@mattrax/crypto": "workspace:*",
 				"@mattrax/dm-android": "workspace:*",
 				"@mattrax/email": "workspace:*",
@@ -1775,13 +1766,14 @@ snapshots:
 			"integrity": "sha512-VYJy0uhFm9zTJ1TxBaW/pA8bjbOM/OttaNMwZ1RHG4JKyRG7DhSdiqD1ipQoAyoD22olUtxbP78W9xY3Wd11bg==",
 		},
 
-		"@effect/platform-node-shared@4.1.5": {
-			"integrity": "sha512-JzlrYe4uKaBFTWihBRXo2pDjkUVB39kQpKdGfXdbp7Co5sKT8hbcjOmdB5pg/WOYESdGTddd3fxD4lwlZELbZQ==",
+		"@effect/platform-node-shared@4.1.7": {
+			"integrity": "sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw==",
+			"version": "4.1.7",
 			"engines": {"node": ">=22.19.0"},
 			"peerDependencies": {
 				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -1790,13 +1782,14 @@ snapshots:
 			},
 		},
 
-		"@effect/platform-node@4.1.5": {
-			"integrity": "sha512-tFnRvxF9EKc3oU17sDHj1JeLP+TL/IkaOEl3IUk2EjgMS0x7AWs0ioUXjdNKLb3Z1LdjVfMf/DxsNh9PW5FFAg==",
+		"@effect/platform-node@4.1.7": {
+			"integrity": "sha512-+hWmfkd5QtfeDKdCnyf+Vs/XK6lnNCfwXWMXWb6YOAyhAQC6qBvHNR5Tx6Lkk8l33eL8xAalHexXF64jL8ABiQ==",
+			"version": "4.1.7",
 			"engines": {"node": ">=22.19.0"},
 			"peerDependencies": {
 				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 				"redis": {
 					"specifier": ">=5.1.0 <7.0.0",
@@ -1804,17 +1797,18 @@ snapshots:
 				},
 			},
 			"dependencies": {
-				"@effect/platform-node-shared": "4.1.5",
-				"undici": "8.12.4",
+				"@effect/platform-node-shared": "4.1.7",
+				"undici": "8.14.0",
 			},
 		},
 
-		"@effect/sql-d1@4.1.5": {
-			"integrity": "sha512-UBGAoDhy26GR2W0KvBtCASJRvYpM4Wadng1MaJbMEvwbasEbQ+KKiZpWICVe0JpSLp3vxbQTD+1l1JYzp30V2g==",
+		"@effect/sql-d1@4.1.7": {
+			"integrity": "sha512-qv+D3+xktP+7vVlUKnNiX5NQhyu0nPtyHgtl/C0xMPrdWodiOZUCtCa6ciY0bjLSTPF1ZUjJLRaGOXxGH0h4Tw==",
+			"version": "4.1.7",
 			"peerDependencies": {
 				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -1822,16 +1816,17 @@ snapshots:
 			},
 		},
 
-		"@effect/sql-mysql2@4.1.5": {
-			"integrity": "sha512-fLjPQ5HiPT/6ZoNhEmJ5bDbOL9PAHq2ak+X7sDjHi6MqanOoNrGubHNSFbQJP+tZTu2IZZrK8KEEzqAUK/MX2g==",
+		"@effect/sql-mysql2@4.1.7": {
+			"integrity": "sha512-8FlMeQk2Oevh08IBnRZChP61dCZI/Paf7DNdj5LqnmKB+6zrfmz90qpuFVUdQk3+B2NJH/HbMuYvRyQvIO0jtA==",
+			"version": "4.1.7",
 			"peerDependencies": {
 				"@types/node": {
 					"version": "26.6.6",
 					"below": true,
 				},
 				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -1839,12 +1834,13 @@ snapshots:
 			},
 		},
 
-		"@effect/sql-sqlite-node@4.1.5": {
-			"integrity": "sha512-eo+1W3lX/2cT3ATzjqhya/WvnhEByjG7DWfmWSPcENG04jjywV5p0eZ+COr+4nsXTMSoA9H2TdaqYWTnXNM9Qw==",
+		"@effect/sql-sqlite-node@4.1.7": {
+			"integrity": "sha512-xefsa1OXteTe4zJBFt0ze0B0lE7kHq6OYtyqqgACv8CzwEhuGw/0HDLrms3FbEr2ZDJn8t+HGtUQAjO5dvfcpA==",
+			"version": "4.1.7",
 			"peerDependencies": {
 				"effect": {
-					"specifier": "^4.1.5",
-					"version": "4.1.5",
+					"specifier": "^4.1.7",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 		},
@@ -6602,10 +6598,11 @@ snapshots:
 
 		"@yielded/auth-persistence-drizzle@0.1.0-beta.47": {
 			"integrity": "sha512-N8O6xdpavyWaqxyKQLTGJ9PhQ6CH7cNPZz5lxQvBMGWhzCCSIP/HOSaJkWfyAOPlEzSqt4NwsDrjhkdGeFcmWw==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"@effect/sql-d1": {
 					"specifier": ">=4.1.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-libsql": {
@@ -6614,7 +6611,7 @@ snapshots:
 				},
 				"@effect/sql-mysql2": {
 					"specifier": ">=4.1.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-pg": {
@@ -6635,7 +6632,7 @@ snapshots:
 				},
 				"@effect/sql-sqlite-node": {
 					"specifier": ">=4.1.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-sqlite-wasm": {
@@ -6648,7 +6645,7 @@ snapshots:
 				},
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -6659,10 +6656,11 @@ snapshots:
 
 		"@yielded/auth-persistence@0.1.0-beta.47": {
 			"integrity": "sha512-q3YqMBtJnuPps1opk3xTIGSfiAFgNyZxpmVWiQabY1lzdtwHjUNGaxnM1P3jfIK+z1NM+0CWWMEGv1FkuB349g==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -6672,10 +6670,11 @@ snapshots:
 
 		"@yielded/auth-platform-workerd@0.1.0-beta.47": {
 			"integrity": "sha512-+mYiB28FYw84e3scWukMDp2Y0bfwCDEB0XhMnpOW34s1w5PyaGl2ulbrTZ/ISNM6RTEfpjktNsGbLLsUzuchDA==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -6685,6 +6684,7 @@ snapshots:
 
 		"@yielded/auth-simplewebauthn@0.1.0-beta.47": {
 			"integrity": "sha512-eGB7yV6o9cE9Cbz23Qnhm5NaEa2qhNAFIXvAncTcaqOZj6MSY5NrbntDQgn5QMeWV5k3CSO5AMcAL2/K/Bzr9Q==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"@simplewebauthn/browser": {
 					"specifier": ">=14.0.0 <15",
@@ -6698,7 +6698,7 @@ snapshots:
 				},
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -6709,10 +6709,11 @@ snapshots:
 
 		"@yielded/auth@0.1.0-beta.47": {
 			"integrity": "sha512-/EiCCzEJxPXzzfpiGdOWgqgYYmoy8HlSl2Rbtzsu1FjFFek/8f8HVHSY5EDd7qowYxrF1EzcjBq2vQBUDzz2UA==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -6723,20 +6724,22 @@ snapshots:
 
 		"@yielded/jose@0.1.0-beta.47": {
 			"integrity": "sha512-xFrwhZ1ljgvF7fFrMCYDrO0ovIDnKDg0aXo3g/3w8ipUylrmyhPf0xCoAruGIuZTEoZNOb9Ct+6VZewKJoQCdQ==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 		},
 
 		"@yielded/oauth@0.1.0-beta.47": {
 			"integrity": "sha512-5cIh18WLSuQSQSj17XUulSCiOwIyPf9jqPvGzfS99ldNrCaTljceh49OSnAgwFDwjmayRb9ptxSl9ezseFj49Q==",
+			"version": "0.1.0-beta.47",
 			"peerDependencies": {
 				"effect": {
 					"specifier": "^4.1.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 				},
 			},
 			"dependencies": {
@@ -7791,6 +7794,7 @@ snapshots:
 
 		"drizzle-kit@1.0.0-rc.5": {
 			"integrity": "sha512-8glQN7iFK3e1aOIoRit1NtslcsqE/rnlqNw/1jUC5Ph4RFVh/E5Jricxd6Nu2ugj2HlFZlZ6O4006AwqJ9e24g==",
+			"version": "1.0.0-rc.5",
 			"hasBin": true,
 			"peerDependencies": {
 				"drizzle-orm": {
@@ -7803,6 +7807,7 @@ snapshots:
 
 		"drizzle-orm@1.0.0-rc.5": {
 			"integrity": "sha512-7BMYTsAZbQ9DcQCtLG4G202Hq6nc/e8o1EBKN6nBweRI8EGPFe/VdyvWQCsU9fuZSiRjNpELolUSi//JFBq+lw==",
+			"version": "1.0.0-rc.5",
 			"peerDependencies": {
 				"@aws-sdk/client-rds-data": {
 					"specifier": ">=3",
@@ -7827,7 +7832,7 @@ snapshots:
 				},
 				"@effect/sql-d1": {
 					"specifier": ">=4.0.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-libsql": {
@@ -7836,7 +7841,7 @@ snapshots:
 				},
 				"@effect/sql-mysql2": {
 					"specifier": ">=4.0.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-pg": {
@@ -7857,7 +7862,7 @@ snapshots:
 				},
 				"@effect/sql-sqlite-node": {
 					"specifier": ">=4.0.0",
-					"version": "4.1.5",
+					"version": "4.1.7",
 					"optional": true,
 				},
 				"@effect/sql-sqlite-wasm": {
@@ -7967,7 +7972,7 @@ snapshots:
 				},
 				"effect": {
 					"specifier": ">=4.0.0",
-					"version": "4.1.5",
+					"version": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7",
 					"optional": true,
 				},
 				"expo-sqlite": {
@@ -8029,8 +8034,10 @@ snapshots:
 			"integrity": "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==",
 		},
 
-		"effect@4.1.5": {
-			"integrity": "sha512-xyR20KhQI0vg2gD8ILUSQRTTESEYJ0JKdP+QD8J37xbwPTqXRxFM/l0+vUVD9fuSvoYruoTqyt33C4FZv1s4TQ==",
+		"effect@https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7": {
+			"resolution": {"tarball": "https://pkg.pr.new/effect@ca76cdacbcbace37073fa741c3898edfc4e4fcc7"},
+			"integrity": "sha512-YLwWslhnmQqgfa6kbi85xZGPHhp8NSxUuCkVD7Yva6IL7WdRc2623YMY0MxUQULtEl05OcRzKkhdOC1xBHdZ4Q==",
+			"version": "4.1.7",
 		},
 
 		"electron-to-chromium@1.5.486": {
@@ -12921,8 +12928,8 @@ snapshots:
 			"engines": {"node": ">=20.18.1"},
 		},
 
-		"undici@8.12.4": {
-			"integrity": "sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==",
+		"undici@8.14.0": {
+			"integrity": "sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ==",
 			"engines": {"node": ">=22.19.0"},
 		},
 

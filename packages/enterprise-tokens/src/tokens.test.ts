@@ -96,7 +96,15 @@ const ssoState: TokenPayloadFor<"sso-state"> = {
   email: "sso-state",
   exp: 1_000,
   purpose: "sso-state",
-  nonce: "nonce-1",
+  transaction: {
+    issuer: "https://login.microsoftonline.com/tenant-1/v2.0",
+    clientId: "client-id",
+    state: "state-1",
+    codeVerifier: "verifier-1",
+    redirectUri: "https://app.test/api/v1/sso/azure/callback",
+    requestedAt: 0,
+    nonce: "nonce-1",
+  },
   returnTo: "/devices",
 };
 
@@ -106,7 +114,15 @@ const appleByodState: TokenPayloadFor<"apple-byod-sso-state"> = {
   exp: 1_000,
   purpose: "apple-byod-sso-state",
   tenantId: "tenant-1",
-  nonce: "nonce-1",
+  transaction: {
+    issuer: "https://login.microsoftonline.com/tenant-1/v2.0",
+    clientId: "client-id",
+    state: "state-1",
+    codeVerifier: "verifier-1",
+    redirectUri: "https://app.test/api/v1/sso/azure/callback",
+    requestedAt: 0,
+    nonce: "nonce-1",
+  },
   challengeId: "challenge-1",
 };
 
