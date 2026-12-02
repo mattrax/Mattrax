@@ -1,15 +1,5 @@
 import { Schema } from "effect";
-
-/**
- * Endpoint protection: the tenant connection to a security product, the agent
- * state and detection reports a Mac (or a provider) sends, and the compliance
- * view derived from them.
- *
- * The rules and schemas live here so the API, ingestion path and dashboard
- * share one definition. Detection is evidence, never a promise: a platform
- * that cannot prove its antivirus state is reported as "not reported" rather
- * than as protected.
- */
+import { ENDPOINT_SIGNATURE_STATUSES } from "./endpointCatalogue.ts";
 
 export const ENDPOINT_SECURITY_PROVIDER_KINDS = [
   "mattrax-agent",
@@ -89,6 +79,26 @@ export const SECURITY_EVENT_SEVERITY_LABELS: Record<SecurityEventSeverity, strin
   unknown: "Unknown",
 };
 
+export const SecuritySignatureStatus = Schema.Literals(ENDPOINT_SIGNATURE_STATUSES);
+
+export type SecuritySignatureStatus = typeof SecuritySignatureStatus.Type;
+
+/** One product in a collector report. Fields are optional so older agents work. */
+export const SecurityAgentProduct = Schema.Struct({
+  /** Catalogue id when the agent matched one; omitted for unknown products. */
+  id: Schema.optional(Schema.String),
+  name: Schema.String,
+  bundleId: Schema.optional(Schema.String),
+  executable: Schema.optional(Schema.String),
+  version: Schema.optional(Schema.String),
+  installed: Schema.Boolean,
+  running: Schema.Boolean,
+  /** Code-signing team id read from the bundle, when the platform can prove it. */
+  teamId: Schema.optional(Schema.String),
+});
+
+export type SecurityAgentProduct = typeof SecurityAgentProduct.Type;
+
 export const SECURITY_AGENT_SOURCES = ["mattrax-agent", "os", "provider"] as const;
 
 export const SecurityAgentSource = Schema.Literals(SECURITY_AGENT_SOURCES);
@@ -105,6 +115,10 @@ export const SECURITY_LIMITS = {
   maxEventsPerReport: 100,
   /** Stored history per device before retention removes the oldest rows. */
   maxEventsPerDevice: 2_000,
+  maxProductsPerReport: 20,
+  maxTeamIdLength: 64,
+  maxBundleIdLength: 255,
+  maxExecutableLength: 255,
   maxThreatNameLength: 200,
   maxPathLength: 500,
   maxDetailLength: 1_000,
@@ -195,17 +209,27 @@ export const SecurityAgentStatus = Schema.Struct({
   /** `os` for a Defender state read from the operating system. */
   source: Schema.optional(SecurityAgentSource),
   checkedInAt: Schema.optional(Schema.String),
+  /** Signature verdict for the primary product, when a collector reported one. */
+  signature: Schema.optional(SecuritySignatureStatus),
 });
 
 export type SecurityAgentStatus = typeof SecurityAgentStatus.Type;
 
 /** The signed mattraxd report. Authentication is the device token. */
+/**
+ * The signed mattraxd report. `product`/`installed`/`running` stay the
+ * platform-agnostic summary every agent must send; `products` carries the
+ * per-product inventory a collector can prove. Providers that cannot enumerate
+ * products keep sending only the summary.
+ */
 export const SecurityAgentReportRequest = Schema.Struct({
   product: Schema.String,
   version: Schema.optional(Schema.String),
   installed: Schema.Boolean,
   running: Schema.Boolean,
   checkedInAt: Schema.optional(Schema.String),
+  signature: Schema.optional(SecuritySignatureStatus),
+  products: Schema.optional(Schema.Array(SecurityAgentProduct)),
   events: Schema.optional(Schema.Array(SecurityReportEvent)),
 });
 
@@ -365,6 +389,32 @@ export const securityAgentStatusProblem = (
   return null;
 };
 
+/** Why a product inventory must be rejected, or null when it is valid. */
+export const securityAgentProductsProblem = (
+  products: ReadonlyArray<SecurityAgentProduct>,
+): string | null => {
+  if (products.length > SECURITY_LIMITS.maxProductsPerReport)
+    return `A report may contain at most ${SECURITY_LIMITS.maxProductsPerReport} products`;
+
+  for (const product of products) {
+    if (trim(product.name) === "") return "product name is required";
+    if (utf8Length(trim(product.name)) > SECURITY_LIMITS.maxProductLength)
+      return "product name is too long";
+    if (utf8Length(trim(product.version)) > SECURITY_LIMITS.maxProductVersionLength)
+      return "product version is too long";
+    if (utf8Length(trim(product.teamId)) > SECURITY_LIMITS.maxTeamIdLength)
+      return "teamId is too long";
+    if (utf8Length(trim(product.bundleId)) > SECURITY_LIMITS.maxBundleIdLength)
+      return "bundleId is too long";
+    if (utf8Length(trim(product.executable)) > SECURITY_LIMITS.maxExecutableLength)
+      return "executable is too long";
+    if (!product.installed && product.running)
+      return "running cannot be true when installed is false";
+  }
+
+  return null;
+};
+
 export const securityReportProblem = (
   report: { readonly events?: ReadonlyArray<SecurityReportEvent> },
   now: Date = new Date(),
@@ -383,12 +433,33 @@ export const securityReportProblem = (
   return null;
 };
 
+/** One product row as the device security panel renders it. */
+export const SecurityAgentProductInfo = Schema.Struct({
+  catalogueId: Schema.optional(Schema.NullOr(Schema.String)),
+  known: Schema.Boolean,
+  name: Schema.String,
+  vendor: Schema.optional(Schema.NullOr(Schema.String)),
+  version: Schema.optional(Schema.NullOr(Schema.String)),
+  bundleId: Schema.optional(Schema.NullOr(Schema.String)),
+  executable: Schema.optional(Schema.NullOr(Schema.String)),
+  installed: Schema.Boolean,
+  running: Schema.Boolean,
+  teamId: Schema.optional(Schema.NullOr(Schema.String)),
+  signature: SecuritySignatureStatus,
+});
+
+export type SecurityAgentProductInfo = typeof SecurityAgentProductInfo.Type;
+
 export const SecurityAgentInfo = Schema.Struct({
   product: Schema.NullOr(Schema.String),
   version: Schema.NullOr(Schema.String),
   installed: Schema.Boolean,
   running: Schema.Boolean,
   source: SecurityAgentSource,
+  /** False when the running product is not in the catalogue. */
+  known: Schema.optional(Schema.Boolean),
+  /** Signature verdict for the primary product. */
+  signature: Schema.optional(SecuritySignatureStatus),
   lastCheckInAt: Schema.NullOr(Schema.String),
   /** The most recent detection severity known for this device. */
   lastDetectionAt: Schema.NullOr(Schema.String),
@@ -424,6 +495,7 @@ export const SECURITY_POSTURES = [
   "not_reporting",
   "stopped",
   "missing",
+  "unverified",
   "threat",
 ] as const;
 
@@ -436,6 +508,7 @@ export const SECURITY_POSTURE_LABELS: Record<SecurityPosture, string> = {
   not_reporting: "Not reporting",
   stopped: "Agent stopped",
   missing: "Agent missing",
+  unverified: "Unverified",
   threat: "Threat detected",
 };
 
@@ -499,6 +572,26 @@ export const deriveSecurityPosture = (input: {
       posture: "stopped",
       label: SECURITY_POSTURE_LABELS.stopped,
       detail: "The agent is installed but its last report says it is not running.",
+      stale: false,
+      criticalRecently: false,
+    };
+
+  if (agent.known === false)
+    return {
+      posture: "unverified",
+      label: SECURITY_POSTURE_LABELS.unverified,
+      detail:
+        "An endpoint-protection process is running, but it is not in Mattrax's catalogue, so it cannot be counted as protection.",
+      stale: false,
+      criticalRecently: false,
+    };
+
+  if (agent.signature === "mismatch")
+    return {
+      posture: "unverified",
+      label: SECURITY_POSTURE_LABELS.unverified,
+      detail:
+        "The product is running, but its code signature does not match the vendor's expected signing identity.",
       stale: false,
       criticalRecently: false,
     };
@@ -609,6 +702,7 @@ export const SecurityFleetCounts = Schema.Struct({
   notReporting: Schema.Number,
   stopped: Schema.Number,
   missing: Schema.Number,
+  unverified: Schema.Number,
   threat: Schema.Number,
   criticalDetections: Schema.Number,
 });
@@ -645,6 +739,8 @@ export const DeviceSecurityResponse = Schema.Struct({
   posture: SecurityPosture,
   postureDetail: Schema.String,
   agent: Schema.optional(Schema.NullOr(SecurityAgentInfo)),
+  /** Every product the device last reported, matched server-side. */
+  products: Schema.optional(Schema.Array(SecurityAgentProductInfo)),
   events: Schema.Array(SecurityEventInfo),
 });
 

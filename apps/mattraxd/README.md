@@ -373,6 +373,32 @@ one-shot copy of itself for a sample through
 `launchctl asuser <console-uid> ... agent usage-sample`. That helper re-checks
 idle and screen state in the user's domain and prints one JSON object. Off
 macOS it reports nothing and the daemon still builds and runs.
+## Endpoint protection
+
+The daemon also reports whether a Mac has a known endpoint-protection product
+installed and running:
+
+- the curated catalogue lives in
+  `packages/enterprise-domain/src/endpointCatalogue.json` and is embedded with
+  `include_str!`, so the agent and server match the same entries;
+- `/Applications` and `/Library/Application Support` are scanned for
+  `.app` bundles; bundle ids come from `Info.plist`, versions from
+  `CFBundleShortVersionString` and running state from `ps`, bundle paths and
+  `launchctl list`;
+- each bundle's team id is read with `codesign -dv --verbose=4` and posted so
+  the server can mark a signature verified, mismatched or unknown;
+- a security-looking process that is not in the catalogue is reported by name
+  only. It is shown as unverified, never as protected;
+- the report is posted to `/api/v1/security-agent/report` with the device
+  token, on change and otherwise every 15 minutes plus per-device jitter.
+  Failures back off exponentially, and delivery runs on a short-lived thread
+  so a slow server never blocks the tick loop.
+
+The probe sits behind `EndpointProbe`. Classification, catalogue matching,
+signature verdicts and scheduling are pure functions tested on every platform;
+only `LiveProbe` is `#[cfg(target_os = "macos")]`. No process-enumeration
+crate is used: `ps`, `launchctl` and `codesign` are invoked directly.
+
 ## TypeScript scripts
 
 A `typescript` script is one file. The server parses it with the TypeScript

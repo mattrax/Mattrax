@@ -13,6 +13,13 @@ import {
   securitySettingsProblem,
 } from "./endpointSecurity.ts";
 import type { SecurityReportEvent } from "./endpointSecurity.ts";
+import {
+  ENDPOINT_CATALOGUE_PRODUCTS,
+  endpointSignatureStatus,
+  looksLikeEndpointSecurityProduct,
+  matchEndpointCatalogueProduct,
+  resolveReportedEndpointProduct,
+} from "./endpointCatalogue.ts";
 
 const now = new Date("2026-12-01T12:00:00.000Z");
 
@@ -241,5 +248,115 @@ describe("platform capabilities", () => {
 
   it("is honest about Windows Defender requiring a report", () => {
     expect(securityPlatformCapability("win").detail).toMatch(/only when/);
+  });
+});
+
+describe("endpoint catalogue", () => {
+  it("matches by bundle id, executable path and launchd label", () => {
+    expect(matchEndpointCatalogueProduct({ bundleId: "com.microsoft.wdav" })?.id).toBe(
+      "microsoft-defender",
+    );
+    expect(
+      matchEndpointCatalogueProduct({
+        executable: "/Library/Application Support/Microsoft/Defender/wdavdaemon",
+      })?.id,
+    ).toBe("microsoft-defender");
+    expect(
+      matchEndpointCatalogueProduct({ launchdLabel: "com.crowdstrike.falcon.Agent" })?.id,
+    ).toBe("crowdstrike-falcon");
+    expect(matchEndpointCatalogueProduct({ bundleId: "com.example.notes" })).toBeNull();
+  });
+
+  it("covers every product the issue names", () => {
+    const ids = ENDPOINT_CATALOGUE_PRODUCTS.map((product) => product.id);
+
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "microsoft-defender",
+        "crowdstrike-falcon",
+        "sentinelone",
+        "jamf-protect",
+        "sophos",
+        "eset",
+        "trend-micro",
+        "palo-alto-cortex-xdr",
+      ]),
+    );
+  });
+
+  it("verdicts a matching team id, a mismatch and an uncatalogued vendor", () => {
+    const defender = ENDPOINT_CATALOGUE_PRODUCTS.find((p) => p.id === "microsoft-defender")!;
+    const sentinel = ENDPOINT_CATALOGUE_PRODUCTS.find((p) => p.id === "sentinelone")!;
+
+    expect(endpointSignatureStatus(defender, "UBF8T346G9")).toBe("verified");
+    expect(endpointSignatureStatus(defender, "EVILTEAMID")).toBe("mismatch");
+    expect(endpointSignatureStatus(defender, null)).toBe("mismatch");
+    expect(endpointSignatureStatus(sentinel, "ANY")).toBe("unknown");
+  });
+
+  it("takes the product name from the catalogue, not the payload", () => {
+    const resolved = resolveReportedEndpointProduct({
+      name: "Totally Microsoft Defender",
+      bundleId: "com.microsoft.wdav",
+      version: "101.1",
+      installed: true,
+      running: true,
+      teamId: "EVILTEAMID",
+    });
+
+    expect(resolved).toMatchObject({
+      catalogueId: "microsoft-defender",
+      known: true,
+      name: "Microsoft Defender for Endpoint",
+      vendor: "Microsoft",
+      version: "101.1",
+      signature: "mismatch",
+    });
+  });
+
+  it("reports an unknown security-looking product without a vendor claim", () => {
+    expect(looksLikeEndpointSecurityProduct("Acme Endpoint Protection")).toBe(true);
+    expect(looksLikeEndpointSecurityProduct("Slack")).toBe(false);
+
+    expect(
+      resolveReportedEndpointProduct({ name: "Acme Endpoint Protection", running: true }),
+    ).toMatchObject({
+      catalogueId: null,
+      known: false,
+      name: "Acme Endpoint Protection",
+      vendor: null,
+      signature: "unknown",
+    });
+  });
+
+  it("never calls an unknown or mismatched product protected", () => {
+    const base = {
+      product: "Acme Endpoint Protection",
+      version: null,
+      installed: true,
+      running: true,
+      source: "mattrax-agent" as const,
+      lastCheckInAt: "2026-12-01T11:55:00.000Z",
+      lastDetectionAt: null,
+      lastDetectionSeverity: null,
+    };
+
+    expect(
+      deriveSecurityPosture({ required: true, now, agent: { ...base, known: false } }).posture,
+    ).toBe("unverified");
+    expect(
+      deriveSecurityPosture({
+        required: true,
+        now,
+        agent: { ...base, known: true, signature: "mismatch" },
+      }).posture,
+    ).toBe("unverified");
+    expect(
+      deriveSecurityPosture({
+        required: true,
+        now,
+        agent: { ...base, known: true, signature: "verified" },
+      }).posture,
+    ).toBe("protected");
   });
 });

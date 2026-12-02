@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "products": [
+    {
+      "id": "microsoft-defender",
+      "name": "Microsoft Defender for Endpoint",
+      "vendor": "Microsoft",
+      "bundleIds": [
+        "com.microsoft.wdav",
+        "com.microsoft.wdav.epsext",
+        "com.microsoft.wdav.netext"
+      ],
+      "executables": [
+        "wdavdaemon",
+        "wdav",
+        "wdavdaemon_enterprise",
+        "Microsoft Defender"
+      ],
+      "launchdLabels": [
+        "com.microsoft.wdav",
+        "com.microsoft.wdav.daemon",
+        "com.microsoft.wdav.epsext",
+        "com.microsoft.wdav.netext"
+      ],
+      "teamIds": [
+        "UBF8T346G9"
+      ]
+    },
+    {
+      "id": "crowdstrike-falcon",
+      "name": "CrowdStrike Falcon",
+      "vendor": "CrowdStrike",
+      "bundleIds": [
+        "com.crowdstrike.falcon.UserAgent",
+        "com.crowdstrike.falcon.Agent"
+      ],
+      "executables": [
+        "falconctl",
+        "falcond",
+        "com.crowdstrike.falcon.UserAgent",
+        "Falcon"
+      ],
+      "launchdLabels": [
+        "com.crowdstrike.falcon.Agent",
+        "com.crowdstrike.falcon.UserAgent"
+      ],
+      "teamIds": [
+        "X9E956P446"
+      ]
+    },
+    {
+      "id": "sentinelone",
+      "name": "SentinelOne",
+      "vendor": "SentinelOne",
+      "bundleIds": [
+        "com.sentinelone.sentineld",
+        "com.sentinelone.agent"
+      ],
+      "executables": [
+        "sentineld",
+        "SentinelOne",
+        "sentinelctl"
+      ],
+      "launchdLabels": [
+        "com.sentinelone.sentineld"
+      ],
+      "teamIds": []
+    },
+    {
+      "id": "jamf-protect",
+      "name": "Jamf Protect",
+      "vendor": "Jamf",
+      "bundleIds": [
+        "com.jamf.protect",
+        "com.jamf.protect.security-extension"
+      ],
+      "executables": [
+        "JamfProtect",
+        "jamfprotect"
+      ],
+      "launchdLabels": [
+        "com.jamf.protect",
+        "com.jamf.protect.security-extension"
+      ],
+      "teamIds": [
+        "483DWKW443"
+      ]
+    },
+    {
+      "id": "sophos",
+      "name": "Sophos Endpoint",
+      "vendor": "Sophos",
+      "bundleIds": [
+        "com.sophos.endpoint",
+        "com.sophos.SophosScanAgent",
+        "com.sophos.sophosantivirus"
+      ],
+      "executables": [
+        "SophosScanD",
+        "SophosAnti-Virus",
+        "com.sophos.sophosantivirus"
+      ],
+      "launchdLabels": [
+        "com.sophos.sophosantivirus",
+        "com.sophos.SophosScanAgent"
+      ],
+      "teamIds": []
+    },
+    {
+      "id": "eset",
+      "name": "ESET Endpoint Security",
+      "vendor": "ESET",
+      "bundleIds": [
+        "com.eset.cybersecurity",
+        "com.eset.esets_daemon"
+      ],
+      "executables": [
+        "esets_daemon",
+        "ESET Cyber Security"
+      ],
+      "launchdLabels": [
+        "com.eset.esets_daemon"
+      ],
+      "teamIds": []
+    },
+    {
+      "id": "trend-micro",
+      "name": "Trend Micro Apex One",
+      "vendor": "Trend Micro",
+      "bundleIds": [
+        "com.trendmicro.apexone",
+        "com.trendmicro.apexone.agent"
+      ],
+      "executables": [
+        "TmCCSF",
+        "tmsm",
+        "Apex One"
+      ],
+      "launchdLabels": [
+        "com.trendmicro.apexone.agent"
+      ],
+      "teamIds": []
+    },
+    {
+      "id": "palo-alto-cortex-xdr",
+      "name": "Palo Alto Cortex XDR",
+      "vendor": "Palo Alto Networks",
+      "bundleIds": [
+        "com.paloaltonetworks.cortex.xdr"
+      ],
+      "executables": [
+        "cyserver",
+        "Cortex XDR"
+      ],
+      "launchdLabels": [
+        "com.paloaltonetworks.cortex.xdr"
+      ],
+      "teamIds": []
+    }
+  ],
+  "securityNameHints": [
+    "antivirus",
+    "anti-virus",
+    "endpoint protection",
+    "endpoint security",
+    "malware",
+    "edr",
+    "xdr",
+    "defender",
+    "crowdstrike",
+    "falcon",
+    "sentinelone",
+    "sentinel",
+    "jamf protect",
+    "sophos",
+    "eset",
+    "trend micro",
+    "apex one",
+    "cortex"
+  ]
+}

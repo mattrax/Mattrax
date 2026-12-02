@@ -219,6 +219,82 @@ describe("endpoint security API", () => {
     expect(db.store.security_event).toHaveLength(3);
   });
 
+  it("accepts a collector product inventory and exposes it in the device panel", async () => {
+    const { db, service, headers } = setup();
+    const token = await scriptAgentToken("device-1", authSecret);
+
+    const result = await runRequest(
+      service.reportSecurityAgent(request({ authorization: `Bearer ${token}` }), {
+        product: "Microsoft Defender for Endpoint",
+        version: "101.1",
+        installed: true,
+        running: true,
+        signature: "verified",
+        checkedInAt: now.toISOString(),
+        products: [
+          {
+            id: "microsoft-defender",
+            name: "Microsoft Defender for Endpoint",
+            bundleId: "com.microsoft.wdav",
+            version: "101.1",
+            installed: true,
+            running: true,
+            teamId: "UBF8T346G9",
+          },
+        ],
+        events: [],
+      }),
+    );
+
+    expect(result).toMatchObject({ accepted: 0, duplicates: 0, rejected: 0 });
+    expect(db.store.security_agent![0]).toMatchObject({
+      catalogueProductId: "microsoft-defender",
+      signature: "verified",
+      known: true,
+    });
+
+    const view = await runRequest(
+      service.getDeviceSecurity(request(headers), "org-1", "device-1"),
+    );
+
+    expect(view).toMatchObject({ posture: "protected" });
+    expect(view.products).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          catalogueId: "microsoft-defender",
+          name: "Microsoft Defender for Endpoint",
+          known: true,
+          running: true,
+          signature: "verified",
+        }),
+      ]),
+    );
+  });
+
+  it("rejects a product inventory that claims running without installed", async () => {
+    const { service } = setup();
+    const token = await scriptAgentToken("device-1", authSecret);
+
+    const result = await runRequest(
+      Effect.flip(
+        service.reportSecurityAgent(request({ authorization: `Bearer ${token}` }), {
+          product: "Microsoft Defender for Endpoint",
+          installed: true,
+          running: true,
+          products: [
+            {
+              name: "Microsoft Defender for Endpoint",
+              installed: false,
+              running: true,
+            },
+          ],
+        }),
+      ),
+    );
+
+    expect((result as { _tag?: string })._tag).toBe("EnterpriseBadRequest");
+  });
+
   it("filters detections and refuses an unsigned agent report", async () => {
     const { service, headers } = setup();
 

@@ -2932,6 +2932,11 @@ export const device = mysqlTable(
       length: 16,
       enum: ["mattrax-agent", "os", "provider"],
     }),
+    /** Signature verdict for the primary product; null before the first report. */
+    endpointSecuritySignature: varchar("endpoint_security_signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    }),
     endpointSecurityCheckedInAt: timestamp("endpoint_security_checked_in_at"),
     endpointSecurityLastDetectionAt: timestamp("endpoint_security_last_detection_at"),
     endpointSecurityLastDetectionSeverity: varchar("endpoint_security_last_detection_severity", {
@@ -4283,6 +4288,17 @@ export const securityAgent = mysqlTable(
     source: varchar("source", { length: 16, enum: ["mattrax-agent", "os", "provider"] })
       .notNull()
       .default("mattrax-agent"),
+    /** Catalogue id when the reported primary product is known. */
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    /** False only when a collector explicitly reported an uncatalogued product. */
+    known: boolean("known").notNull().default(true),
+    /** Signature verdict for the primary product. */
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
     lastCheckInAt: timestamp("last_check_in_at"),
     lastDetectionAt: timestamp("last_detection_at"),
     lastDetectionSeverity: varchar("last_detection_severity", {
@@ -4297,6 +4313,49 @@ export const securityAgent = mysqlTable(
   (table) => [
     index("security_agent_organization_product_idx").on(table.organizationId, table.product),
     index("security_agent_notified_idx").on(table.notifiedUnhealthyAt),
+  ],
+);
+
+/**
+ * Latest reported state for each endpoint-protection product on a device.
+ *
+ * A device can run more than one product, and a tenant can require a different
+ * one over time. Rows are replaced on each report; this is current truth, not
+ * history. `productId` is a catalogue id, or `unknown:<digest>` for a
+ * security-looking process the catalogue does not know.
+ */
+export const securityAgentProduct = mysqlTable(
+  "security_agent_product",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    productId: varchar("product_id", { length: 80 }).notNull(),
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    name: shortText("name").notNull(),
+    vendor: shortText("vendor"),
+    bundleId: varchar("bundle_id", { length: 255 }),
+    executable: varchar("executable", { length: 255 }),
+    version: shortText("version"),
+    installed: boolean("installed").notNull(),
+    running: boolean("running").notNull(),
+    teamId: varchar("team_id", { length: 64 }),
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.productId] }),
+    index("security_agent_product_organization_idx").on(table.organizationId, table.productId),
   ],
 );
 

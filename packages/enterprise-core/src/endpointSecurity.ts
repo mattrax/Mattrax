@@ -6,11 +6,14 @@ import {
   SECURITY_LIMITS,
   compareSecuritySeverity,
   deriveSecurityPosture,
+  resolveReportedEndpointProduct,
   securityEventDedupeKey,
   securityReportProblem,
 } from "@mattrax/enterprise-domain";
 import type {
   EndpointSecurityProviderKind,
+  ReportedEndpointProduct,
+  SecurityAgentProduct,
   SecurityAgentStatus,
   SecurityEventSeverity,
   SecurityReportEvent,
@@ -20,6 +23,7 @@ import type { EnterpriseDb } from "./db.ts";
 import {
   device,
   securityAgent,
+  securityAgentProduct,
   securityEvent,
   securityProvider,
   securitySettings,
@@ -82,16 +86,100 @@ const clampToPast = (date: Date, now: Date): Date => (date.getTime() > now.getTi
 const mysqlSafe = (date: Date): Date =>
   date.getUTCFullYear() >= 1000 ? date : new Date("1000-01-01T00:00:00.000Z");
 
-const agentInfo = (agent: AgentRow) => ({
+export const agentInfo = (agent: AgentRow) => ({
   product: agent.product,
   version: agent.version,
   installed: agent.installed,
   running: agent.running,
   source: agent.source as "mattrax-agent" | "os" | "provider",
+  known: agent.known,
+  signature: agent.signature,
   lastCheckInAt: agent.lastCheckInAt?.toISOString() ?? null,
   lastDetectionAt: agent.lastDetectionAt?.toISOString() ?? null,
   lastDetectionSeverity: agent.lastDetectionSeverity,
 });
+
+const UNKNOWN_PRODUCT_PREFIX = "unknown:";
+const NO_PRODUCT_NAME = "No endpoint protection";
+
+/**
+ * Which reported product the device-level posture should reflect.
+ *
+ * A healthy known product wins over an unknown or stopped one, so one stale
+ * agent does not hide a running one. A signature mismatch demotes a running
+ * product below a verified alternative, and an unknown product never counts as
+ * protection.
+ */
+export const selectPrimaryEndpointProduct = (
+  products: ReadonlyArray<ReportedEndpointProduct>,
+): ReportedEndpointProduct | null => {
+  const score = (product: ReportedEndpointProduct): number => {
+    const healthy = product.running && product.signature !== "mismatch" && product.known;
+
+    return (
+      (healthy ? 8 : 0) +
+      (product.running ? 4 : 0) +
+      (product.installed ? 2 : 0) +
+      (product.known ? 1 : 0)
+    );
+  };
+
+  return [...products].sort((left, right) => {
+    const difference = score(right) - score(left);
+
+    return difference !== 0 ? difference : left.name.localeCompare(right.name);
+  })[0] ?? null;
+};
+
+const productKey = (product: ReportedEndpointProduct): string =>
+  (product.catalogueId !== null ? product.catalogueId : UNKNOWN_PRODUCT_PREFIX + product.name).slice(
+    0,
+    80,
+  );
+
+const normaliseReportedProducts = (
+  products: ReadonlyArray<SecurityAgentProduct>,
+): ReadonlyArray<ReportedEndpointProduct> => {
+  const seen = new Set<string>();
+  const resolved: Array<ReportedEndpointProduct> = [];
+
+  for (const product of products) {
+    const normalised = resolveReportedEndpointProduct(product);
+    const key = productKey(normalised);
+
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    resolved.push(normalised);
+  }
+
+  return resolved;
+};
+
+const primaryAgent = (
+  products: ReadonlyArray<ReportedEndpointProduct>,
+  checkedInAt: Date,
+): SecurityAgentStatus => {
+  const primary = selectPrimaryEndpointProduct(products);
+
+  if (!primary)
+    return {
+      product: NO_PRODUCT_NAME,
+      installed: false,
+      running: false,
+      signature: "unknown",
+      checkedInAt: checkedInAt.toISOString(),
+    };
+
+  return {
+    product: primary.name,
+    version: primary.version ?? undefined,
+    installed: primary.installed,
+    running: primary.running,
+    signature: primary.signature,
+    checkedInAt: checkedInAt.toISOString(),
+  };
+};
 
 /**
  * Persist one agent state report and its detections.
@@ -107,6 +195,13 @@ export const recordSecurityReport = (input: {
   readonly deviceId: string;
   readonly platform: "apple" | "win" | "android";
   readonly agent: SecurityAgentStatus;
+  /**
+   * Per-product inventory from a collector. When present it drives the
+   * device-level agent state so posture and health reflect the best product,
+   * not whichever one happened to be named in the summary. Omitted by provider
+   * webhooks, which keep the summary-only contract.
+   */
+  readonly products?: ReadonlyArray<SecurityAgentProduct>;
   readonly events: ReadonlyArray<SecurityReportEvent>;
   readonly providerId?: string | null;
   readonly providerKind: EndpointSecurityProviderKind;
@@ -125,6 +220,14 @@ export const recordSecurityReport = (input: {
     const checkedInAt = input.agent.checkedInAt
       ? clampToPast(mysqlSafe(new Date(input.agent.checkedInAt)), now)
       : now;
+    const reportedProducts =
+      input.products === undefined ? null : normaliseReportedProducts(input.products);
+    const agentStatus =
+      reportedProducts === null ? input.agent : primaryAgent(reportedProducts, checkedInAt);
+    const primaryCatalogueId =
+      reportedProducts === null
+        ? null
+        : (selectPrimaryEndpointProduct(reportedProducts)?.catalogueId ?? null);
 
     const validEvents: Array<{ event: SecurityReportEvent; dedupeKey: string }> = [];
     let rejected = 0;
@@ -195,21 +298,24 @@ export const recordSecurityReport = (input: {
       deviceId: input.deviceId,
       organizationId: input.organizationId,
       platform: input.platform,
-      product: input.agent.product.trim(),
-      version: input.agent.version?.trim() || null,
-      installed: input.agent.installed,
-      running: input.agent.running,
+      product: agentStatus.product.trim(),
+      version: agentStatus.version?.trim() || null,
+      installed: agentStatus.installed,
+      running: agentStatus.running,
       source:
-        input.agent.source ??
+        agentStatus.source ??
         (input.providerKind === "mattrax-agent"
           ? ("mattrax-agent" as const)
           : ("provider" as const)),
+      catalogueProductId: primaryCatalogueId,
+      known: reportedProducts === null || primaryCatalogueId !== null,
+      signature: agentStatus.signature ?? "unknown",
       lastCheckInAt: mysqlSafe(lastCheckInAt),
       lastDetectionAt: lastDetectionAt ? mysqlSafe(lastDetectionAt) : null,
       lastDetectionSeverity,
       // Recovery clears the episode guard so a later failure alerts again.
       notifiedUnhealthyAt:
-        input.agent.installed && input.agent.running
+        agentStatus.installed && agentStatus.running && agentStatus.signature !== "mismatch"
           ? null
           : (previous?.notifiedUnhealthyAt ?? null),
       createdAt: previous?.createdAt ?? now,
@@ -226,11 +332,40 @@ export const recordSecurityReport = (input: {
         endpointSecurityInstalled: agent.installed,
         endpointSecurityRunning: agent.running,
         endpointSecuritySource: agent.source,
+        endpointSecuritySignature: agent.signature,
         endpointSecurityCheckedInAt: agent.lastCheckInAt,
         endpointSecurityLastDetectionAt: agent.lastDetectionAt,
         endpointSecurityLastDetectionSeverity: agent.lastDetectionSeverity,
       })
       .where(and(eq(device.id, input.deviceId), eq(device.organizationId, input.organizationId)));
+
+    if (reportedProducts !== null) {
+      yield* input.db
+        .delete(securityAgentProduct)
+        .where(eq(securityAgentProduct.deviceId, input.deviceId));
+
+      if (reportedProducts.length > 0)
+        yield* input.db.insert(securityAgentProduct).values(
+          reportedProducts.map((product) => ({
+            deviceId: input.deviceId,
+            organizationId: input.organizationId,
+            productId: productKey(product),
+            catalogueProductId: product.catalogueId,
+            name: product.name.slice(0, SECURITY_LIMITS.maxProductLength),
+            vendor: product.vendor,
+            bundleId: product.bundleId,
+            executable: product.executable,
+            version: product.version,
+            installed: product.installed,
+            running: product.running,
+            teamId: product.teamId,
+            signature: product.signature,
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          })),
+        );
+    }
 
     let accepted = 0;
     let duplicates = 0;
@@ -461,4 +596,23 @@ export const loadSecurityProviders = (
       .from(securityProvider)
       .where(eq(securityProvider.organizationId, organizationId))
       .orderBy(asc(securityProvider.createdAt), asc(securityProvider.id));
+  });
+
+/** Products the device last reported, catalogue id first for stable display. */
+export const loadSecurityAgentProducts = (
+  db: EnterpriseDb,
+  organizationId: string,
+  deviceId: string,
+): Effect.Effect<Array<typeof securityAgentProduct.$inferSelect>, unknown> =>
+  Effect.gen(function* () {
+    return yield* db
+      .select()
+      .from(securityAgentProduct)
+      .where(
+        and(
+          eq(securityAgentProduct.organizationId, organizationId),
+          eq(securityAgentProduct.deviceId, deviceId),
+        ),
+      )
+      .orderBy(asc(securityAgentProduct.name));
   });

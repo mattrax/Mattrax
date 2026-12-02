@@ -346,6 +346,7 @@ import {
   LEGACY_LIST_DEFAULT_LIMIT,
   LEGACY_LIST_MAX_LIMIT,
   restrictedSoftwareAgentResultRejection,
+  securityAgentProductsProblem,
   securityAgentStatusProblem,
   securityReportProblem,
 } from "@mattrax/enterprise-domain";
@@ -26871,6 +26872,11 @@ const createEnterpriseServiceImpl = ({
         if (reportProblem)
           return yield* Effect.fail(new EnterpriseBadRequest({ message: reportProblem }));
 
+        const productsProblem = securityAgentProductsProblem(payload.products ?? []);
+
+        if (productsProblem)
+          return yield* Effect.fail(new EnterpriseBadRequest({ message: productsProblem }));
+
         const result = yield* recordSecurityReport({
           db,
           organizationId: device.organizationId,
@@ -26883,7 +26889,9 @@ const createEnterpriseServiceImpl = ({
             running: payload.running,
             source: "mattrax-agent",
             checkedInAt: payload.checkedInAt,
+            signature: payload.signature,
           },
+          products: payload.products,
           events: payload.events ?? [],
           providerKind: "mattrax-agent",
           now: now(),

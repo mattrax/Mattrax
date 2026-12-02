@@ -26,6 +26,7 @@ import type {
   SecurityFleetCounts,
   SecurityIngestRequest,
   SecurityOverviewResponse,
+  SecurityAgentProductInfo,
   SecurityProviderInfo,
   SecuritySettings,
 } from "@mattrax/enterprise-domain";
@@ -33,6 +34,7 @@ import {
   defaultSecuritySettings,
   listSecurityEventsForDevice,
   loadSecurityAgent,
+  loadSecurityAgentProducts,
   loadSecurityProviders,
   loadSecuritySettings,
   markSecurityAgentNotified,
@@ -395,10 +397,28 @@ export const securityAgentInfoFor = (agent: AgentRow | null) =>
         installed: agent.installed,
         running: agent.running,
         source: agent.source,
+        known: agent.known,
+        signature: agent.signature,
         lastCheckInAt: iso(agent.lastCheckInAt),
         lastDetectionAt: iso(agent.lastDetectionAt),
         lastDetectionSeverity: agent.lastDetectionSeverity,
       };
+
+type ProductRow = typeof s.securityAgentProduct.$inferSelect;
+
+export const securityAgentProductInfo = (row: ProductRow): SecurityAgentProductInfo => ({
+  catalogueId: row.catalogueProductId,
+  known: row.catalogueProductId !== null,
+  name: row.name,
+  vendor: row.vendor,
+  version: row.version,
+  bundleId: row.bundleId,
+  executable: row.executable,
+  installed: row.installed,
+  running: row.running,
+  teamId: row.teamId,
+  signature: row.signature,
+});
 
 /** One device's security card. */
 export const deviceSecurity = (input: {
@@ -418,10 +438,11 @@ export const deviceSecurity = (input: {
 
     if (!device) return null;
 
-    const [settings, agent, events] = yield* Effect.all(
+    const [settings, agent, products, events] = yield* Effect.all(
       [
         loadSecuritySettings(input.db, input.organizationId),
         loadSecurityAgent(input.db, input.organizationId, input.deviceId),
+        loadSecurityAgentProducts(input.db, input.organizationId, input.deviceId),
         listSecurityEventsForDevice(input.db, input.organizationId, input.deviceId, 20),
       ],
       { concurrency: "unbounded" },
@@ -446,6 +467,7 @@ export const deviceSecurity = (input: {
       posture: posture.posture,
       postureDetail: posture.detail,
       agent: info,
+      products: products.map(securityAgentProductInfo),
       events: events.map((event) => eventInfo(event, device.name)),
     };
   });
@@ -507,6 +529,7 @@ const emptyCounts = (): MutableCounts => ({
   notReporting: 0,
   stopped: 0,
   missing: 0,
+  unverified: 0,
   threat: 0,
   criticalDetections: 0,
 });
@@ -550,7 +573,7 @@ export const securityOverview = (input: {
       id: string;
       name: string;
       platform: string;
-      posture: "protected" | "not_reporting" | "stopped" | "missing" | "threat";
+      posture: "protected" | "not_reporting" | "stopped" | "missing" | "unverified" | "threat";
       lastCheckInAt: string | null;
     }> = [];
 
@@ -573,6 +596,7 @@ export const securityOverview = (input: {
       if (posture.posture === "not_reporting") counts.notReporting += 1;
       else if (posture.posture === "stopped") counts.stopped += 1;
       else if (posture.posture === "missing") counts.missing += 1;
+      else if (posture.posture === "unverified") counts.unverified += 1;
       else if (posture.posture === "threat") counts.threat += 1;
 
       if (unprotected.length < 50)

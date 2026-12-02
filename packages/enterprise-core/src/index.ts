@@ -30,6 +30,7 @@ export {
   defaultSecuritySettings,
   listSecurityEventsForDevice,
   loadSecurityAgent,
+  loadSecurityAgentProducts,
   loadSecurityProviders,
   loadSecuritySettings,
   markSecurityAgentNotified,

@@ -3,7 +3,7 @@
   "compilerOptions": {
     "plugins": [{ "name": "@effect/language-service", "ignoreEffectWarningsInTscExitCode": true }],
     "target": "esnext",
-    "lib": ["es2023", "dom"],
+    "lib": ["es2023", "dom", "dom.iterable"],
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "moduleDetection": "force",

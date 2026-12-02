@@ -128,6 +128,12 @@ export type DeviceHealthInput = {
   readonly endpointProtectionRequired?: boolean;
   /** When the device last sent an endpoint-protection report. */
   readonly endpointSecurityReportedAt?: Date | string | null;
+  /**
+   * Signature verdict for the primary product. A mismatch means the running
+   * process is not the vendor build the catalogue expects, so the device is not
+   * counted as protected.
+   */
+  readonly endpointSecuritySignature?: "verified" | "mismatch" | "unknown" | null;
   /** Whether the last report says the product is installed. */
   readonly endpointSecurityInstalled?: boolean | null;
   /** Whether the last report says the product is running. */
@@ -675,6 +681,21 @@ export const deriveDeviceHealth = (input: DeviceHealthInput): DeviceHealthSummar
     );
   }
 
+  if (
+    endpointReportFresh &&
+    endpointInstalled &&
+    endpointRunning &&
+    input.endpointSecuritySignature === "mismatch"
+  ) {
+    reasons.push(
+      reason(
+        "endpoint_protection_unverified",
+        `${endpointProduct ?? "Endpoint protection"} is running but its code signature does not match the vendor`,
+        "warning",
+      ),
+    );
+  }
+
   if (endpointCritical) {
     reasons.push(
       reason(
@@ -775,6 +796,7 @@ const REASON_GROUP_LABELS = new Map<string, string>([
   ["battery_service", "Battery service"],
   ["endpoint_protection_missing", "No endpoint protection"],
   ["endpoint_protection_stopped", "Endpoint protection stopped"],
+  ["endpoint_protection_unverified", "Endpoint protection unverified"],
   ["endpoint_threat_detected", "Malware detected"],
 ]);
 

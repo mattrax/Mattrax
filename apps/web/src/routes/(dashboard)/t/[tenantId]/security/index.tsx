@@ -201,7 +201,8 @@ export default function SecurityPage() {
                 </p>
                 <p class="text-xs text-muted-foreground">
                   {overviewData().counts.notReporting} not reporting ·{" "}
-                  {overviewData().counts.stopped} stopped · {overviewData().counts.missing} missing
+                  {overviewData().counts.stopped} stopped · {overviewData().counts.missing} missing ·{" "}
+                  {overviewData().counts.unverified} unverified
                 </p>
               </Panel>
               <Panel>

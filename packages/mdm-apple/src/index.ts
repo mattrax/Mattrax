@@ -1328,6 +1328,7 @@ const updateInventoryFromStatus = (
       endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
       endpointSecurityInstalled: device.endpointSecurityInstalled,
       endpointSecurityRunning: device.endpointSecurityRunning,
+      endpointSecuritySignature: device.endpointSecuritySignature,
       endpointSecurityProduct: device.endpointSecurityProduct,
       endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
       endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,

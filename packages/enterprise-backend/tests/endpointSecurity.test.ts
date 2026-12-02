@@ -12,6 +12,7 @@ import {
   notifySecuritySignals,
   securityOverview,
 } from "../src/Security/endpointSecurity.ts";
+import { rowDeviceHealth } from "../src/Dashboard/dashboardQuery.ts";
 import { makeDb, runEffect } from "./helpers.js";
 
 const now = new Date("2026-12-01T12:00:00.000Z");
@@ -375,5 +376,208 @@ describe("endpoint security ingestion", () => {
     expect(JSON.parse(deliveries[0]!.body).type).toBe("security.threat_detected");
     expect(db.store.security_event![0]).toMatchObject({ notifiedAt: now });
     expect(db.store.email_outbox).toHaveLength(1);
+  });
+});
+
+describe("collector product reports", () => {
+  it("stores each product and takes posture from the healthy catalogue match", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const result = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: {
+          product: "Microsoft Defender for Endpoint",
+          version: "101.1",
+          installed: true,
+          running: true,
+          signature: "verified",
+        },
+        products: [
+          {
+            id: "microsoft-defender",
+            name: "Microsoft Defender for Endpoint",
+            bundleId: "com.microsoft.wdav",
+            version: "101.1",
+            installed: true,
+            running: true,
+            teamId: "UBF8T346G9",
+          },
+          {
+            id: "sophos",
+            name: "Sophos Endpoint",
+            installed: true,
+            running: false,
+            teamId: "SOMEOTHER",
+          },
+        ],
+        events: [],
+        providerKind: "mattrax-agent",
+        now,
+      }),
+    );
+
+    expect(result.posture).toBe("protected");
+    expect(db.store.security_agent![0]).toMatchObject({
+      product: "Microsoft Defender for Endpoint",
+      catalogueProductId: "microsoft-defender",
+      signature: "verified",
+      installed: true,
+      running: true,
+    });
+    expect(db.store.device![0]).toMatchObject({
+      endpointSecurityProduct: "Microsoft Defender for Endpoint",
+      endpointSecuritySignature: "verified",
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+    });
+    expect(db.store.security_agent_product).toHaveLength(2);
+    expect(db.store.security_agent_product).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          catalogueProductId: "microsoft-defender",
+          signature: "verified",
+          running: true,
+        }),
+        expect.objectContaining({
+          catalogueProductId: "sophos",
+          signature: "unknown",
+          running: false,
+        }),
+      ]),
+    );
+
+    const view = await runEffect(
+      deviceSecurity({ db, organizationId: "org-1", deviceId: "device-1", now }),
+    );
+
+    expect(view).toMatchObject({ posture: "protected" });
+    expect(view?.products).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          catalogueId: "microsoft-defender",
+          known: true,
+          signature: "verified",
+          running: true,
+        }),
+      ]),
+    );
+  });
+
+  it("marks a mismatched signature unverified and adds a health reason", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const result = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: {
+          product: "Microsoft Defender for Endpoint",
+          installed: true,
+          running: true,
+          signature: "mismatch",
+        },
+        products: [
+          {
+            id: "microsoft-defender",
+            name: "Microsoft Defender for Endpoint",
+            bundleId: "com.microsoft.wdav",
+            installed: true,
+            running: true,
+            teamId: "EVILTEAMID",
+          },
+        ],
+        events: [],
+        providerKind: "mattrax-agent",
+        now,
+      }),
+    );
+
+    expect(result.posture).toBe("unverified");
+    expect(db.store.security_agent![0]).toMatchObject({ signature: "mismatch" });
+
+    const health = rowDeviceHealth(db.store.device![0] as never, [], null, {
+      endpointProtectionRequired: true,
+    });
+
+    expect(health.reasons.map((reason) => reason.code)).toContain(
+      "endpoint_protection_unverified",
+    );
+  });
+
+  it("keeps an unknown security product unverified, never protected", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const result = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "Acme Endpoint Protection", installed: true, running: true },
+        products: [
+          { name: "Acme Endpoint Protection", executable: "acme-agent", installed: true, running: true },
+        ],
+        events: [],
+        providerKind: "mattrax-agent",
+        now,
+      }),
+    );
+
+    expect(result.posture).toBe("unverified");
+    expect(db.store.security_agent![0]).toMatchObject({
+      catalogueProductId: null,
+      signature: "unknown",
+    });
+    expect(db.store.security_agent_product![0]).toMatchObject({
+      catalogueProductId: null,
+      name: "Acme Endpoint Protection",
+      signature: "unknown",
+    });
+  });
+
+  it("still accepts a provider report without a product inventory", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+
+    const result = await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "SentinelOne", installed: true, running: true, source: "provider" },
+        events: [],
+        providerKind: "sentinelone",
+        now,
+      }),
+    );
+
+    expect(result.posture).toBe("protected");
+    expect(db.store.security_agent![0]).toMatchObject({
+      product: "SentinelOne",
+      signature: "unknown",
+      catalogueProductId: null,
+    });
   });
 });

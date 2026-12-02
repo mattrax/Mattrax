@@ -20,7 +20,30 @@ const postureTone = (posture: SecurityPosture): ChipTone => {
       return "danger";
     case "stopped":
     case "missing":
+    case "unverified":
       return "warning";
+    default:
+      return "muted";
+  }
+};
+
+const signatureLabel = (signature: string): string => {
+  switch (signature) {
+    case "verified":
+      return "Signature verified";
+    case "mismatch":
+      return "Signature mismatch";
+    default:
+      return "Signature not verified";
+  }
+};
+
+const signatureTone = (signature: string): ChipTone => {
+  switch (signature) {
+    case "verified":
+      return "success";
+    case "mismatch":
+      return "danger";
     default:
       return "muted";
   }
@@ -118,6 +141,44 @@ export default function SecurityPanel(props: { tenantId?: string; deviceId?: str
                   </MetaRow>
                 </dl>
               )}
+            </Show>
+            <Show when={(value().products ?? []).length > 0}>
+              <div class="space-y-2 border-t border-border pt-3">
+                <p class="label-caps">Reported products</p>
+                <ul class="space-y-2">
+                  <For each={value().products ?? []}>
+                    {(product) => (
+                      <li class="rounded-lg border border-border p-2.5 text-xs">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="min-w-0 truncate font-medium text-foreground">
+                            {product.name}
+                            <Show when={product.version}>{(v) => <> {v()}</>}</Show>
+                          </span>
+                          <span class="flex flex-wrap items-center gap-1.5">
+                            <Chip tone={product.running ? "success" : "warning"}>
+                              {product.running ? "Running" : "Stopped"}
+                            </Chip>
+                            <Chip tone={signatureTone(product.signature)}>
+                              {signatureLabel(product.signature)}
+                            </Chip>
+                          </span>
+                        </div>
+                        <p class="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+                          <Show when={product.vendor}>{(vendor) => <span>{vendor()}</span>}</Show>
+                          <Show when={product.bundleId}>
+                            {(bundle) => <span class="font-mono">{bundle()}</span>}
+                          </Show>
+                          <Show when={!product.known}>
+                            <span class="text-warning-foreground">
+                              Not in Mattrax's catalogue — not counted as protection
+                            </span>
+                          </Show>
+                        </p>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </div>
             </Show>
             <Show when={value().required}>
               <p class="rounded-lg bg-surface p-2.5 text-xs text-muted-foreground">

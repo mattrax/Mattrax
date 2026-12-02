@@ -78,6 +78,7 @@ export const rowDeviceHealth = (
     | "endpointSecurityProduct"
     | "endpointSecurityInstalled"
     | "endpointSecurityRunning"
+    | "endpointSecuritySignature"
     | "endpointSecurityCheckedInAt"
     | "endpointSecurityLastDetectionAt"
     | "endpointSecurityLastDetectionSeverity"
@@ -125,6 +126,7 @@ export const rowDeviceHealth = (
     endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
     endpointSecurityInstalled: device.endpointSecurityInstalled,
     endpointSecurityRunning: device.endpointSecurityRunning,
+    endpointSecuritySignature: device.endpointSecuritySignature,
     endpointSecurityProduct: device.endpointSecurityProduct,
     endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
     endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
