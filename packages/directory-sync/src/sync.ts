@@ -4,6 +4,7 @@ import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import type {
+  DirectoryGroupMember,
   DirectoryGroupRecord,
   DirectoryProviderGroupSource,
   DirectoryProviderUserSource,
@@ -50,6 +51,27 @@ export class DirectorySyncTransactionError extends Data.TaggedError(
 const now = () => new Date();
 
 const normalisedEmail = (email: string) => email.trim().toLowerCase();
+
+/**
+ * Which provider owns a directory person when more than one describes them.
+ *
+ * Higher wins. Entra is the tenant's identity system, SCIM is an explicit
+ * provisioning contract, Google is a full directory, a manually created person
+ * is an administrator decision, and ASM is a roster that only knows the people
+ * in Apple's classes. A lower-precedence provider never rewrites a row owned
+ * by a higher one; it can still add class membership through
+ * `DirectoryGroupMember.email`.
+ */
+export const DIRECTORY_SOURCE_PRECEDENCE = {
+  entra: 5,
+  scim: 4,
+  google: 3,
+  manual: 2,
+  asm: 1,
+} as const;
+
+export const directorySourcePrecedence = (source: string): number =>
+  DIRECTORY_SOURCE_PRECEDENCE[source as keyof typeof DIRECTORY_SOURCE_PRECEDENCE] ?? 0;
 
 /**
  * Collapse duplicate people within one provider page.
@@ -254,22 +276,25 @@ export const applyUserPage = (
       // directory and the global account table are never consulted.
       let existing = user.externalId ? byExternalId.get(user.externalId) : undefined;
 
-      // An address already owned by a different directory provider is not
-      // ours to rewrite: two providers in one tenant may both know the person,
-      // and flipping the row between them would churn policy and device
-      // state. Manual/SCIM rows are safe to adopt (the original Entra rule).
+      // An address already owned by a different directory provider is only
+      // adopted when this provider ranks higher. The row then moves to the new
+      // owner (name, address and provider id), which is what makes "run ASM
+      // first, then Entra" converge to the same person as the reverse order.
+      // A lower-precedence provider leaves the row untouched: ASM can add
+      // class membership, but never takes ownership of an Entra/SCIM/Google or
+      // manual person.
       let ownedByOtherProvider = false;
 
       if (!existing && email) {
         const byAddress = byEmail.get(email);
 
-        if (
-          byAddress?.source === source ||
-          byAddress?.source === "manual" ||
-          byAddress?.source === "scim"
-        )
-          existing = byAddress;
-        else if (byAddress) ownedByOtherProvider = true;
+        if (byAddress) {
+          const incoming = directorySourcePrecedence(source);
+          const current = directorySourcePrecedence(byAddress.source);
+
+          if (byAddress.source === source || incoming > current) existing = byAddress;
+          else ownedByOtherProvider = true;
+        }
       }
 
       if (ownedByOtherProvider) continue;
@@ -469,7 +494,9 @@ export const applyGroupPage = (
     );
 
     // Members are matched by provider object id inside this tenant's
-    // directory. One read covers every member of every group on the page.
+    // directory, or by address when the person is owned by another provider
+    // that knows them under a different id. One read covers every member of
+    // every group on the page.
     const memberExternalIds = [
       ...new Set(
         records.flatMap((group) =>
@@ -478,25 +505,45 @@ export const applyGroupPage = (
       ),
     ];
 
-    const memberUsers = memberExternalIds.length
+    const memberEmails = [
+      ...new Set(
+        records.flatMap((group) =>
+          group.members.flatMap((member) => {
+            const email = member.email ? normalisedEmail(member.email) : "";
+
+            return email ? [email] : [];
+          }),
+        ),
+      ),
+    ];
+
+    const memberScope = [
+      memberExternalIds.length ? inArray(schema.user.externalId, memberExternalIds) : undefined,
+      memberEmails.length ? inArray(schema.user.email, memberEmails) : undefined,
+    ].filter((condition): condition is NonNullable<typeof condition> => Boolean(condition));
+
+    const memberUsers = memberScope.length
       ? yield* database
           .select({
             id: schema.user.id,
+            email: schema.user.email,
             externalId: schema.user.externalId,
             disabled: schema.user.disabled,
           })
           .from(schema.user)
-          .where(
-            and(
-              eq(schema.user.organizationId, organizationId),
-              inArray(schema.user.externalId, memberExternalIds),
-            ),
-          )
+          .where(and(eq(schema.user.organizationId, organizationId), or(...memberScope)))
       : [];
 
     const usersByExternalId = new Map(
       memberUsers.flatMap((user) => (user.externalId ? ([[user.externalId, user]] as const) : [])),
     );
+    const usersByEmail = new Map(
+      memberUsers.map((user) => [normalisedEmail(user.email), user] as const),
+    );
+
+    const resolveMember = (member: DirectoryGroupMember) =>
+      usersByExternalId.get(member.externalId) ??
+      (member.email ? usersByEmail.get(normalisedEmail(member.email)) : undefined);
 
     const knownGroupIds = records.flatMap((group) => {
       const existing = groupsByExternalId.get(group.externalId);
@@ -604,7 +651,7 @@ export const applyGroupPage = (
       // add wins over a removal for the same person, which is what "the
       // provider's listing is the union of its entries" means here.
       for (const member of group.members) {
-        const directoryUser = usersByExternalId.get(member.externalId);
+        const directoryUser = resolveMember(member);
 
         if (!directoryUser) continue;
 

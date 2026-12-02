@@ -35,6 +35,7 @@ import {
   AppleMailConfiguration,
   LOCK_SCREEN_MESSAGE_PUSH_RETRY_MS,
   isAppleLockScreenMessageDevice,
+  isAppleSharedIpadSettingsDevice,
   isConfirmedMacOsDevice,
   isTenantApplicationObjectKey,
   parseAppleLockScreenMessageConfiguration,
@@ -87,6 +88,12 @@ import {
 } from "./restrictedSoftwareDelivery.js";
 import { appleDeliveryModeChanged, decideAppleDelivery } from "./deliveryMode.js";
 import { appleStatusItemsForDevice, DEVICE_INFORMATION_BASE_STATUS_ITEMS } from "./statusItems.js";
+import {
+  buildSharedDeviceConfigurationSettings,
+  buildSharedIpadRestrictionsProfile,
+  sharedDeviceConfigurationFromSettingsPayload,
+  sharedIpadRestrictionsProfileIdentifier,
+} from "./sharedIpad.js";
 import {
   APPLE_LOCK_SCREEN_PROFILE_IDENTIFIER_PREFIX,
   appleLockScreenProfileIdentifier,
@@ -4135,6 +4142,191 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         ),
       );
 
+    /** Retry a failed settings command at most once a day. */
+    const SHARED_IPAD_SETTINGS_RETRY_MS = 24 * 60 * 60 * 1000;
+
+    /**
+     * Deliver Apple School Manager's Shared iPad settings.
+     *
+     * The numeric/session values travel as the `Settings` command's
+     * `SharedDeviceConfiguration` item (Apple `mdm/commands/settings.yaml`).
+     * Guest sessions and iCloud access have no keys in that item; they are a
+     * per-device Restrictions `.mobileconfig` installed through the profile
+     * pipeline. Both are scoped to iPads in a device enrollment and both are
+     * skipped entirely unless the tenant enabled education and stored settings.
+     *
+     * Delivery is state-diffed, so an unchanged setting queues nothing, a
+     * changed value or new enrollment queues once, and disabling education
+     * removes the restrictions profile without sending new values.
+     */
+    const syncSharedIpadSettings = (
+      device: DeviceRow,
+      enrollmentMode: string | null,
+      at: Date,
+    ): Effect.Effect<void, never, Db | HttpClient.HttpClient> =>
+      Effect.gen(function* () {
+        const identifier = sharedIpadRestrictionsProfileIdentifier(device.id);
+        const installed = yield* installedLegacyProfiles(device.id, authSecret ?? "");
+        const installedDigest = installed.get(identifier);
+
+        const eligible = isAppleSharedIpadSettingsDevice({
+          proto: device.proto,
+          enrollmentMode: enrollmentMode === "user" ? "user" : null,
+          osEdition: device.osEdition,
+          model: device.model,
+        });
+
+        const [asm] = yield* db
+          .select({
+            educationEnabled: s.appleSchoolManager.educationEnabled,
+            sharedIpadSettings: s.appleSchoolManager.sharedIpadSettings,
+          })
+          .from(s.appleSchoolManager)
+          .where(eq(s.appleSchoolManager.organizationId, device.organizationId))
+          .limit(1);
+
+        const settings =
+          eligible && asm?.educationEnabled === true ? asm.sharedIpadSettings : null;
+
+        if (!settings) {
+          // A device that is no longer in scope (education disabled, or it
+          // stopped being an eligible iPad) must not keep stale restrictions.
+          if (!installedDigest) return;
+
+          yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
+          yield* writeSystemAudit(
+            db,
+            {
+              organizationId: device.organizationId,
+              action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+              targetType: "device",
+              targetId: device.id,
+              deviceId: device.id,
+              protocol: "apple",
+              metadata: { platform: "apple", operation: "remove", trigger: "checkin" },
+            },
+            auditOptions,
+          );
+
+          return;
+        }
+
+        // The Settings command history also contains device-name changes, so
+        // find the newest command that actually carries a shared-device item.
+        const settingsHistory = yield* db
+          .select({
+            payload: s.deviceCommand.payload,
+            status: s.deviceCommand.status,
+            updatedAt: s.deviceCommand.updatedAt,
+          })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              eq(s.deviceCommand.requestType, "Settings"),
+            ),
+          )
+          .orderBy(desc(s.deviceCommand.createdAt))
+          .limit(50);
+
+        const desired = buildSharedDeviceConfigurationSettings(settings);
+        const previous = settingsHistory.find((row) =>
+          sharedDeviceConfigurationFromSettingsPayload(row.payload),
+        );
+        const previousItem = previous
+          ? sharedDeviceConfigurationFromSettingsPayload(previous.payload)
+          : undefined;
+        const unchanged =
+          previousItem !== undefined &&
+          JSON.stringify(previousItem) === JSON.stringify(desired.Settings[0]);
+        const previousUpdatedAt =
+          previous?.updatedAt instanceof Date
+            ? previous.updatedAt.getTime()
+            : previous?.updatedAt
+              ? new Date(previous.updatedAt).getTime()
+              : undefined;
+        const retrying =
+          previous?.status === "failed" &&
+          previousUpdatedAt !== undefined &&
+          at.getTime() - previousUpdatedAt < SHARED_IPAD_SETTINGS_RETRY_MS;
+
+        if (!unchanged || retrying) {
+          yield* queueAppleCommand(device, "Settings", desired, at);
+          yield* writeSystemAudit(
+            db,
+            {
+              organizationId: device.organizationId,
+              action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+              targetType: "device",
+              targetId: device.id,
+              deviceId: device.id,
+              protocol: "apple",
+              metadata: {
+                platform: "apple",
+                operation: "settings",
+                temporarySessionOnly: settings.temporarySessionOnly,
+                maximumUsers: settings.maximumUsers,
+                temporarySessionTimeoutSeconds: settings.temporarySessionTimeoutSeconds,
+                trigger: "checkin",
+              },
+            },
+            auditOptions,
+          );
+        }
+
+        const profile = yield* Effect.promise(() =>
+          buildSharedIpadRestrictionsProfile({ deviceId: device.id, settings }),
+        );
+        const digest = yield* Effect.promise(() => profileDigest(profile.content));
+
+        if (installedDigest === digest) return;
+
+        // One profile command is in flight at a time; a queued install already
+        // carries this exact content, so wait for its result instead of
+        // stacking a duplicate on every check-in.
+        const [activeProfile] = yield* db
+          .select({ id: s.deviceCommand.id })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+            ),
+          )
+          .limit(1);
+
+        if (activeProfile) return;
+
+        yield* queueAppleCommand(device, "InstallProfile", installProfilePayload(profile), at);
+        yield* writeSystemAudit(
+          db,
+          {
+            organizationId: device.organizationId,
+            action: SYSTEM_AUDIT_ACTIONS.deviceSharedIpadSettingsPushed,
+            targetType: "device",
+            targetId: device.id,
+            deviceId: device.id,
+            protocol: "apple",
+            metadata: {
+              platform: "apple",
+              operation: "install",
+              guestSessionAllowed: settings.guestSessionAllowed,
+              allowIcloud: settings.allowIcloud,
+              trigger: "checkin",
+            },
+          },
+          auditOptions,
+        );
+      }).pipe(
+        // A settings delivery failure must never fail the device's check-in.
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `Failed to sync Shared iPad settings for ${device.id}: ${String(error)}`,
+          ),
+        ),
+      );
+
     /**
      * Dynamic group membership must not make a device check-in fail. A group
      * that cannot be evaluated is retried on the next check-in and by daily
@@ -7138,6 +7330,10 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               at,
             );
 
+            // Apple School Manager's Shared iPad settings are device-wide and
+            // independent of policy delivery.
+            yield* syncSharedIpadSettings(device, appleState?.enrollmentMode ?? null, at);
+
             const delivery = yield* deliverQueuedCommand(device, null, at);
 
             if (delivery) return { _tag: "Command" as const, ...delivery };
@@ -8098,6 +8294,7 @@ export * from "./deliveryMode.js";
 export * from "./statusItems.js";
 export * from "./policy.js";
 export * from "./legacyDelivery.js";
+export * from "./sharedIpad.js";
 
 export {
   certificateMaterialKey,

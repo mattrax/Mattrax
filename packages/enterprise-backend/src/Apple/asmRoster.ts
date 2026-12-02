@@ -52,6 +52,10 @@ export const applyAsmRoster = (
   mapping: AsmRosterMapping,
 ): Effect.Effect<AsmRosterApplyResult, unknown> =>
   Effect.gen(function* () {
+    const emailByExternalId = new Map(
+      mapping.users.map((user) => [user.externalId, user.email] as const),
+    );
+
     const directory: DirectoryUserDirectory<never> = {
       provider: ASM_DIRECTORY_PROVIDER,
       discoverUsers: () =>
@@ -63,7 +67,10 @@ export const applyAsmRoster = (
             disabled: false,
             orgUnit: user.roles.length ? user.roles.join(", ") : undefined,
           })),
-          authoritative: true,
+          // Removal is reconciled below, where a person still linked to a
+          // device or policy can be kept even though Apple no longer lists
+          // them.
+          authoritative: false,
         }),
       discoverGroups: () =>
         Effect.succeed({
@@ -71,23 +78,173 @@ export const applyAsmRoster = (
             externalId: klass.externalId,
             name: klass.name,
             description: klass.description,
-            members: klass.membershipExternalIds.map((externalId) => ({ externalId })),
+            members: klass.membershipExternalIds.map((externalId) => ({
+              externalId,
+              // A person Entra/SCIM already owns keeps that provider's id.
+              // The address lets the group phase resolve the same person and
+              // add the ASM class membership without taking the row over.
+              ...(emailByExternalId.get(externalId)
+                ? { email: emailByExternalId.get(externalId)! }
+                : {}),
+            })),
           })),
-          authoritative: true,
+          // ASM membership is additive. Classes and members that disappear
+          // are reconciled below so a class group row and its non-ASM members
+          // survive.
+          authoritative: false,
         }),
       resolveProfile: () => Effect.succeed(null),
       validate: () => Effect.succeed({ ok: true }),
     };
 
     const result = yield* syncDirectory({ db, organizationId, directory });
+    const reconciled = yield* reconcileAsmRosterRemovals(db, organizationId, mapping);
     const boundChannels = yield* bindAsmSharedIpadChannels(db, organizationId, mapping.users);
 
     return {
       users: result.users,
       classes: result.groups,
-      changedUsers: result.changedUserIds.length,
+      changedUsers: result.changedUserIds.length + reconciled,
       boundChannels,
     };
+  });
+
+/**
+ * Retire ASM directory state that the latest full listing no longer contains.
+ *
+ * Apple's Roster API returns the complete roster, but it is not the only owner
+ * of a person or a class: Entra/SCIM win a shared person, and a device link or
+ * an explicit policy assignment means an ASM person still has a reason to
+ * exist. ASM therefore removes only what it owns:
+ *
+ * - a person still `source = 'asm'` that vanished from the roster is disabled
+ *   when nothing links them to a device or policy, and kept intact otherwise;
+ * - a class that vanished keeps its group row and every membership belonging
+ *   to a person another provider owns. Only memberships of ASM-owned people
+ *   are deleted. A later roster run that lists the class again restores them.
+ *
+ * Counting the state that changed lets the caller wake the same devices a
+ * directory delivery would.
+ */
+const reconcileAsmRosterRemovals = (
+  db: EnterpriseDb,
+  organizationId: string,
+  mapping: AsmRosterMapping,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    let changed = 0;
+
+    const seenUsers = new Set(mapping.users.map((user) => user.externalId));
+    const asmUsers = yield* db
+      .select({ id: schema.user.id, externalId: schema.user.externalId })
+      .from(schema.user)
+      .where(
+        and(eq(schema.user.organizationId, organizationId), eq(schema.user.source, "asm")),
+      );
+
+    const staleUsers = asmUsers.filter(
+      (user) => !user.externalId || !seenUsers.has(user.externalId),
+    );
+
+    if (staleUsers.length) {
+      const ids = staleUsers.map((user) => user.id);
+
+      // A device link or an explicit policy keeps the person even when Apple
+      // stops listing them. These reads are per tenant and bounded by the
+      // stale set, which is normally a handful of leavers.
+      const deviceLinks = yield* db
+        .select({ userId: schema.deviceUser.userId })
+        .from(schema.deviceUser)
+        .where(inArray(schema.deviceUser.userId, ids));
+      const appleLinks = yield* db
+        .select({ userId: schema.deviceAppleUser.directoryUserId })
+        .from(schema.deviceAppleUser)
+        .where(inArray(schema.deviceAppleUser.directoryUserId, ids));
+      const byodLinks = yield* db
+        .select({ userId: schema.appleByodEnrollment.directoryUserId })
+        .from(schema.appleByodEnrollment)
+        .where(inArray(schema.appleByodEnrollment.directoryUserId, ids));
+      const policyLinks = yield* db
+        .select({ userId: schema.userPolicy.userId })
+        .from(schema.userPolicy)
+        .where(inArray(schema.userPolicy.userId, ids));
+      const licenceLinks = yield* db
+        .select({ userId: schema.userVppAssignment.userId })
+        .from(schema.userVppAssignment)
+        .where(inArray(schema.userVppAssignment.userId, ids));
+
+      const owned = new Set<string>();
+      for (const row of [...deviceLinks, ...appleLinks, ...byodLinks, ...policyLinks, ...licenceLinks])
+        if (row.userId) owned.add(row.userId);
+
+      const removable = ids.filter((id) => !owned.has(id));
+
+      if (removable.length) {
+        yield* db
+          .update(schema.user)
+          .set({ disabled: true, updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.user.organizationId, organizationId),
+              inArray(schema.user.id, removable),
+            ),
+          );
+        yield* db
+          .delete(schema.userGroupMember)
+          .where(inArray(schema.userGroupMember.userId, removable));
+        changed += removable.length;
+      }
+    }
+
+    const seenClasses = new Set(mapping.classes.map((klass) => klass.externalId));
+    const asmGroups = yield* db
+      .select({ id: schema.userGroup.id, externalId: schema.userGroup.externalId })
+      .from(schema.userGroup)
+      .where(
+        and(
+          eq(schema.userGroup.organizationId, organizationId),
+          eq(schema.userGroup.source, "asm"),
+        ),
+      );
+
+    const staleGroupIds = asmGroups
+      .filter((group) => !group.externalId || !seenClasses.has(group.externalId))
+      .map((group) => group.id);
+
+    if (staleGroupIds.length) {
+      const memberships = yield* db
+        .select({
+          groupId: schema.userGroupMember.groupId,
+          userId: schema.userGroupMember.userId,
+        })
+        .from(schema.userGroupMember)
+        .where(inArray(schema.userGroupMember.groupId, staleGroupIds));
+
+      if (memberships.length) {
+        const memberIds = [...new Set(memberships.map((member) => member.userId))];
+        const members = yield* db
+          .select({ id: schema.user.id, source: schema.user.source })
+          .from(schema.user)
+          .where(inArray(schema.user.id, memberIds));
+        const asmMemberIds = new Set(
+          members.filter((member) => member.source === "asm").map((member) => member.id),
+        );
+
+        if (asmMemberIds.size) {
+          yield* db
+            .delete(schema.userGroupMember)
+            .where(
+              and(
+                inArray(schema.userGroupMember.groupId, staleGroupIds),
+                inArray(schema.userGroupMember.userId, [...asmMemberIds]),
+              ),
+            );
+          changed += asmMemberIds.size;
+        }
+      }
+    }
+
+    return changed;
   });
 
 /**

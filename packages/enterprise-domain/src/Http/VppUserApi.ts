@@ -1,12 +1,13 @@
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
+  VppAssignmentsResponse,
   VppAssignUsersRequest,
   VppAssignUsersResponse,
   VppReleaseUsersRequest,
   VppReleaseUsersResponse,
 } from "../Apple.js";
-import { EnterpriseAppleWriteErrors } from "../Errors.js";
-import { TenantAdamIdParam } from "./Params.js";
+import { EnterpriseAppleReadErrors, EnterpriseAppleWriteErrors } from "../Errors.js";
+import { TenantAdamIdParam, TenantParam } from "./Params.js";
 
 /**
  * User-based Apps & Books assignment lives in its own group.
@@ -23,6 +24,13 @@ export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
       params: TenantAdamIdParam,
       payload: VppAssignUsersRequest,
       success: VppAssignUsersResponse,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("listVppAssignments", "/v1/tenants/:tenantId/vpp/assignments", {
+      error: EnterpriseAppleReadErrors,
+      params: TenantParam,
+      success: VppAssignmentsResponse,
     }),
   )
   .add(

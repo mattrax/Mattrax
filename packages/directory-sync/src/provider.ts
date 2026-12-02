@@ -56,6 +56,13 @@ export type DirectoryUserRecord = {
 
 export type DirectoryGroupMember = {
   readonly externalId: string;
+  /**
+   * Alternate address used to resolve a member already owned by another
+   * provider. A roster provider (ASM) can describe a class this person belongs
+   * to even when the person row is owned by Entra or SCIM under a different
+   * provider id.
+   */
+  readonly email?: string;
   /** Present when the provider reports a membership removal. */
   readonly removed?: boolean;
 };

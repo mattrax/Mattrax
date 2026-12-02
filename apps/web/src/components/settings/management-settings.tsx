@@ -1508,9 +1508,10 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                         <div>
                           <p class="font-medium text-foreground">Shared iPad settings</p>
                           <p class="text-xs leading-relaxed text-muted-foreground">
-                            Stored per tenant. Delivery through the Shared Device Configuration
-                            settings command is not wired yet, so changing these values records
-                            intent but does not alter an enrolled iPad.
+                            Delivered only to supervised iPads in Shared iPad mode. These values
+                            do not affect a normal iPad, iPhone or Mac. Changes are applied on
+                            the device's next check-in; Apple does not report whether a device is
+                            currently in Shared iPad mode.
                           </p>
                         </div>
                         <CheckboxField

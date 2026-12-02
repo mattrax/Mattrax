@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applyUserPage } from "@mattrax/directory-sync";
 import { applyAsmRoster } from "../src/Apple/asmRoster.ts";
 import { makeAsmStore } from "../src/Apple/asmStore.ts";
 import { makeDb, runEffect } from "./helpers.js";
@@ -81,8 +82,14 @@ describe("ASM Drizzle store", () => {
   });
 });
 
+const memberEmails = (db: ReturnType<typeof makeDb>, groupId: string) =>
+  db.store.user_group_member
+    .filter((member: any) => member.groupId === groupId)
+    .map((member: any) => db.store.user.find((user: any) => user.id === member.userId)?.email)
+    .sort();
+
 describe("ASM roster directory mapping", () => {
-  it("adopts manual people, skips another provider's people, and reconciles classes", async () => {
+  it("never takes ownership from a higher-precedence source but adds class membership", async () => {
     const db = makeDb();
 
     seedUser(db, { id: "manual-1", email: "ada@acme.test", source: "manual" });
@@ -130,11 +137,11 @@ describe("ASM roster directory mapping", () => {
       }),
     );
 
-    expect(result.users).toBe(2);
+    expect(result.users).toBe(1);
     expect(result.classes).toBe(1);
 
     const ada = db.store.user.find((user: any) => user.email === "ada@acme.test");
-    expect(ada).toMatchObject({ id: "manual-1", source: "asm", externalId: "asm-ada" });
+    expect(ada).toMatchObject({ id: "manual-1", source: "manual", externalId: null });
 
     const grace = db.store.user.find((user: any) => user.email === "grace@acme.test");
     expect(grace).toMatchObject({ id: "entra-1", source: "entra", externalId: "entra-grace" });
@@ -148,13 +155,16 @@ describe("ASM roster directory mapping", () => {
     );
     expect(group).toMatchObject({ source: "asm", name: "Maths" });
 
-    const memberEmails = db.store.user_group_member
-      .filter((member: any) => member.groupId === group.id)
-      .map((member: any) => db.store.user.find((user: any) => user.id === member.userId)?.email)
-      .sort();
-    expect(memberEmails).toEqual(["ada@acme.test", "new@acme.test"]);
+    // Class membership is additive even when the person is owned elsewhere.
+    expect(memberEmails(db, group.id)).toEqual([
+      "ada@acme.test",
+      "grace@acme.test",
+      "new@acme.test",
+    ]);
 
-    // A later listing that omits the class and the person is authoritative.
+    // A later listing that omits the class and the person is authoritative for
+    // ASM's own rows: the person is disabled, ASM memberships go, but the class
+    // row and its non-ASM members survive.
     await runEffect(
       applyAsmRoster(db, organizationId, {
         users: [
@@ -175,8 +185,123 @@ describe("ASM roster directory mapping", () => {
     expect(db.store.user.find((user: any) => user.email === "new@acme.test")?.disabled).toBe(true);
     expect(
       db.store.user_group.find((candidate: any) => candidate.externalId === "asm-class-1"),
-    ).toBeUndefined();
+    ).toMatchObject({ source: "asm" });
+    expect(memberEmails(db, group.id)).toEqual(["ada@acme.test", "grace@acme.test"]);
     expect(grace).toMatchObject({ source: "entra" });
+  });
+
+  it("lets Entra take ownership when the roster ran first, preserving ASM classes", async () => {
+    const db = makeDb();
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [
+          {
+            externalId: "asm-ada",
+            email: "ada@acme.test",
+            name: "Ada from ASM",
+            roles: ["Student"],
+            locationIds: [],
+          },
+        ],
+        classes: [
+          {
+            externalId: "asm-class-1",
+            name: "Maths",
+            membershipExternalIds: ["asm-ada"],
+          },
+        ],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    const asmUser = db.store.user.find((user: any) => user.email === "ada@acme.test");
+    expect(asmUser).toMatchObject({ source: "asm", externalId: "asm-ada" });
+
+    await runEffect(
+      applyUserPage(
+        db,
+        [
+          {
+            externalId: "entra-ada",
+            email: "ada@acme.test",
+            name: "Ada from Entra",
+          },
+        ],
+        {
+          organizationId,
+          source: "entra",
+          seenExternalIds: new Set(),
+          changedUserIds: new Set(),
+          at: now,
+        },
+      ),
+    );
+
+    const owned = db.store.user.find((user: any) => user.email === "ada@acme.test");
+    expect(owned).toMatchObject({
+      id: asmUser.id,
+      source: "entra",
+      externalId: "entra-ada",
+      name: "Ada from Entra",
+    });
+
+    const group = db.store.user_group.find(
+      (candidate: any) => candidate.externalId === "asm-class-1",
+    );
+    expect(memberEmails(db, group.id)).toEqual(["ada@acme.test"]);
+  });
+
+  it("keeps a vanished ASM person that still owns a device or policy", async () => {
+    const db = makeDb();
+
+    seedUser(db, {
+      id: "asm-linked",
+      email: "linked@acme.test",
+      source: "asm",
+      externalId: "asm-linked",
+    });
+    seedUser(db, {
+      id: "asm-policied",
+      email: "policied@acme.test",
+      source: "asm",
+      externalId: "asm-policied",
+    });
+    seedUser(db, {
+      id: "asm-gone",
+      email: "gone@acme.test",
+      source: "asm",
+      externalId: "asm-gone",
+    });
+
+    db.store.device_user.push({
+      organizationId,
+      deviceId: "device-1",
+      userId: "asm-linked",
+      source: "manual",
+      createdAt: now,
+    });
+    db.store.user_policy.push({
+      organizationId,
+      userId: "asm-policied",
+      policyId: "policy-1",
+      mode: "include",
+      createdAt: now,
+    });
+
+    await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+
+    expect(db.store.user.find((user: any) => user.id === "asm-linked")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "asm-policied")?.disabled).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "asm-gone")?.disabled).toBe(true);
   });
 
   it("links Shared iPad channels for display without verifying the person", async () => {

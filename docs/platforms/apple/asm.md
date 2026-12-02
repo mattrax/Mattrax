@@ -24,9 +24,10 @@ independently instead of pretending one credential covers both.
 | Apple Classroom live lessons | Classroom app / teacher device | No |
 
 The Roster API is a full listing, not a delta. Apple syncs ASM from the school's SIS about
-once a day, so Mattrax treats every run as authoritative: people Apple no longer returns
-are disabled and classes it no longer returns are removed. Device links and audit history
-are retained.
+once a day, so Mattrax treats every run as authoritative for ASM-owned state: people Apple
+no longer returns are disabled when nothing else owns them, and a class Apple no longer
+returns loses only its ASM-owned memberships. Class group rows, non-ASM members, device
+links and audit history are retained.
 
 ## Connect the ASM API account
 
@@ -117,19 +118,28 @@ than persisting one.
   mapping but are not persisted on the directory person.
 - Each class becomes a directory group with `source = 'asm'`; instructors and students
   become group members.
-- Deduplication follows the shared directory pipeline: an existing manual or SCIM person
-  with the same address is adopted and attributed to ASM; a person already owned by Entra
-  or Google Workspace is left with its original provider and the ASM record is skipped.
-  Two ASM ids with the same address keep the first and report the duplicate.
+- Precedence is `Entra > SCIM > Google > manual > ASM`. When two sources describe the same
+  address, the higher source owns the row: its name, address and provider id win. ASM never
+  takes over an Entra, SCIM, Google or manual person; it only adds class membership to that
+  person (matched by address). Running the roster before or after Entra therefore converges
+  on the same row. Two ASM ids with the same address keep the first and report the
+  duplicate.
+- Classes sync membership additively. A class group keeps its row and every member owned by
+  another provider; only memberships of ASM-owned people are added or, when Apple stops
+  listing the class, removed.
+- An ASM person that disappears from the roster is disabled only when ASM still owns the row
+  and nothing else depends on them. A device link, BYOD link, direct policy assignment or
+  VPP assignment keeps the person enabled so existing targeting is not silently lost.
 - After applying the roster, Shared iPad user channels whose Managed Apple Account matches
   an ASM user are linked for display and audit. This binding is **unverified** on purpose:
   a device-signed Shared iPad login proves the device, not the person, so user-scoped policy
   still requires a certificate or an operator-verified binding. Promote it manually in the
   device's user list once the person is confirmed.
 
-Disconnecting the Roster credential retires the ASM directory rows through the same
-authoritative path: ASM people are disabled and ASM classes are removed, while device links
-and audit history remain.
+Disconnecting the Roster credential retires ASM-owned state through the same rules: ASM
+people without another owner or device/policy link are disabled, ASM class memberships are
+removed, and class group rows plus non-ASM members remain. Device links and audit history
+are never touched.
 
 ## Education settings
 
@@ -142,10 +152,29 @@ Shared iPad values:
 - guest sessions;
 - iCloud access.
 
-The values are validated before storage and shown in the dashboard. Mattrax does not yet
-send the Shared Device Configuration settings command to a device, so changing them records
-intent but does not alter an enrolled iPad. Use a configuration profile/command from your
-existing workflow until that delivery path ships.
+The values are validated before storage and delivered on the device's next MDM check-in:
+
+- `maximumUsers` → Apple's `SharedDeviceConfiguration` `ResidentUsers`;
+- `temporarySessionOnly` → `TemporarySessionOnly`;
+- `temporarySessionTimeoutSeconds` → `TemporarySessionTimeout`.
+
+Apple does not expose these as a configuration-profile payload. The supported interface is
+the MDM `Settings` command with `Item = SharedDeviceConfiguration` (Apple's
+`mdm/commands/settings.yaml`); unset numeric values are omitted. Guest sessions
+(`allowSharedDeviceTemporarySession`) and iCloud access (Apple's `allowCloud*`
+restrictions) have no keys in that item, so they ship as a small per-device
+`com.apple.applicationaccess` restrictions profile through the normal `InstallProfile`
+pipeline.
+
+Delivery is scoped to iPads in a device (ADE) enrollment; a User Enrollment is BYOD and is
+never supervised, so it receives nothing. Apple does not report the device's current Shared
+iPad mode, so the settings only take effect on an iPad actually running Shared iPad. There
+is no live-ASM validation of this path: see the verification note below.
+
+Changes are diffed against the device's command history, so an unchanged setting sends
+nothing, a changed value is queued once, and a new enrollment receives the current values on
+its first check-in. Disabling education queues removal of the restrictions profile and sends
+no new values.
 
 ## API summary
 
@@ -171,5 +200,9 @@ The credential, device and roster paths are implemented behind the existing inje
 Apple client and covered by hermetic tests (pagination, duplicate identifiers, removal,
 credential expiry, permissions, audit and failure handling). They have **not** been run
 against a live ASM tenant. The Roster API's real consent flow and Apple's grade/role fields
-should be validated in a school sandbox before relying on the importer. Shared iPad
-settings are stored and surfaced, but the settings command is not delivered yet.
+should be validated in a school sandbox before relying on the importer. Roster and Shared
+Device response shapes are fixture-tested, not validated against a live ASM tenant.
+
+Shared iPad delivery is fixture-tested for the settings command keys, iPad/supervision
+scope, re-delivery and removal. Apple Classroom live lessons, Managed Apple Account creation
+and SIS/gradebook data remain out of scope.

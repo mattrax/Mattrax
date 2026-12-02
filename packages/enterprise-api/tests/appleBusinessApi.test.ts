@@ -1232,7 +1232,7 @@ describe("Apple School Manager API flow", () => {
     });
 
     const synced = await runEffect(service.syncAsmRoster(request(headers), organizationId));
-    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 1 });
+    expect(synced).toMatchObject({ users: 1, classes: 1, changedUsers: 0 });
 
     expect(db.store.user.find((user: any) => user.email === "ada@acme.test")).toMatchObject({
       source: "asm",

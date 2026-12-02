@@ -40859,6 +40859,11 @@ export const enterpriseVppUserHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseVppUserApi>,
 ) =>
   handlers
+    .handle("listVppAssignments", ({ request, params }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listVppAssignments(request, params.tenantId),
+      ),
+    )
     .handle("assignVppUsers", ({ request, params, payload }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.assignVppUsers(request, params.tenantId, params.adamId, payload),
@@ -42032,11 +42037,6 @@ export const enterpriseHandlers = (
     .handle("listVppAssets", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listVppAssets(request, params.tenantId),
-      ),
-    )
-    .handle("listVppAssignments", ({ request, params }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.listVppAssignments(request, params.tenantId),
       ),
     )
     .handle("installVppAsset", ({ request, params, payload }) =>

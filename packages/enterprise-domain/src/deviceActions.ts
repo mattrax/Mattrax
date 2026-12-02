@@ -343,6 +343,24 @@ export const isAppleLockScreenMessageDevice = (input: DeviceActionInput): boolea
 };
 
 /**
+ * Shared iPad settings are only meaningful on an iPad in a device (ADE)
+ * enrollment. A User Enrollment is BYOD and never supervised, so it must never
+ * receive the SharedDeviceConfiguration command or restrictions profile.
+ *
+ * Apple does not report the device's Shared iPad mode; the command is accepted
+ * only when the device is actually in that mode. Matching the iPad identity
+ * and a device enrollment is the strongest signal available before delivery.
+ */
+export const isAppleSharedIpadSettingsDevice = (input: DeviceActionInput): boolean => {
+  if (input.proto !== "apple") return false;
+  if (input.enrollmentMode === "user") return false;
+
+  const identity = `${input.osEdition ?? ""} ${input.model ?? ""}`;
+
+  return /ipad/i.test(identity);
+};
+
+/**
  * Apple implements `EnableLostMode`, `DisableLostMode`, `PlayLostModeSound`
  * and `DeviceLocation` for supervised iPhone and iPadOS only. macOS, tvOS and
  * visionOS have no such commands, and an Apple User Enrollment (BYOD) device is
