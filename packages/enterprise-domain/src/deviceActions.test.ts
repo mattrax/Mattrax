@@ -40,7 +40,12 @@ describe("deviceAvailableActions", () => {
   });
 
   it("offers Android's full command set including retirement", () => {
-    const actions = deviceAvailableActions({ proto: "android", status: "enrolled" });
+    const actions = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "COMPANY_OWNED",
+      managementMode: "PROFILE_OWNER",
+    });
 
     expect(actions).toEqual(
       expect.arrayContaining([
@@ -137,6 +142,155 @@ describe("deviceAvailableActions", () => {
   it("offers no commands until the device is enrolled", () => {
     expect(deviceAvailableActions({ proto: "win", status: "unenrolled" })).toEqual([]);
     expect(deviceAvailableActions({ proto: "win", status: "unenrolling" })).toEqual(["unenroll"]);
+  });
+
+  it("offers selective wipe instead of a full erase on BYOD devices", () => {
+    const appleByod = deviceAvailableActions({
+      proto: "apple",
+      status: "enrolled",
+      enrollmentMode: "user",
+    });
+
+    expect(appleByod).toContain("selective-wipe");
+    expect(appleByod).not.toContain("wipe");
+    // Return to Service is an EraseDevice option, so it is never offered on a
+    // BYOD device either.
+    expect(appleByod).not.toContain("return-to-service");
+
+    const androidByod = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "PERSONALLY_OWNED",
+      managementMode: "PROFILE_OWNER",
+    });
+
+    expect(androidByod).toContain("selective-wipe");
+    expect(androidByod).not.toContain("wipe");
+  });
+
+  it("fails closed when Android ownership or management mode is unknown", () => {
+    const unknown = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: null,
+      managementMode: null,
+    });
+
+    expect(unknown).not.toContain("wipe");
+    expect(unknown).not.toContain("selective-wipe");
+
+    const profileOwnerWithoutOwnership = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: null,
+      managementMode: "PROFILE_OWNER",
+    });
+
+    expect(profileOwnerWithoutOwnership).not.toContain("selective-wipe");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "android", status: "enrolled", ownership: null },
+        "wipe",
+      ),
+    ).toContain("ownership has not been reported");
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "android", status: "enrolled", ownership: null },
+        "selective-wipe",
+      ),
+    ).toContain("ownership has not been reported");
+  });
+
+  it("keeps selective wipe when a device reports an unrelated capability list", () => {
+    const actions = deviceAvailableActions({
+      proto: "apple",
+      status: "enrolled",
+      enrollmentMode: "user",
+      capabilities: ["lock", "restart"],
+    });
+
+    expect(actions).toContain("selective-wipe");
+    expect(actions).not.toContain("wipe");
+    expect(actions).not.toContain("return-to-service");
+  });
+
+  it("refuses selective wipe on an Android Device Owner", () => {
+    const deviceOwner = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "PERSONALLY_OWNED",
+      managementMode: "DEVICE_OWNER",
+    });
+
+    expect(deviceOwner).not.toContain("selective-wipe");
+    expect(
+      deviceActionUnavailableReason(
+        {
+          proto: "android",
+          status: "enrolled",
+          ownership: "PERSONALLY_OWNED",
+          managementMode: "DEVICE_OWNER",
+        },
+        "selective-wipe",
+      ),
+    ).toContain("Device Owner");
+  });
+
+  it("keeps a full erase and does not offer selective wipe on managed hardware", () => {
+    const supervisedApple = deviceAvailableActions({ proto: "apple", status: "enrolled" });
+
+    expect(supervisedApple).toContain("wipe");
+    expect(supervisedApple).not.toContain("selective-wipe");
+
+    const companyAndroid = deviceAvailableActions({
+      proto: "android",
+      status: "enrolled",
+      ownership: "COMPANY_OWNED",
+      managementMode: "PROFILE_OWNER",
+    });
+
+    expect(companyAndroid).toContain("wipe");
+    expect(companyAndroid).not.toContain("selective-wipe");
+    expect(deviceAvailableActions({ proto: "win", status: "enrolled" })).not.toContain(
+      "selective-wipe",
+    );
+  });
+
+  it("explains the BYOD destructive-action limits", () => {
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "apple", status: "enrolled", enrollmentMode: "user" },
+        "wipe",
+      ),
+    ).toContain("Use selective wipe");
+
+    expect(
+      deviceActionUnavailableReason(
+        {
+          proto: "android",
+          status: "enrolled",
+          ownership: "PERSONALLY_OWNED",
+          managementMode: "PROFILE_OWNER",
+        },
+        "wipe",
+      ),
+    ).toContain("Use selective wipe");
+
+    expect(
+      deviceActionUnavailableReason({ proto: "win", status: "enrolled" }, "selective-wipe"),
+    ).toContain("no BYOD management channel");
+
+    expect(
+      deviceActionUnavailableReason({ proto: "apple", status: "enrolled" }, "selective-wipe"),
+    ).toContain("only available on Apple User Enrollment");
+
+    expect(
+      deviceActionUnavailableReason(
+        { proto: "apple", status: "enrolled", enrollmentMode: "user" },
+        "return-to-service",
+      ),
+    ).toContain("Use selective wipe");
   });
 
   it("explains why Windows sync is unavailable", () => {

@@ -373,10 +373,22 @@ export function useDeviceRemoteActions(
 
   const command = useMutation(() => ({
     meta: { inlineError: true },
-    mutationFn: (payload: DeviceCommandPayload) =>
-      scope.enterprise.deviceAction(scope.tenantId, scope.deviceId, payload),
-    onSuccess: async (result) => {
+    mutationFn: async (payload?: DeviceCommandPayload) => {
+      const value = payload ?? { action: "sync" as const };
+
+      return {
+        action: value.action,
+        result: await scope.enterprise.deviceAction(scope.tenantId, scope.deviceId, value),
+      };
+    },
+    onSuccess: async ({ action, result }) => {
       setLockPin(result.pin ?? null);
+
+      if (action === "selective-wipe")
+        scope.toast.success("Selective wipe requested", {
+          description:
+            "Only organisation data is removed. The device leaves management and must be enrolled again to use work apps.",
+        });
 
       if (result.returnToService) {
         const summary = result.returnToService;

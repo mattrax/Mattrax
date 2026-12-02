@@ -580,3 +580,73 @@ describe("configuration scope validation", () => {
     ).resolves.toContain("has no user scope on macOS");
   });
 });
+
+describe("Apple app protection policy", () => {
+  it("delivers managed open-in and pasteboard restrictions as a legacy profile", async () => {
+    const profile = await buildLegacyProfile(
+      row({
+        kind: "mttx.appProtection",
+        data: { blockCopyPaste: true, blockSaveAs: true },
+      }),
+    );
+
+    expect(profile?.contentType).toBe("application/x-apple-aspen-config");
+    const text = new TextDecoder().decode(profile!.content);
+    expect(text).toContain("com.apple.applicationaccess");
+    expect(text).toContain("<key>allowOpenFromManagedToUnmanaged</key><false/>");
+    expect(text).toContain("<key>allowOpenFromUnmanagedToManaged</key><false/>");
+    expect(text).toContain("<key>requireManagedPasteboard</key><true/>");
+  });
+
+  it("publishes the profile as a declarative legacy configuration", async () => {
+    const declaration = await buildConfigurationDeclaration(
+      row({ kind: "mttx.appProtection", data: { blockSaveAs: true } }),
+      context,
+    );
+
+    expect(declaration).toMatchObject({
+      Type: "com.apple.configuration.legacy",
+      Identifier: "policy-1:mttx.appProtection",
+    });
+    expect((declaration!.Payload as { ProfileURL: string }).ProfileURL).toContain(
+      "/mdm/apple/profiles/",
+    );
+  });
+
+  it("does not create an Apple profile for Android-only settings", async () => {
+    const profile = await buildLegacyProfile(
+      row({
+        kind: "mttx.appProtection",
+        data: { requireWorkProfileLock: true, encryptWorkData: true },
+      }),
+    );
+
+    expect(profile).toBeNull();
+
+    const declaration = await buildConfigurationDeclaration(
+      row({
+        kind: "mttx.appProtection",
+        data: { requireWorkProfileLock: true },
+      }),
+      context,
+    );
+
+    expect(declaration).toBeNull();
+  });
+
+  it("validates the app protection payload", async () => {
+    await expect(
+      Effect.runPromise(validateConfiguration("mttx.appProtection", { requireWorkProfileLock: true })),
+    ).resolves.toBeUndefined();
+
+    const problem = (data: Schema.Json, scope: "device" | "user" = "device") =>
+      Effect.runPromise(
+        validateConfiguration("mttx.appProtection", data, { scope }).pipe(Effect.flip),
+      );
+
+    await expect(problem({ blockCopyPaste: "yes" } as never)).resolves.toContain(
+      "must be a boolean",
+    );
+    await expect(problem({}, "user")).resolves.toContain("device policy");
+  });
+});

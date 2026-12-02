@@ -308,6 +308,18 @@ describe("buildPolicySummaryQuery", () => {
   });
 });
 
+describe("App protection declarability", () => {
+  const kind = "mttx.appProtection";
+
+  it("is declarable only when it carries an Apple projection", () => {
+    expect(isDeclarableAppleKind(kind, { blockCopyPaste: true })).toBe(true);
+    expect(isDeclarableAppleKind(kind, { blockSaveAs: true })).toBe(true);
+    expect(isDeclarableAppleKind(kind, { requireWorkProfileLock: true })).toBe(false);
+    expect(isDeclarableAppleKind(kind, { encryptWorkData: true })).toBe(false);
+    expect(isDeclarableAppleKind(kind)).toBe(false);
+  });
+});
+
 describe("OS update declarability", () => {
   const kind = "mttx.apple.osUpdate.macos";
 

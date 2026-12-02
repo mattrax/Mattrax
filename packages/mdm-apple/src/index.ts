@@ -178,7 +178,11 @@ import {
   writeSystemAudit,
 } from "@mattrax/mdm-core";
 import type { SystemAuditOptions } from "@mattrax/mdm-core";
-import { describeSkippedConfigurations, scopeConfigurationsToDevice } from "@mattrax/mdm-core";
+import {
+  appleAppProtectionDeliverable,
+  describeSkippedConfigurations,
+  scopeConfigurationsToDevice,
+} from "@mattrax/mdm-core";
 import type { SkippedConfiguration } from "@mattrax/mdm-core";
 
 import { isScriptProfileIdentifier, planScriptProfileChanges } from "@mattrax/mdm-core";
@@ -587,10 +591,26 @@ const scopedConfigurations = (
           : `direct:${configuration.policyId}`,
     }));
 
+    const [appleDelivery] = yield* db
+      .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+      .from(s.deviceApple)
+      .where(eq(s.deviceApple.deviceId, device.id))
+      .limit(1);
+    const enrollmentMode = appleDelivery?.enrollmentMode ?? null;
+
     const scoped = yield* Effect.promise(() =>
-      scopeConfigurationsToDevice<ScopedConfiguration>(rows, device, mode, {
-        apple: applePolicySupport,
-      }),
+      scopeConfigurationsToDevice<ScopedConfiguration>(
+        rows,
+        {
+          proto: device.proto,
+          osEdition: device.osEdition,
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          enrollmentMode,
+        },
+        mode,
+        { apple: applePolicySupport },
+      ),
     );
     const deliveryEligible = scoped.delivered.filter(
       (configuration) =>
@@ -1054,6 +1074,13 @@ const userDeclarationItems = (
     const db = yield* Db;
     const effective = yield* resolveEffectivePolicyForUser(db, device, directoryUserId);
 
+    const [appleDelivery] = yield* db
+      .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+      .from(s.deviceApple)
+      .where(eq(s.deviceApple.deviceId, device.id))
+      .limit(1);
+    const enrollmentMode = appleDelivery?.enrollmentMode ?? null;
+
     const rows: Array<ScopedConfiguration> = effective.configurations
       .filter(
         (configuration) =>
@@ -1073,9 +1100,18 @@ const userDeclarationItems = (
       }));
 
     const scoped = yield* Effect.promise(() =>
-      scopeConfigurationsToDevice<ScopedConfiguration>(rows, device, "ddm", {
-        apple: applePolicySupport,
-      }),
+      scopeConfigurationsToDevice<ScopedConfiguration>(
+        rows,
+        {
+          proto: device.proto,
+          osEdition: device.osEdition,
+          osVersion: device.osVersion,
+          osBuild: device.osBuild,
+          enrollmentMode,
+        },
+        "ddm",
+        { apple: applePolicySupport },
+      ),
     );
 
     const userPolicyIds = [...new Set(scoped.delivered.map((row) => row.policyId))];
@@ -7962,7 +7998,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             if (!row || row.policy.enabled === false) return null;
 
             const [device] = yield* db
-              .select({ organizationId: s.device.organizationId, status: s.device.status })
+              .select({
+                organizationId: s.device.organizationId,
+                status: s.device.status,
+                osEdition: s.device.osEdition,
+              })
               .from(s.device)
               .where(eq(s.device.id, deviceId))
               .limit(1)
@@ -7979,11 +8019,38 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
             const parsed = parseConfigurationKind(row.configuration.kind);
 
-            if (parsed.type !== "device" && parsed.type !== "custom") return null;
+            if (
+              parsed.type !== "device" &&
+              parsed.type !== "custom" &&
+              parsed.type !== "appProtection"
+            )
+              return null;
 
             const data = Schema.decodeUnknownOption(Schema.Json)(row.configuration.data);
 
             if (Option.isNone(data)) return null;
+
+            // The declaration is only advertised to a User Enrollment device,
+            // but a signed URL must fail closed too: never serve the app
+            // protection profile to a supervised iOS/macOS/watchOS/tvOS
+            // device or for an Android-only configuration.
+            if (parsed.type === "appProtection") {
+              const [apple] = yield* db
+                .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+                .from(s.deviceApple)
+                .where(eq(s.deviceApple.deviceId, deviceId))
+                .limit(1)
+                .pipe(Effect.mapError(internal));
+
+              if (
+                !appleAppProtectionDeliverable({
+                  osFamily: appleOsFamily(device.osEdition),
+                  enrollmentMode: apple?.enrollmentMode ?? null,
+                  data: data.value,
+                })
+              )
+                return null;
+            }
 
             const profile = yield* Effect.tryPromise({
               try: () =>

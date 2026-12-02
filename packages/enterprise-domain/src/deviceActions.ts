@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { APP_PROTECTION_CONFIGURATION_KIND } from "./appProtection.js";
 import { isMacOsDevice } from "./deviceHealth.js";
 import { normalizeAppleDeviceName } from "./deviceInventory.js";
 import {
@@ -55,6 +56,7 @@ export const DeviceActionName = Schema.Literals([
   "fresh-start",
   "collect-diagnostics",
   "rotate-bitlocker-key",
+  "selective-wipe",
   "unenroll",
 ]);
 
@@ -121,6 +123,7 @@ const APPLE_ACTIONS: ReadonlyArray<DeviceActionName> = [
   "play-lost-mode-sound",
   "refresh-local-accounts",
   "rotate-local-admin-password",
+  "selective-wipe",
   "unenroll",
 ];
 
@@ -159,6 +162,7 @@ const ANDROID_ACTIONS: ReadonlyArray<DeviceActionName> = [
   "clear-app-data",
   "request-device-info",
   "relinquish-ownership",
+  "selective-wipe",
 ];
 
 /**
@@ -213,6 +217,8 @@ const ACTION_CAPABILITIES: ReadonlyMap<string, DeviceActionName> = new Map([
   ["diagnostics", "collect-diagnostics"],
   ["rotate-bitlocker-key", "rotate-bitlocker-key"],
   ["bitlocker-rotation", "rotate-bitlocker-key"],
+  ["selective-wipe", "selective-wipe"],
+  ["selectivewipe", "selective-wipe"],
   ["unenroll", "unenroll"],
 ]);
 
@@ -446,6 +452,11 @@ export const appleLostModePayload = (input: AppleLostModeDetails) => {
  * stays advertised and the handler gives the precise error.
  */
 const supportsReturnToService = (input: DeviceActionInput): boolean => {
+  // Return to Service is an EraseDevice option. A User Enrollment (BYOD)
+  // device must never be offered an erase-shaped action: selective wipe is the
+  // only destructive control there.
+  if (input.enrollmentMode === "user") return false;
+
   // Only exclude macOS when the device identifies as a Mac. An unknown Apple
   // device stays advertised; the command handler reports the precise limit.
   if (/mac/i.test(input.osEdition ?? "") || /mac/i.test(input.model ?? "")) return false;
@@ -470,6 +481,47 @@ const supportsReturnToService = (input: DeviceActionInput): boolean => {
  * report, or a call site that did not load the Android row) leave the action
  * available rather than hiding a control the operator may need.
  */
+/**
+ * Whether a full erase is safe to offer. A personally-owned phone must never
+ * show a control that erases the whole device: Android's work profile and an
+ * Apple User Enrollment boundary both have a selective alternative.
+ */
+const fullWipeSupported = (input: DeviceActionInput): boolean => {
+  if (input.proto === "apple") return input.enrollmentMode !== "user";
+
+  // Fail closed: an Android device with no reported ownership is not known to
+  // be company-owned, so it must not be offered a full erase.
+  if (input.proto === "android")
+    return input.ownership?.trim().toUpperCase() === "COMPANY_OWNED";
+
+  return true;
+};
+
+/**
+ * Selective wipe removes organisation data without erasing the personal
+ * device: it deletes the Android work profile or retires an Apple User
+ * Enrollment, which removes the managed apps and their data.
+ *
+ * Windows has no BYOD management channel, and a supervised Apple device leaves
+ * management through Unenroll or Erase instead.
+ */
+export const selectiveWipeSupported = (input: DeviceActionInput): boolean => {
+  if (input.proto === "apple") return input.enrollmentMode === "user";
+
+  if (input.proto === "android") {
+    const ownership = input.ownership?.trim().toUpperCase();
+    const managementMode = input.managementMode?.trim().toUpperCase();
+
+    // Deleting the work profile only makes sense on a personally-owned,
+    // profile-owner device. Require both positively: an unknown mode is not
+    // proof that a work profile exists, and a Device Owner (fully managed or
+    // provisioned) has no work profile to delete.
+    return ownership === "PERSONALLY_OWNED" && managementMode === "PROFILE_OWNER";
+  }
+
+  return false;
+};
+
 const androidActionSupported = (input: DeviceActionInput, action: DeviceActionName): boolean => {
   const ownership = input.ownership?.trim().toUpperCase();
   const managementMode = input.managementMode?.trim().toUpperCase();
@@ -509,6 +561,10 @@ export const deviceAvailableActions = (
     // `ScheduleOSUpdate` is the explicit fallback where the DDM declaration
     // is unavailable; see `supportsScheduleOsUpdate`.
     .filter((action) => action !== "schedule-os-update" || appleScheduleOsUpdateSupported(input))
+    // A BYOD phone is never offered a full erase: personal photos and apps
+    // must survive. Selective wipe is the only destructive control there.
+    .filter((action) => action !== "wipe" || fullWipeSupported(input))
+    .filter((action) => action !== "selective-wipe" || selectiveWipeSupported(input))
     // Apple's `Settings` command is supervised-only. A User Enrollment is a
     // BYOD device we know is not supervised, so never advertise the rename.
     .filter(
@@ -580,6 +636,12 @@ export const deviceAvailableActions = (
   )
     actions.push("unenroll");
 
+  // A capability list describes the commands a device implements; it does not
+  // list Mattrax's selective wipe lifecycle, so keep the BYOD action when the
+  // device qualifies even if the list narrowed everything else.
+  if (status === "enrolled" && selectiveWipeSupported(input) && !actions.includes("selective-wipe"))
+    actions.push("selective-wipe");
+
   if (status === "unenrolling")
     return actions.filter((action) => action === "unenroll" || action === "sync");
 
@@ -605,6 +667,13 @@ export const deviceActionUnavailableReason = (
 
   if (
     input.proto === "android" &&
+    (action === "wipe" || action === "selective-wipe") &&
+    !input.ownership?.trim()
+  )
+    return "Android ownership has not been reported; collect inventory before choosing a wipe.";
+
+  if (
+    input.proto === "android" &&
     action === "reset-password" &&
     input.ownership?.trim().toUpperCase() === "PERSONALLY_OWNED"
   )
@@ -612,6 +681,30 @@ export const deviceActionUnavailableReason = (
 
   if (input.proto === "android" && action === "relinquish-ownership")
     return "Relinquishing ownership is only available on company-owned work profiles, not on fully managed or personally-owned devices.";
+
+  if (action === "wipe" && !fullWipeSupported(input))
+    return input.proto === "apple"
+      ? "A full erase is not available on an Apple User Enrollment (BYOD) device: it would erase personal data. Use selective wipe instead."
+      : "A full erase is not available on a personally-owned Android device. Use selective wipe to remove the work profile instead.";
+
+  if (action === "selective-wipe" && input.proto === "win")
+    return "Windows has no BYOD management channel. Selective wipe needs an Android work profile or an Apple User Enrollment device.";
+
+  if (action === "selective-wipe" && input.proto === "apple")
+    return "Selective wipe is only available on Apple User Enrollment (BYOD) devices. Supervised devices leave management with Unenroll or Erase.";
+
+  if (
+    action === "selective-wipe" &&
+    input.proto === "android" &&
+    input.managementMode?.trim().toUpperCase() === "DEVICE_OWNER"
+  )
+    return "Selective wipe deletes a work profile, but this Android device is Device Owner (fully managed or provisioned). Use a device wipe instead.";
+
+  if (action === "selective-wipe")
+    return "Selective wipe is only available on a personally-owned Android work profile.";
+
+  if (action === "return-to-service" && input.proto === "apple" && input.enrollmentMode === "user")
+    return "Return to Service erases the device and is not available on an Apple User Enrollment (BYOD) device. Use selective wipe to remove work data instead.";
 
   if (action === "fresh-start" && input.proto !== "win")
     return "Fresh Start is a Windows CleanPC action and is not available on this platform.";
@@ -838,7 +931,9 @@ export const APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND = "mttx.apple.lockScre
  * an imperative command and never has a declaration report.
  */
 export const isDeclarableAppleConfigurationKind = (kind: string): boolean =>
-  kind === "mttx.apple.device" || /^mttx\.apple\.(custom|certificate|declaration)\..+/.test(kind);
+  kind === "mttx.apple.device" ||
+  kind === APP_PROTECTION_CONFIGURATION_KIND ||
+  /^mttx\.apple\.(custom|certificate|declaration)\..+/.test(kind);
 
 /** Normalise line endings, trim the message and reject an empty value. */
 export const normalizeAppleLockScreenMessage = (

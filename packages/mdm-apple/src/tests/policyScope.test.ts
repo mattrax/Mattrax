@@ -587,6 +587,29 @@ describe("derivePolicyPlatformSupport", () => {
     );
   });
 
+  it("reports app protection only on the platforms it configures", async () => {
+    const both = await derivePolicyPlatformSupport([
+      configuration("policy-a", "mttx.appProtection", {
+        data: { blockCopyPaste: true, requireWorkProfileLock: true },
+      }),
+    ]);
+
+    expect(both.platforms).toEqual(["android", "apple"]);
+    // The Apple projection is BYOD-only, so it advertises iOS/iPadOS (User
+    // Enrollment) and no other Apple family.
+    expect(both.apple).toEqual([{ family: "iOS", minimum: "13.0" }]);
+    expect(both.apple).not.toContainEqual({ family: "macOS", minimum: "10.7" });
+
+    const androidOnly = await derivePolicyPlatformSupport([
+      configuration("policy-a", "mttx.appProtection", {
+        data: { requireWorkProfileLock: true, encryptWorkData: true },
+      }),
+    ]);
+
+    expect(androidOnly.platforms).toEqual(["android"]);
+    expect(androidOnly.apple).toEqual([]);
+  });
+
   it("does not advertise a family whose payload was removed", async () => {
     const support = await derivePolicyPlatformSupport([
       configuration("policy-a", "mttx.apple.declaration.legacy", {
@@ -617,5 +640,52 @@ describe("derivePolicyPlatformSupport for certificate profiles", () => {
 
     expect([...support.platforms].sort()).toEqual(["android", "windows"]);
     expect(support.channels).toEqual(["device"]);
+  });
+});
+
+describe("app protection scope is User Enrollment only", () => {
+  const scopeFor = (enrollmentMode: "user" | "device", osEdition = "iOS") =>
+    resolvePolicyScope(
+      input({
+        policies: [policy("policy-a")],
+        configurations: [
+          configuration("policy-a", "mttx.appProtection", {
+            data: { blockSaveAs: true },
+          }),
+        ],
+        devices: [device("device-1", { osEdition, enrollmentMode })],
+        deviceAssignments: [{ deviceId: "device-1", policyId: "policy-a", mode: "include" }],
+      }),
+      "policy-a",
+    );
+
+  it("applies to a User Enrollment iOS device", async () => {
+    const scope = await scopeFor("user");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "applies",
+      kinds: ["mttx.appProtection"],
+      unsupportedKinds: [],
+    });
+  });
+
+  it("reports the policy unsupported on supervised iOS", async () => {
+    const scope = await scopeFor("device");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "unsupported-os",
+      reason: "os-unsupported",
+      kinds: [],
+      unsupportedKinds: ["mttx.appProtection"],
+    });
+  });
+
+  it("reports macOS as unsupported even with User Enrollment mode", async () => {
+    const scope = await scopeFor("user", "macOS 15");
+
+    expect(scope.devices[0]).toMatchObject({
+      status: "unsupported-os",
+      unsupportedKinds: ["mttx.appProtection"],
+    });
   });
 });

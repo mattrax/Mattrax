@@ -1,4 +1,9 @@
-import { WINDOWS_LAPS_MIN_BUILD } from "@mattrax/enterprise-domain";
+import {
+  APPLE_APP_PROTECTION_MINIMUM_OS,
+  WINDOWS_LAPS_MIN_BUILD,
+  androidAppProtectionPolicy,
+  appleAppProtectionPayload,
+} from "@mattrax/enterprise-domain";
 import { parseConfigurationKind } from "./configuration.ts";
 import type { ConfigurationKind } from "./configuration.ts";
 import { resolveEffectivePolicy } from "./policyResolution.ts";
@@ -164,6 +169,8 @@ export type PolicyScopeDevice = {
   readonly osVersion?: string | null;
   readonly osBuild?: string | null;
   readonly declarationMode?: string | null;
+  /** Apple enrollment mode; only User Enrollment is BYOD. */
+  readonly enrollmentMode?: string | null;
 };
 
 export type PolicyScopeDeviceAssignment = {
@@ -220,6 +227,7 @@ const platformOf = (kind: ConfigurationKind): PolicyPlatform | null => {
     case "declaration":
     case "device":
     case "lockScreenMessage":
+    case "appProtection":
     case "script":
       return "apple";
     case "windowsCertificate":
@@ -322,6 +330,30 @@ export const derivePolicyPlatformSupport = async (
     else channels.add("device");
 
     const parsed = parseConfigurationKind(configuration.kind);
+
+    if (parsed.type === "appProtection") {
+      // App protection is one policy with a per-platform projection: Apple
+      // gets managed open-in restrictions, Android gets work-profile settings.
+      // The Apple projection is BYOD-only, so it advertises iOS/iPadOS (User
+      // Enrollment) and nothing else: macOS, watchOS, tvOS and visionOS have no
+      // enforceable subset and must not inherit the generic applicationaccess
+      // OS metadata.
+      const apple = appleAppProtectionPayload(configuration.data);
+      const android = androidAppProtectionPolicy(configuration.data);
+
+      if (android) platforms.add("android");
+      if (!apple) continue;
+
+      platforms.add("apple");
+      appleFamilies.add("iOS");
+      const minimum = appleMinimums.get("iOS");
+
+      if (minimum === undefined || compareOsVersion(APPLE_APP_PROTECTION_MINIMUM_OS, minimum) > 0)
+        appleMinimums.set("iOS", APPLE_APP_PROTECTION_MINIMUM_OS);
+
+      continue;
+    }
+
     const platform = platformOf(parsed);
 
     if (!platform) continue;
@@ -788,6 +820,7 @@ const classifyPolicyOnChannel = async (args: {
         osEdition: device.osEdition,
         osVersion: device.osVersion,
         osBuild: device.osBuild,
+        enrollmentMode: device.enrollmentMode,
       },
       devicePlatform(device) === "apple"
         ? device.declarationMode === "legacy"

@@ -168,6 +168,7 @@ A policy can name any of these action keys:
 | Action key         | Endpoint(s)                                                       |
 | ------------------ | ----------------------------------------------------------------- |
 | `device.wipe`      | Device actions `wipe` and `return-to-service` (mode is bound)     |
+| `device.selective-wipe` | The BYOD `selective-wipe` device action                     |
 | `tenant.delete`    | Delete the tenant                                                 |
 | `tenant.export`    | Export tenant data, including the encrypted cutover archive       |
 | `policy.delete`    | Bulk policy deletion, and a backup restore (it replaces policies) |
@@ -176,7 +177,7 @@ A policy can name any of these action keys:
 | `backup.download`  | Download a tenant backup                                          |
 | `api-token.create` | Create an API token bound to the tenant                           |
 
-`device.wipe` and `script.run` accept a **scope**: the whole tenant, a device, or a
+`device.wipe`, `device.selective-wipe` and `script.run` accept a **scope**: the whole tenant, a device, or a
 group. Other actions are tenant-wide. `api-token.create` covers tokens bound to the
 tenant; an account-wide token is reviewed by the first tenant the account belongs to, because a
 token with no owning tenant can be used against every one of them. When scopes overlap,

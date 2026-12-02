@@ -37,6 +37,7 @@ describe("approval action catalogue", () => {
         "backup.download",
         "device.fresh-start",
         "device.wipe",
+        "device.selective-wipe",
         "policy.delete",
         "script.run",
         "script.write",

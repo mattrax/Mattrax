@@ -57,6 +57,7 @@ export * from "./softwareCompliance.ts";
 export * from "./certificates.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appProtection.ts";
 
 export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";

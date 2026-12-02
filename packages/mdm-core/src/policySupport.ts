@@ -1,4 +1,8 @@
 import { Option, Schema } from "effect";
+import {
+  androidAppProtectionPolicy,
+  appleAppProtectionPayload,
+} from "@mattrax/enterprise-domain";
 import { parseConfigurationKind } from "./configuration.ts";
 import { compareOsVersion } from "./version.ts";
 
@@ -66,7 +70,27 @@ export type PolicyDeliveryDevice = {
   readonly osEdition?: string | null;
   readonly osVersion?: string | null;
   readonly osBuild?: string | null;
+  /** Apple enrollment mode; only User Enrollment is BYOD. */
+  readonly enrollmentMode?: string | null;
 };
+
+/**
+ * Whether one app-protection configuration can be delivered to an Apple
+ * device.
+ *
+ * Apple's projection is managed open-in, which only exists for a personally
+ * owned iOS/iPadOS User Enrollment. A missing Apple projection payload means
+ * the configuration only carries Android settings, so Apple must not advertise
+ * a declaration identifier it cannot serve.
+ */
+export const appleAppProtectionDeliverable = (input: {
+  readonly osFamily: AppleOsFamily | null;
+  readonly enrollmentMode?: string | null;
+  readonly data: Schema.Json | undefined;
+}): boolean =>
+  input.osFamily === "iOS" &&
+  input.enrollmentMode?.trim().toLowerCase() === "user" &&
+  appleAppProtectionPayload(input.data) !== null;
 
 const appleDeviceOs = (device: PolicyDeliveryDevice, support?: ApplePolicySupport) => ({
   family: support?.osFamily(device.osEdition) ?? null,
@@ -168,6 +192,38 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
   const apple = appleDeviceOs(device, options.apple);
 
   for (const configuration of configurations) {
+    const parsed = parseConfigurationKind(configuration.kind);
+
+    // App protection has a per-platform projection. Android compiles it into
+    // work-profile settings; a configuration that only asks for an inherent
+    // default (for example blockCopyPaste) compiles to nothing and must not
+    // look delivered. Windows has no projection at all.
+    if (parsed.type === "appProtection") {
+      if (device.proto === "win") {
+        skipped.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          reason: "app protection is not available on Windows",
+        });
+        continue;
+      }
+
+      if (device.proto === "android") {
+        if (!androidAppProtectionPolicy(configuration.data)) {
+          skipped.push({
+            policyId: configuration.policyId,
+            kind: configuration.kind,
+            reason:
+              "the configuration only asks for protections Android already provides, so the compiled policy adds nothing",
+          });
+          continue;
+        }
+
+        delivered.push(configuration);
+        continue;
+      }
+    }
+
     if (device.proto === "win") {
       const problem = windowsSupport(configuration.data, device);
 
@@ -189,8 +245,6 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
       continue;
     }
 
-    const parsed = parseConfigurationKind(configuration.kind);
-
     // Apple publishes the lock screen message as a profile for supervised
     // iPhone/iPadOS only. Other Apple families must not claim support.
     if (parsed.type === "lockScreenMessage") {
@@ -199,6 +253,34 @@ export const scopeConfigurationsToDevice = async <T extends ConfigurationDeliver
           policyId: configuration.policyId,
           kind: configuration.kind,
           reason: "the lock screen message is only available on supervised iPhone and iPadOS",
+        });
+        continue;
+      }
+
+      delivered.push(configuration);
+      continue;
+    }
+
+    // App protection is a BYOD-only projection: only iOS/iPadOS User
+    // Enrollment has a managed open-in subset. macOS, watchOS, tvOS and
+    // visionOS must not be given an inert applicationaccess profile.
+    if (parsed.type === "appProtection") {
+      if (
+        !appleAppProtectionDeliverable({
+          osFamily: apple.family,
+          enrollmentMode: device.enrollmentMode,
+          data: configuration.data,
+        })
+      ) {
+        skipped.push({
+          policyId: configuration.policyId,
+          kind: configuration.kind,
+          reason:
+            apple.family !== "iOS"
+              ? "app protection is only available on iOS/iPadOS User Enrollment"
+              : device.enrollmentMode !== "user"
+                ? "app protection is only delivered to an Apple User Enrollment (BYOD) device"
+                : "this app protection configuration has no Apple projection (its settings only apply to Android)",
         });
         continue;
       }

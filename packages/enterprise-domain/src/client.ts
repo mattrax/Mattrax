@@ -51,6 +51,7 @@ export * from "./branding.ts";
 export * from "./webhooks.ts";
 
 export * from "./deviceActions.ts";
+export * from "./appProtection.ts";
 export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
 
