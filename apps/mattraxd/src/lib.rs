@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod cron;
+pub mod endpoint_protection;
 pub mod exec;
 pub mod host;
 pub mod js;

@@ -156,6 +156,7 @@ export default defineConfig({
             { text: "Software catalogue", link: "/manage/software-catalogue" },
             { text: "Scripts", link: "/manage/scripts" },
             { text: "Restricted software", link: "/manage/restricted-software" },
+            { text: "Endpoint security", link: "/manage/endpoint-security" },
             { text: "AI agents and MCP", link: "/manage/mcp" },
             { text: "Security", link: "/manage/security" },
           ],

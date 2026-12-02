@@ -729,6 +729,10 @@ const UNIQUE_COLUMNS = new Map<string, ReadonlyArray<string>>([
   ["vpp_asset", ["organizationId", "adamId"]],
   ["autopilot_device", ["organizationId", "serial"]],
   ["autopilot_sync", ["organizationId"]],
+  // Agent state is one row per device and product inventory is keyed by
+  // (device, product); both upsert in production MySQL.
+  ["security_agent", ["deviceId"]],
+  ["security_agent_product", ["deviceId", "productId"]],
   // Directory sync upserts a page by primary key.
   ["user", ["id"]],
   ["user_group", ["id"]],

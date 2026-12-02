@@ -423,6 +423,44 @@ one-shot copy of itself for a sample through
 `launchctl asuser <console-uid> ... agent usage-sample`. That helper re-checks
 idle and screen state in the user's domain and prints one JSON object. Off
 macOS it reports nothing and the daemon still builds and runs.
+## Endpoint protection
+
+The daemon also reports whether a Mac has a known endpoint-protection product
+installed and running:
+
+- the curated catalogue lives in
+  `packages/enterprise-domain/src/endpointCatalogue.json` and is embedded with
+  `include_str!`, so the agent and server match the same entries. The embedded
+  copy is frozen at build time: a server-side catalogue change does not update
+  deployed agents; ship a new agent build;
+- `/Applications` and `/Library/Application Support` are scanned for
+  `.app` bundles; bundle ids come from `Info.plist`, versions from
+  `CFBundleShortVersionString` and running state from `ps`, bundle paths and
+  `launchctl list`;
+- each bundle's team id is read with `codesign -dv --verbose=4` (cached for an
+  hour) and posted so the server can mark a signature verified, mismatched or
+  unknown. A vendor with no catalogued team id is "unknown", never "verified";
+- a process only counts as a catalogue product when its executable path is
+  inside the vendor bundle or a catalogue install root; a matching basename in
+  `/tmp` is not evidence that the product is running;
+- a security-looking process that is not in the catalogue is reported by name
+  only. It is shown as unverified, never as protected;
+- only the dedicated `com.mattrax.endpoint-protection` profile authorises
+  collection; script/restricted-software credentials are not a fallback, so
+  removing the profile stops reporting;
+- the tick checks the schedule before scanning; a scan runs every 15 minutes
+  plus per-device jitter on a worker with bounded `ps`/`launchctl`/`codesign`
+  calls, and posts to `/api/v1/security-agent/report` when the result differs
+  from the last report. Failures back off exponentially and the tick loop never
+  waits for a scan or post;
+- the bearer token is written to a 0600 curl config file (`-q`, `--`) rather
+  than passed in argv, where the process list would expose it. Non-HTTPS report
+  URLs are refused.
+
+The probe sits behind `EndpointProbe`. Classification, catalogue matching,
+signature verdicts and scheduling are pure functions tested on every platform;
+only `LiveProbe` is `#[cfg(target_os = "macos")]`. No process-enumeration
+crate is used: `ps`, `launchctl` and `codesign` are invoked directly.
 
 ## TypeScript scripts
 

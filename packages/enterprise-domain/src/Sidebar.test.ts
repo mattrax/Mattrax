@@ -71,6 +71,7 @@ describe("sidebar preference validation", () => {
       "patch-management",
       "scripts",
       "restricted-software",
+      "security",
     ]);
   });
 

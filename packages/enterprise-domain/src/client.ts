@@ -72,6 +72,9 @@ export * from "./scripts.ts";
 
 export * from "./restrictedSoftware.ts";
 
+export * from "./endpointCatalogue.ts";
+
+export * from "./endpointSecurity.ts";
 export * from "./patchPolicy.ts";
 
 export * from "./fleetMigration.ts";

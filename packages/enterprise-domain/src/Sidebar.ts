@@ -21,6 +21,7 @@ export const SIDEBAR_SECTION_IDS = [
   "patch-management",
   "scripts",
   "restricted-software",
+  "security",
 ] as const;
 
 export type SidebarSectionId = (typeof SIDEBAR_SECTION_IDS)[number];

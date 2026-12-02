@@ -20,6 +20,7 @@ import { runDashboardReportSweep } from "./sweeps/dashboardReports.ts";
 import { runEmailOutboxSweep } from "./sweeps/emailOutbox.ts";
 import { runBillingUsageSweep } from "./sweeps/billing.ts";
 import { runTenantJobSweep } from "./sweeps/tenantJobs.ts";
+import { runSecurityRetentionSweep } from "./sweeps/security.ts";
 import { runSoftwareComplianceAlertSweep } from "./sweeps/softwareCompliance.ts";
 import { EMPTY_MAINTENANCE_RESULT } from "./sweeps/types.ts";
 import type {
@@ -176,6 +177,7 @@ export const ALL_MAINTENANCE_SWEEPS = Object.freeze([
   { name: "commands", run: (options) => runCommandSweep(options) },
   { name: "fleet-migrations", run: (options) => runFleetMigrationSweep(options) },
   { name: "archive-retention", run: (options) => runArchiveRetentionSweep(options) },
+  { name: "security-retention", run: (options) => runSecurityRetentionSweep(options) },
   { name: "billing-usage", run: (options) => runBillingUsageSweep(options) },
   // Last: retries durable tenant jobs (backup/export/restore/cutover) whose
   // background delivery was lost with an isolate. Each job resumes from its

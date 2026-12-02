@@ -34,6 +34,7 @@ import { enterpriseWindowsApi } from "./WindowsApi.js";
 import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
+import { securityApi, securityIngestApi } from "./SecurityApi.js";
 import { applicationUsageAgentApi, softwareComplianceApi } from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
@@ -80,6 +81,7 @@ export * from "./ScriptApi.js";
 
 export * from "./RestrictedSoftwareApi.js";
 
+export * from "./SecurityApi.js";
 export * from "./PatchPolicyApi.js";
 
 export * from "./SoftwareComplianceApi.js";
@@ -166,6 +168,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
   | typeof scriptAgentApi
   | typeof restrictedSoftwareApi
   | typeof restrictedSoftwareAgentApi
+  | typeof securityApi
+  | typeof securityIngestApi
   | typeof patchPolicyApi
   | typeof applicationUsageAgentApi
   | typeof authHttpGroup
@@ -177,6 +181,8 @@ export const enterpriseApiRoot: HttpApi.HttpApi<
     scriptAgentApi,
     restrictedSoftwareApi,
     restrictedSoftwareAgentApi,
+    securityApi,
+    securityIngestApi,
     patchPolicyApi,
     applicationUsageAgentApi,
   )

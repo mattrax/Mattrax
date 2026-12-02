@@ -48,8 +48,11 @@ import {
   buildInstallApplicationPayload,
   buildInstallEnterpriseApplicationPayload,
   buildAppleManifest,
+  buildEndpointProtectionProfile,
   buildRestrictedSoftwareProfile,
   buildScriptProfile,
+  ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+  MATTRAX_ENDPOINT_PROTECTION_PAYLOAD_TYPE,
   createAppleProfileSigner,
   signAppleProfilePlistEffect,
   appleInstallAssetExpiresAt,
@@ -1340,6 +1343,12 @@ const updateInventoryFromStatus = (
       .from(s.deviceDeclaration)
       .where(eq(s.deviceDeclaration.deviceId, deviceId));
 
+    const [securitySettingsRow] = yield* db
+      .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+      .from(s.securitySettings)
+      .where(eq(s.securitySettings.organizationId, organizationId))
+      .limit(1);
+
     const healthInput = (
       device: typeof s.device.$inferSelect,
       declarations: ReadonlyArray<typeof s.deviceDeclaration.$inferSelect>,
@@ -1363,6 +1372,15 @@ const updateInventoryFromStatus = (
       managementApps: Option.getOrUndefined(
         Schema.decodeUnknownOption(Schema.Array(DeviceHealthManagementApp))(device.managementApps),
       ),
+      endpointProtectionRequired: securitySettingsRow?.requireEndpointProtection ?? false,
+      endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
+      endpointSecurityInstalled: device.endpointSecurityInstalled,
+      endpointSecurityRunning: device.endpointSecurityRunning,
+      endpointSecuritySignature: device.endpointSecuritySignature,
+      endpointSecurityProductKnown: device.endpointSecurityProductKnown,
+      endpointSecurityProduct: device.endpointSecurityProduct,
+      endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
+      endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
     });
 
     const previousHealth = deviceBefore
@@ -3657,6 +3675,84 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           yield* queueAppleCommand(device, "RemoveProfile", { Identifier: identifier }, at);
 
         return { installed: changes.install.length, removed: changes.remove.length };
+      });
+
+    /**
+     * Install the collector configuration for mattraxd. The agent can reuse
+     * script credentials, but a dedicated profile carries the cadence and works
+     * on a Mac with no scripts. One profile per device; the payload is stable,
+     * so it is installed once and never rewritten.
+     */
+    const syncAppleEndpointProtection = (device: DeviceRow, at: Date): Effect.Effect<void, unknown, Db> =>
+      Effect.gen(function* () {
+        if (!authSecret) return;
+
+        // Only macOS runs mattraxd.
+        if (device.proto !== "apple" || appleOsFamily(device.osEdition) !== "macOS") return;
+
+        const [active] = yield* db
+          .select({ id: s.deviceCommand.id })
+          .from(s.deviceCommand)
+          .where(
+            and(
+              eq(s.deviceCommand.deviceId, device.id),
+              inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+              inArray(s.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+            ),
+          )
+          .limit(1);
+
+        if (active) return;
+
+        const [security] = yield* db
+          .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+          .from(s.securitySettings)
+          .where(eq(s.securitySettings.organizationId, device.organizationId))
+          .limit(1);
+        const required = security?.requireEndpointProtection === true;
+
+        // The profile can be older than the default 200-command history window;
+        // presence for removal must be unbounded or a disabled tenant keeps
+        // reporting forever.
+        const installed = yield* installedLegacyProfiles(device.id, authSecret, null);
+        const present = installed.has(ENDPOINT_PROTECTION_PROFILE_IDENTIFIER);
+
+        // Requiring endpoint protection is also the server-side collection
+        // gate: turning it off removes the config and stops new reports.
+        if (!required) {
+          if (present)
+            yield* queueAppleCommand(
+              device,
+              "RemoveProfile",
+              { Identifier: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER },
+              at,
+            );
+
+          return;
+        }
+
+        if (present) return;
+
+        const token = yield* Effect.promise(() => scriptAgentToken(device.id, authSecret));
+        const profile = yield* Effect.promise(() =>
+          buildEndpointProtectionProfile({
+            serverUrl: `${origin}/api`,
+            deviceToken: token,
+            intervalSeconds: 15 * 60,
+          }),
+        );
+
+        yield* queueAppleCommand(
+          device,
+          "InstallProfile",
+          installProfilePayload({
+            identifier: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+            policyId: ENDPOINT_PROTECTION_PROFILE_IDENTIFIER,
+            kind: MATTRAX_ENDPOINT_PROTECTION_PAYLOAD_TYPE,
+            content: profile,
+          }),
+          at,
+        );
       });
 
     const syncAppleRestrictedSoftware = (
@@ -7430,6 +7526,15 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             // Apple School Manager's Shared iPad settings are device-wide and
             // independent of policy delivery.
             yield* syncSharedIpadSettings(device, appleState?.enrollmentMode ?? null, at);
+            // Installed last so it never displaces policy, script or lock-screen
+            // profiles from the one-profile-in-flight slot.
+            yield* syncAppleEndpointProtection(device, at).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  `Failed to deliver endpoint-protection config to ${device.id}: ${String(error)}`,
+                ),
+              ),
+            );
 
             const delivery = yield* deliverQueuedCommand(device, null, at);
 

@@ -44,6 +44,10 @@ export * from "./webhooks.ts";
 
 export * from "./deviceHealth.ts";
 
+export * from "./endpointCatalogue.ts";
+
+export * from "./endpointSecurity.ts";
+
 export * from "./devicePresence.ts";
 
 export * from "./realtime.ts";

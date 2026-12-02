@@ -3046,6 +3046,37 @@ export const device = mysqlTable(
     windowsActivationUpdatedAt: timestamp("windows_activation_updated_at"),
     /** When the last Windows security inventory snapshot was written. */
     securityUpdatedAt: timestamp("security_updated_at"),
+    /**
+     * Endpoint-protection evidence, denormalised from `security_agent` so the
+     * existing device-health derivation can read it without an extra join. A
+     * null product means no report has ever been received; it does not mean the
+     * device is unprotected.
+     */
+    endpointSecurityProduct: shortText("endpoint_security_product"),
+    endpointSecurityVersion: shortText("endpoint_security_version"),
+    endpointSecurityInstalled: boolean("endpoint_security_installed"),
+    endpointSecurityRunning: boolean("endpoint_security_running"),
+    endpointSecuritySource: varchar("endpoint_security_source", {
+      length: 16,
+      enum: ["mattrax-agent", "os", "provider"],
+    }),
+    /** Signature verdict for the primary product; null before the first report. */
+    endpointSecuritySignature: varchar("endpoint_security_signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    }),
+    /** False when the primary product is not in the catalogue. */
+    endpointSecurityProductKnown: boolean("endpoint_security_product_known"),
+    /** Catalogue id of the primary product, when known. */
+    endpointSecurityCatalogueProductId: varchar("endpoint_security_catalogue_product_id", {
+      length: 64,
+    }),
+    endpointSecurityCheckedInAt: timestamp("endpoint_security_checked_in_at"),
+    endpointSecurityLastDetectionAt: timestamp("endpoint_security_last_detection_at"),
+    endpointSecurityLastDetectionSeverity: varchar("endpoint_security_last_detection_severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }),
     /** OMA-URIs whose `Replace` the Windows device acknowledged. */
     windowsPolicyApplied: json("windows_policy_applied").$type<string[]>(),
     /**
@@ -4281,6 +4312,252 @@ export const restrictedSoftwareViolation = mysqlTable(
     // The notification sweep scans only pending rows; this keeps it bounded
     // even in a tenant with a long violation history.
     index("restricted_software_violation_notified_idx").on(table.notifiedAt),
+  ],
+);
+
+/**
+ * Tenant policy and retention for endpoint protection.
+ *
+ * Kept separate from `organization` so the feature can be absent without
+ * widening every tenant row, and so a tenant that never configures security
+ * gets explicit defaults from one place.
+ */
+export const securitySettings = mysqlTable(
+  "security_settings",
+  {
+    organizationId: id("organization_id")
+      .primaryKey()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** Whether missing agent evidence becomes a device health reason. */
+    requireEndpointProtection: boolean("require_endpoint_protection").notNull().default(false),
+    /** Detection rows older than this are deleted by the daily retention sweep. */
+    retentionDays: int("retention_days").notNull().default(90),
+    /** Optional recipients for new-detection email alerts. */
+    notificationEmails: json("notification_emails").$type<Array<string>>(),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    updatedByAccountId: id("updated_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("security_settings_created_by_idx").on(table.createdByAccountId),
+    index("security_settings_updated_by_idx").on(table.updatedByAccountId),
+  ],
+);
+
+/**
+ * One tenant connection to an endpoint-security product.
+ *
+ * `kind` selects the payload adapter; the credential is sealed with the
+ * deployment secret and only its suffix is readable afterwards. A webhook
+ * provider stores the SHA-256 of its ingest token, never the token itself.
+ */
+export const securityProvider = mysqlTable(
+  "security_provider",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    kind: varchar("kind", {
+      length: 32,
+      enum: [
+        "mattrax-agent",
+        "jamf-protect",
+        "microsoft-defender",
+        "sentinelone",
+        "generic-webhook",
+      ],
+    }).notNull(),
+    name: shortText("name").notNull(),
+    status: varchar("status", { length: 16, enum: ["active", "warning", "disabled"] })
+      .notNull()
+      .default("active"),
+    /** Sealed API credential. Null when the provider only posts to us. */
+    credentialSealed: text("credential_sealed"),
+    credentialSuffix: varchar("credential_suffix", { length: 4 }),
+    /** SHA-256 hex of the bearer token the provider posts with. */
+    ingestTokenHash: varchar("ingest_token_hash", { length: 64 }),
+    ingestTokenSuffix: varchar("ingest_token_suffix", { length: 4 }),
+    /** Optional HTTPS JSON endpoint polled on the daily sweep. */
+    pollUrl: text("poll_url"),
+    lastReportAt: timestamp("last_report_at"),
+    lastError: shortText("last_error"),
+    enabled: boolean("enabled").notNull().default(true),
+    createdByAccountId: id("created_by_account_id").references(() => account.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("security_provider_ingest_token_unique").on(table.ingestTokenHash),
+    index("security_provider_organization_created_idx").on(table.organizationId, table.createdAt),
+    index("security_provider_created_by_idx").on(table.createdByAccountId),
+  ],
+);
+
+/**
+ * Latest endpoint-protection agent state per device. Agent state is separate
+ * from detections because it is current truth, not a history.
+ */
+export const securityAgent = mysqlTable(
+  "security_agent",
+  {
+    deviceId: id("device_id")
+      .primaryKey()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    platform: varchar("platform", { length: 16, enum: ["apple", "win", "android"] }).notNull(),
+    product: shortText("product").notNull(),
+    version: shortText("version"),
+    installed: boolean("installed").notNull(),
+    running: boolean("running").notNull(),
+    source: varchar("source", { length: 16, enum: ["mattrax-agent", "os", "provider"] })
+      .notNull()
+      .default("mattrax-agent"),
+    /** Catalogue id when the reported primary product is known. */
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    /** False only when a collector explicitly reported an uncatalogued product. */
+    known: boolean("known").notNull().default(true),
+    /** Signature verdict for the primary product. */
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    lastCheckInAt: timestamp("last_check_in_at"),
+    lastDetectionAt: timestamp("last_detection_at"),
+    lastDetectionSeverity: varchar("last_detection_severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }),
+    /** Set by the notification sweep so one unhealthy episode alerts once. */
+    notifiedUnhealthyAt: timestamp("notified_unhealthy_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    index("security_agent_organization_product_idx").on(table.organizationId, table.product),
+    index("security_agent_notified_idx").on(table.notifiedUnhealthyAt),
+  ],
+);
+
+/**
+ * Latest reported state for each endpoint-protection product on a device.
+ *
+ * A device can run more than one product, and a tenant can require a different
+ * one over time. Rows are replaced on each report; this is current truth, not
+ * history. `productId` is a catalogue id, or `unknown:<digest>` for a
+ * security-looking process the catalogue does not know.
+ */
+export const securityAgentProduct = mysqlTable(
+  "security_agent_product",
+  {
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    productId: varchar("product_id", { length: 80 }).notNull(),
+    catalogueProductId: varchar("catalogue_product_id", { length: 64 }),
+    name: shortText("name").notNull(),
+    vendor: shortText("vendor"),
+    bundleId: varchar("bundle_id", { length: 255 }),
+    executable: varchar("executable", { length: 255 }),
+    version: shortText("version"),
+    installed: boolean("installed").notNull(),
+    running: boolean("running").notNull(),
+    teamId: varchar("team_id", { length: 64 }),
+    signature: varchar("signature", {
+      length: 16,
+      enum: ["verified", "mismatch", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    lastSeenAt: timestamp("last_seen_at").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.productId] }),
+    index("security_agent_product_organization_idx").on(table.organizationId, table.productId),
+  ],
+);
+
+/**
+ * One deduped detection. The unique key is `(organizationId, dedupeKey)`; a
+ * repeated provider event refreshes the row instead of appending history. The
+ * notification sweep reads rows with `notifiedAt = null`.
+ */
+export const securityEvent = mysqlTable(
+  "security_event",
+  {
+    id: id().primaryKey(),
+    organizationId: id("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    deviceId: id("device_id")
+      .notNull()
+      .references(() => device.id, { onDelete: "cascade" }),
+    providerId: id("provider_id").references(() => securityProvider.id, {
+      onDelete: "set null",
+    }),
+    providerKind: varchar("provider_kind", {
+      length: 32,
+      enum: [
+        "mattrax-agent",
+        "jamf-protect",
+        "microsoft-defender",
+        "sentinelone",
+        "generic-webhook",
+      ],
+    }).notNull(),
+    /** Provider idempotency key or a digest of the event identity. */
+    dedupeKey: shortText("dedupe_key").notNull(),
+    externalId: shortText("external_id"),
+    threatName: shortText("threat_name").notNull(),
+    path: text("path"),
+    action: varchar("action", {
+      length: 16,
+      enum: ["blocked", "quarantined", "remediated", "allowed", "detected", "unknown"],
+    }).notNull(),
+    severity: varchar("severity", {
+      length: 16,
+      enum: ["critical", "high", "medium", "low", "info", "unknown"],
+    }).notNull(),
+    occurredAt: timestamp("occurred_at").notNull(),
+    receivedAt: timestamp("received_at").notNull(),
+    product: shortText("product"),
+    productVersion: shortText("product_version"),
+    detail: text("detail"),
+    occurrenceCount: int("occurrence_count").notNull().default(1),
+    /** Set by the notification sweep after webhook/email delivery. */
+    notifiedAt: timestamp("notified_at"),
+    createdAt: timestamp("created_at").notNull(),
+    updatedAt: timestamp("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("security_event_organization_dedupe_unique").on(
+      table.organizationId,
+      table.dedupeKey,
+    ),
+    index("security_event_organization_occurred_idx").on(
+      table.organizationId,
+      table.occurredAt,
+      table.id,
+    ),
+    index("security_event_device_occurred_idx").on(table.deviceId, table.occurredAt),
+    index("security_event_provider_idx").on(table.providerId),
+    index("security_event_notified_idx").on(table.notifiedAt),
   ],
 );
 

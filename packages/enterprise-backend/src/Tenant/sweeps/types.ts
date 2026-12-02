@@ -40,6 +40,7 @@ import type {
 import type { EmailOutboxSweepOptions, EmailOutboxSweepResult } from "./emailOutbox.ts";
 import type { BillingUsageSweepOptions, BillingUsageSweepResult } from "./billing.ts";
 import type { TenantJobSweepOptions, TenantJobSweepResult } from "./tenantJobs.ts";
+import type { SecurityRetentionSweepOptions, SecurityRetentionSweepResult } from "./security.ts";
 
 /**
  * Every option a deployment can pass to maintenance. This is an intersection
@@ -65,7 +66,8 @@ export type MaintenanceOptions = InvitationExpirySweepOptions &
   SoftwareComplianceAlertSweepOptions &
   EmailOutboxSweepOptions &
   BillingUsageSweepOptions &
-  TenantJobSweepOptions;
+  TenantJobSweepOptions &
+  SecurityRetentionSweepOptions;
 
 /** The orchestrator maps the certificate probe's boolean to this counter. */
 type ServerCertificateCheckedResult = {
@@ -92,7 +94,8 @@ export type MaintenanceResult = InvitationExpirySweepResult &
   SoftwareComplianceAlertSweepResult &
   EmailOutboxSweepResult &
   BillingUsageSweepResult &
-  TenantJobSweepResult;
+  TenantJobSweepResult &
+  SecurityRetentionSweepResult;
 
 /** All counters start at zero so a skipped sweep still has a reportable value. */
 export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = Object.freeze({
@@ -158,6 +161,7 @@ export const EMPTY_MAINTENANCE_RESULT: MaintenanceResult = Object.freeze({
   tenantJobsFailed: 0,
   tenantJobsRetried: 0,
   tenantJobsRecovered: 0,
+  purgedSecurityEvents: 0,
 });
 
 /**

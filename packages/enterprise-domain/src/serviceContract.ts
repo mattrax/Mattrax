@@ -32,6 +32,8 @@ import type {
   restrictedSoftwareAgentApi,
   restrictedSoftwareApi,
   scriptAgentApi,
+  securityApi,
+  securityIngestApi,
   scriptApi,
   enterpriseSchoolApi,
 } from "./Http/index.js";
@@ -69,7 +71,9 @@ type EnterpriseEndpointGroup =
   | typeof restrictedSoftwareApi
   | typeof patchPolicyApi
   | typeof scriptAgentApi
-  | typeof scriptApi;
+  | typeof scriptApi
+  | typeof securityApi
+  | typeof securityIngestApi;
 
 type EnterpriseEndpoint = HttpApiGroup.Endpoints<EnterpriseEndpointGroup>;
 
@@ -979,6 +983,49 @@ export type EnterpriseServiceContract<R> = {
     tenantId: ParamOf<"getRestrictedSoftware", "tenantId">,
     id: ParamOf<"getRestrictedSoftware", "id">,
   ) => ServiceEffect<"getRestrictedSoftware", R>;
+  getSecurityOverview: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getSecurityOverview", "tenantId">,
+  ) => ServiceEffect<"getSecurityOverview", R>;
+  getDeviceSecurity: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"getDeviceSecurity", "tenantId">,
+    id: ParamOf<"getDeviceSecurity", "id">,
+  ) => ServiceEffect<"getDeviceSecurity", R>;
+  listSecurityEvents: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"listSecurityEvents", "tenantId">,
+    query: QueryOf<"listSecurityEvents">,
+  ) => ServiceEffect<"listSecurityEvents", R>;
+  patchSecuritySettings: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSecuritySettings", "tenantId">,
+    payload: PayloadOf<"patchSecuritySettings">,
+  ) => ServiceEffect<"patchSecuritySettings", R>;
+  createSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"createSecurityProvider", "tenantId">,
+    payload: PayloadOf<"createSecurityProvider">,
+  ) => ServiceEffect<"createSecurityProvider", R>;
+  patchSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"patchSecurityProvider", "tenantId">,
+    providerId: ParamOf<"patchSecurityProvider", "providerId">,
+    payload: PayloadOf<"patchSecurityProvider">,
+  ) => ServiceEffect<"patchSecurityProvider", R>;
+  deleteSecurityProvider: (
+    request: HttpServerRequest,
+    tenantId: ParamOf<"deleteSecurityProvider", "tenantId">,
+    providerId: ParamOf<"deleteSecurityProvider", "providerId">,
+  ) => ServiceEffect<"deleteSecurityProvider", R>;
+  reportSecurityAgent: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"reportSecurityAgent">,
+  ) => ServiceEffect<"reportSecurityAgent", R>;
+  ingestSecurityWebhook: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"ingestSecurityWebhook">,
+  ) => ServiceEffect<"ingestSecurityWebhook", R>;
   getScript: (
     request: HttpServerRequest,
     tenantId: ParamOf<"getScript", "tenantId">,

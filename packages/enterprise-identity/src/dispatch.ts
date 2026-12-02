@@ -469,6 +469,17 @@ export const DISPATCH_DESCRIPTORS = {
   patchRestrictedSoftware: tenant("restricted_software.write"),
   patchRestrictedSoftwareAssignments: tenant("restricted_software.write"),
 
+  // security.read -------------------------------------------------
+  getDeviceSecurity: tenant("security.read"),
+  getSecurityOverview: tenant("security.read"),
+  listSecurityEvents: tenant("security.read"),
+
+  // security.write ------------------------------------------------
+  createSecurityProvider: tenant("security.write"),
+  deleteSecurityProvider: tenant("security.write"),
+  patchSecurityProvider: tenant("security.write"),
+  patchSecuritySettings: tenant("security.write"),
+
   // roles.read ----------------------------------------------------
   listTenantRoles: tenant("roles.read"),
 
@@ -658,9 +669,11 @@ export const DISPATCH_DESCRIPTORS = {
   getEnrollment: publicRoute,
   previewInvitation: publicRoute,
   previewTenantOwnershipTransfer: publicRoute,
+  ingestSecurityWebhook: publicRoute,
   reportApplicationUsage: publicRoute,
   reportRestrictedSoftwareAgentResult: publicRoute,
   reportScriptAgentResult: publicRoute,
+  reportSecurityAgent: publicRoute,
   reportWindowsActivation: publicRoute,
   reportWindowsAgentAppResult: publicRoute,
   submitEnrollmentAnswers: publicRoute,

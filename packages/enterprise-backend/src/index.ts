@@ -1,4 +1,23 @@
 export {
+  createSecurityProvider,
+  deleteSecurityProvider,
+  deviceSecurity,
+  getSecuritySettings,
+  ingestSecurityWebhook,
+  listSecurityEvents,
+  notifySecuritySignals,
+  securityAgentInfoFor,
+  securityOverview,
+  securityProviderInfo,
+  updateSecurityProvider,
+  updateSecuritySettings,
+} from "./Security/endpointSecurity.ts";
+
+export type { SecurityIngestOutcome } from "./Security/endpointSecurity.ts";
+
+export { securityThreatEmail, securityAgentUnhealthyEmail } from "./Mail/securityEmail.ts";
+
+export {
   CATALOGUE_RELEASE_FETCH_TIMEOUT_MS,
   CATALOGUE_RELEASE_MAX_CASK_BYTES,
   CATALOGUE_RELEASE_MAX_LABEL_BYTES,

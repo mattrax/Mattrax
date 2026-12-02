@@ -196,6 +196,8 @@ const STEP_UP_ACTION_LABELS = {
   "script-change": "change this script",
   "script-run": "run this script on your devices",
   "restricted-software-change": "change this restricted software rule",
+  "security-settings": "change endpoint-protection policy",
+  "security-provider-change": "change an endpoint-security provider",
   "patch-policy-change": "change this patch policy",
   "billing-portal": "open the billing portal",
   "sso-policy": "change the tenant sign-in policy",

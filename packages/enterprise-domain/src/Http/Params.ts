@@ -20,6 +20,7 @@ import {
   ReportId,
   RequestId,
   RestrictedSoftwareId,
+  SecurityProviderId,
   RoleId,
   ScriptId,
   TenantId,
@@ -76,6 +77,11 @@ export const TenantPatchPolicyParam = {
 export const TenantRestrictedSoftwareParam = {
   tenantId: TenantId.schema,
   id: RestrictedSoftwareId.schema,
+};
+
+export const TenantSecurityProviderParam = {
+  tenantId: TenantId.schema,
+  providerId: SecurityProviderId.schema,
 };
 
 export const TenantBackupParam = {

@@ -337,6 +337,9 @@ Health is a derived rollup, not a general compliance engine. It evaluates:
 | Battery service/replace/poor           | Warning  |
 | Device is in Lost Mode                 | Warning  |
 | Managed admin without a SecureToken    | Warning  |
+| Required endpoint agent missing/stale  | Warning  |
+| Endpoint agent installed but stopped   | Warning  |
+| Critical malware detection in 7 days   | Critical |
 
 Levels are `healthy`, `attention`, `missing` (MIA), `critical` and `unknown`. MIA only
 applies to an enrolled device; `unenrolled`/`unenrolling` take precedence and a critical

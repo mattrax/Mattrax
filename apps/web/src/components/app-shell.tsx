@@ -589,6 +589,9 @@ function navFor(tenantId: string | undefined): NavItem[] {
       "tenant",
       { permission: "restricted_software.read" },
     ),
+    item("security", "Endpoint security", tenant.security(), ShieldCheck, "tenant", {
+      permission: "security.read",
+    }),
   ];
 }
 

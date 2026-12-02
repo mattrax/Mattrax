@@ -58,6 +58,8 @@ import {
   patchPolicyHandlers,
   restrictedSoftwareHandlers,
   restrictedSoftwareAgentHandlers,
+  securityHandlers,
+  securityIngestHandlers,
   softwareComplianceHandlers,
   applicationUsageAgentHandlers,
   scimRoutes,
@@ -95,6 +97,7 @@ import {
   billingEntitlementRoutes,
   drainEmailOutbox,
   notifyRestrictedSoftwareViolations,
+  notifySecuritySignals,
   refreshCatalogueReleases,
   sendTransactionalEmail,
   loadTrustedScepCaCertificates,
@@ -468,6 +471,8 @@ const applicationHandlers = Layer.mergeAll(
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareApi", restrictedSoftwareHandlers),
   HttpApiBuilder.group(apiRoot, "PatchPolicyApi", patchPolicyHandlers),
   HttpApiBuilder.group(apiRoot, "RestrictedSoftwareAgentApi", restrictedSoftwareAgentHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityApi", securityHandlers),
+  HttpApiBuilder.group(apiRoot, "SecurityIngestApi", securityIngestHandlers),
   HttpApiBuilder.group(apiRoot, "SoftwareComplianceApi", softwareComplianceHandlers),
   HttpApiBuilder.group(apiRoot, "ApplicationUsageAgentApi", applicationUsageAgentHandlers),
   HttpApiBuilder.group(apiRoot, "AppleDM", appleMdmHandlers),
@@ -809,6 +814,27 @@ const restrictedSoftwareNotificationsJob = (
     // The notification helper calls dispatchWebhookEvent directly, outside the
     // request graph; give it the same resolver as the API instead of the DoH
     // fallback.
+    Effect.provideService(WebhookDestinationPolicy, webhookDestination),
+    Effect.provide(Db.layer),
+    Effect.provide(databaseLayer(env)),
+  );
+
+/**
+ * Deliver new endpoint-security detections and unhealthy-agent alerts. The
+ * API write path marks each row pending; this sweep signs the webhook, queues
+ * the optional email, then records delivery.
+ */
+const securityNotificationsJob = (env: Env, webhookDestination: WebhookDestinationPolicyService) =>
+  Effect.gen(function* () {
+    const db = yield* Db;
+
+    return yield* notifySecuritySignals({
+      db,
+      authSecret: env.AUTH_SECRET,
+      email: resolveMailer(env).transport,
+    });
+  }).pipe(
+    Effect.orDie,
     Effect.provideService(WebhookDestinationPolicy, webhookDestination),
     Effect.provide(Db.layer),
     Effect.provide(databaseLayer(env)),
@@ -2262,6 +2288,14 @@ export const createApiRuntime = (
             (result) => {
               if (result.notified > 0)
                 console.log("Scheduled restricted software notifications complete", result);
+            },
+          ),
+          observeJob(
+            "Scheduled endpoint security notifications failed",
+            securityNotificationsJob(env, webhookDestination),
+            (result) => {
+              if (result.detections > 0 || result.unhealthy > 0)
+                console.log("Scheduled endpoint security notifications complete", result);
             },
           ),
           ...(graphConfigured

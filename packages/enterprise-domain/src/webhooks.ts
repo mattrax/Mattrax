@@ -21,6 +21,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "policy.deployment_failed",
   "enrollment.attempt_failed",
   "restricted_software.violation",
+  "security.threat_detected",
+  "security.agent_unhealthy",
   "software.licence_over_allocated",
   "software.licence_unused",
 ] as const;
@@ -41,6 +43,8 @@ export const WEBHOOK_EVENT_LABELS: Record<WebhookEventType, string> = {
   "policy.deployment_failed": "Policy deployment failed",
   "enrollment.attempt_failed": "Enrollment attempt failed",
   "restricted_software.violation": "Restricted software violation",
+  "security.threat_detected": "Malware detected",
+  "security.agent_unhealthy": "Endpoint agent unhealthy",
   "software.licence_over_allocated": "Software licence over-allocated",
   "software.licence_unused": "Software licence unused",
 };
@@ -263,17 +267,14 @@ const isBlockedIpv6Hextets = (hextets: ReadonlyArray<number>): boolean => {
  */
 export const webhookAddressProblem = (value: string): string | null => {
   const trimmed = value.trim();
-  const bare =
-    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const bare = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
 
   if (bare.includes(":")) {
     const hextets = parseIpv6Hextets(bare);
 
     if (!hextets) return "Webhook URLs must not target an invalid address";
 
-    return isBlockedIpv6Hextets(hextets)
-      ? "Webhook URLs must not target a private address"
-      : null;
+    return isBlockedIpv6Hextets(hextets) ? "Webhook URLs must not target a private address" : null;
   }
 
   if (!IPV4.test(bare)) return "Webhook URLs must not target an invalid address";
@@ -286,11 +287,8 @@ export const webhookAddressProblem = (value: string): string | null => {
  * private address is rejected: the runtime's connector picks an answer, and a
  * mixed response is exactly how a rebinding record slips through.
  */
-export const webhookResolvedAddressProblem = (
-  addresses: ReadonlyArray<string>,
-): string | null => {
-  if (addresses.length === 0)
-    return "Webhook URL hostname did not resolve to an address";
+export const webhookResolvedAddressProblem = (addresses: ReadonlyArray<string>): string | null => {
+  if (addresses.length === 0) return "Webhook URL hostname did not resolve to an address";
 
   for (const address of addresses) {
     const problem = webhookAddressProblem(address);
@@ -302,7 +300,8 @@ export const webhookResolvedAddressProblem = (
 };
 
 export const isWebhookIpLiteral = (hostname: string): boolean => {
-  const bare = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  const bare =
+    hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
 
   return IPV4.test(bare) || bare.includes(":");
 };

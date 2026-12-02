@@ -346,6 +346,7 @@ export const routes = {
         `${base}/applications/catalogue/${segment(titleId)}`,
       scripts: () => `${base}/scripts`,
       restrictedSoftware: () => `${base}/restricted-software`,
+      security: () => `${base}/security`,
       restrictedSoftwareRule: (ruleId: string) => `${base}/restricted-software/${segment(ruleId)}`,
       migrations: () => `${base}/migration`,
       migration: (migrationId: string) => `${base}/migration/${segment(migrationId)}`,
