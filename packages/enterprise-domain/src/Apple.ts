@@ -262,6 +262,26 @@ export const AsmEducationSettingsRequest = Schema.Struct({
 });
 
 export type AsmEducationSettingsRequest = typeof AsmEducationSettingsRequest.Type;
+/**
+ * Validate an explicit Apple Account used for Apps & Books user assignment.
+ *
+ * Managed Apple Accounts and personal Apple Accounts registered for volume
+ * purchasing are address-shaped, so the check is deliberately the same loose
+ * email shape the directory accepts. Null/empty clears the override and falls
+ * back to the person's directory email.
+ */
+export const appleAccountProblem = (value: string | null | undefined): string | null => {
+  const account = value?.trim() ?? "";
+
+  if (!account) return null;
+
+  if (account.length > 320) return "An Apple Account cannot be longer than 320 characters.";
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account))
+    return "Enter an Apple Account address, for example name@school.example.";
+
+  return null;
+};
 
 /** Apple Apps and Books (VPP) token/licence state for one tenant. */
 export const VppStatus = Schema.Literals(["unconfigured", "active", "error"]);
@@ -321,9 +341,105 @@ export const VppAssetInfo = Schema.Struct({
 
 export type VppAssetInfo = typeof VppAssetInfo.Type;
 
+/**
+ * Seat accounting for one Apps & Books app.
+ *
+ * Apple reports its own assigned count, which can lag the local rows; a tenant
+ * can also hold local assignments that exceed a reduced purchase. The fleet
+ * view therefore uses the larger of the two as "assigned" and exposes the
+ * excess instead of hiding it by clamping availability.
+ */
+export const VPP_UNLIMITED_LICENCES = 2_147_483_647;
+
+export const vppSeatCounts = (input: {
+  readonly totalLicenses: number;
+  readonly reportedAssigned: number;
+  readonly deviceSeats: number;
+  readonly userAssignedSeats: number;
+  readonly pendingSeats: number;
+  readonly appleAvailableLicenses: number;
+  readonly retiredLicenses: number;
+}) => {
+  const unlimited = input.totalLicenses >= VPP_UNLIMITED_LICENCES;
+  const settledSeats = Math.max(0, input.reportedAssigned);
+  const localSettled =
+    Math.max(0, input.deviceSeats) + Math.max(0, input.userAssignedSeats);
+  const assignedSeats = Math.max(settledSeats, localSettled) + Math.max(0, input.pendingSeats);
+
+  return {
+    assignedSeats,
+    // The stored pool is the single source of truth: reservations decrement it
+    // and releases increment it. Apple's sync writes the raw count, so do not
+    // subtract pending a second time here.
+    availableSeats: unlimited
+      ? VPP_UNLIMITED_LICENCES
+      : Math.min(
+          Math.max(0, input.appleAvailableLicenses),
+          Math.max(0, input.totalLicenses - assignedSeats),
+        ),
+    overAllocatedSeats: unlimited ? 0 : Math.max(0, assignedSeats - input.totalLicenses),
+    unlimited,
+    retiredLicenses: Math.max(0, input.retiredLicenses),
+  };
+};
+
 export const VppAssetsResponse = Schema.Struct({ assets: Schema.Array(VppAssetInfo) });
 
 export type VppAssetsResponse = typeof VppAssetsResponse.Type;
+
+/** A user holding an active Apps & Books seat, named in the fleet view. */
+export const VppFleetHolder = Schema.Struct({
+  userId: Schema.String,
+  userName: Schema.optional(NullableString),
+  userEmail: Schema.String,
+  appleAccount: Schema.optional(NullableString),
+  clientUserId: Schema.optional(NullableString),
+  state: Schema.String,
+});
+
+export type VppFleetHolder = typeof VppFleetHolder.Type;
+
+/** One app's seat accounting plus the people holding its user seats. */
+export const VppFleetAsset = Schema.Struct({
+  adamId: Schema.String,
+  name: Schema.String,
+  bundleId: Schema.optional(NullableString),
+  totalLicenses: Schema.Number,
+  assignedSeats: Schema.Number,
+  availableSeats: Schema.Number,
+  overAllocatedSeats: Schema.Number,
+  retiredLicenses: Schema.Number,
+  /** Apple reports INT_MAX for an unlimited pool. */
+  unlimited: Schema.Boolean,
+  deviceAssignable: Schema.Boolean,
+  revocable: Schema.Boolean,
+  /** Number of holders before the page window. */
+  userCount: Schema.Number,
+  usersTruncated: Schema.Boolean,
+  users: Schema.Array(VppFleetHolder),
+});
+
+export type VppFleetAsset = typeof VppFleetAsset.Type;
+
+export const VppFleetResponse = Schema.Struct({
+  /** Apps & Books location (token organisation name), shared by every asset. */
+  location: Schema.optional(NullableString),
+  totalLicenses: Schema.Number,
+  assignedSeats: Schema.Number,
+  availableSeats: Schema.Number,
+  overAllocatedSeats: Schema.Number,
+  assets: Schema.Array(VppFleetAsset),
+});
+
+export type VppFleetResponse = typeof VppFleetResponse.Type;
+
+/** Bounds the per-asset holder page in the fleet response. */
+export const VppFleetQuery = Schema.Struct({
+  holdersLimit: Schema.optional(Schema.Number),
+  holdersOffset: Schema.optional(Schema.Number),
+});
+
+export type VppFleetQuery = typeof VppFleetQuery.Type;
 
 export const VppInstallRequest = Schema.Struct({
   /** Device ids (not serials) to install on. */

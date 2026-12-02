@@ -247,7 +247,6 @@ export const syncVppAssets = (input: {
     );
 
     const local = yield* input.store.listAssets(input.organizationId);
-
     const localByAdamId = new Map(local.map((asset) => [asset.adamId, asset]));
     const remoteIds = new Set(remote.map((asset) => asset.adamId));
 
@@ -313,6 +312,10 @@ export const syncVppAssets = (input: {
         name,
         bundleId,
         totalLicenses: asset.totalCount,
+        // Apple's count already reflects an accepted association, including
+        // one whose event is still pending. The local reservation also
+        // decremented this pool, so subtracting pending here would spend the
+        // seat twice.
         availableLicenses: asset.availableCount,
         assignedLicenses: asset.assignedCount,
         retiredLicenses: asset.retiredCount,
@@ -930,8 +933,43 @@ type MutableVppUserAssignBatchResult = {
 /** Apple Account identifiers per user associate request. */
 const VPP_USER_ASSOCIATE_BATCH_SIZE = 100;
 
+/**
+ * Apple matches these identifiers case-insensitively. Normalise before the
+ * unique lookup and the Apple call so the local row and Apple cannot disagree
+ * about casing after a successful association.
+ */
+export const normaliseAppleAccount = (value: string | null | undefined): string =>
+  value?.trim().toLowerCase() ?? "";
+
 const userConflictMessage = (clientUserId: string) =>
   `The Apple Account ${clientUserId} already holds a licence for this app. Release it before assigning the seat to another directory person.`;
+
+/** Union the newly granting groups with the ones already recorded. */
+const mergedScopeGroupIds = (
+  existing: ReadonlyArray<string> | null | undefined,
+  requested: ReadonlyArray<string> | undefined,
+): ReadonlyArray<string> | null => {
+  const groups = [...new Set([...(existing ?? []), ...(requested ?? [])])];
+
+  return groups.length > 0 ? groups : null;
+};
+
+/**
+ * The scope a seat should keep after an assign request. A direct person clears
+ * group scope; a group request adds to the stored set, so assigning group B
+ * after A still releases only once the person leaves both.
+ */
+const nextScopeGroupIds = (
+  input: {
+    readonly scopeGroupIdsByUser?: ReadonlyMap<string, ReadonlyArray<string>>;
+    readonly directUserIds?: ReadonlySet<string>;
+  },
+  userId: string,
+  existing: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<string> | null =>
+  input.directUserIds?.has(userId)
+    ? null
+    : mergedScopeGroupIds(existing, input.scopeGroupIdsByUser?.get(userId));
 
 /**
  * Consume one licence per directory person and associate it with that
@@ -947,6 +985,14 @@ export const assignVppUserLicences = (input: {
   readonly organizationId: string;
   readonly userIds: ReadonlyArray<string>;
   readonly adamId: string;
+  /**
+   * Directory user-group ids that grant each person's seat. Omitted for a
+   * direct assignment. Recorded so the scheduled sweep can reclaim a seat when
+   * the person leaves every granting group.
+   */
+  readonly scopeGroupIdsByUser?: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** People explicitly named in the request; their seat has no group scope. */
+  readonly directUserIds?: ReadonlySet<string>;
   readonly authSecret?: string;
   readonly config?: VppApiConfig;
 }): Effect.Effect<VppUserAssignBatchResult, VppError> => {
@@ -981,7 +1027,9 @@ export const assignVppUserLicences = (input: {
     const users = yield* input.store.findUsers(input.organizationId, requested);
     const userById = new Map(users.map((user) => [user.id, user]));
     const assignments = yield* input.store.listUserAssignments(input.organizationId, assetId);
-    const assignmentByUser = new Map(assignments.map((assignment) => [assignment.userId, assignment]));
+    const assignmentByUser = new Map(
+      assignments.map((assignment) => [assignment.userId, assignment]),
+    );
     const assignmentByAccount = new Map(
       assignments
         .filter(
@@ -1022,11 +1070,14 @@ export const assignVppUserLicences = (input: {
         continue;
       }
 
-      const clientUserId = user.email.trim();
+      // An explicit Apple Account wins over the directory address: a Managed
+      // Apple Account or personal Apple Account registered for volume
+      // purchasing is often not the person's mail address.
+      const clientUserId = normaliseAppleAccount(user.appleAccount || user.email);
 
       if (!clientUserId) {
         const message =
-          "The directory person has no Apple Account email, so Apple cannot associate a user licence.";
+          "The directory person has no Apple Account, so Apple cannot associate a user licence. Set an Apple Account on the person or add an email address.";
         failedMessages.set(user.id, message);
         result.failed.push({ userId: user.id, clientUserId: null, message });
         continue;
@@ -1059,7 +1110,20 @@ export const assignVppUserLicences = (input: {
 
       if (existing?.state === "pending") {
         // A pending event already owns the seat. Starting another association
-        // would double-consume it; the scheduled sync settles this row.
+        // would double-consume it; the scheduled sync settles this row. Its
+        // scope still grows, or group B could erase group A while pending.
+        const scopeGroupIds = nextScopeGroupIds(input, user.id, existing.scopeGroupIds);
+
+        if (
+          JSON.stringify(scopeGroupIds) !== JSON.stringify(existing.scopeGroupIds ?? null)
+        )
+          yield* input.store.updateUserAssignment(
+            input.organizationId,
+            user.id,
+            assetId,
+            { scopeGroupIds, updatedAt: timestamp },
+          );
+
         result.pending.push({
           userId: user.id,
           clientUserId: existing.clientUserId ?? clientUserId,
@@ -1112,9 +1176,19 @@ export const assignVppUserLicences = (input: {
       ),
     ): Effect.Effect<boolean, never, never> =>
       Effect.gen(function* () {
+        // A failed attempt keeps whatever scope the active row already had.
+        // Every active write unions this request's groups with the stored set,
+        // so assigning group B after A still leaves both.
+        const existingScope = assignmentByUser.get(entry.userId)?.scopeGroupIds;
+        const scopeGroupIds =
+          entry.state === "failed"
+            ? (existingScope ?? null)
+            : nextScopeGroupIds(input, entry.userId, existingScope);
+
         const patch: VppUserAssignmentPatch = {
           clientUserId: entry.clientUserId,
           pricingParam: asset.pricingParam,
+          scopeGroupIds,
           state: entry.state,
           eventId: entry.eventId ?? null,
           lastError: entry.lastError ?? null,
@@ -1125,6 +1199,7 @@ export const assignVppUserLicences = (input: {
           userId: entry.userId,
           adamId: assetId,
           pricingParam: asset.pricingParam,
+          scopeGroupIds,
           eventId: entry.eventId ?? null,
           lastError: entry.lastError ?? null,
           updatedAt: timestamp,
@@ -1156,11 +1231,9 @@ export const assignVppUserLicences = (input: {
       const reservedPending: typeof pending = [];
 
       for (const entry of pending) {
-        const reserved = yield* input.store.reserveUserAsset(
-          input.organizationId,
-          assetId,
-          1,
-        ).pipe(Effect.result);
+        const reserved = yield* input.store
+          .reserveUserAsset(input.organizationId, assetId, 1)
+          .pipe(Effect.result);
 
         if (Predicate.isTagged(reserved, "Failure") || !reserved.success) {
           const message = "No VPP licences are available for this app.";
@@ -1250,10 +1323,7 @@ export const assignVppUserLicences = (input: {
                 (failure) =>
                   failure.clientUserId !== undefined && failure.errorMessage !== undefined,
               )
-              .map((failure) => [
-                failure.clientUserId!,
-                describeAppleError(failure.errorMessage!),
-              ]),
+              .map((failure) => [failure.clientUserId!, describeAppleError(failure.errorMessage!)]),
           );
 
           if (/fail|error|invalid|cancel|reject/.test(normalised)) {
@@ -1276,17 +1346,14 @@ export const assignVppUserLicences = (input: {
           }
 
           if (/^(complete|completed)$/.test(normalised)) {
-            const failedEntries = batch.filter((entry) =>
-              failureByAccount.has(entry.clientUserId),
-            );
+            const failedEntries = batch.filter((entry) => failureByAccount.has(entry.clientUserId));
             const succeededEntries = batch.filter(
               (entry) => !failureByAccount.has(entry.clientUserId),
             );
 
             for (const entry of failedEntries) {
               const message =
-                failureByAccount.get(entry.clientUserId) ??
-                "Apple rejected the user association.";
+                failureByAccount.get(entry.clientUserId) ?? "Apple rejected the user association.";
               yield* releaseReserved(entry);
               failedMessages.set(entry.user.id, message);
               result.failed.push({
@@ -1471,9 +1538,7 @@ export const releaseVppUserLicence = (input: {
     const user = yield* input.store.findUser(input.organizationId, input.userId);
 
     if (!user)
-      return yield* Effect.fail(
-        fail("not_found", "Directory person not found in this tenant."),
-      );
+      return yield* Effect.fail(fail("not_found", "Directory person not found in this tenant."));
 
     const asset = yield* findVppAsset(input.store, input.organizationId, input.adamId);
 
@@ -1491,7 +1556,7 @@ export const releaseVppUserLicence = (input: {
       input.adamId,
     );
 
-    if (assignment?.state !== "assigned")
+    if (assignment?.state !== "assigned" && assignment?.state !== "pending")
       return yield* Effect.fail(
         fail("conflict", "This directory person has no active VPP licence assignment for the app."),
       );
@@ -1509,23 +1574,83 @@ export const releaseVppUserLicence = (input: {
     if (token.expiresAt.getTime() <= Date.now())
       return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
 
+    // Claim the row before calling Apple. The conditional transition is what
+    // keeps a sweep, a manual release and a SCIM delete from returning one
+    // seat twice.
+    const claimedState = yield* input.store.claimUserAssignmentRelease(
+      input.organizationId,
+      user.id,
+      input.adamId,
+    );
+
+    if (!claimedState)
+      return yield* Effect.fail(
+        fail(
+          "conflict",
+          "This directory person already has a release in progress or no active VPP licence assignment for the app.",
+        ),
+      );
+
     const client = makeVppClient(input.config);
 
-    const result = yield* client.disassociateAssets(token.contentToken, {
-      adamId: input.adamId,
-      pricingParam: asset.pricingParam ?? undefined,
-      clientUserIds: [assignment.clientUserId],
-    });
+    const outcome = yield* client
+      .disassociateAssets(token.contentToken, {
+        adamId: input.adamId,
+        pricingParam: asset.pricingParam ?? undefined,
+        clientUserIds: [assignment.clientUserId],
+      })
+      .pipe(Effect.result);
 
-    yield* input.store.updateUserAssignment(input.organizationId, user.id, input.adamId, {
-      state: "revoked",
-      lastError: null,
-      eventId: result.eventId ?? null,
-      updatedAt: now(),
-    });
-    yield* input.store.releaseAssignedUserAsset(input.organizationId, input.adamId, 1);
+    if (Predicate.isTagged(outcome, "Failure")) {
+      yield* input.store.failUserAssignmentRelease(
+        input.organizationId,
+        user.id,
+        input.adamId,
+        claimedState,
+        describeAppleError(outcome.failure.message),
+      );
 
-    return { released: true, eventId: result.eventId };
+      return yield* Effect.fail(
+        fail("upstream", describeAppleError(outcome.failure.message), outcome.failure),
+      );
+    }
+
+    const completed = yield* input.store.completeUserAssignmentRelease(
+      input.organizationId,
+      user.id,
+      input.adamId,
+      claimedState,
+      outcome.success.eventId ?? null,
+    );
+
+    if (!completed) {
+      // Apple accepted the disassociation but the local transition lost a
+      // race. Put the association back so the seat Apple thinks it revoked is
+      // not silently different from the local row.
+      yield* client
+        .associateAssets(token.contentToken, {
+          adamId: input.adamId,
+          pricingParam: asset.pricingParam ?? undefined,
+          clientUserIds: [assignment.clientUserId],
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      yield* input.store.failUserAssignmentRelease(
+        input.organizationId,
+        user.id,
+        input.adamId,
+        claimedState,
+        "The local release could not be recorded after Apple accepted it.",
+      );
+
+      return yield* Effect.fail(
+        fail(
+          "upstream",
+          "The local release could not be recorded after Apple accepted it. The association was restored.",
+        ),
+      );
+    }
+
+    return { released: true, eventId: outcome.success.eventId };
   }).pipe(mapVppError);
 
 /**
@@ -1535,35 +1660,277 @@ export const releaseVppUserLicence = (input: {
  * where a user licence is reclaimed without an operator opening each app. The
  * explicit release endpoint remains the immediate path.
  */
+export type VppUserSeatRelease = {
+  readonly userId: string;
+  readonly adamId: string;
+  readonly clientUserId: string | null;
+};
+
+export type VppUserSeatReleaseResult = {
+  readonly released: number;
+  readonly failed: number;
+  readonly releasedAssignments: ReadonlyArray<VppUserSeatRelease>;
+};
+
+const releaseAssignments = (
+  store: VppStore,
+  organizationId: string,
+  assignments: ReadonlyArray<VppUserAssignmentRecord>,
+  authSecret: string | undefined,
+  config: VppApiConfig | undefined,
+): Effect.Effect<VppUserSeatReleaseResult, VppError> =>
+  Effect.gen(function* () {
+    if (assignments.length === 0) return { released: 0, failed: 0, releasedAssignments: [] };
+
+    const releasedAssignments: Array<VppUserSeatRelease> = [];
+    let failed = 0;
+
+    // One at a time: every release moves the same asset counters, and a retry
+    // must see the row the previous release wrote.
+    for (const assignment of assignments) {
+      const outcome = yield* releaseVppUserLicence({
+        store,
+        organizationId,
+        userId: assignment.userId,
+        adamId: assignment.adamId,
+        authSecret,
+        config,
+      }).pipe(Effect.result);
+
+      if (Predicate.isTagged(outcome, "Success"))
+        releasedAssignments.push({
+          userId: assignment.userId,
+          adamId: assignment.adamId,
+          clientUserId: assignment.clientUserId,
+        });
+      else failed += 1;
+    }
+
+    return { released: releasedAssignments.length, failed, releasedAssignments };
+  }).pipe(mapVppError);
+
+/** Disassociate one Apple Account without relying on a surviving local row. */
+const releaseVppAccountLicence = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly adamId: string;
+  readonly clientUserId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+}): Effect.Effect<{ readonly eventId?: string }, VppError> =>
+  Effect.gen(function* () {
+    const row = yield* input.store.loadTenant(input.organizationId);
+
+    if (!row) return yield* Effect.fail(notConfigured());
+
+    if (!input.authSecret)
+      return yield* Effect.fail(
+        fail("not_configured", "AUTH_SECRET is required to decrypt the Apps and Books token."),
+      );
+
+    const asset = yield* findVppAsset(input.store, input.organizationId, input.adamId);
+
+    if (!asset)
+      return yield* Effect.fail(fail("not_found", "No VPP licence pool exists for this app."));
+
+    if (!asset.revocable)
+      return yield* Effect.fail(
+        fail("conflict", "This VPP licence is irrevocable and cannot be returned to the pool."),
+      );
+
+    const token = yield* openVppToken(input.authSecret, row.encryptedToken);
+
+    if (token.expiresAt.getTime() <= Date.now())
+      return yield* Effect.fail(fail("expired", "The Apps and Books token has expired."));
+
+    const client = makeVppClient(input.config);
+    const result = yield* client.disassociateAssets(token.contentToken, {
+      adamId: input.adamId,
+      pricingParam: asset.pricingParam ?? undefined,
+      clientUserIds: [input.clientUserId],
+    });
+
+    return { eventId: result.eventId };
+  }).pipe(mapVppError);
+
+export type VppQueuedSeatReleaseResult = {
+  readonly released: number;
+  readonly failed: number;
+  readonly releasedSeats: ReadonlyArray<
+    VppUserSeatRelease & { readonly reason: "user-deleted" | "user-merged" }
+  >;
+};
+
+/**
+ * Retry seats queued when their directory row was deleted. A deleted row cannot
+ * be looked up again, so the queue carries the Apple Account and the original
+ * state; the adapter moves the counter exactly once when the queue row is
+ * completed.
+ */
+export const releaseQueuedVppUserLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+  readonly now?: Date;
+}): Effect.Effect<VppQueuedSeatReleaseResult, VppError> =>
+  Effect.gen(function* () {
+    const pending = yield* input.store.listPendingUserSeatReleases(input.organizationId);
+
+    if (pending.length === 0) return { released: 0, failed: 0, releasedSeats: [] };
+
+    const claimedBefore = new Date((input.now ?? now()).getTime() - 10 * 60 * 1000);
+    let released = 0;
+    let failed = 0;
+    const releasedSeats: Array<
+      VppUserSeatRelease & { readonly reason: "user-deleted" | "user-merged" }
+    > = [];
+
+    for (const queued of pending) {
+      const claimed = yield* input.store.claimUserSeatRelease(
+        input.organizationId,
+        queued.id,
+        claimedBefore,
+      );
+
+      if (!claimed) continue;
+
+      const outcome = yield* releaseVppAccountLicence({
+        store: input.store,
+        organizationId: input.organizationId,
+        adamId: claimed.adamId,
+        clientUserId: claimed.clientUserId,
+        authSecret: input.authSecret,
+        config: input.config,
+      }).pipe(Effect.result);
+
+      if (Predicate.isTagged(outcome, "Failure")) {
+        yield* input.store.failUserSeatRelease(
+          input.organizationId,
+          claimed.id,
+          outcome.failure.message,
+        );
+        failed += 1;
+        continue;
+      }
+
+      const completed = yield* input.store.completeUserSeatRelease(
+        input.organizationId,
+        claimed.id,
+      );
+
+      if (completed) {
+        released += 1;
+        releasedSeats.push({
+          userId: claimed.userId ?? "",
+          adamId: claimed.adamId,
+          clientUserId: claimed.clientUserId,
+          reason: claimed.reason,
+        });
+      } else failed += 1;
+    }
+
+    return { released, failed, releasedSeats };
+  }).pipe(mapVppError);
+
 export const releaseInactiveVppUserLicences = (input: {
   readonly store: VppStore;
   readonly organizationId: string;
   readonly authSecret?: string;
   readonly config?: VppApiConfig;
-}): Effect.Effect<{ readonly released: number; readonly failed: number }, VppError> =>
+}): Effect.Effect<VppUserSeatReleaseResult, VppError> =>
   Effect.gen(function* () {
     const assignments = yield* input.store.listInactiveUserAssignments(input.organizationId);
 
-    if (assignments.length === 0) return { released: 0, failed: 0 };
-
-    const outcomes = yield* Effect.forEach(
+    return yield* releaseAssignments(
+      input.store,
+      input.organizationId,
       assignments,
+      input.authSecret,
+      input.config,
+    );
+  }).pipe(mapVppError);
+
+/**
+ * Return seats granted through a directory group after the person leaves every
+ * granting group. Direct assignments have no scope groups and are never
+ * reclaimed here; disable and delete have their own paths.
+ */
+export const releaseOutOfScopeVppUserLicences = (input: {
+  readonly store: VppStore;
+  readonly organizationId: string;
+  readonly authSecret?: string;
+  readonly config?: VppApiConfig;
+  /** Two-sweep grace so a partial directory membership page is not trusted. */
+  readonly graceMs?: number;
+  readonly now?: Date;
+}): Effect.Effect<VppUserSeatReleaseResult, VppError> =>
+  Effect.gen(function* () {
+    const active = yield* input.store.listActiveUserAssignments(input.organizationId);
+    const scoped = active.filter(
       (assignment) =>
-        releaseVppUserLicence({
-          store: input.store,
-          organizationId: input.organizationId,
-          userId: assignment.userId,
-          adamId: assignment.adamId,
-          authSecret: input.authSecret,
-          config: input.config,
-        }).pipe(Effect.result),
-      { concurrency: 1 },
+        (assignment.state === "assigned" || assignment.state === "pending") &&
+        assignment.scopeGroupIds !== null &&
+        assignment.scopeGroupIds !== undefined &&
+        assignment.scopeGroupIds.length > 0,
     );
 
-    return {
-      released: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Success")).length,
-      failed: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Failure")).length,
-    };
+    if (scoped.length === 0) return { released: 0, failed: 0, releasedAssignments: [] };
+
+    const memberships = yield* input.store.listUserGroupMemberships(input.organizationId, [
+      ...new Set(scoped.map((assignment) => assignment.userId)),
+    ]);
+    const groupsByUser = new Map<string, Set<string>>();
+
+    for (const membership of memberships) {
+      const groups = groupsByUser.get(membership.userId) ?? new Set<string>();
+      groups.add(membership.groupId);
+      groupsByUser.set(membership.userId, groups);
+    }
+
+    const timestamp = input.now ?? now();
+    const graceMs = input.graceMs ?? 24 * 60 * 60 * 1000;
+    const orphaned: Array<VppUserAssignmentRecord> = [];
+
+    for (const assignment of scoped) {
+      const current = groupsByUser.get(assignment.userId) ?? new Set<string>();
+      const inScope = assignment.scopeGroupIds!.some((groupId) => current.has(groupId));
+
+      if (inScope) {
+        // The person came back before the grace window elapsed; the next
+        // missing page starts a fresh observation rather than using stale one.
+        if (assignment.scopeMissingAt)
+          yield* input.store.updateUserAssignment(
+            input.organizationId,
+            assignment.userId,
+            assignment.adamId,
+            { scopeMissingAt: null, updatedAt: timestamp },
+          );
+        continue;
+      }
+
+      if (!assignment.scopeMissingAt) {
+        yield* input.store.updateUserAssignment(
+          input.organizationId,
+          assignment.userId,
+          assignment.adamId,
+          { scopeMissingAt: timestamp, updatedAt: timestamp },
+        );
+        continue;
+      }
+
+      if (timestamp.getTime() - assignment.scopeMissingAt.getTime() < graceMs) continue;
+
+      orphaned.push(assignment);
+    }
+
+    return yield* releaseAssignments(
+      input.store,
+      input.organizationId,
+      orphaned,
+      input.authSecret,
+      input.config,
+    );
   }).pipe(mapVppError);
 
 export type VppUserReconcileResult = {
@@ -1714,10 +2081,7 @@ export const reconcilePendingVppUserLicences = (input: {
           .filter(
             (failure) => failure.clientUserId !== undefined && failure.errorMessage !== undefined,
           )
-          .map((failure) => [
-            failure.clientUserId!,
-            describeAppleError(failure.errorMessage!),
-          ]),
+          .map((failure) => [failure.clientUserId!, describeAppleError(failure.errorMessage!)]),
       );
 
       if (/fail|error|invalid|cancel|reject/.test(normalised)) {
@@ -1747,10 +2111,7 @@ export const reconcilePendingVppUserLicences = (input: {
         // A partial event leaves the unaccounted rows pending. Apple does not
         // name the completed accounts, so guessing would either release a held
         // seat or mark an unlicensed person assigned.
-        if (
-          status.numCompleted !== undefined &&
-          status.numCompleted < successRows.length
-        ) {
+        if (status.numCompleted !== undefined && status.numCompleted < successRows.length) {
           for (const assignment of successRows)
             yield* leavePending(
               assignment,
@@ -1782,6 +2143,13 @@ export type ScheduledVppSyncResult = {
   readonly tenants: number;
   readonly synced: number;
   readonly failed: number;
+  /** Seats returned by the sweep, for the host's audit trail. */
+  readonly releasedUserSeats: ReadonlyArray<
+    VppUserSeatRelease & {
+      readonly organizationId: string;
+      readonly reason: "disabled" | "out-of-scope" | "user-deleted" | "user-merged";
+    }
+  >;
 };
 
 /**
@@ -1801,7 +2169,7 @@ export const syncScheduledVppAssets = (input: {
   readonly intervalMs?: number;
 }): Effect.Effect<ScheduledVppSyncResult, unknown, never> =>
   Effect.gen(function* () {
-    if (!input.authSecret) return { tenants: 0, synced: 0, failed: 0 };
+    if (!input.authSecret) return { tenants: 0, synced: 0, failed: 0, releasedUserSeats: [] };
 
     const now = input.now ?? new Date();
     const interval = input.intervalMs ?? VPP_SCHEDULED_SYNC_INTERVAL_MS;
@@ -1844,20 +2212,49 @@ export const syncScheduledVppAssets = (input: {
       { concurrency: 4 },
     );
 
-    // A disabled leaver must not keep a seat forever. This runs after the
-    // asset refresh so revocability and the token row are current; failures are
-    // left to the next scheduled run and do not change the sync counts.
-    for (const token of due)
-      yield* releaseInactiveVppUserLicences({
+    // A disabled leaver or someone removed from every granting group must not
+    // keep a seat forever. This runs after the asset refresh so revocability
+    // and the token row are current; failures are left to the next scheduled
+    // run and do not change the sync counts.
+    const releasedUserSeats: Array<
+      VppUserSeatRelease & {
+        readonly organizationId: string;
+        readonly reason: "disabled" | "out-of-scope" | "user-deleted" | "user-merged";
+      }
+    > = [];
+
+    for (const token of due) {
+      const queued = yield* releaseQueuedVppUserLicences({
         store: input.store,
         organizationId: token.organizationId,
         authSecret: input.authSecret,
         config: input.config,
-      }).pipe(Effect.catch(() => Effect.void));
+        now,
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+
+      for (const seat of queued?.releasedSeats ?? [])
+        releasedUserSeats.push({ ...seat, organizationId: token.organizationId });
+
+      for (const [reason, release] of [
+        ["disabled", releaseInactiveVppUserLicences],
+        ["out-of-scope", releaseOutOfScopeVppUserLicences],
+      ] as const) {
+        const released = yield* release({
+          store: input.store,
+          organizationId: token.organizationId,
+          authSecret: input.authSecret,
+          config: input.config,
+        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+
+        for (const assignment of released?.releasedAssignments ?? [])
+          releasedUserSeats.push({ ...assignment, organizationId: token.organizationId, reason });
+      }
+    }
 
     return {
       tenants: due.length,
       synced: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Success")).length,
       failed: outcomes.filter((outcome) => Predicate.isTagged(outcome, "Failure")).length,
+      releasedUserSeats,
     };
   });

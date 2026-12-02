@@ -3,10 +3,16 @@ import {
   VppAssignmentsResponse,
   VppAssignUsersRequest,
   VppAssignUsersResponse,
+  VppFleetQuery,
+  VppFleetResponse,
   VppReleaseUsersRequest,
   VppReleaseUsersResponse,
 } from "../Apple.js";
-import { EnterpriseAppleReadErrors, EnterpriseAppleWriteErrors } from "../Errors.js";
+import {
+  EnterpriseAppleReadErrors,
+  EnterpriseAppleWriteErrors,
+  EnterpriseTenantReadErrors,
+} from "../Errors.js";
 import { TenantAdamIdParam, TenantParam } from "./Params.js";
 
 /**
@@ -19,11 +25,11 @@ import { TenantAdamIdParam, TenantParam } from "./Params.js";
  */
 export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
   .add(
-    HttpApiEndpoint.post("assignVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppAssignUsersRequest,
-      success: VppAssignUsersResponse,
+    HttpApiEndpoint.get("listVppFleet", "/v1/tenants/:tenantId/vpp/fleet", {
+      error: EnterpriseTenantReadErrors,
+      params: TenantParam,
+      query: VppFleetQuery,
+      success: VppFleetResponse,
     }),
   )
   .add(
@@ -34,10 +40,26 @@ export const enterpriseVppUserApi = HttpApiGroup.make("EnterpriseVppUser")
     }),
   )
   .add(
-    HttpApiEndpoint.post("releaseVppUsers", "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users", {
-      error: EnterpriseAppleWriteErrors,
-      params: TenantAdamIdParam,
-      payload: VppReleaseUsersRequest,
-      success: VppReleaseUsersResponse,
-    }),
+    HttpApiEndpoint.post(
+      "assignVppUsers",
+      "/v1/tenants/:tenantId/vpp/assets/:adamId/assign-users",
+      {
+        error: EnterpriseAppleWriteErrors,
+        params: TenantAdamIdParam,
+        payload: VppAssignUsersRequest,
+        success: VppAssignUsersResponse,
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "releaseVppUsers",
+      "/v1/tenants/:tenantId/vpp/assets/:adamId/release-users",
+      {
+        error: EnterpriseAppleWriteErrors,
+        params: TenantAdamIdParam,
+        payload: VppReleaseUsersRequest,
+        success: VppReleaseUsersResponse,
+      },
+    ),
   );

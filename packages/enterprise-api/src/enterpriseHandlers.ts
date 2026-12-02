@@ -44,7 +44,11 @@ import {
   Stream,
 } from "effect";
 import type { HttpApiBuilder } from "effect/http-api";
-import { authenticationRequirement } from "@mattrax/enterprise-domain";
+import {
+  appleAccountProblem,
+  authenticationRequirement,
+  vppSeatCounts,
+} from "@mattrax/enterprise-domain";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiSchema } from "effect/http-api";
 import { catchCausePreservingInterrupts } from "./errorBoundary.js";
@@ -58,6 +62,7 @@ import type {
   enterpriseAdeApi,
   enterpriseDashboardApi,
   enterpriseVppUserApi,
+  enterpriseWatchApi,
   enterpriseDeviceViewApi,
   enterpriseIdentityApi,
   enterpriseOnboardingApi,
@@ -933,6 +938,7 @@ import {
   buildInstallEnterpriseApplicationPayload,
   buildRemoveApplicationPayload,
   appleOsFamily,
+  compareOsVersion,
   isApplePackageUrl,
   createAppleProfileSigner,
   AppleAdeEnrollmentError,
@@ -940,6 +946,7 @@ import {
   parseAppleAdeMachineInfo,
   signAppleAssetToken,
   signAppleProfilePlist,
+  verifyAppleWatchProfileToken,
 } from "@mattrax/dm-apple";
 import type { AppleProfileSigningConfig } from "@mattrax/dm-apple";
 import { ensureScepCa, importScepCa, replaceScepCa, rotateScepCa, ScepError } from "@mattrax/scep";
@@ -1011,6 +1018,8 @@ const {
   assignVppUserLicences,
   releaseVppLicence,
   releaseVppUserLicence,
+  reconcilePendingVppUserLicences,
+  releaseQueuedVppUserLicences,
   withAppleBusinessManager,
 } = appleBusinessManager;
 
@@ -11042,6 +11051,32 @@ const createEnterpriseServiceImpl = ({
     });
 
   /**
+   * Wake enrolled Apple devices after the Watch enrollment gate changes, so a
+   * check-in fetches the added or removed declaration instead of waiting for
+   * the next scheduled poll. A push failure is logged and left to that poll.
+   */
+  const pushAppleDevicesForWatchConfig = (organizationId: string) =>
+    Effect.gen(function* () {
+      const devices = yield* db
+        .select({ id: schema.device.id })
+        .from(schema.device)
+        .where(
+          and(
+            eq(schema.device.organizationId, organizationId),
+            eq(schema.device.proto, "apple"),
+            eq(schema.device.status, "enrolled"),
+          ),
+        );
+
+      if (devices.length === 0) return;
+
+      yield* applePush.pushAppleDevices(
+        devices.map((device) => device.id),
+        { organizationId },
+      );
+    });
+
+  /**
    * The subset of a verified session needed to decide whether the person
    * completed the assurance its account requires. An API token has no session
    * and therefore can never satisfy an enrollment gate.
@@ -11839,6 +11874,20 @@ const createEnterpriseServiceImpl = ({
       if (filters.status) conditions.push(eq(schema.device.status, filters.status));
 
       if (filters.proto) conditions.push(eq(schema.device.proto, filters.proto));
+
+      if (filters.kind === "watch") {
+        // A watch is still an Apple device in the transport model; the family
+        // check mirrors `isAppleWatchDevice` in SQL so the list, export and
+        // dashboard agree.
+        conditions.push(
+          eq(schema.device.proto, "apple"),
+          or(
+            like(schema.device.model, "Watch%"),
+            like(schema.device.model, "Apple Watch%"),
+            sql`lower(${schema.device.osEdition}) = 'watchos'`,
+          )!,
+        );
+      }
 
       if (filters.notSeenBefore)
         conditions.push(lt(schema.device.lastSeenAt, filters.notSeenBefore));
@@ -18596,6 +18645,15 @@ const createEnterpriseServiceImpl = ({
           return yield* Effect.fail(
             new EnterpriseBadRequest({ message: "Tenant name cannot be empty" }),
           );
+        const [previousWatchConfig] =
+          body.appleWatchEnrollmentEnabled === undefined
+            ? []
+            : yield* db
+                .select({ enabled: schema.organization.appleWatchEnrollmentEnabled })
+                .from(schema.organization)
+                .where(eq(schema.organization.id, tenantId))
+                .limit(1);
+
         yield* db
           .update(schema.organization)
           .set({
@@ -18641,6 +18699,12 @@ const createEnterpriseServiceImpl = ({
           );
 
         yield* audit(ctx, "tenant.updated", "tenant", tenantId, { fields: Object.keys(body) });
+
+        if (
+          body.appleWatchEnrollmentEnabled !== undefined &&
+          previousWatchConfig?.enabled !== body.appleWatchEnrollmentEnabled
+        )
+          yield* pushAppleDevicesForWatchConfig(tenantId);
 
         return ok;
       }),
@@ -24105,6 +24169,121 @@ const createEnterpriseServiceImpl = ({
           filename: `${safeFilename(signed.serial)}.mobileconfig`,
         };
       }),
+    /**
+     * The signed profile an Apple Watch downloads while pairing.
+     *
+     * The URL is a short-lived, single-use pairing credential. Every request
+     * re-checks the full gate (flag, ABM, supervised iPhone, iOS 17+, DDM and
+     * an enrolled device) and burns the token, so a captured URL cannot be
+     * replayed even inside its expiry window.
+     */
+    getAppleWatchEnrollmentProfile: (
+      token: string,
+      options?: { readonly ip?: string | null },
+    ) =>
+      Effect.gen(function* () {
+        if (!allowAppleProfileRequest(options?.ip))
+          return yield* Effect.fail(
+            new EnterpriseBadRequest({
+              message: "Too many profile downloads. Wait a minute and try pairing again.",
+            }),
+          );
+
+        if (!authSecret)
+          return yield* Effect.fail(
+            new EnterpriseNotConfigured({
+              message: "AUTH_SECRET is required to serve Apple Watch enrollment profiles.",
+            }),
+          );
+
+        const signed = yield* Effect.tryPromise({
+          try: () => verifyAppleWatchProfileToken(authSecret, token),
+          catch: () => null,
+        });
+
+        if (!signed)
+          return yield* Effect.fail(
+            new EnterpriseNotFound({
+              message: "This Apple Watch enrollment link is invalid or has expired.",
+            }),
+          );
+
+        const device = yield* db.query.device.findFirst({ where: { id: signed.deviceId } });
+
+        if (
+          !device ||
+          device.proto !== "apple" ||
+          device.status !== "enrolled" ||
+          !/^iPhone/i.test(device.model?.trim() ?? "") ||
+          appleOsFamily(device.osEdition) !== "iOS" ||
+          !device.osVersion ||
+          compareOsVersion(device.osVersion, "17.0") < 0
+        )
+          return yield* Effect.fail(
+            new EnterpriseNotFound({
+              message:
+                "This Apple Watch enrollment link is not for an enrolled supervised iPhone on iOS 17 or later.",
+            }),
+          );
+
+        const [apple, organization, abm] = yield* Effect.all(
+          [
+            db.query.deviceApple.findFirst({ where: { deviceId: device.id } }),
+            db.query.organization.findFirst({ where: { id: device.organizationId } }),
+            loadAppleBusinessManager(abmStore, device.organizationId).pipe(
+              Effect.mapError((cause) => cause),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        if (
+          apple?.enrollmentMode !== "device" ||
+          apple.declarationMode !== "ddm" ||
+          !organization?.appleWatchEnrollmentEnabled ||
+          !abm
+        )
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message:
+                "Apple Watch enrollment is not enabled for this managed iPhone.",
+            }),
+          );
+
+        // A row is the permission to serve one token. The composite primary
+        // key (deviceId, tokenHash) makes INSERT IGNORE itself the atomic
+        // claim: rotating to a later token adds a row instead of overwriting
+        // an older one, so every consumed hash stays consumed until expiry.
+        const tokenHash = yield* sha256Hex(
+          bytesToArrayBuffer(new TextEncoder().encode(token)),
+        );
+        const at = now();
+        const claim = yield* db
+          .insert(schema.appleWatchProfileUse)
+          .ignore()
+          .values({
+            deviceId: device.id,
+            tokenHash,
+            consumedAt: at,
+            expiresAt: new Date(signed.expiresAt * 1000),
+            createdAt: at,
+            updatedAt: at,
+          });
+
+        if (Number((claim as { affectedRows?: unknown }).affectedRows ?? 0) === 0)
+          return yield* Effect.fail(
+            new EnterpriseForbidden({
+              message: "This Apple Watch enrollment link has already been used.",
+            }),
+          );
+
+        const branding = resolveTenantBranding(organization);
+
+        return {
+          profile: yield* tenantSignedEnrollmentProfile(organization.id),
+          filename: `${safeFilename(branding.displayName)}-watch-enrollment.mobileconfig`,
+        };
+      }),
     getTenantScepCa: (request, tenantId) =>
       Effect.gen(function* () {
         const ctx = yield* requireTenant(request, tenantId);
@@ -25567,6 +25746,9 @@ const createEnterpriseServiceImpl = ({
           fileName: body.fileName ?? null,
         });
 
+        // Connecting ABM can add the Watch enrollment declaration.
+        yield* pushAppleDevicesForWatchConfig(ctx.organization.id);
+
         return info;
       }),
     deleteAppleBusinessManagerToken: (request, tenantId) =>
@@ -25576,6 +25758,9 @@ const createEnterpriseServiceImpl = ({
           clearAppleBusinessManagerToken({ store: abmStore, organizationId: ctx.organization.id }),
         );
         yield* audit(ctx, "abm.token_deleted", "apple_business_manager", ctx.organization.id);
+
+        // Disconnecting ABM removes the capability and its declaration.
+        yield* pushAppleDevicesForWatchConfig(ctx.organization.id);
 
         return ok;
       }),
@@ -26129,6 +26314,26 @@ const createEnterpriseServiceImpl = ({
           );
         }).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
+        // Settle any asynchronous events before overwriting the counters with
+        // Apple's inventory. A pending row otherwise looks available again and
+        // a second assign could spend the same seat.
+        yield* mapVppFailure(
+          reconcilePendingVppUserLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+        yield* mapVppFailure(
+          releaseQueuedVppUserLicences({
+            store: vppStore,
+            organizationId: ctx.organization.id,
+            authSecret,
+            config: appleApi ? appleApi : undefined,
+          }),
+        );
+
         const result = yield* mapVppFailure(
           syncVppAssets({
             store: vppStore,
@@ -26170,6 +26375,134 @@ const createEnterpriseServiceImpl = ({
               : undefined,
             lastSyncedAt: iso(asset.lastSyncedAt),
           })),
+        };
+      }),
+    listVppFleet: (request, tenantId, query) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId);
+        const holdersLimit = Math.min(
+          200,
+          Math.max(1, Math.trunc(Number(query?.holdersLimit ?? 25) || 25)),
+        );
+        const holdersOffset = Math.max(0, Math.trunc(Number(query?.holdersOffset ?? 0) || 0));
+
+        const [rows, token, deviceRows, userRows] = yield* Effect.all(
+          [
+            queryEffect(
+              db
+                .select()
+                .from(schema.vppAsset)
+                .where(eq(schema.vppAsset.organizationId, ctx.organization.id)),
+            ),
+            queryEffect(
+              db.query.vppToken.findFirst({
+                where: { organizationId: ctx.organization.id },
+              }),
+            ),
+            queryEffect(
+              db
+                .select({
+                  adamId: schema.deviceVppAssignment.adamId,
+                  state: schema.deviceVppAssignment.state,
+                })
+                .from(schema.deviceVppAssignment)
+                .where(eq(schema.deviceVppAssignment.organizationId, ctx.organization.id)),
+            ),
+            queryEffect(
+              db
+                .select({
+                  adamId: schema.userVppAssignment.adamId,
+                  userId: schema.userVppAssignment.userId,
+                  clientUserId: schema.userVppAssignment.clientUserId,
+                  state: schema.userVppAssignment.state,
+                  userName: schema.user.name,
+                  userEmail: schema.user.email,
+                  appleAccount: schema.user.appleAccount,
+                })
+                .from(schema.userVppAssignment)
+                .leftJoin(schema.user, eq(schema.user.id, schema.userVppAssignment.userId))
+                .where(eq(schema.userVppAssignment.organizationId, ctx.organization.id)),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const deviceSeats = new Map<string, number>();
+        const userAssignedSeats = new Map<string, number>();
+        const pendingSeats = new Map<string, number>();
+        const holders = new Map<string, Array<(typeof userRows)[number]>>();
+
+        for (const row of deviceRows)
+          if (row.state === "assigned")
+            deviceSeats.set(row.adamId, (deviceSeats.get(row.adamId) ?? 0) + 1);
+
+        for (const row of userRows) {
+          if (row.state !== "assigned" && row.state !== "pending") continue;
+
+          if (row.state === "pending")
+            pendingSeats.set(row.adamId, (pendingSeats.get(row.adamId) ?? 0) + 1);
+          else
+            userAssignedSeats.set(
+              row.adamId,
+              (userAssignedSeats.get(row.adamId) ?? 0) + 1,
+            );
+
+          const list = holders.get(row.adamId) ?? [];
+          list.push(row);
+          holders.set(row.adamId, list);
+        }
+
+        const assets = rows.map((asset: typeof schema.vppAsset.$inferSelect) => {
+          const seats = vppSeatCounts({
+            totalLicenses: asset.totalLicenses,
+            reportedAssigned: asset.assignedLicenses,
+            deviceSeats: deviceSeats.get(asset.adamId) ?? 0,
+            userAssignedSeats: userAssignedSeats.get(asset.adamId) ?? 0,
+            pendingSeats: pendingSeats.get(asset.adamId) ?? 0,
+            appleAvailableLicenses: asset.availableLicenses,
+            retiredLicenses: asset.retiredLicenses,
+          });
+          const allHolders = holders.get(asset.adamId) ?? [];
+          const page = allHolders.slice(holdersOffset, holdersOffset + holdersLimit);
+
+          return {
+            adamId: asset.adamId,
+            name: asset.name,
+            bundleId: asset.bundleId,
+            totalLicenses: asset.totalLicenses,
+            ...seats,
+            deviceAssignable: asset.deviceAssignable,
+            revocable: asset.revocable,
+            userCount: allHolders.length,
+            usersTruncated: holdersOffset + page.length < allHolders.length,
+            users: page.map((row) => ({
+              userId: row.userId,
+              userName: row.userName,
+              userEmail: row.userEmail ?? row.clientUserId ?? "",
+              appleAccount: row.appleAccount,
+              clientUserId: row.clientUserId,
+              state: row.state,
+            })),
+          };
+        });
+
+        const totals = assets.reduce(
+          (sum, asset) => ({
+            total: sum.total + asset.totalLicenses,
+            assigned: sum.assigned + asset.assignedSeats,
+            available: sum.available + asset.availableSeats,
+            over: sum.over + asset.overAllocatedSeats,
+          }),
+          { total: 0, assigned: 0, available: 0, over: 0 },
+        );
+
+        return {
+          location: token?.appleOrgId ?? null,
+          totalLicenses: totals.total,
+          assignedSeats: totals.assigned,
+          availableSeats: totals.available,
+          overAllocatedSeats: totals.over,
+          assets,
         };
       }),
     listVppAssignments: (request, tenantId) =>
@@ -26437,14 +26770,41 @@ const createEnterpriseServiceImpl = ({
 
         const groupMembers = body.userGroups?.length
           ? yield* db
-              .select({ userId: schema.userGroupMember.userId })
+              .select({
+                groupId: schema.userGroupMember.groupId,
+                userId: schema.userGroupMember.userId,
+              })
               .from(schema.userGroupMember)
-              .where(inArray(schema.userGroupMember.groupId, body.userGroups))
+              .innerJoin(schema.userGroup, eq(schema.userGroup.id, schema.userGroupMember.groupId))
+              .where(
+                and(
+                  eq(schema.userGroup.organizationId, ctx.organization.id),
+                  inArray(schema.userGroupMember.groupId, body.userGroups),
+                ),
+              )
           : [];
 
         const userIds = [
           ...new Set([...(body.users ?? []), ...groupMembers.map((row) => row.userId)]),
         ];
+
+        // The groups that actually contain each person become the seat's
+        // scope. A direct selection is not group-scoped, so leaving a group
+        // never reclaims it.
+        const directUserIds = new Set(body.users ?? []);
+        const scopeGroupIdsByUser = new Map<string, Array<string>>();
+
+        for (const member of groupMembers) {
+          // A person named directly stays a direct assignment even when a
+          // selected group also contains them, so leaving that group later
+          // does not reclaim a seat the operator asked for explicitly.
+          if (directUserIds.has(member.userId)) continue;
+
+          const groups = scopeGroupIdsByUser.get(member.userId) ?? [];
+          groups.push(member.groupId);
+          scopeGroupIdsByUser.set(member.userId, groups);
+        }
+
 
         if (userIds.length === 0)
           return {
@@ -26478,6 +26838,8 @@ const createEnterpriseServiceImpl = ({
             store: vppStore,
             organizationId: ctx.organization.id,
             userIds: activeUsers.map((user) => user.id),
+            scopeGroupIdsByUser,
+            directUserIds,
             adamId,
             authSecret,
             config: appleApi ? appleApi : undefined,
@@ -26632,7 +26994,7 @@ const createEnterpriseServiceImpl = ({
           else released++;
         }
 
-        yield* audit(ctx, "vpp.user_licences_released", "vpp_asset", adamId, {
+        yield* audit(ctx, "vpp.user_licence_released", "vpp_asset", adamId, {
           released,
           failed,
         });
@@ -35576,6 +35938,7 @@ const createEnterpriseServiceImpl = ({
             id: schema.user.id,
             name: schema.user.name,
             email: schema.user.email,
+            appleAccount: schema.user.appleAccount,
             externalId: schema.user.externalId,
             source: schema.user.source,
             disabled: schema.user.disabled,
@@ -35770,6 +36133,7 @@ const createEnterpriseServiceImpl = ({
           id: user.id,
           name: user.name,
           email: user.email,
+          appleAccount: user.appleAccount,
           externalId: user.externalId,
           source: user.source,
           disabled: user.disabled,
@@ -35788,6 +36152,54 @@ const createEnterpriseServiceImpl = ({
             : {}),
           ...(policies ? { policies } : {}),
         };
+      }),
+    /**
+     * Set or clear the Apple Account used for Apps & Books user assignment.
+     *
+     * Directory-owned fields stay provider-owned; this is tenant VPP metadata,
+     * so it is the one person-level value an operator may change. A change does
+     * not rewrite a seat Apple already holds: the next assignment uses it, and
+     * the existing assignment keeps the account it was made with.
+     */
+    patchUserAppleAccount: (request, tenantId, userId, payload) =>
+      Effect.gen(function* () {
+        const ctx = yield* requireTenant(request, tenantId, "write");
+        const body: { readonly appleAccount: string | null } = payload;
+        const problem = appleAccountProblem(body.appleAccount);
+
+        if (problem)
+          return yield* Effect.fail(
+            diagnoseError(new EnterpriseBadRequest({ message: problem }), {
+              field: "appleAccount",
+            }),
+          );
+
+        const appleAccount = body.appleAccount?.trim().toLowerCase() || null;
+
+        const [existing] = yield* db
+          .select({ id: schema.user.id, previous: schema.user.appleAccount })
+          .from(schema.user)
+          .where(
+            and(eq(schema.user.organizationId, ctx.organization.id), eq(schema.user.id, userId)),
+          )
+          .limit(1);
+
+        if (!existing)
+          return yield* Effect.fail(new EnterpriseNotFound({ message: "User not found" }));
+
+        yield* db
+          .update(schema.user)
+          .set({ appleAccount, updatedAt: now() })
+          .where(
+            and(eq(schema.user.organizationId, ctx.organization.id), eq(schema.user.id, userId)),
+          );
+
+        yield* audit(ctx, "directory.user_apple_account_changed", "directoryUser", userId, {
+          previous: existing.previous ?? null,
+          appleAccount,
+        });
+
+        return { status: "ok" as const, appleAccount };
       }),
     /**
      * Directory rows the target likely duplicates: a shared address, or an
@@ -43472,6 +43884,11 @@ export const enterpriseDeviceViewHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseDeviceViewApi>,
 ) =>
   handlers
+    .handle("searchDevices", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.searchDevices(request, params.tenantId, query),
+      ),
+    )
     .handle("listDeviceViews", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listDeviceViews(request, params.tenantId),
@@ -43562,6 +43979,11 @@ export const enterpriseVppUserHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseVppUserApi>,
 ) =>
   handlers
+    .handle("listVppFleet", ({ request, params, query }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.listVppFleet(request, params.tenantId, query),
+      ),
+    )
     .handle("listVppAssignments", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listVppAssignments(request, params.tenantId),
@@ -43577,6 +43999,23 @@ export const enterpriseVppUserHandlers = (
         service.releaseVppUsers(request, params.tenantId, params.adamId, payload),
       ),
     );
+
+export const enterpriseWatchHandlers = (
+  handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseWatchApi>,
+) =>
+  handlers.handleRaw("getAppleWatchEnrollmentProfile", ({ request, params }) =>
+    Effect.flatMap(EnterpriseService, (service) => {
+      const headers = Object.fromEntries(headersFromRequest(request));
+      const forwarded = headers["x-forwarded-for"]?.split(",")[0]?.trim();
+
+      return Effect.map(
+        service.getAppleWatchEnrollmentProfile(params.token, {
+          ip: headers["cf-connecting-ip"] ?? forwarded,
+        }),
+        (result) => appleEnrollmentProfileResponse(result),
+      );
+    }),
+  );
 
 export const enterpriseDashboardHandlers = (
   handlers: HttpApiBuilder.Handlers.FromGroup<typeof enterpriseDashboardApi>,
@@ -43691,6 +44130,11 @@ export const enterpriseUserHandlers = (
     .handle("getUser", ({ request, params }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.getUser(request, params.tenantId, params.userId),
+      ),
+    )
+    .handle("patchUserAppleAccount", ({ request, params, payload }) =>
+      Effect.flatMap(EnterpriseService, (service) =>
+        service.patchUserAppleAccount(request, params.tenantId, params.userId, payload),
       ),
     )
     .handle("listUserMergeCandidates", ({ request, params }) =>
@@ -44745,11 +45189,6 @@ export const enterpriseHandlers = (
     .handle("listDevices", ({ request, params, query }) =>
       Effect.flatMap(EnterpriseService, (service) =>
         service.listDevices(request, params.tenantId, query),
-      ),
-    )
-    .handle("searchDevices", ({ request, params, query }) =>
-      Effect.flatMap(EnterpriseService, (service) =>
-        service.searchDevices(request, params.tenantId, query),
       ),
     )
     .handle("listDashboards", ({ request, params }) =>

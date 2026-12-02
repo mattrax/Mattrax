@@ -14,7 +14,12 @@ export type VppStatus = "unconfigured" | "active" | "error";
 export type VppAssignmentState = "assigned" | "revoked" | "failed";
 
 /** User assignments also wait for Apple's asynchronous event. */
-export type VppUserAssignmentState = "assigned" | "pending" | "revoked" | "failed";
+export type VppUserAssignmentState =
+  | "assigned"
+  | "pending"
+  | "releasing"
+  | "revoked"
+  | "failed";
 
 /** The tenant's stored content token and sync state. */
 export type VppTenantRecord = {
@@ -171,6 +176,8 @@ export type VppUserRecord = {
   readonly email: string;
   readonly name: string;
   readonly disabled: boolean;
+  /** Explicit Apple Account; the service falls back to `email` when unset. */
+  readonly appleAccount?: string | null;
 };
 
 /** A user-to-asset assignment row. */
@@ -180,6 +187,10 @@ export type VppUserAssignmentRecord = {
   readonly adamId: string;
   readonly clientUserId: string | null;
   readonly pricingParam: string | null;
+  /** User-group ids that granted the seat; empty for a direct assignment. */
+  readonly scopeGroupIds?: ReadonlyArray<string> | null;
+  /** First sweep observation outside every granting group. */
+  readonly scopeMissingAt?: Date | null;
   readonly state: VppUserAssignmentState;
   readonly eventId: string | null;
   readonly lastError: string | null;
@@ -190,6 +201,8 @@ export type VppUserAssignmentRecord = {
 export type VppUserAssignmentPatch = Partial<{
   clientUserId: string | null;
   pricingParam: string | null;
+  scopeGroupIds: ReadonlyArray<string> | null;
+  scopeMissingAt: Date | null;
   state: VppUserAssignmentState;
   eventId: string | null;
   lastError: string | null;
@@ -212,6 +225,32 @@ export type VppUserAssignmentInsert =
       readonly state: "failed";
       readonly clientUserId: string | null;
     });
+
+/** A seat whose directory row was deleted before Apple confirmed release. */
+export type VppSeatReleaseRecord = {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly userId: string | null;
+  readonly adamId: string;
+  readonly clientUserId: string;
+  readonly state: "assigned" | "pending";
+  readonly reason: "user-deleted" | "user-merged";
+  readonly attempts: number;
+  readonly lastError: string | null;
+  readonly claimedAt: Date | null;
+  readonly releasedAt: Date | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppSeatReleaseInsert = {
+  readonly userId: string | null;
+  readonly adamId: string;
+  readonly clientUserId: string;
+  readonly state: "assigned" | "pending";
+  readonly reason: "user-deleted" | "user-merged";
+  readonly createdAt: Date;
+};
 
 /**
  * Tenant-scoped persistence used by the Apps and Books service. `listTenants`
@@ -387,6 +426,17 @@ export interface VppStore {
     organizationId: string,
   ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
 
+  /** Every active (assigned or pending) user assignment in the tenant. */
+  readonly listActiveUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /** Current group membership for the given directory people. */
+  readonly listUserGroupMemberships: (
+    organizationId: string,
+    userIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<{ readonly groupId: string; readonly userId: string }>, unknown>;
+
   /**
    * Atomically reduce a user-assignable pool. The service reserves before it
    * calls Apple so two concurrent assigns cannot both spend the last seat.
@@ -416,6 +466,63 @@ export interface VppStore {
     organizationId: string,
     adamId: string,
     count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  /**
+   * Atomically move an active row to `releasing`. Returns the state it held
+   * when this caller won; undefined when another caller already owns it.
+   */
+  readonly claimUserAssignmentRelease: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+  ) => Effect.Effect<"assigned" | "pending" | undefined, unknown>;
+
+  /** Complete a claimed release and move its counters in one transaction. */
+  readonly completeUserAssignmentRelease: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+    state: "assigned" | "pending",
+    eventId: string | null,
+  ) => Effect.Effect<boolean, unknown>;
+
+  /** Give a claimed row back when Apple rejected the disassociation. */
+  readonly failUserAssignmentRelease: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+    state: "assigned" | "pending",
+    message: string,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Queue a seat whose directory row is about to disappear. */
+  readonly insertUserSeatReleases: (
+    organizationId: string,
+    releases: ReadonlyArray<VppSeatReleaseInsert>,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly listPendingUserSeatReleases: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppSeatReleaseRecord>, unknown>;
+
+  /** Claim one queued release for this sweep; undefined when another owns it. */
+  readonly claimUserSeatRelease: (
+    organizationId: string,
+    id: string,
+    staleBefore: Date,
+  ) => Effect.Effect<VppSeatReleaseRecord | undefined, unknown>;
+
+  /** Mark a queued release complete and move its counters once. */
+  readonly completeUserSeatRelease: (
+    organizationId: string,
+    id: string,
+  ) => Effect.Effect<boolean, unknown>;
+
+  readonly failUserSeatRelease: (
+    organizationId: string,
+    id: string,
+    message: string,
   ) => Effect.Effect<void, unknown>;
 
   readonly insertUserAssignment: (

@@ -2,11 +2,17 @@ import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import {
   CreateDeviceViewRequest,
+  DeviceSearchQuery,
+  DeviceSearchResponse,
   DeviceViewListResponse,
   PatchDeviceViewRequest,
   SetDefaultDeviceViewRequest,
 } from "../Search.js";
-import { EnterpriseTenantReadErrors, EnterpriseTenantWriteErrors } from "../Errors.js";
+import {
+  EnterpriseTenantReadErrors,
+  EnterpriseTenantValidatedReadErrors,
+  EnterpriseTenantWriteErrors,
+} from "../Errors.js";
 import { TenantDeviceViewParam, TenantParam } from "./Params.js";
 
 const OkResponse = Schema.Struct({ status: Schema.Literal("ok") });
@@ -19,6 +25,14 @@ const OkResponse = Schema.Struct({ status: Schema.Literal("ok") });
  * serialise.
  */
 export const enterpriseDeviceViewApi = HttpApiGroup.make("EnterpriseDeviceView")
+  .add(
+    HttpApiEndpoint.get("searchDevices", "/v1/tenants/:tenantId/devices/search", {
+      error: EnterpriseTenantValidatedReadErrors,
+      params: TenantParam,
+      query: DeviceSearchQuery,
+      success: DeviceSearchResponse,
+    }),
+  )
   .add(
     HttpApiEndpoint.get("listDeviceViews", "/v1/tenants/:tenantId/device-views", {
       error: EnterpriseTenantReadErrors,

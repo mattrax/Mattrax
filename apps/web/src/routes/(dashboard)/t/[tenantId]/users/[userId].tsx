@@ -15,6 +15,7 @@ import {
 import TimeHoverCard from "~/components/time-hover-card";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
+import { Input } from "@mattrax/ui";
 import {
   ArrowUpRight,
   Laptop,
@@ -203,6 +204,8 @@ export default function UserDetailPage() {
   const user = useQuery(() => enterpriseQueries.user(params.tenantId, params.userId));
   const data = () => user.data;
   const [mergeOpen, setMergeOpen] = createSignal(false);
+  const [editingAppleAccount, setEditingAppleAccount] = createSignal(false);
+  const [appleAccountDraft, setAppleAccountDraft] = createSignal("");
 
   // Only a caller who can merge pays for the suggestion query. It is the same
   // tenant audit history the merge writes, so a recreated duplicate surfaces on
@@ -223,6 +226,18 @@ export default function UserDetailPage() {
       (assignment) => assignment.userId === params.userId,
     ),
   );
+
+  const saveAppleAccount = useMutation(() => ({
+    meta: { inlineError: true },
+    mutationFn: (appleAccount: string | null) =>
+      enterprise.patchUserAppleAccount(params.tenantId, params.userId, appleAccount),
+    onSuccess: async () => {
+      setEditingAppleAccount(false);
+      await qc.invalidateQueries({
+        queryKey: enterpriseKeys.user(params.tenantId, params.userId),
+      });
+    },
+  }));
 
   const releaseLicence = useMutation(() => ({
     meta: { inlineError: true },
@@ -378,6 +393,61 @@ export default function UserDetailPage() {
                 >
                   <dl class="divide-y divide-border">
                     <FactRow label="Email">{value().email}</FactRow>
+                    <FactRow label="Apple Account">
+                      <Show
+                        when={editingAppleAccount()}
+                        fallback={
+                          <span class="flex flex-wrap items-center gap-2">
+                            <span>
+                              {value().appleAccount ?? "Not set — user licences use the email"}
+                            </span>
+                            <Show when={can("members.write")}>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => {
+                                  setAppleAccountDraft(value().appleAccount ?? "");
+                                  setEditingAppleAccount(true);
+                                }}
+                              >
+                                Edit
+                              </Button>
+                            </Show>
+                          </span>
+                        }
+                      >
+                        <form
+                          class="flex flex-wrap items-center gap-2"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            saveAppleAccount.mutate(appleAccountDraft().trim() || null);
+                          }}
+                        >
+                          <Input
+                            class="h-7 min-w-56 flex-1"
+                            value={appleAccountDraft()}
+                            placeholder={value().email}
+                            onInput={(event) => setAppleAccountDraft(event.currentTarget.value)}
+                          />
+                          <Button size="xs" type="submit" disabled={saveAppleAccount.isPending}>
+                            {saveAppleAccount.isPending ? "Saving…" : "Save"}
+                          </Button>
+                          <Button
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                            onClick={() => setEditingAppleAccount(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <ErrorText error={saveAppleAccount.error} />
+                        </form>
+                      </Show>
+                      <p class="mt-1 text-xs text-muted-foreground">
+                        Used for Apps & Books user licences. Managed and personal Apple Accounts are
+                        address-shaped; clear it to fall back to the directory email.
+                      </p>
+                    </FactRow>
                     <FactRow label="Directory source">{SOURCE_LABELS[value().source]}</FactRow>
                     <FactRow label="External ID">
                       <Show

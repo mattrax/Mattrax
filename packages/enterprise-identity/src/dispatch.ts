@@ -297,6 +297,7 @@ export const DISPATCH_DESCRIPTORS = {
     tenant: "none",
   },
   getAppleByodConfig: tenant("enrollment.read"),
+  getAppleWatchEnrollmentProfile: publicRoute,
   getAppleEnrollmentProfile: {
     scope: "tenant",
     permission: "enrollment.read",
@@ -370,6 +371,7 @@ export const DISPATCH_DESCRIPTORS = {
   listAutopilotDevices: tenant("management.read"),
   listAutopilotProfiles: tenant("management.read"),
   listVppAssets: tenant("management.read"),
+  listVppFleet: tenant("management.read"),
   listVppAssignments: tenant("management.read"),
 
   // management.write ----------------------------------------------
@@ -586,6 +588,7 @@ export const DISPATCH_DESCRIPTORS = {
   // it stays behind the tenant write permission and the handler's step-up.
   approveAccountRecovery: tenant("tenant.write"),
   generateAppleFdeEscrowKey: tenant("tenant.write"),
+  patchUserAppleAccount: tenant("members.write"),
   patchTenant: tenant("tenant.write"),
   saveSidebarPreference: tenant("tenant.read"),
   patchTenantSecurity: tenant("tenant.write"),

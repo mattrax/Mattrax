@@ -50,6 +50,8 @@ export const SYSTEM_AUDIT_ACTIONS = {
   // one row per licence and kind per cooldown window.
   softwareLicenceOverAllocated: "software_licence.over_allocated",
   softwareLicenceUnused: "software_licence.unused",
+  /** A scheduled sweep returned an Apps & Books user seat to the pool. */
+  vppUserLicenceReleased: "vpp.user_licence_released",
 
   // MDM ingress.
   /**
@@ -235,9 +237,7 @@ export const auditCoalesceKey = (input: AuditCoalesceKeyInput) =>
       new TextEncoder().encode(auditCoalesceKeyText(input)).buffer as ArrayBuffer,
     );
 
-    return [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   });
 
 /** Maximum length of each stored audit string. Matches the schema columns. */
@@ -549,10 +549,7 @@ export const writeSystemAudit = (
     const webhookEventInput: WebhookEventInput = {
       organizationId: event.organizationId,
       type: webhookEvent,
-      data: Object.assign(
-        { targetType: event.targetType, targetId },
-        metadata,
-      ),
+      data: Object.assign({ targetType: event.targetType, targetId }, metadata),
     };
 
     yield* options.webhookDispatch

@@ -187,7 +187,47 @@ const seedOverlap = (db: Db) => {
 };
 
 describe("merging duplicate directory users", () => {
-  it("refuses to merge a source that still holds an Apple user licence", async () => {
+  it("queues a source's Apple user licence when the merge succeeds", async () => {
+    const db = makeDb();
+    seedUser(db, "target");
+    seedUser(db, "source");
+    db.store.user_vpp_assignment.push({
+      organizationId,
+      userId: "source",
+      adamId: "361309726",
+      clientUserId: "source@acme.test",
+      pricingParam: "STDQ",
+      state: "assigned",
+      eventId: "event-1",
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await runEffect(
+      mergeDirectoryUsers(db, {
+        organizationId,
+        targetId: "target",
+        sourceIds: ["source"],
+        confirmExternalIdMismatch: true,
+      }),
+    );
+
+    expect(db.store.user.map((row) => row.id)).toEqual(["target"]);
+    expect(db.store.user_vpp_seat_release).toEqual([
+      expect.objectContaining({
+        organizationId,
+        userId: "source",
+        adamId: "361309726",
+        clientUserId: "source@acme.test",
+        state: "assigned",
+        reason: "user-merged",
+        releasedAt: null,
+      }),
+    ]);
+  });
+
+  it("leaves Apple user licences untouched when the merge is rejected", async () => {
     const db = makeDb();
     seedUser(db, "target");
     seedUser(db, "source");
@@ -210,13 +250,14 @@ describe("merging duplicate directory users", () => {
           organizationId,
           targetId: "target",
           sourceIds: ["source"],
-          confirmExternalIdMismatch: true,
+          confirmExternalIdMismatch: false,
         }),
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
     expect(db.store.user.map((row) => row.id).sort()).toEqual(["source", "target"]);
     expect(db.store.user_vpp_assignment[0]).toMatchObject({ state: "assigned" });
+    expect(db.store.user_vpp_seat_release ?? []).toEqual([]);
   });
 
   it("moves every edge and keeps the target's row when the edge exists on both", async () => {

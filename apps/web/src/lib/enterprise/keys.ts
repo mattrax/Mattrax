@@ -127,6 +127,7 @@ export const enterpriseKeys = {
     ["enterprise", "abm-device", keyTenant(tenantId), serial ?? ""] as const,
   vpp: (tenantId: RouteParam) => ["enterprise", "vpp", keyTenant(tenantId)] as const,
   vppAssets: (tenantId: RouteParam) => ["enterprise", "vpp-assets", keyTenant(tenantId)] as const,
+  vppFleet: (tenantId: RouteParam) => ["enterprise", "vpp-fleet", keyTenant(tenantId)] as const,
   vppAssignments: (tenantId: RouteParam) =>
     ["enterprise", "vpp-assignments", keyTenant(tenantId)] as const,
   storageUsage: (tenantId: RouteParam) =>

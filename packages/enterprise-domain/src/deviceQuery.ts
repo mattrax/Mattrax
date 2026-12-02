@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import type { CatalogueDeviceUpdateState } from "./catalogueState.js";
 import type { PatchComplianceState } from "./patchPolicy.js";
 import { WindowsActivationStatus } from "./deviceInventory.js";
+import { isAppleWatchDevice } from "./appleWatch.js";
 
 /**
  * The shared device query language.
@@ -75,7 +76,8 @@ const UserSourceCondition = Schema.Struct({
 const PlatformCondition = Schema.Struct({
   field: Schema.Literals(["platform", "proto"]),
   op: Schema.optional(Schema.Literals(["eq", "ne"])),
-  value: DevicePlatform,
+  /** `watch` narrows Apple devices to the Apple Watch family. */
+  value: Schema.Union([DevicePlatform, Schema.Literal("watch")]),
 });
 
 const OsVersionCondition = Schema.Struct({
@@ -705,6 +707,12 @@ const matchesCondition = (
       const expected = normalized(condition.value);
 
       if (actual === null || expected === null) return false;
+
+      if (expected === "watch") {
+        const watch = isAppleWatchDevice(device);
+
+        return condition.op === "ne" ? !watch : watch;
+      }
 
       return condition.op === "ne" ? actual !== expected : actual === expected;
     }

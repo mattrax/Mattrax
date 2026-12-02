@@ -1674,6 +1674,13 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                           </p>
                         </Show>
                       </div>
+                      <p class="text-xs leading-relaxed text-muted-foreground">
+                        User licences use each person's Apple Account when one is set on their page,
+                        falling back to the directory email. The Apps &amp; Books view under
+                        Applications shows who holds each seat and warns when assignments exceed
+                        purchased seats. Disabled people and people removed from every granting
+                        group are released by the scheduled sync.
+                      </p>
                       <div class="flex flex-wrap gap-2">
                         <Button
                           variant="outline"

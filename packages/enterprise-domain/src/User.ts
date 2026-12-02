@@ -157,6 +157,8 @@ export const UserDetail = Schema.Struct({
   id: UserId.schema,
   name: Schema.String,
   email: Schema.String,
+  /** Apple Account override for Apps & Books; null means use `email`. */
+  appleAccount: Schema.optional(NullableString),
   externalId: Schema.optional(NullableString),
   source: UserSource,
   disabled: Schema.Boolean,
@@ -180,6 +182,24 @@ export const UserDetail = Schema.Struct({
 });
 
 export type UserDetail = typeof UserDetail.Type;
+
+/**
+ * Only the Apple Account is editable here. Names, addresses and membership come
+ * from the directory provider, so an operator edit would be overwritten by the
+ * next sync; the Apple Account is tenant-owned VPP metadata.
+ */
+export const PatchUserAppleAccountRequest = Schema.Struct({
+  appleAccount: Schema.NullOr(Schema.String),
+});
+
+export type PatchUserAppleAccountRequest = typeof PatchUserAppleAccountRequest.Type;
+
+export const PatchUserAppleAccountResponse = Schema.Struct({
+  status: Schema.Literal("ok"),
+  appleAccount: Schema.NullOr(Schema.String),
+});
+
+export type PatchUserAppleAccountResponse = typeof PatchUserAppleAccountResponse.Type;
 
 /**
  * The most directory people one merge can fold into a target.

@@ -652,6 +652,7 @@ export const readExportSectionPage = (
           id: schema.user.id,
           email: schema.user.email,
           name: schema.user.name,
+          appleAccount: schema.user.appleAccount,
           externalId: schema.user.externalId,
           source: schema.user.source,
           disabled: schema.user.disabled,
@@ -663,9 +664,10 @@ export const readExportSectionPage = (
         .offset(offset);
 
       const items: TenantExportDirectoryUser[] = rows.map(
-        ({ email, name, externalId, source, disabled }) => ({
+        ({ email, name, appleAccount, externalId, source, disabled }) => ({
           email,
           name,
+          appleAccount,
           externalId,
           source,
           disabled,

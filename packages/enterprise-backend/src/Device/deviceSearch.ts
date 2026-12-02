@@ -1,5 +1,5 @@
 import { Match, Option, Schema } from "effect";
-import type { DeviceProtocol, DeviceStatus } from "@mattrax/enterprise-domain";
+import type { DeviceKind, DeviceProtocol, DeviceStatus } from "@mattrax/enterprise-domain";
 import {
   DEVICE_SEARCH_MAX_OFFSET,
   DEVICE_STATUSES,
@@ -61,6 +61,8 @@ export type DeviceSearchFilters = {
   readonly match?: DeviceSearchMatch;
   readonly status?: DeviceStatusValue;
   readonly proto?: DeviceProtocolValue;
+  /** Narrows Apple devices to Apple Watch without changing their protocol. */
+  readonly kind?: DeviceKind;
   readonly groupId?: string;
   /** Only devices whose `lastSeenAt` is strictly before this instant. */
   readonly notSeenBefore?: Date;
@@ -191,6 +193,7 @@ export const normalizeDeviceSearchQuery = (
     match: query.match,
     status: query.status,
     proto: query.proto,
+    kind: query.kind,
     groupId: optionalText(query.groupId),
     notSeenBefore,
     health: query.health,

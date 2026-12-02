@@ -93,7 +93,6 @@ import { DevicePushHealthResponse } from "../Device.js";
 import { DeviceRecoveryKeyResponse } from "../Device.js";
 import { DeviceRow } from "../Device.js";
 import { DeviceSearchQuery } from "../Search.js";
-import { DeviceSearchResponse } from "../Search.js";
 import { DeviceUsersResponse } from "../Directory.js";
 import { DirectoryResponse } from "../Directory.js";
 import { DownloadPolicyApplicationResponse } from "../Policy.js";
@@ -1152,14 +1151,6 @@ const enterpriseApiEndpoint111 =
       success: DeviceListResponse,
     });
 
-const enterpriseApiEndpoint112 =
-  HttpApiEndpoint.get("searchDevices", "/v1/tenants/:tenantId/devices/search", {
-      error: EnterpriseTenantValidatedReadErrors,
-      params: TenantParam,
-      query: DeviceSearchQuery,
-      success: DeviceSearchResponse,
-    });
-
 const enterpriseApiEndpoint113 =
   HttpApiEndpoint.get("listDashboards", "/v1/tenants/:tenantId/dashboards", {
       error: EnterpriseTenantReadErrors,
@@ -1828,7 +1819,6 @@ type EnterpriseApiEndpoints =
   | (typeof enterpriseApiEndpoint109)
   | (typeof enterpriseApiEndpoint110)
   | (typeof enterpriseApiEndpoint111)
-  | (typeof enterpriseApiEndpoint112)
   | (typeof enterpriseApiEndpoint113)
   | (typeof enterpriseApiEndpoint114)
   | (typeof enterpriseApiEndpoint115)
@@ -2000,7 +1990,6 @@ const enterpriseApiBase: HttpApiGroup.HttpApiGroup<
   .add(enterpriseApiEndpoint109)
   .add(enterpriseApiEndpoint110)
   .add(enterpriseApiEndpoint111)
-  .add(enterpriseApiEndpoint112)
   .add(enterpriseApiEndpoint113)
   .add(enterpriseApiEndpoint114)
   .add(enterpriseApiEndpoint115)

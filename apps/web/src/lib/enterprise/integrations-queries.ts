@@ -102,6 +102,12 @@ export const createIntegrationsQueries = (api: Enterprise) => {
       queryFn: () => api.listVppAssets(tenantId),
       enabled: Boolean(tenantId),
     }),
+  vppFleet: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.vppFleet(tenantId),
+      queryFn: () => api.listVppFleet(tenantId),
+      enabled: Boolean(tenantId),
+    }),
   vppAssignments: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.vppAssignments(tenantId),

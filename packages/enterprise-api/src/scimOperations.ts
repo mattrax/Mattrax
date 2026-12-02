@@ -465,27 +465,55 @@ const deleteUser = (db: EnterpriseDb, organizationId: string, userId: string) =>
 
         if (!current) return yield* Effect.fail(failure(404, "User not found"));
 
-        // A user VPP seat is held by the Apple Account, not the directory row.
-        // Deleting the person would cascade the only local record of it.
-        const [activeLicence] = yield* tx
-          .select({ userId: schema.userVppAssignment.userId })
+        // A user VPP seat is keyed by Apple Account and the local row is the
+        // only record of it. Queue the release in the same transaction, then
+        // let the sweep disassociate it. An Apps & Books outage therefore never
+        // blocks offboarding or strands the seat.
+        const seats = yield* tx
+          .select({
+            adamId: schema.userVppAssignment.adamId,
+            clientUserId: schema.userVppAssignment.clientUserId,
+            state: schema.userVppAssignment.state,
+          })
           .from(schema.userVppAssignment)
           .where(
             and(
               eq(schema.userVppAssignment.organizationId, organizationId),
               eq(schema.userVppAssignment.userId, userId),
-              eq(schema.userVppAssignment.state, "assigned"),
-            ),
-          )
-          .limit(1);
-
-        if (activeLicence)
-          return yield* Effect.fail(
-            failure(
-              409,
-              "Release the Apps & Books user licence before deleting this directory person.",
+              inArray(schema.userVppAssignment.state, ["assigned", "pending"]),
             ),
           );
+
+        if (seats.length > 0) {
+          const timestamp = new Date();
+
+          yield* tx
+            .insert(schema.userVppSeatRelease)
+            .ignore()
+            .values(
+              seats.flatMap((seat) =>
+                seat.clientUserId
+                  ? [
+                      {
+                        id: crypto.randomUUID(),
+                        organizationId,
+                        userId,
+                        adamId: seat.adamId,
+                        clientUserId: seat.clientUserId,
+                        state: seat.state as "assigned" | "pending",
+                        reason: "user-deleted" as const,
+                        attempts: 0,
+                        lastError: null,
+                        claimedAt: null,
+                        releasedAt: null,
+                        createdAt: timestamp,
+                        updatedAt: timestamp,
+                      },
+                    ]
+                  : [],
+              ),
+            );
+        }
 
         // Capture linked devices before the cascade removes device_user.
         const linkedDevices = yield* tx

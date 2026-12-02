@@ -7,6 +7,8 @@ import {
   assignVppUserLicences,
   reconcilePendingVppUserLicences,
   releaseInactiveVppUserLicences,
+  releaseOutOfScopeVppUserLicences,
+  releaseQueuedVppUserLicences,
   releaseVppLicence,
   releaseVppUserLicence,
   saveVppToken,
@@ -48,19 +50,21 @@ const jsonResponse = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
-const makeFetch = (options: {
-  assets?: Array<Schema.JsonObject>;
-  eventStatus?: string;
-  eventStatuses?: ReadonlyArray<string>;
-  numCompleted?: number;
-  failures?: ReadonlyArray<{
-    clientUserId?: string;
-    errorMessage?: string;
-  }>;
-  associateFailure?: boolean;
-  statusFailure?: boolean;
-  assignments?: ReadonlyArray<{ adamId: string; clientUserId?: string }>;
-} = {}) => {
+const makeFetch = (
+  options: {
+    assets?: Array<Schema.JsonObject>;
+    eventStatus?: string;
+    eventStatuses?: ReadonlyArray<string>;
+    numCompleted?: number;
+    failures?: ReadonlyArray<{
+      clientUserId?: string;
+      errorMessage?: string;
+    }>;
+    associateFailure?: boolean;
+    statusFailure?: boolean;
+    assignments?: ReadonlyArray<{ adamId: string; clientUserId?: string }>;
+  } = {},
+) => {
   let statusIndex = 0;
   const calls: Array<{ url: string; init?: RequestInit }> = [];
 
@@ -108,6 +112,22 @@ const makeFakeVppStore = () => {
     userAssignments: [] as VppUserAssignmentRecord[],
     devices: new Map<string, string | null>(),
     users: [] as VppUserRecord[],
+    userGroupMemberships: [] as Array<{ groupId: string; userId: string }>,
+    seatReleases: [] as Array<{
+      id: string;
+      organizationId: string;
+      userId: string | null;
+      adamId: string;
+      clientUserId: string;
+      state: "assigned" | "pending";
+      reason: "user-deleted" | "user-merged";
+      attempts: number;
+      lastError: string | null;
+      claimedAt: Date | null;
+      releasedAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+    }>,
     failUserAssignmentWrites: false,
     nextCatalogueId: 1,
     /** Row counts of each chunk written, so tests can assert batching. */
@@ -342,6 +362,14 @@ const makeFakeVppStore = () => {
       ),
     listPendingUserAssignments: () =>
       Effect.succeed(state.userAssignments.filter((assignment) => assignment.state === "pending")),
+    listActiveUserAssignments: () =>
+      Effect.succeed(
+        state.userAssignments.filter(
+          (assignment) => assignment.state === "assigned" || assignment.state === "pending",
+        ),
+      ),
+    listUserGroupMemberships: (_organizationId, userIds) =>
+      Effect.succeed(state.userGroupMemberships.filter((row) => userIds.includes(row.userId))),
     reserveUserAsset: (_organizationId, adamId, count) =>
       Effect.sync(() => {
         const index = state.assets.findIndex((entry) => entry.adamId === adamId);
@@ -392,6 +420,7 @@ const makeFakeVppStore = () => {
           adamId: assignment.adamId,
           clientUserId: assignment.clientUserId,
           pricingParam: assignment.pricingParam ?? null,
+          scopeGroupIds: assignment.scopeGroupIds ?? null,
           state: assignment.state ?? "assigned",
           eventId: assignment.eventId ?? null,
           lastError: assignment.lastError ?? null,
@@ -408,6 +437,7 @@ const makeFakeVppStore = () => {
             adamId: assignment.adamId,
             clientUserId: assignment.clientUserId,
             pricingParam: assignment.pricingParam ?? null,
+            scopeGroupIds: assignment.scopeGroupIds ?? null,
             state: assignment.state ?? "assigned",
             eventId: assignment.eventId ?? null,
             lastError: assignment.lastError ?? null,
@@ -427,6 +457,139 @@ const makeFakeVppStore = () => {
             ...patch,
             updatedAt: patch.updatedAt ?? new Date(),
           };
+      }),
+    claimUserAssignmentRelease: (_organizationId, userId, adamId) =>
+      Effect.sync(() => {
+        const index = state.userAssignments.findIndex(
+          (assignment) =>
+            assignment.userId === userId &&
+            assignment.adamId === adamId &&
+            (assignment.state === "assigned" || assignment.state === "pending"),
+        );
+        const assignment = state.userAssignments[index];
+
+        if (!assignment) return undefined;
+
+        const previous = assignment.state as "assigned" | "pending";
+        state.userAssignments[index] = { ...assignment, state: "releasing" };
+
+        return previous;
+      }),
+    completeUserAssignmentRelease: (_organizationId, userId, adamId, releaseState, eventId) =>
+      Effect.sync(() => {
+        const index = state.userAssignments.findIndex(
+          (assignment) =>
+            assignment.userId === userId &&
+            assignment.adamId === adamId &&
+            assignment.state === "releasing",
+        );
+
+        if (index < 0) return false;
+
+        state.userAssignments[index] = {
+          ...state.userAssignments[index]!,
+          state: "revoked",
+          eventId,
+          lastError: null,
+        };
+        const asset = state.assets.find((entry) => entry.adamId === adamId);
+
+        if (asset)
+          state.assets[state.assets.indexOf(asset)] =
+            releaseState === "assigned"
+              ? {
+                  ...asset,
+                  availableLicenses: asset.availableLicenses + 1,
+                  assignedLicenses: Math.max(0, asset.assignedLicenses - 1),
+                }
+              : { ...asset, availableLicenses: asset.availableLicenses + 1 };
+
+        return true;
+      }),
+    failUserAssignmentRelease: (_organizationId, userId, adamId, releaseState, message) =>
+      Effect.sync(() => {
+        const index = state.userAssignments.findIndex(
+          (assignment) => assignment.userId === userId && assignment.adamId === adamId,
+        );
+
+        if (index >= 0)
+          state.userAssignments[index] = {
+            ...state.userAssignments[index]!,
+            state: releaseState,
+            lastError: message,
+          };
+      }),
+    insertUserSeatReleases: (organizationId, releases) =>
+      Effect.sync(() => {
+        for (const release of releases)
+          if (
+            !state.seatReleases.some(
+              (row) =>
+                row.organizationId === organizationId &&
+                row.adamId === release.adamId &&
+                row.clientUserId === release.clientUserId &&
+                row.releasedAt === null,
+            )
+          )
+            state.seatReleases.push({
+              id: `release-${state.seatReleases.length + 1}`,
+              organizationId,
+              userId: release.userId,
+              adamId: release.adamId,
+              clientUserId: release.clientUserId,
+              state: release.state,
+              reason: release.reason,
+              attempts: 0,
+              lastError: null,
+              claimedAt: null,
+              releasedAt: null,
+              createdAt: release.createdAt,
+              updatedAt: release.createdAt,
+            });
+      }),
+    listPendingUserSeatReleases: () =>
+      Effect.succeed(state.seatReleases.filter((row) => row.releasedAt === null)),
+    claimUserSeatRelease: (_organizationId, id, staleBefore) =>
+      Effect.sync(() => {
+        const row = state.seatReleases.find((entry) => entry.id === id);
+
+        if (!row || row.releasedAt) return undefined;
+        if (row.claimedAt && row.claimedAt.getTime() >= staleBefore.getTime()) return undefined;
+
+        row.claimedAt = new Date();
+        return row;
+      }),
+    completeUserSeatRelease: (_organizationId, id) =>
+      Effect.sync(() => {
+        const row = state.seatReleases.find((entry) => entry.id === id);
+
+        if (!row || row.releasedAt) return false;
+
+        row.releasedAt = new Date();
+        row.claimedAt = null;
+        const asset = state.assets.find((entry) => entry.adamId === row.adamId);
+
+        if (asset)
+          state.assets[state.assets.indexOf(asset)] =
+            row.state === "assigned"
+              ? {
+                  ...asset,
+                  availableLicenses: asset.availableLicenses + 1,
+                  assignedLicenses: Math.max(0, asset.assignedLicenses - 1),
+                }
+              : { ...asset, availableLicenses: asset.availableLicenses + 1 };
+
+        return true;
+      }),
+    failUserSeatRelease: (_organizationId, id, message) =>
+      Effect.sync(() => {
+        const row = state.seatReleases.find((entry) => entry.id === id);
+
+        if (row) {
+          row.attempts += 1;
+          row.lastError = message;
+          row.claimedAt = null;
+        }
       }),
   };
 
@@ -674,6 +837,22 @@ describe("Apps and Books service with a fake store", () => {
       assets: [{ adamId: "361309726", pricingParam: "STDQ" }],
       clientUserIds: ["alice@example.com"],
     });
+
+    // The row is already revoked, so a sweep or a second operator cannot return
+    // the same seat and increment availability twice.
+    await expect(
+      Effect.runPromise(
+        releaseVppUserLicence({
+          store,
+          organizationId,
+          userId: "user-1",
+          adamId: "361309726",
+          authSecret,
+          config: { fetch: fetchImpl },
+        }),
+      ),
+    ).rejects.toMatchObject({ kind: "conflict" });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 1 });
   });
 
   it("does not rewrite a stored Apple Account when the directory email changes", async () => {
@@ -703,7 +882,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     await Effect.runPromise(
       assignVppUserLicences({
@@ -762,7 +943,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     await Effect.runPromise(
       assignVppUserLicences({
@@ -831,7 +1014,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     await expect(
       Effect.runPromise(
@@ -929,7 +1114,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -974,7 +1161,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1023,7 +1212,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1075,7 +1266,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1131,7 +1324,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1388,7 +1583,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1439,7 +1636,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const result = await Effect.runPromise(
       assignVppUserLicences({
@@ -1488,7 +1687,9 @@ describe("Apps and Books service with a fake store", () => {
         config: { fetch: fetchImpl },
       }),
     );
-    await Effect.runPromise(syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }));
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
 
     const [first, second] = await Promise.all([
       Effect.runPromise(
@@ -1629,7 +1830,10 @@ describe("Apps and Books service with a fake store", () => {
       }),
     );
 
-    expect(result).toEqual({ released: 1, failed: 0 });
+    expect(result).toMatchObject({ released: 1, failed: 0 });
+    expect(result.releasedAssignments).toEqual([
+      { userId: "leaver", adamId: "42", clientUserId: "leaver@example.com" },
+    ]);
     expect(state.userAssignments[0]).toMatchObject({ state: "revoked" });
     expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
   });
@@ -1658,7 +1862,8 @@ describe("Apps and Books service with a fake store", () => {
       syncScheduledVppAssets({ store, authSecret, config: { fetch: fetchImpl } }),
     );
 
-    expect(result).toEqual({ tenants: 1, synced: 1, failed: 0 });
+    expect(result).toMatchObject({ tenants: 1, synced: 1, failed: 0 });
+    expect(result.releasedUserSeats).toEqual([]);
     expect(state.tenant?.lastSyncedAt).toBeInstanceOf(Date);
   });
 });
@@ -1769,5 +1974,622 @@ describe("Apps and Books inventory batching", () => {
     expect(state.assets.find((asset) => asset.adamId === "1000000")).toMatchObject({
       totalLicenses: 2,
     });
+  });
+
+  it("uses an explicit Apple Account instead of the directory email", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl, calls } = makeFetch({
+      assets: [
+        {
+          adamId: "42",
+          name: "Pages",
+          totalCount: 1,
+          availableCount: 1,
+          assignedCount: 0,
+          deviceAssignable: false,
+          revocable: true,
+        },
+      ],
+    });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
+    state.users.push({
+      id: "user-1",
+      email: "alice@directory.example",
+      name: "Alice",
+      disabled: false,
+      appleAccount: "alice@managed.example",
+    });
+
+    const result = await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result.assigned[0]).toMatchObject({
+      userId: "user-1",
+      clientUserId: "alice@managed.example",
+    });
+    expect(state.userAssignments[0]).toMatchObject({
+      clientUserId: "alice@managed.example",
+    });
+
+    const associate = calls.find((call) => call.url.includes("/v2/assets/associate"));
+    expect(JSON.parse(String(associate?.init?.body))).toMatchObject({
+      clientUserIds: ["alice@managed.example"],
+    });
+  });
+
+  it("releases a group-scoped seat when the person leaves every granting group", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 0,
+      assignedLicenses: 1,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+    state.userAssignments.push({
+      organizationId,
+      userId: "user-1",
+      adamId: "42",
+      clientUserId: "alice@example.com",
+      pricingParam: "STDQ",
+      scopeGroupIds: ["group-1"],
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    // The person is no longer a member of the group that granted the seat.
+    // The first sweep only marks the observation, so a partial membership page
+    // cannot revoke immediately.
+    const observation = await Effect.runPromise(
+      releaseOutOfScopeVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        graceMs: 0,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(observation).toMatchObject({ released: 0, failed: 0 });
+    expect(state.userAssignments[0]).toMatchObject({ state: "assigned" });
+
+    const released = await Effect.runPromise(
+      releaseOutOfScopeVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        graceMs: 0,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(released).toMatchObject({ released: 1, failed: 0 });
+    expect(state.userAssignments[0]).toMatchObject({ state: "revoked" });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
+
+    // A second sweep sees no active row, so the seat is not returned twice.
+    const again = await Effect.runPromise(
+      releaseOutOfScopeVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(again).toMatchObject({ released: 0, failed: 0 });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
+  });
+
+  it("keeps a group-scoped seat while one granting group still contains the person", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 0,
+      assignedLicenses: 1,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+    state.userAssignments.push({
+      organizationId,
+      userId: "user-1",
+      adamId: "42",
+      clientUserId: "alice@example.com",
+      pricingParam: "STDQ",
+      scopeGroupIds: ["group-1", "group-2"],
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.userGroupMemberships.push({ groupId: "group-2", userId: "user-1" });
+
+    const released = await Effect.runPromise(
+      releaseOutOfScopeVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(released).toMatchObject({ released: 0, failed: 0 });
+    expect(state.userAssignments[0]).toMatchObject({ state: "assigned" });
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 0, assignedLicenses: 1 });
+  });
+
+  it("retries a queued seat release after a directory deletion", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 0,
+      assignedLicenses: 1,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.seatReleases.push({
+      id: "release-1",
+      organizationId,
+      userId: "deleted-user",
+      adamId: "42",
+      clientUserId: "deleted@example.com",
+      state: "assigned",
+      reason: "user-deleted",
+      attempts: 0,
+      lastError: null,
+      claimedAt: null,
+      releasedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const result = await Effect.runPromise(
+      releaseQueuedVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result).toMatchObject({ released: 1, failed: 0 });
+    expect(state.seatReleases[0]?.releasedAt).toBeInstanceOf(Date);
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 1, assignedLicenses: 0 });
+  });
+
+  it("stores Apple's raw availability when a pending reservation already consumed it", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({
+      assets: [
+        {
+          adamId: "42",
+          name: "Pages",
+          totalCount: 5,
+          availableCount: 5,
+          assignedCount: 0,
+          deviceAssignable: false,
+          revocable: true,
+        },
+      ],
+    });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+    state.userAssignments.push({
+      organizationId,
+      userId: "user-1",
+      adamId: "42",
+      clientUserId: "alice@example.com",
+      pricingParam: "STDQ",
+      scopeGroupIds: null,
+      state: "pending",
+      eventId: "event-1",
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await Effect.runPromise(
+      syncVppAssets({ store, organizationId, authSecret, config: { fetch: fetchImpl } }),
+    );
+
+    expect(state.assets[0]).toMatchObject({ availableLicenses: 5, assignedLicenses: 0 });
+  });
+
+  it("unions group scopes so assigning B after A does not forget A", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 1,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-a"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-b"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(state.userAssignments[0]).toMatchObject({
+      state: "assigned",
+      scopeGroupIds: ["group-a", "group-b"],
+    });
+  });
+
+  it("clears group scope when the person is assigned directly", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 1,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-a"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+    expect(state.userAssignments[0]?.scopeGroupIds).toEqual(["group-a"]);
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        directUserIds: new Set(["user-1"]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(state.userAssignments[0]?.scopeGroupIds).toBeNull();
+  });
+
+  it("keeps the seat after leaving B when the person still has A", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl } = makeFetch({ assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 0,
+      assignedLicenses: 1,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+    state.userAssignments.push({
+      organizationId,
+      userId: "user-1",
+      adamId: "42",
+      clientUserId: "alice@example.com",
+      pricingParam: "STDQ",
+      scopeGroupIds: ["group-a", "group-b"],
+      state: "assigned",
+      eventId: null,
+      lastError: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.userGroupMemberships.push({ groupId: "group-a", userId: "user-1" });
+
+    const result = await Effect.runPromise(
+      releaseOutOfScopeVppUserLicences({
+        store,
+        organizationId,
+        authSecret,
+        graceMs: 0,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(result).toMatchObject({ released: 0, failed: 0 });
+    expect(state.userAssignments[0]).toMatchObject({ state: "assigned" });
+  });
+
+  it("adds group scope to a pending row without starting another association", async () => {
+    const { store, state } = makeFakeVppStore();
+    const { fetchImpl, calls } = makeFetch({ eventStatus: "PENDING", assets: [] });
+
+    await Effect.runPromise(
+      saveVppToken({
+        store,
+        organizationId,
+        authSecret,
+        upload: { content: contentToken() },
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    state.assets.push({
+      organizationId,
+      adamId: "42",
+      name: "Pages",
+      bundleId: null,
+      totalLicenses: 1,
+      availableLicenses: 1,
+      assignedLicenses: 0,
+      retiredLicenses: 0,
+      pricingParam: "STDQ",
+      deviceAssignable: false,
+      revocable: true,
+      productType: "App",
+      supportedPlatforms: null,
+      lastSyncedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.users.push({
+      id: "user-1",
+      email: "alice@example.com",
+      name: "Alice",
+      disabled: false,
+    });
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-a"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+    expect(state.userAssignments[0]).toMatchObject({ state: "pending" });
+
+    const associatesBefore = calls.filter((call) =>
+      call.url.includes("/v2/assets/associate"),
+    ).length;
+
+    await Effect.runPromise(
+      assignVppUserLicences({
+        store,
+        organizationId,
+        userIds: ["user-1"],
+        adamId: "42",
+        scopeGroupIdsByUser: new Map([["user-1", ["group-b"]]]),
+        authSecret,
+        config: { fetch: fetchImpl },
+      }),
+    );
+
+    expect(state.userAssignments[0]).toMatchObject({
+      state: "pending",
+      scopeGroupIds: ["group-a", "group-b"],
+    });
+    expect(
+      calls.filter((call) => call.url.includes("/v2/assets/associate")).length,
+    ).toBe(associatesBefore);
   });
 });

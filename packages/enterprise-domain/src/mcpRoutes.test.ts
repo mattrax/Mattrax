@@ -25,6 +25,7 @@ const CATALOGUE_GROUPS = new Set([
   "EnterpriseApplication",
   "EnterpriseApproval",
   "EnterpriseAttribute",
+  "EnterpriseDeviceView",
 ]);
 
 const groups = (): ReadonlyArray<ApiGroupLike> =>
