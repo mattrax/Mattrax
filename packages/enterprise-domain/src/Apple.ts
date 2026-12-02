@@ -110,6 +110,7 @@ export const AsmSharedIpadSettings = Schema.Struct({
   /** Inactivity timeout in seconds; `null` uses Apple's default. */
   temporarySessionTimeoutSeconds: Schema.NullOr(Schema.Number),
   guestSessionAllowed: Schema.Boolean,
+  /** @deprecated Kept for API compatibility; not delivered to devices. */
   allowIcloud: Schema.Boolean,
 });
 

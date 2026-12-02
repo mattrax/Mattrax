@@ -356,6 +356,16 @@ describe("ASM roster directory mapping", () => {
     expect(db.store.user.find((user: any) => user.id === "asm-vpp")?.disabled).toBe(false);
     expect(db.store.user.find((user: any) => user.id === "entra-owned")?.disabled).toBe(false);
     expect(db.store.user.find((user: any) => user.id === "asm-gone")?.disabled).toBe(true);
+
+    const again = await runEffect(
+      applyAsmRoster(db, organizationId, {
+        users: [],
+        classes: [],
+        skipped: 0,
+        duplicates: 0,
+      }),
+    );
+    expect(again.changedUsers).toBe(0);
   });
 
   it("applies the full precedence matrix without ASM taking a row", async () => {

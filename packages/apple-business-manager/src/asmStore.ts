@@ -29,7 +29,7 @@ export type AsmSharedIpadSettings = {
   readonly temporarySessionTimeoutSeconds: number | null;
   /** Allow the Guest button without a Managed Apple Account. */
   readonly guestSessionAllowed: boolean;
-  /** Allow the Managed Apple Account to use iCloud services. */
+  /** @deprecated Stored for API compatibility; Shared iPad has no honest iCloud switch and it is not delivered. */
   readonly allowIcloud: boolean;
 };
 

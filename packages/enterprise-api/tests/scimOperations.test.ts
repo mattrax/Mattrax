@@ -67,6 +67,39 @@ describe("ScimOperations users", () => {
     });
   });
 
+  it("never rewrites an Entra-owned provider id or name", async () => {
+    const db = makeDb();
+    const timestamp = new Date("2026-12-02T00:00:00.000Z");
+
+    db.store.user.push({
+      id: "entra-1",
+      organizationId,
+      name: "Entra Ada",
+      email: "ada@example.com",
+      externalId: "entra-ada",
+      source: "entra",
+      disabled: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+
+    const result = await run(
+      operations(db).createUser({
+        organizationId,
+        userName: "ada@example.com",
+        externalId: "scim-ada",
+        name: { formatted: "SCIM Ada" },
+      }),
+    );
+
+    expect(result.created).toBe(false);
+    expect(db.store.user.find((user: any) => user.id === "entra-1")).toMatchObject({
+      source: "entra",
+      externalId: "entra-ada",
+      name: "Entra Ada",
+    });
+  });
+
   it("keeps SCIM ownership when ASM runs after provisioning", async () => {
     const db = makeDb();
     const scim = await run(

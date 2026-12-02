@@ -197,7 +197,6 @@ describe("Shared iPad settings compiler", () => {
       Settings: [
         {
           Item: "SharedDeviceConfiguration",
-          ResidentUsers: 20,
           TemporarySessionOnly: true,
           TemporarySessionTimeout: 3600,
         },
@@ -217,7 +216,34 @@ describe("Shared iPad settings compiler", () => {
         allowIcloud: true,
       }),
     ).toEqual({
-      Settings: [{ Item: "SharedDeviceConfiguration", TemporarySessionOnly: false }],
+      Settings: [
+        {
+          Item: "SharedDeviceConfiguration",
+          TemporarySessionOnly: false,
+          ResidentUsers: null,
+          TemporarySessionTimeout: null,
+        },
+      ],
+    });
+
+    // Temporary-only stores the resident-user value but omits it from the
+    // command; turning the mode off restores it.
+    expect(
+      buildSharedDeviceConfigurationSettings({
+        maximumUsers: 20,
+        temporarySessionOnly: true,
+        temporarySessionTimeoutSeconds: 3600,
+        guestSessionAllowed: true,
+        allowIcloud: false,
+      }),
+    ).toEqual({
+      Settings: [
+        {
+          Item: "SharedDeviceConfiguration",
+          TemporarySessionOnly: true,
+          TemporarySessionTimeout: 3600,
+        },
+      ],
     });
   });
 
@@ -297,6 +323,24 @@ describe("Shared iPad settings compiler", () => {
         model: "Mac16,1",
       }),
     ).toBe(false);
+    expect(
+      isAppleSharedIpadSettingsDevice({
+        proto: "apple",
+        enrollmentMode: "device",
+        osEdition: "iPadOS",
+        osVersion: "12.0",
+        model: "iPad13,4",
+      }),
+    ).toBe(false);
+    expect(
+      isAppleSharedIpadSettingsDevice({
+        proto: "apple",
+        enrollmentMode: "device",
+        osEdition: "iPadOS",
+        osVersion: "13.4",
+        model: "iPad13,4",
+      }),
+    ).toBe(true);
   });
 });
 
@@ -349,6 +393,29 @@ describe("Shared iPad settings check-in delivery", () => {
       ),
     ).toHaveLength(1);
     expect(sharedSettingsCommands(db)).toHaveLength(2);
+  });
+
+  it("removes the guest restriction when guest sessions are allowed again", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings({ guestSessionAllowed: false }));
+    await checkin(backend);
+
+    const id = sharedIpadRestrictionsProfileIdentifier(deviceId(db));
+    expect(sharedProfileCommands(db, id)).toHaveLength(1);
+
+    acknowledgeProfileCommands(db);
+    seedEducation(db, settings({ guestSessionAllowed: true }));
+    await checkin(backend);
+
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "RemoveProfile"),
+    ).toHaveLength(1);
+    expect(
+      sharedProfileCommands(db, id).filter((row) => row.requestType === "InstallProfile"),
+    ).toHaveLength(1);
   });
 
   it("does not re-queue when MySQL returns the JSON keys in a different order", async () => {
@@ -418,6 +485,30 @@ describe("Shared iPad settings check-in delivery", () => {
     expect(sharedSettingsCommands(db)).toHaveLength(before + 1);
   });
 
+  it("retries cancelled and superseded attempts after the window", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings());
+    await checkin(backend);
+
+    for (const status of ["cancelled", "superseded"] as const) {
+      const rows = commandRows(db).filter(
+        (candidate) =>
+          candidate.requestType === "Settings" &&
+          sharedDeviceConfigurationFromSettingsPayload(candidate.payload as any) !== undefined,
+      );
+      const latest = rows.at(-1)!;
+      latest.status = status;
+      latest.updatedAt = new Date(now.getTime() - 25 * 60 * 60 * 1000);
+
+      const before = sharedSettingsCommands(db).length;
+      await checkin(backend);
+      expect(sharedSettingsCommands(db)).toHaveLength(before + 1);
+    }
+  });
+
   it("waits for an in-flight install before queuing removal", async () => {
     const { db, backend } = setup();
 
@@ -445,11 +536,33 @@ describe("Shared iPad settings check-in delivery", () => {
     ).toHaveLength(1);
   });
 
+  it("removes the guest restriction after the last ASM credential disables education", async () => {
+    const { db, backend } = setup();
+
+    await enroll(backend);
+    configure(db);
+    seedEducation(db, settings());
+    await checkin(backend);
+    acknowledgeProfileCommands(db);
+
+    // What clearAsmApiCredential/clearAsmRosterCredential persist when the
+    // other credential is absent: the row stays, education turns off.
+    const row = db.store[tableName(schema.appleSchoolManager)]![0]!;
+    row.educationEnabled = false;
+
+    await checkin(backend);
+
+    const id = sharedIpadRestrictionsProfileIdentifier(deviceId(db));
+    expect(
+      sharedProfileCommands(db, id).filter((candidate) => candidate.requestType === "RemoveProfile"),
+    ).toHaveLength(1);
+  });
+
   it("coexists with legacy policy reconciliation across check-ins", async () => {
     const { db, backend } = setup();
 
     await enroll(backend);
-    configure(db, { osVersion: "12.0" });
+    configure(db, { osVersion: "14.0" });
     seedEducation(db, settings());
     await checkin(backend);
 

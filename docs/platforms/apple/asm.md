@@ -140,7 +140,8 @@ than persisting one.
 Disconnecting the Roster credential retires ASM-owned state through the same rules: ASM
 people without another owner or device/policy link are disabled, ASM class memberships are
 removed, and class group rows plus non-ASM members remain. Device links and audit history
-are never touched.
+are never touched. Removing the last ASM credential keeps the tenant row with education
+disabled, so the next check-in removes the guest restriction instead of stranding it.
 
 ## Education settings
 
@@ -153,9 +154,11 @@ Shared iPad values:
 - guest sessions.
 
 The values are validated before storage and delivered on the device's next MDM check-in:
-temporary sessions only rejects `guestSessionAllowed: false`, and resident-user capacity is
-ignored in that mode. The older `allowIcloud` field is retained for API compatibility but is
-not delivered: Apple has no honest Shared iPad iCloud switch.
+temporary sessions only rejects `guestSessionAllowed: false`. Resident-user capacity is
+stored but omitted from the Settings command while temporary-only is active, so turning
+the mode off restores the tenant's value. The older `allowIcloud` field is retained for API
+compatibility but is deprecated and not delivered: Apple has no honest Shared iPad iCloud
+switch.
 
 - `maximumUsers` → Apple's `SharedDeviceConfiguration` `ResidentUsers`;
 - `temporarySessionOnly` → `TemporarySessionOnly`;

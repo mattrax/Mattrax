@@ -137,12 +137,18 @@ const reconcileAsmRosterRemovals = (
 
     const seenUsers = new Set(mapping.users.map((user) => user.externalId));
     const asmUsers = yield* db
-      .select({ id: schema.user.id, externalId: schema.user.externalId })
+      .select({
+        id: schema.user.id,
+        externalId: schema.user.externalId,
+        disabled: schema.user.disabled,
+      })
       .from(schema.user)
       .where(and(eq(schema.user.organizationId, organizationId), eq(schema.user.source, "asm")));
 
+    // Only an enabled person can transition to disabled. Re-counting an
+    // already-disabled stale row on every roster run made changedUsers lie.
     const staleUsers = asmUsers.filter(
-      (user) => !user.externalId || !seenUsers.has(user.externalId),
+      (user) => !user.disabled && (!user.externalId || !seenUsers.has(user.externalId)),
     );
 
     if (staleUsers.length) {

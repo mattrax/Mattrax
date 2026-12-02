@@ -1558,7 +1558,13 @@ export default function ManagementSettingsPage(props: { section: ManagementSecti
                           <CheckboxField
                             checked={asmGuestAllowed()}
                             onCheckedChange={setAsmGuestAllowed}
+                            disabled={asmTemporaryOnly()}
                             label="Allow guest sessions"
+                            description={
+                              asmTemporaryOnly()
+                                ? "Required while temporary sessions are the only mode."
+                                : undefined
+                            }
                           />
                         </div>
                       </Show>

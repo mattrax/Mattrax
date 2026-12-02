@@ -110,9 +110,9 @@ export const validateAsmSharedIpadSettings = (
     };
 
     // A temporary-session-only iPad only offers guest sessions, so turning
-    // guest sessions off contradicts it. Resident-user capacity is meaningless
-    // in that mode as well; ignore a supplied value instead of failing the
-    // whole save.
+    // guest sessions off contradicts it. Resident-user capacity is still
+    // stored so toggling the mode back restores the tenant's value; the
+    // Settings compiler omits ResidentUsers while temporary-only is active.
     if (supplied.temporarySessionOnly && !supplied.guestSessionAllowed)
       return yield* Effect.fail(
         fail(
@@ -121,10 +121,7 @@ export const validateAsmSharedIpadSettings = (
         ),
       );
 
-    const settings: AsmSharedIpadSettings = {
-      ...supplied,
-      maximumUsers: supplied.temporarySessionOnly ? null : supplied.maximumUsers,
-    };
+    const settings: AsmSharedIpadSettings = supplied;
 
     if (
       settings.maximumUsers !== null &&
@@ -405,10 +402,10 @@ export const clearAsmApiCredential = (input: {
 
     if (!row) return;
 
-    if (!row.encryptedRosterCredential) {
-      yield* input.store.deleteTenant(input.organizationId);
-      return;
-    }
+    // Keep the row even when this was the last credential. The education
+    // flag must turn off so the next device check-in can remove the guest
+    // restriction; deleting the row would strand it on every iPad.
+    const lastCredential = !row.encryptedRosterCredential;
 
     yield* input.store.updateTenant(input.organizationId, {
       encryptedApiCredential: null,
@@ -420,6 +417,7 @@ export const clearAsmApiCredential = (input: {
       status: "unconfigured",
       lastError: null,
       lastSyncedAt: null,
+      ...(lastCredential ? { educationEnabled: false } : {}),
       updatedAt: now(),
     });
   }).pipe(mapAppleError);
@@ -433,10 +431,7 @@ export const clearAsmRosterCredential = (input: {
 
     if (!row) return;
 
-    if (!row.encryptedApiCredential) {
-      yield* input.store.deleteTenant(input.organizationId);
-      return;
-    }
+    const lastCredential = !row.encryptedApiCredential;
 
     yield* input.store.updateTenant(input.organizationId, {
       encryptedRosterCredential: null,
@@ -448,6 +443,7 @@ export const clearAsmRosterCredential = (input: {
       rosterLastAttemptedAt: null,
       rosterLastError: null,
       rosterLastCounts: null,
+      ...(lastCredential ? { educationEnabled: false } : {}),
       updatedAt: now(),
     });
   }).pipe(mapAppleError);

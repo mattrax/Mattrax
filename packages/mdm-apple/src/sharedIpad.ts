@@ -18,6 +18,7 @@ export type SharedIpadSettings = {
   readonly temporarySessionOnly: boolean;
   readonly temporarySessionTimeoutSeconds: number | null;
   readonly guestSessionAllowed: boolean;
+  /** @deprecated Not delivered; retained so stored tenant rows still type-check. */
   readonly allowIcloud: boolean;
 };
 
@@ -32,23 +33,26 @@ export const sharedIpadRestrictionsProfileIdentifier = (deviceId: string) =>
 export type SharedDeviceConfigurationItem = {
   readonly Item: typeof SHARED_DEVICE_CONFIGURATION_ITEM;
   /** Apple `ResidentUsers`: expected number of cached users. */
-  readonly ResidentUsers?: number;
+  readonly ResidentUsers?: number | null;
   /** Apple `TemporarySessionOnly`: guest sessions become the only sign-in. */
   readonly TemporarySessionOnly?: boolean;
   /** Apple `TemporarySessionTimeout`: seconds of inactivity, minimum 30. */
-  readonly TemporarySessionTimeout?: number;
+  readonly TemporarySessionTimeout?: number | null;
 };
 
 /**
  * Compile tenant settings into the `Settings` command Apple accepts.
  *
- * Unset numeric values are omitted so Apple keeps the device's existing value
- * or its documented default. The boolean is always explicit: a tenant that
- * turned temporary sessions off must send `false`, not rely on a default.
+ * A cleared numeric value is sent as explicit `null` rather than omitted, so
+ * the device does not silently keep the previous value. `ResidentUsers` is
+ * omitted entirely while temporary sessions are the only mode; the tenant
+ * value is still stored and comes back when the mode is turned off. The
+ * boolean is always explicit: a tenant that turned temporary sessions off
+ * must send `false`, not rely on a default.
  *
- * Apple has no `UserSessionTimeout` value in this tenant model, and no
- * guest/iCloud keys in `SharedDeviceConfiguration`; those live in the
- * restrictions profile below. Do not invent keys Apple does not define.
+ * Apple has no `UserSessionTimeout` value in this tenant model and no iCloud
+ * switch in `SharedDeviceConfiguration`. Guest sessions are the only
+ * Restrictions key delivered below. Do not invent keys Apple does not define.
  */
 export type SharedDeviceConfigurationSettings = {
   readonly Settings: ReadonlyArray<SharedDeviceConfigurationItem>;
@@ -61,10 +65,8 @@ export const buildSharedDeviceConfigurationSettings = (
     {
       Item: SHARED_DEVICE_CONFIGURATION_ITEM,
       TemporarySessionOnly: settings.temporarySessionOnly,
-      ...(settings.maximumUsers === null ? {} : { ResidentUsers: settings.maximumUsers }),
-      ...(settings.temporarySessionTimeoutSeconds === null
-        ? {}
-        : { TemporarySessionTimeout: settings.temporarySessionTimeoutSeconds }),
+      ...(settings.temporarySessionOnly ? {} : { ResidentUsers: settings.maximumUsers }),
+      TemporarySessionTimeout: settings.temporarySessionTimeoutSeconds,
     },
   ],
 });
@@ -104,8 +106,8 @@ const stableUuid = async (value: string): Promise<string> => {
 const encoder = new TextEncoder();
 
 /**
- * Build the per-device restrictions profile for the settings Apple's Settings
- * command cannot carry: guest sessions and iCloud access.
+ * Build the per-device restrictions profile for the only Shared iPad
+ * restriction this tenant model can honestly deliver: guest sessions.
  */
 export const buildSharedIpadRestrictionsProfile = async (input: {
   readonly deviceId: string;

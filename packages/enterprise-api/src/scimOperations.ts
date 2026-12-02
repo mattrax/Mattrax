@@ -317,19 +317,19 @@ const createUser = (db: EnterpriseDb, input: ScimCreateUserInput) =>
               user.source === "manual" ||
               user.source === "asm");
 
-          yield* tx
-            .update(schema.user)
-            .set({
-              // Only overwrite what the IdP actually supplied.
-              ...(suppliedName ? { name: suppliedName } : {}),
-              ...(takesOwnership
-                ? { source: "scim", externalId: externalId ?? null }
-                : externalId
-                  ? { externalId }
-                  : {}),
-              updatedAt: timestamp,
-            })
-            .where(eq(schema.user.id, user.id));
+          // A higher-precedence owner is never rewritten by SCIM: not its
+          // name, source or provider id. The returned row is still the
+          // existing person, so a retry stays idempotent.
+          if (takesOwnership)
+            yield* tx
+              .update(schema.user)
+              .set({
+                ...(suppliedName ? { name: suppliedName } : {}),
+                source: "scim",
+                externalId: externalId ?? null,
+                updatedAt: timestamp,
+              })
+              .where(eq(schema.user.id, user.id));
 
           const existing = yield* findUser(tx, organizationId, user.id);
 

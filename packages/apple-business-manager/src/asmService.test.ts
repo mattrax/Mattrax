@@ -5,6 +5,8 @@ import { parseAsmRosterCredential, parseAsmApiCredential } from "./asmCredential
 import { mapAsmRoster } from "./asmRoster.js";
 import {
   appleSchoolManagerInfo,
+  clearAsmApiCredential,
+  clearAsmRosterCredential,
   saveAsmApiCredential,
   saveAsmRosterCredential,
   syncAsmDevices,
@@ -250,7 +252,7 @@ describe("validateAsmSharedIpadSettings", () => {
     expect(failure.message).toContain("requires guest sessions");
   });
 
-  it("ignores resident-user capacity in temporary-only mode", async () => {
+  it("preserves resident-user capacity in temporary-only mode", async () => {
     const settings = await Effect.runPromise(
       validateAsmSharedIpadSettings({
         maximumUsers: 20,
@@ -261,7 +263,7 @@ describe("validateAsmSharedIpadSettings", () => {
     );
 
     expect(settings).toMatchObject({
-      maximumUsers: null,
+      maximumUsers: 20,
       temporarySessionOnly: true,
       guestSessionAllowed: true,
     });
@@ -464,6 +466,48 @@ describe("ASM service with a fake store", () => {
 
     const view = await Effect.runPromise(appleSchoolManagerInfo(store, organizationId));
     expect(view).toMatchObject({ configured: true, rosterConfigured: true, rosterStatus: "active" });
+  });
+
+  it("retains the tenant row and disables education when clearing the last credential", async () => {
+    const { store, state } = makeFakeAsmStore();
+
+    await Effect.runPromise(
+      store.insertTenant(organizationId, {
+        encryptedRosterCredential: "sealed-roster",
+        rosterStatus: "active",
+        educationEnabled: true,
+        sharedIpadSettings: {
+          maximumUsers: 20,
+          temporarySessionOnly: false,
+          temporarySessionTimeoutSeconds: 3600,
+          guestSessionAllowed: false,
+          allowIcloud: true,
+        },
+      }),
+    );
+
+    await Effect.runPromise(clearAsmRosterCredential({ store, organizationId }));
+
+    expect(state.tenant).toMatchObject({
+      encryptedRosterCredential: null,
+      rosterStatus: "unconfigured",
+      educationEnabled: false,
+      sharedIpadSettings: {
+        maximumUsers: 20,
+        temporarySessionOnly: false,
+        guestSessionAllowed: false,
+      },
+    });
+
+    await Effect.runPromise(store.updateTenant(organizationId, { encryptedApiCredential: "api" }));
+    expect(state.tenant?.educationEnabled).toBe(false);
+
+    await Effect.runPromise(clearAsmApiCredential({ store, organizationId }));
+    expect(state.tenant).toBeDefined();
+    expect(state.tenant).toMatchObject({
+      encryptedApiCredential: null,
+      educationEnabled: false,
+    });
   });
 
   it("refuses a roster grant from a different Apple organization", async () => {
