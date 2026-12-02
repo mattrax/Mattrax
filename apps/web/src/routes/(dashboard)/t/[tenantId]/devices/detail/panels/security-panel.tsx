@@ -68,9 +68,19 @@ const severityTone = (severity: string): ChipTone => {
  * reassuring empty card.
  */
 export default function SecurityPanel(props: { tenantId?: string; deviceId?: string }) {
-  const { QueryError, SkeletonRows } = useDevicePageDeps().common;
-  const security = useQuery(() => enterpriseQueries.deviceSecurity(props.tenantId, props.deviceId));
-  const data = () => (security.isSuccess ? security.data : undefined);
+  const deps = useDevicePageDeps();
+  const { QueryError, SkeletonRows } = deps.common;
+  const { can } = deps.permissions.useCan();
+  // Members no longer hold security.read, and an unauthorised query would turn
+  // every device page into an error card. Hide the panel and skip the request.
+  const allowed = () => can("security.read");
+  const security = useQuery(() => ({
+    ...enterpriseQueries.deviceSecurity(props.tenantId, props.deviceId),
+    enabled: allowed(),
+  }));
+  const data = () => (allowed() && security.isSuccess ? security.data : undefined);
+
+  if (!allowed()) return null;
 
   return (
     <DetailCard

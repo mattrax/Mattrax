@@ -20,7 +20,7 @@ export type EndpointCatalogueProduct = {
   readonly executables: ReadonlyArray<string>;
   readonly launchdLabels: ReadonlyArray<string>;
   /** Directories a running process must live under; a matching basename elsewhere is not evidence. */
-  readonly installPaths: ReadonlyArray<string>;
+  readonly installPaths?: ReadonlyArray<string>;
   readonly teamIds: ReadonlyArray<string>;
 };
 
@@ -105,7 +105,7 @@ export const matchEndpointProductByInstallPath = (
 
   for (const product of ENDPOINT_CATALOGUE_PRODUCTS)
     if (
-      product.installPaths.some((root) => {
+      (product.installPaths ?? []).some((root) => {
         const path = normalise(root);
 
         return path !== "" && (wanted === path || wanted.startsWith(path + "/"));

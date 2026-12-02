@@ -85,11 +85,26 @@ type ApplicationRow = typeof s.deviceApplication.$inferSelect;
 
 type HealthInput = Parameters<typeof deriveDeviceHealth>[0];
 
+const endpointProtectionRequiredFor = (
+  db: DynamicGroupDb,
+  organizationId: string,
+): Effect.Effect<boolean, unknown> =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({ requireEndpointProtection: s.securitySettings.requireEndpointProtection })
+      .from(s.securitySettings)
+      .where(eq(s.securitySettings.organizationId, organizationId))
+      .limit(1);
+
+    return rows[0]?.requireEndpointProtection ?? false;
+  });
+
 const healthForDevice = (
   device: DeviceRow,
   declarations: ReadonlyArray<DeclarationRow>,
   now: Date,
   staleAfterDays: number | undefined,
+  endpointProtectionRequired: boolean,
 ): ReturnType<typeof deriveDeviceHealth> => {
   const input: HealthInput = {
     status: device.status,
@@ -112,6 +127,18 @@ const healthForDevice = (
     domainName: device.domainName,
     entraDeviceId: device.entraDeviceId,
     windowsSecurityReported: device.securityUpdatedAt != null,
+    // Keep health-based dynamic groups aligned with the device table: omitting
+    // endpoint-protection evidence made an unprotected device match health
+    // conditions it would fail elsewhere.
+    endpointProtectionRequired,
+    endpointSecurityReportedAt: device.endpointSecurityCheckedInAt,
+    endpointSecurityInstalled: device.endpointSecurityInstalled,
+    endpointSecurityRunning: device.endpointSecurityRunning,
+    endpointSecuritySignature: device.endpointSecuritySignature,
+    endpointSecurityProductKnown: device.endpointSecurityProductKnown,
+    endpointSecurityProduct: device.endpointSecurityProduct,
+    endpointSecurityLastDetectionAt: device.endpointSecurityLastDetectionAt,
+    endpointSecurityLastDetectionSeverity: device.endpointSecurityLastDetectionSeverity,
     now,
   };
 
@@ -584,6 +611,7 @@ const syncDynamicGroupOnly = (
     );
 
     const devices = yield* loadTenantDevices(db, organizationId);
+    const endpointProtectionRequired = yield* endpointProtectionRequiredFor(db, organizationId);
 
     const declarations = yield* loadDeclarations(
       db,
@@ -635,6 +663,7 @@ const syncDynamicGroupOnly = (
         declarationsFor.get(device.id) ?? [],
         now,
         options.staleAfterDays,
+        endpointProtectionRequired,
       );
 
       if (
@@ -952,6 +981,7 @@ export const syncDynamicGroupsForDevice = (
     if (scheduled.length === 0) return [];
 
     const declarations = yield* loadDeclarations(db, [device.id]);
+    const endpointProtectionRequired = yield* endpointProtectionRequiredFor(db, organizationId);
 
     const applicationRows = yield* loadApplications(db, organizationId, [device.id]);
 
@@ -1014,7 +1044,13 @@ export const syncDynamicGroupsForDevice = (
     const patchReleases = patchStatesByDevice(patchStates);
     const excludedGroups = new Set(exclusionRows.map((row) => row.groupId));
 
-    const health = healthForDevice(device, declarations, now, options.staleAfterDays);
+    const health = healthForDevice(
+      device,
+      declarations,
+      now,
+      options.staleAfterDays,
+      endpointProtectionRequired,
+    );
 
     const links = yield* db
       .select()
@@ -1273,6 +1309,7 @@ export const previewDynamicGroup = (
     if (!group) return null;
 
     const devices = yield* loadTenantDevices(db, organizationId);
+    const endpointProtectionRequired = yield* endpointProtectionRequiredFor(db, organizationId);
 
     if (group.kind !== "dynamic" || group.directoryGroupId) {
       const links = yield* db
@@ -1409,6 +1446,7 @@ export const previewDynamicGroup = (
         declarationsFor.get(device.id) ?? [],
         now,
         options.staleAfterDays,
+        endpointProtectionRequired,
       );
 
       if (

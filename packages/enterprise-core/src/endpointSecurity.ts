@@ -230,15 +230,6 @@ const agentStatusFromRow = (row: AgentRow) => ({
   lastDetectionSeverity: row.lastDetectionSeverity,
 });
 
-const agentIsVerified = (
-  status: Pick<AgentStatus, "installed" | "running" | "known" | "signature"> | null,
-): boolean =>
-  status != null &&
-  status.installed &&
-  status.running &&
-  status.known !== false &&
-  status.signature === "verified";
-
 /**
  * Persist one agent state report and its detections.
  *
@@ -313,7 +304,9 @@ export const recordSecurityReport = (input: {
 
     // Detections-only provider reports must not create or rewrite agent state.
     const preserveCollectorEvidence =
-      input.providerKind !== "mattrax-agent" && reportedProducts === null && previous !== null;
+      input.providerKind !== "mattrax-agent" &&
+      reportedProducts === null &&
+      previous?.source === "mattrax-agent";
 
     let agentToWrite: AgentRow | null = null;
     const previousStatus = previous === null ? null : agentStatusFromRow(previous);
@@ -355,17 +348,7 @@ export const recordSecurityReport = (input: {
         lastCheckInAt: mysqlSafe(checkedInAt),
         lastDetectionAt: previous?.lastDetectionAt ?? null,
         lastDetectionSeverity: previous?.lastDetectionSeverity ?? null,
-        // Recovery clears the episode guard only when the state is genuinely
-        // protected; threat/unverified/stopped keep it so the sweep does not
-        // repeat the alert every run.
-        notifiedUnhealthyAt: agentIsVerified({
-          installed: requestedAgent.installed,
-          running: requestedAgent.running,
-          known,
-          signature,
-        })
-          ? null
-          : (previous?.notifiedUnhealthyAt ?? null),
+        notifiedUnhealthyAt: previous?.notifiedUnhealthyAt ?? null,
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
       };
@@ -423,6 +406,12 @@ export const recordSecurityReport = (input: {
       return right.event.occurredAt.localeCompare(left.event.occurredAt);
     })[0];
 
+    const settings = yield* loadSecuritySettings(input.db, input.organizationId);
+    const previousDetectionFresh =
+      previous?.lastDetectionAt !== null &&
+      previous?.lastDetectionAt !== undefined &&
+      now.getTime() - previous.lastDetectionAt.getTime() <= settings.retentionDays * DAY_MS;
+
     let lastDetectionAt: Date | null;
     let lastDetectionSeverity: SecurityEventSeverity | null;
 
@@ -432,23 +421,49 @@ export const recordSecurityReport = (input: {
       );
       lastDetectionSeverity = "critical";
     } else if (previousCriticalFresh) {
-      // A later benign event must not erase a critical detection still inside
-      // the alert window.
+      // A later benign or event-less report must not erase a critical detection
+      // still inside the alert window.
       lastDetectionAt = previous.lastDetectionAt;
       lastDetectionSeverity = "critical";
+    } else if (lastEvent) {
+      lastDetectionAt = new Date(lastEvent.event.occurredAt);
+      lastDetectionSeverity = lastEvent.event.severity;
+    } else if (previousDetectionFresh) {
+      // No new event: keep the last detection until it is superseded or ages
+      // out of the retention window.
+      lastDetectionAt = previous.lastDetectionAt;
+      lastDetectionSeverity = previous.lastDetectionSeverity;
     } else {
-      lastDetectionAt = lastEvent ? new Date(lastEvent.event.occurredAt) : null;
-      lastDetectionSeverity = lastEvent?.event.severity ?? null;
+      lastDetectionAt = null;
+      lastDetectionSeverity = null;
     }
 
     if (agentToWrite) {
-      agentToWrite = {
+      const staged = {
         ...agentToWrite,
         lastCheckInAt: mysqlSafe(lastCheckInAt),
         lastDetectionAt: lastDetectionAt ? mysqlSafe(lastDetectionAt) : null,
         lastDetectionSeverity,
       };
+      const postureNow = deriveSecurityPosture({
+        agent: agentStatusFromRow(staged),
+        required: false,
+        now,
+      }).posture;
+
+      // Clear the episode guard only when the *derived* posture is protected.
+      // Threat, unverified and stopped keep it so the sweep alerts once.
+      agentToWrite = {
+        ...staged,
+        notifiedUnhealthyAt:
+          postureNow === "protected" ? null : (previous?.notifiedUnhealthyAt ?? null),
+      };
     }
+
+    // Detection-only provider report: the detection columns are updated, the
+    // collector evidence (installed/running/signature/known/catalogue and the
+    // check-in time) is not.
+    const detectionOnlyUpdate = agentToWrite === null && previous !== null;
 
     let accepted = 0;
     let duplicates = 0;
@@ -474,6 +489,37 @@ export const recordSecurityReport = (input: {
               endpointSecurityCheckedInAt: agentToWrite.lastCheckInAt,
               endpointSecurityLastDetectionAt: agentToWrite.lastDetectionAt,
               endpointSecurityLastDetectionSeverity: agentToWrite.lastDetectionSeverity,
+            })
+            .where(
+              and(
+                eq(device.id, input.deviceId),
+                eq(device.organizationId, input.organizationId),
+              ),
+            );
+        }
+
+        if (detectionOnlyUpdate) {
+          yield* tx
+            .update(securityAgent)
+            .set({
+              lastDetectionAt: lastDetectionAt ? mysqlSafe(lastDetectionAt) : null,
+              lastDetectionSeverity,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(securityAgent.organizationId, input.organizationId),
+                eq(securityAgent.deviceId, input.deviceId),
+              ),
+            );
+
+          yield* tx
+            .update(device)
+            .set({
+              endpointSecurityLastDetectionAt: lastDetectionAt
+                ? mysqlSafe(lastDetectionAt)
+                : null,
+              endpointSecurityLastDetectionSeverity: lastDetectionSeverity,
             })
             .where(
               and(
@@ -602,8 +648,10 @@ export const recordSecurityReport = (input: {
         // Bounded per-device history: the retention sweep is tenant-wide and
         // may run daily, so a chatty reporter is capped at write time.
         const cap = input.maxEventsPerDevice ?? SECURITY_LIMITS.maxEventsPerDevice;
+        // Never drop evidence the notification sweep has not delivered yet:
+        // the overflow is removed from the oldest already-notified rows.
         const stored = yield* tx
-          .select({ id: securityEvent.id })
+          .select({ id: securityEvent.id, notifiedAt: securityEvent.notifiedAt })
           .from(securityEvent)
           .where(
             and(
@@ -612,25 +660,34 @@ export const recordSecurityReport = (input: {
             ),
           )
           .orderBy(asc(securityEvent.occurredAt))
-          .limit(cap + 1);
+          .limit(cap + validEvents.length + 1);
 
-        if (stored.length > cap)
-          yield* tx.delete(securityEvent).where(
-            inArray(
-              securityEvent.id,
-              stored.slice(0, stored.length - cap).map((row) => row.id),
-            ),
-          );
+        const overflow = stored.length - cap;
+
+        if (overflow > 0) {
+          const deletable = stored
+            .filter((row) => row.notifiedAt !== null)
+            .slice(0, overflow)
+            .map((row) => row.id);
+
+          if (deletable.length > 0)
+            yield* tx
+              .delete(securityEvent)
+              .where(inArray(securityEvent.id, deletable));
+        }
       }),
     );
 
-    const settings = yield* loadSecuritySettings(input.db, input.organizationId);
     const postureAgent =
       agentToWrite !== null
         ? agentStatusFromRow(agentToWrite)
         : previous === null
           ? null
-          : agentStatusFromRow(previous);
+          : {
+              ...agentStatusFromRow(previous),
+              lastDetectionAt: lastDetectionAt?.toISOString() ?? null,
+              lastDetectionSeverity,
+            };
     const posture = deriveSecurityPosture({
       agent: postureAgent,
       required: settings.requireEndpointProtection,

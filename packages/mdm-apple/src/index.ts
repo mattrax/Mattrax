@@ -3641,6 +3641,9 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
       Effect.gen(function* () {
         if (!authSecret) return;
 
+        // Only macOS runs mattraxd.
+        if (device.proto !== "apple" || appleOsFamily(device.osEdition) !== "macOS") return;
+
         const [active] = yield* db
           .select({ id: s.deviceCommand.id })
           .from(s.deviceCommand)
@@ -3661,7 +3664,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           .where(eq(s.securitySettings.organizationId, device.organizationId))
           .limit(1);
         const required = security?.requireEndpointProtection === true;
-        const installed = yield* installedLegacyProfiles(device.id, authSecret);
+
+        // The profile can be older than the default 200-command history window;
+        // presence for removal must be unbounded or a disabled tenant keeps
+        // reporting forever.
+        const installed = yield* installedLegacyProfiles(device.id, authSecret, null);
         const present = installed.has(ENDPOINT_PROTECTION_PROFILE_IDENTIFIER);
 
         // Requiring endpoint protection is also the server-side collection

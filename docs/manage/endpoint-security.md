@@ -96,12 +96,15 @@ The report is signed by the device token, the same credential the script channel
 While **Require endpoint protection** is on, Mattrax installs a
 `com.mattrax.endpoint-protection` profile with `ServerURL`, `DeviceToken` and
 `IntervalSeconds` at Mac check-in; turning the requirement off removes the profile, which
-is the server-side collection gate. Until that profile is installed (or on a fleet managed
-before this build) the collector reuses the credentials from any installed Mattrax payload.
+is the server-side collection gate. Only that dedicated payload authorises collection: the
+agent no longer reuses script or restricted-software credentials, so removing the profile
+stops reporting even while other Mattrax payloads remain installed.
 
 The collector config and the catalogue are versioned separately from the server:
 `mattraxd` embeds the catalogue at build time, so adding a product server-side does not
-update already-deployed agents. Ship a new agent build for catalogue changes.
+update already-deployed agents. Ship a new agent build for catalogue changes. Catalogue
+edits are part of the agent workflow's path filter; the general CI workflow has no Rust
+job, so `release-agent.yml` is the job that builds and tests the embedded copy.
 
 ## Agent report contract
 

@@ -395,6 +395,9 @@ installed and running:
   `/tmp` is not evidence that the product is running;
 - a security-looking process that is not in the catalogue is reported by name
   only. It is shown as unverified, never as protected;
+- only the dedicated `com.mattrax.endpoint-protection` profile authorises
+  collection; script/restricted-software credentials are not a fallback, so
+  removing the profile stops reporting;
 - the tick checks the schedule before scanning; a scan runs every 15 minutes
   plus per-device jitter on a worker with bounded `ps`/`launchctl`/`codesign`
   calls, and posts to `/api/v1/security-agent/report` when the result differs

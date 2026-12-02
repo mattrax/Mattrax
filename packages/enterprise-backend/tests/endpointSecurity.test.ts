@@ -680,6 +680,52 @@ describe("security evidence integrity", () => {
     });
   });
 
+  it("keeps the last detection across an event-less report", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+    });
+    const report = {
+      db,
+      organizationId: "org-1",
+      deviceId: "device-1",
+      platform: "apple" as const,
+      agent: { product: "Jamf Protect", installed: true, running: true },
+      products: [
+        {
+          id: "jamf-protect",
+          name: "Jamf Protect",
+          installed: true,
+          running: true,
+          teamId: "483DWKW443",
+        },
+      ],
+      providerKind: "mattrax-agent" as const,
+      now,
+    };
+
+    await runEffect(
+      recordSecurityReport({
+        ...report,
+        events: [event({ externalId: "low-1", severity: "low", occurredAt: now.toISOString() })],
+      }),
+    );
+
+    await runEffect(
+      recordSecurityReport({
+        ...report,
+        now: new Date(now.getTime() + 15 * 60 * 1000),
+        events: [],
+      }),
+    );
+
+    expect(db.store.device![0]).toMatchObject({
+      endpointSecurityLastDetectionSeverity: "low",
+    });
+    expect(db.store.device![0]!.endpointSecurityLastDetectionAt).toEqual(now);
+  });
+
   it("dedupes detections per device, not across a shared external id", async () => {
     const db = makeDb({
       organization: [organization("org-1")],
@@ -734,9 +780,95 @@ describe("security evidence integrity", () => {
       }),
     );
 
+    // Unnotified evidence is never dropped by the cap.
     expect(result.accepted).toBe(3);
-    expect(db.store.security_event).toHaveLength(2);
-    expect(db.store.security_event!.map((row) => row.externalId)).toEqual(["b", "c"]);
+    expect(db.store.security_event).toHaveLength(3);
+
+    for (const row of db.store.security_event!) row.notifiedAt = now;
+
+    await runEffect(
+      recordSecurityReport({
+        db,
+        organizationId: "org-1",
+        deviceId: "device-1",
+        platform: "apple",
+        agent: { product: "Jamf Protect", installed: true, running: true },
+        events: [event({ externalId: "d", occurredAt: "2026-12-01T10:03:00.000Z" })],
+        providerKind: "mattrax-agent",
+        now,
+        maxEventsPerDevice: 2,
+      }),
+    );
+
+    // Oldest delivered rows are pruned; the new (unnotified) row remains.
+    expect(db.store.security_event!.map((row) => row.externalId).sort()).toEqual(["c", "d"]);
+  });
+
+  it("applies a detection-only webhook to posture and device health", async () => {
+    const token = "secwh_detection_only_token";
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [
+        {
+          ...device("device-1", "org-1"),
+          endpointSecurityProduct: "Jamf Protect",
+          endpointSecurityInstalled: true,
+          endpointSecurityRunning: true,
+          endpointSecuritySignature: "verified",
+          endpointSecurityProductKnown: true,
+          endpointSecurityCatalogueProductId: "jamf-protect",
+          endpointSecurityCheckedInAt: now,
+        },
+      ],
+      security_settings: [settings("org-1")],
+      security_agent: [collectorAgent()],
+      security_provider: [
+        providerRow({
+          ingestTokenHash: await sha256Hex(token),
+          kind: "jamf-protect",
+          name: "Jamf Protect",
+        }),
+      ],
+    });
+
+    await runEffect(
+      ingestSecurityWebhook({
+        db,
+        token,
+        payload: {
+          deviceId: "device-1",
+          events: [event({ externalId: "critical-1", occurredAt: now.toISOString() })],
+        },
+        now,
+      }),
+    );
+
+    const agent = db.store.security_agent![0]!;
+    expect(agent).toMatchObject({
+      signature: "verified",
+      known: true,
+      installed: true,
+      running: true,
+      lastDetectionSeverity: "critical",
+    });
+    expect(db.store.device![0]).toMatchObject({
+      endpointSecurityLastDetectionSeverity: "critical",
+      endpointSecuritySignature: "verified",
+      endpointSecurityInstalled: true,
+      endpointSecurityRunning: true,
+    });
+
+    const card = await runEffect(
+      deviceSecurity({ db, organizationId: "org-1", deviceId: "device-1", now }),
+    );
+
+    expect(card?.posture).toBe("threat");
+
+    const health = rowDeviceHealth(db.store.device![0] as never, [], null, {
+      endpointProtectionRequired: true,
+    });
+
+    expect(health.reasons.map((reason) => reason.code)).toContain("endpoint_threat_detected");
   });
 
   it("does not let a detection-only webhook rewrite the collector signature", async () => {
@@ -838,8 +970,6 @@ describe("security evidence integrity", () => {
           catalogueProductId: "sentinelone",
           known: true,
           signature: "unknown",
-          lastDetectionAt: now,
-          lastDetectionSeverity: "critical",
         }),
       ],
     });
@@ -910,6 +1040,89 @@ describe("security evidence integrity", () => {
     );
 
     expect(db.store.security_agent![0].notifiedUnhealthyAt).toBeNull();
+  });
+
+  it("does not repeat an alert for a verified agent with a critical detection", async () => {
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+      security_agent: [
+        collectorAgent({
+          lastDetectionAt: now,
+          lastDetectionSeverity: "critical",
+        }),
+      ],
+    });
+    const runSweep = (at: Date) =>
+      runEffect(
+        notifySecuritySignals({ db, now: at }).pipe(
+          Effect.provide(Layer.merge(FetchHttpClient.layer, WebhookDestinationPolicyTest)),
+        ),
+      );
+
+    expect(await runSweep(now)).toEqual({ detections: 0, unhealthy: 1 });
+    expect(await runSweep(new Date(now.getTime() + 60 * 60 * 1000))).toEqual({
+      detections: 0,
+      unhealthy: 0,
+    });
+  });
+
+  it("updates a provider summary while preserving collector signature evidence", async () => {
+    const token = "secwh_summary_token";
+    const db = makeDb({
+      organization: [organization("org-1")],
+      device: [device("device-1", "org-1")],
+      security_settings: [settings("org-1")],
+      security_agent: [
+        collectorAgent({
+          source: "provider",
+          product: "SentinelOne",
+          catalogueProductId: "sentinelone",
+          signature: "unknown",
+          known: true,
+        }),
+      ],
+      security_provider: [
+        providerRow({
+          ingestTokenHash: await sha256Hex(token),
+          kind: "jamf-protect",
+          name: "Jamf Protect",
+        }),
+      ],
+    });
+
+    await runEffect(
+      ingestSecurityWebhook({
+        db,
+        token,
+        payload: {
+          deviceId: "device-1",
+          agent: {
+            product: "SentinelOne",
+            installed: true,
+            running: false,
+            source: "provider",
+            checkedInAt: new Date(now.getTime() + 60_000).toISOString(),
+          },
+          events: [],
+        },
+        now: new Date(now.getTime() + 60_000),
+      }),
+    );
+
+    // A provider-owned row is refreshed, not frozen; signature and catalogue
+    // evidence still come from the catalogue/previous row.
+    expect(db.store.security_agent![0]).toMatchObject({
+      installed: true,
+      running: false,
+      signature: "unknown",
+      known: true,
+      catalogueProductId: "sentinelone",
+    });
+    expect(db.store.security_agent![0]!.lastCheckInAt).toEqual(
+      new Date(now.getTime() + 60_000),
+    );
   });
 
   it("does not alert when the tenant no longer requires endpoint protection", async () => {

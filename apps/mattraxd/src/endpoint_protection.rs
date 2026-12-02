@@ -732,8 +732,10 @@ fn number(payload: &Value, key: &str) -> Option<u64> {
 /// before a dedicated profile is deployed.
 pub fn config_from_profiles(profiles: &[Value]) -> EndpointProtectionConfig {
     let mut config = EndpointProtectionConfig::default();
-    let mut saw_payload = false;
 
+    // Only the dedicated payload authorises collection. Falling back to a
+    // script or restricted-software profile would keep reporting after the
+    // server removed the endpoint-protection profile.
     for profile in profiles {
         let Some(payloads) = profile
             .as_dictionary()
@@ -744,29 +746,17 @@ pub fn config_from_profiles(profiles: &[Value]) -> EndpointProtectionConfig {
         };
 
         for payload in payloads {
-            match string(payload, "PayloadType") {
-                Some(ENDPOINT_PROTECTION_PAYLOAD_TYPE) => {
-                    saw_payload = true;
-                    config.enabled = boolean(payload, "Enabled").unwrap_or(true);
-                    config.server_url = string(payload, "ServerURL").unwrap_or_default().to_owned();
-                    config.device_token = string(payload, "DeviceToken")
-                        .unwrap_or_default()
-                        .to_owned();
-                    config.interval_seconds =
-                        number(payload, "IntervalSeconds").unwrap_or(REPORT_INTERVAL_SECONDS);
-                }
-                Some(crate::SCRIPT_PAYLOAD_TYPE)
-                | Some(crate::RESTRICTED_SOFTWARE_PAYLOAD_TYPE)
-                | Some(crate::usage::USAGE_PAYLOAD_TYPE)
-                    if !saw_payload && config.server_url.is_empty() =>
-                {
-                    config.server_url = string(payload, "ServerURL").unwrap_or_default().to_owned();
-                    config.device_token = string(payload, "DeviceToken")
-                        .unwrap_or_default()
-                        .to_owned();
-                }
-                _ => {}
+            if string(payload, "PayloadType") != Some(ENDPOINT_PROTECTION_PAYLOAD_TYPE) {
+                continue;
             }
+
+            config.enabled = boolean(payload, "Enabled").unwrap_or(true);
+            config.server_url = string(payload, "ServerURL").unwrap_or_default().to_owned();
+            config.device_token = string(payload, "DeviceToken")
+                .unwrap_or_default()
+                .to_owned();
+            config.interval_seconds =
+                number(payload, "IntervalSeconds").unwrap_or(REPORT_INTERVAL_SECONDS);
         }
     }
 
@@ -1040,6 +1030,16 @@ fn private_config_file() -> Result<(PathBuf, std::fs::File), String> {
     Ok((path, file))
 }
 
+/// Removes the temporary curl config on every exit path, including a spawn or
+/// stdin failure before the request completes.
+struct TempCurlConfig(PathBuf);
+
+impl Drop for TempCurlConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn post_report(endpoint: &str, token: &str, body: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -1056,6 +1056,7 @@ fn post_report(endpoint: &str, token: &str, body: &[u8]) -> Result<(), String> {
     }
 
     let (config_path, mut config) = private_config_file()?;
+    let _config_guard = TempCurlConfig(config_path.clone());
     writeln!(config, "header = \"authorization: Bearer {token}\"")
         .map_err(|error| format!("could not write curl config: {error}"))?;
     drop(config);
@@ -1078,7 +1079,6 @@ fn post_report(endpoint: &str, token: &str, body: &[u8]) -> Result<(), String> {
     let output = child
         .wait_with_output()
         .map_err(|error| format!("could not wait for curl: {error}"))?;
-    let _ = std::fs::remove_file(&config_path);
 
     if output.status.success() {
         Ok(())
@@ -1115,8 +1115,15 @@ impl LiveProbe {
     }
 }
 
+/// Run a bounded command and drain both pipes while it runs. Reading only
+/// after exit deadlocks as soon as a child writes more than the pipe buffer
+/// (ps output is routinely >64 KiB).
 #[cfg(target_os = "macos")]
-fn command_output(program: &str, arguments: &[&str], timeout_seconds: u64) -> Option<Vec<u8>> {
+fn run_command(
+    program: &str,
+    arguments: &[&str],
+    timeout_seconds: u64,
+) -> Option<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -1127,15 +1134,32 @@ fn command_output(program: &str, arguments: &[&str], timeout_seconds: u64) -> Op
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let started = Instant::now();
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
 
-    loop {
+    let stdout_reader = std::thread::spawn(move || {
+        let mut reader = stdout;
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut buffer);
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut reader = stderr;
+        let mut buffer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut buffer);
+        buffer
+    });
+
+    let started = Instant::now();
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return None;
             }
         }
@@ -1143,53 +1167,29 @@ fn command_output(program: &str, arguments: &[&str], timeout_seconds: u64) -> Op
         if started.elapsed() > Duration::from_secs(timeout_seconds) {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
             return None;
         }
 
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
 
-    child.wait_with_output().ok().map(|output| output.stdout)
+    let stdout = stdout_reader.join().ok()?;
+    let stderr = stderr_reader.join().ok()?;
+
+    Some((status, stdout, stderr))
+}
+
+#[cfg(target_os = "macos")]
+fn command_output(program: &str, arguments: &[&str], timeout_seconds: u64) -> Option<Vec<u8>> {
+    run_command(program, arguments, timeout_seconds).map(|(_, stdout, _)| stdout)
 }
 
 #[cfg(target_os = "macos")]
 fn command_stderr(program: &str, arguments: &[&str], timeout_seconds: u64) -> Option<String> {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let mut child = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let started = Instant::now();
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {}
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-
-        if started.elapsed() > Duration::from_secs(timeout_seconds) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    child
-        .wait_with_output()
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+    run_command(program, arguments, timeout_seconds)
+        .map(|(_, _, stderr)| String::from_utf8_lossy(&stderr).into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -1673,6 +1673,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_curl_config_is_removed_even_on_an_early_return() {
+        let path = std::env::temp_dir().join("mattraxd-curl-config-drop-test");
+        std::fs::write(&path, "header = test").expect("temp file");
+
+        {
+            let _guard = TempCurlConfig(path.clone());
+        }
+
+        assert!(!path.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_curl_config_file_is_private() {
@@ -1684,6 +1696,20 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         drop(file);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn large_command_output_is_drained_without_deadlocking() {
+        let output = command_output(
+            "/bin/sh",
+            &["-c", "head -c 200000 /dev/zero | tr '\\0' x"],
+            10,
+        )
+        .expect("command completes");
+
+        assert_eq!(output.len(), 200_000);
+        assert!(output.iter().all(|byte| *byte == b'x'));
     }
 
     #[test]
@@ -1827,13 +1853,23 @@ mod tests {
     }
 
     #[test]
-    fn config_falls_back_to_agent_credentials_and_can_be_disabled() {
-        let fallback = config_from_profiles(&[profile(
-            crate::SCRIPT_PAYLOAD_TYPE,
-            "<key>ServerURL</key><string>https://mattrax.test/</string>\
-             <key>DeviceToken</key><string>token</string>",
-        )]);
-        assert!(fallback.is_reportable());
+    fn only_the_dedicated_payload_authorises_collection() {
+        // Removing the endpoint-protection profile must stop the collector even
+        // while scripts or restricted-software profiles remain installed.
+        let fallback = config_from_profiles(&[
+            profile(
+                crate::SCRIPT_PAYLOAD_TYPE,
+                "<key>ServerURL</key><string>https://mattrax.test/</string>\
+                 <key>DeviceToken</key><string>token</string>",
+            ),
+            profile(
+                crate::RESTRICTED_SOFTWARE_PAYLOAD_TYPE,
+                "<key>ServerURL</key><string>https://mattrax.test/</string>\
+                 <key>DeviceToken</key><string>token</string>",
+            ),
+        ]);
+        assert!(!fallback.is_reportable());
+        assert!(fallback.server_url.is_empty());
 
         let disabled = config_from_profiles(&[profile(
             ENDPOINT_PROTECTION_PAYLOAD_TYPE,
