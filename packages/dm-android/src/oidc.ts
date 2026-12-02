@@ -110,6 +110,8 @@ function mapJwtError(cause: Jwt.JwtError): PubSubAuthError {
     }
     case "DecryptionFailed":
       return authError("OIDC signature check failed", cause);
+    case "CryptoFailed":
+      return authError("OIDC token cryptography failed", cause);
   }
 }
 

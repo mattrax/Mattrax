@@ -21,7 +21,6 @@
     { "path": "./packages/scep" },
     { "path": "./packages/dm-apple" },
     { "path": "./packages/dm-windows" },
-    { "path": "./packages/azure-oidc" },
     { "path": "./packages/azure-graph" },
     { "path": "./packages/dm-android" },
     { "path": "./packages/config" },

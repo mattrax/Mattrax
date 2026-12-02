@@ -29,7 +29,6 @@
     "@effect/sql-mysql2": "catalog:",
     "@mattrax/apns": "workspace:*",
     "@mattrax/azure-graph": "workspace:*",
-    "@mattrax/azure-oidc": "workspace:*",
     "@mattrax/cloud-services": "workspace:*",
     "@mattrax/crypto": "workspace:*",
     "@mattrax/dm-android": "workspace:*",
