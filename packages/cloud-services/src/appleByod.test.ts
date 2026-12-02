@@ -5,7 +5,9 @@ import { Db } from "@mattrax/enterprise-core";
 import { HttpServerResponse } from "effect/http";
 import type { Table } from "drizzle-orm";
 import { getTableName } from "drizzle-orm";
-import { exchangeSsoCode, resolveSsoAccount } from "./ssoIdentity.js";
+import { identityFromIdToken, resolveSsoAccount, ssoFailureFromOAuthError } from "./ssoIdentity.js";
+import { OAuthError } from "effect/oauth";
+import { AzureOidc } from "./azureOidc.js";
 import {
   BYOD_STATE_COOKIE,
   APPLE_BYOD_STATE_PURPOSE,
@@ -15,161 +17,109 @@ import {
   appleRemotemanagementRedirect,
 } from "./appleByod.js";
 
-const claims = (overrides: Record<string, string | number | boolean | null | undefined> = {}) => ({
-  email: "student@school.example",
-  oid: "entra-object",
+const oidcTransaction = (overrides: Record<string, unknown> = {}) => ({
+  issuer: "https://login.microsoftonline.com/entra-tenant/v2.0",
+  clientId: "client-id",
+  state: "state-1",
+  codeVerifier: "verifier-1",
+  redirectUri: "https://app.test/api/v1/sso/azure/callback",
+  requestedAt: Date.now(),
   nonce: "nonce-1",
-  name: "Student",
   ...overrides,
 });
 
-const oidc = (options: {
-  readonly discovery?: boolean;
-  readonly claims?: Record<string, string | number | boolean | null | undefined> | null;
-}) => ({
-  discovery: () =>
-    options.discovery === false
-      ? Effect.fail(new Error("discovery down"))
-      : Effect.succeed({ token_endpoint: "https://idp.test/token" }),
-  validateJwt: () =>
-    options.claims === null
-      ? Effect.fail(new Error("invalid token"))
-      : Effect.succeed(options.claims ?? claims()),
+const idTokenClaims = (overrides: Record<string, unknown> = {}) => ({
+  iss: "https://login.microsoftonline.com/entra-tenant/v2.0",
+  aud: "client-id",
+  sub: "subject",
+  oid: "entra-object",
+  email: "student@school.example",
+  nonce: "nonce-1",
+  name: "Student",
+  exp: Math.floor(Date.now() / 1000) + 300,
+  iat: Math.floor(Date.now() / 1000),
+  ...overrides,
 });
 
-const tokenFetch: typeof globalThis.fetch = async () =>
-  new Response(JSON.stringify({ id_token: "id-token" }), { status: 200 });
+type OidcOverrides = {
+  readonly claims?: Record<string, unknown>;
+  readonly authorize?: () => Effect.Effect<unknown, unknown>;
+  readonly callback?: () => Effect.Effect<unknown, unknown>;
+};
 
-const exchange = (options: {
-  readonly oidc: ReturnType<typeof oidc>;
-  readonly nonce?: string;
-  readonly fetch?: typeof globalThis.fetch;
-  readonly timeoutMs?: number;
-  readonly retryAttempts?: number;
-}) =>
+const oidc = (overrides: OidcOverrides = {}) => ({
+  run: (
+    _tenantId: string,
+    _options: unknown,
+    f: (client: unknown) => Effect.Effect<unknown, unknown>,
+  ) =>
+    f({
+      authorize:
+        overrides.authorize ??
+        (() =>
+          Effect.succeed({
+            url: new URL("https://login.microsoftonline.com/entra-tenant/oauth2/v2.0/authorize"),
+            transaction: oidcTransaction(),
+          })),
+      callback:
+        overrides.callback ?? (() => Effect.succeed({ claims: idTokenClaims(overrides.claims) })),
+    }),
+});
+
+const runAuthorize = (db: ReturnType<typeof rows>["db"], url: string, host: string) =>
   Effect.runPromise(
-    exchangeSsoCode({
-      code: "code-1",
-      azureTenantId: "entra-tenant",
-      clientId: "client-id",
-      clientSecret: "client-secret",
-      redirectUri: "https://app.test/api/v1/sso/azure/callback",
-      nonce: options.nonce ?? "nonce-1",
-      oidc: options.oidc as never,
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      ...(options.retryAttempts === undefined ? {} : { retryAttempts: options.retryAttempts }),
-    }).pipe(Effect.provideService(FetchHttpClient.Fetch, options.fetch ?? tokenFetch)),
+    appleByodAuthorize(
+      // SAFETY: the authorize path only reads the URL and headers.
+      { url, headers: { host } } as never,
+      {
+        origin: "https://app.test",
+        clientId: "client-id",
+        clientSecret: "client-secret",
+        authSecret: "byod-secret",
+      },
+    ).pipe(
+      Effect.provideService(Db, db as never),
+      Effect.provideService(AzureOidc, oidc() as never),
+      Effect.provide(FetchHttpClient.layer),
+    ),
   );
 
-describe("BYOD SSO code exchange", () => {
-  it("returns the IdP identity on a valid exchange", async () => {
-    await expect(exchange({ oidc: oidc({}) })).resolves.toMatchObject({
+describe("ssoIdentity helpers", () => {
+  it("returns the IdP identity from verified claims", () => {
+    expect(identityFromIdToken(idTokenClaims() as never)).toEqual({
       ok: true,
-      email: "student@school.example",
-      objectId: "entra-object",
-    });
-  });
-
-  it("validates the ID token against the tenant and client audience", async () => {
-    let seen: unknown;
-    const capturing = {
-      discovery: () => Effect.succeed({ token_endpoint: "https://idp.test/token" }),
-      validateJwt: (_token: string, options: unknown) => {
-        seen = options;
-
-        return Effect.succeed(claims());
+      identity: {
+        email: "student@school.example",
+        objectId: "entra-object",
+        name: "Student",
       },
-    };
-
-    await expect(exchange({ oidc: capturing as never })).resolves.toMatchObject({ ok: true });
-    expect(seen).toEqual({ tenantIds: ["entra-tenant"], audience: "client-id" });
-  });
-
-  it("reports an unreachable IdP without throwing", async () => {
-    await expect(exchange({ oidc: oidc({ discovery: false }) })).resolves.toMatchObject({
-      ok: false,
-      failure: { code: "idp_unavailable" },
     });
   });
 
-  it("retries a transient token endpoint transport failure", async () => {
-    let calls = 0;
-
-    const flaky: typeof globalThis.fetch = async () => {
-      calls += 1;
-
-      if (calls === 1) throw new TypeError("network down");
-
-      return new Response(JSON.stringify({ id_token: "id-token" }), { status: 200 });
-    };
-
-    await expect(
-      exchange({ oidc: oidc({}), fetch: flaky, retryAttempts: 1, timeoutMs: 1_000 }),
-    ).resolves.toMatchObject({ ok: true, email: "student@school.example" });
-    expect(calls).toBe(2);
+  it("rejects verified claims without an email", () => {
+    expect(
+      identityFromIdToken(
+        idTokenClaims({ email: undefined, preferred_username: undefined, upn: undefined }) as never,
+      ),
+    ).toMatchObject({ ok: false, failure: { code: "unknown_account" } });
   });
 
-  it("times out a token exchange that never answers", async () => {
-    const hanging: typeof globalThis.fetch = () => new Promise<Response>(() => {});
-    const startedAt = Date.now();
-
-    await expect(
-      exchange({ oidc: oidc({}), fetch: hanging, retryAttempts: 0, timeoutMs: 20 }),
-    ).resolves.toMatchObject({
-      ok: false,
-      failure: { code: "idp_unavailable" },
-    });
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
-  });
-
-  it("rejects a token endpoint failure", async () => {
-    await expect(
-      exchange({
-        oidc: oidc({}),
-        fetch: async () => new Response("nope", { status: 400 }),
-      }),
-    ).resolves.toMatchObject({
-      ok: false,
-      failure: { code: "idp_rejected" },
-    });
-  });
-
-  it("rejects a nonce mismatch", async () => {
-    await expect(exchange({ oidc: oidc({}), nonce: "different-nonce" })).resolves.toMatchObject({
-      ok: false,
-      failure: { code: "idp_rejected" },
-    });
-  });
-
-  it("rejects a validated token without an email", async () => {
-    await expect(
-      exchange({
-        oidc: oidc({
-          claims: claims({ email: undefined, preferred_username: undefined, upn: undefined }),
-        }),
-      }),
-    ).resolves.toMatchObject({
-      ok: false,
-      failure: { code: "unknown_account" },
-    });
-  });
-
-  it("rejects a validated token without an immutable external object id", async () => {
-    await expect(
-      exchange({
-        oidc: oidc({
-          claims: claims({
-            oid: undefined,
-            sub: undefined,
-            preferred_username: undefined,
-            upn: undefined,
-          }),
-        }),
-      }),
-    ).resolves.toMatchObject({
+  it("rejects verified claims without an immutable object id", () => {
+    expect(identityFromIdToken(idTokenClaims({ oid: undefined, sub: "" }) as never)).toMatchObject({
       ok: false,
       failure: { code: "idp_rejected", email: "student@school.example" },
     });
+  });
+
+  it("maps transport and discovery failures to retryable codes", () => {
+    const error = new OAuthError.OAuthError({
+      reason: new OAuthError.RequestFailed({
+        endpoint: "token",
+        description: "network down",
+      }),
+    });
+
+    expect(ssoFailureFromOAuthError(error)).toMatchObject({ code: "idp_unavailable" });
   });
 });
 
@@ -208,20 +158,6 @@ const rows = (initial: Record<string, FakeRow[]>) => {
     },
   };
 };
-
-const runAuthorize = (db: ReturnType<typeof rows>["db"], url: string, host: string) =>
-  Effect.runPromise(
-    appleByodAuthorize(
-      // SAFETY: the authorize path only reads the URL and headers.
-      { url, headers: { host } } as never,
-      {
-        origin: "https://app.test",
-        clientId: "client-id",
-        clientSecret: "client-secret",
-        authSecret: "byod-secret",
-      },
-    ).pipe(Effect.provideService(Db, db as never)),
-  );
 
 const authorizeRows = () => {
   const config = rows({
@@ -302,7 +238,11 @@ describe("BYOD authorize host routing", () => {
             clientSecret: "client-secret",
             authSecret: "byod-secret",
           },
-        ).pipe(Effect.provideService(Db, db as never)),
+        ).pipe(
+          Effect.provideService(Db, db as never),
+          Effect.provideService(AzureOidc, oidc() as never),
+          Effect.provide(FetchHttpClient.layer),
+        ),
       ),
     );
 
@@ -396,7 +336,7 @@ const callbackInput = (rows: Record<string, FakeRow[]>) => {
     exp: Date.now() + 60_000,
     purpose: APPLE_BYOD_STATE_PURPOSE,
     tenantId: "org-1",
-    nonce: "nonce-1",
+    transaction: oidcTransaction(),
     challengeId: "challenge-1",
   };
 
@@ -408,15 +348,7 @@ const callbackInput = (rows: Record<string, FakeRow[]>) => {
       code: "code-1",
       payload: payload as never,
       db: db as never,
-      oidc: {
-        discovery: () => Effect.succeed({ token_endpoint: "https://idp.test/token" }),
-        validateJwt: () =>
-          Effect.succeed({
-            email: "student@school.example",
-            oid: "entra-object",
-            nonce: "nonce-1",
-          }),
-      },
+      oidc: oidc(),
       options: {
         origin: "https://app.test",
         clientId: "client-id",
@@ -458,10 +390,11 @@ const byodCallbackRows = () => ({
 describe("BYOD callback security", () => {
   // The callback's IdP exchange uses the shared fetch port, so a fake layer
   // replaces the network without touching globalThis.
-  const runCallback = (input: unknown) =>
+  const runCallback = (input: { readonly oidc?: unknown } & Record<string, unknown>) =>
     Effect.runPromise(
       handleAppleByodSsoCallback(input as never).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, tokenFetch),
+        Effect.provideService(AzureOidc, (input.oidc ?? oidc()) as never),
+        Effect.provide(FetchHttpClient.layer),
       ),
     );
 
@@ -528,12 +461,7 @@ describe("BYOD callback security", () => {
 
   it("refuses an IdP address that is not the Managed Apple Account", async () => {
     const { db, input } = callbackInput(byodCallbackRows());
-    input.oidc.validateJwt = () =>
-      Effect.succeed({
-        email: "other@school.example",
-        oid: "entra-object",
-        nonce: "nonce-1",
-      });
+    input.oidc = oidc({ claims: { email: "other@school.example" } });
     const response = HttpServerResponse.toWeb(await runCallback({ ...input, db: db as never }));
     const body = await response.text();
 
