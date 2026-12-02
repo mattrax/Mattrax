@@ -1131,12 +1131,32 @@ export {
 } from "./Tenant/tenantTeardown.ts";
 
 export {
+  buildMsixHostedInstallXml,
   isMsiInstaller,
+  recordWindowsAgentApplicationResult,
+  windowsAgentApplicationCommands,
+  windowsWin32CommandPayload,
+  windowsWin32PayloadProblem,
+  windowsKindForCatalogueKind,
+  WINDOWS_AGENT_CAPABILITY,
+  deviceHasWindowsAgent,
   isMsiProductCode,
+  isWindowsPackageFamilyName,
+  MSI_INSTALL_LOCURI_PREFIX,
   normalizeMsiProductCode,
+  WINDOWS_MODERN_APP_INSTALLATION_PREFIX,
+  WINDOWS_MODERN_APP_MANAGEMENT_PREFIX,
   windowsMsiInstallPayload,
   windowsMsiUninstallPayload,
+  windowsMsixInstallPayloads,
+  windowsMsixUninstallPayload,
+  windowsPackageKindFor,
+  windowsPackageKindUnsupportedReason,
+  windowsStoreInstallPayload,
+  windowsStoreUninstallPayload,
 } from "./Device/windowsApplications.ts";
+
+export type { WindowsPackageKind, WindowsPackagePayload } from "./Device/windowsApplications.ts";
 
 export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
 

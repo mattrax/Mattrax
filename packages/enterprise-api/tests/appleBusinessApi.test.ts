@@ -585,9 +585,7 @@ describe("Apple Business Manager API flow", () => {
       deviceId: "device-1",
     });
 
-    const listed = await runEffect(
-      service.listVppAssignments(request(headers), organizationId),
-    );
+    const listed = await runEffect(service.listVppAssignments(request(headers), organizationId));
     expect(listed.userAssignments).toEqual([
       expect.objectContaining({
         userId: "user-directory-1",
@@ -1090,7 +1088,435 @@ describe("Apple Business Manager API flow", () => {
     );
 
     expect(result).toMatchObject({ queued: 0 });
-    expect(result.message).toContain("Intune Management Extension");
+    expect(result.message).toContain("install command");
+    expect(db.store.device_command).toHaveLength(0);
+  });
+
+  it("validates Windows package fields before saving", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("install command") });
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "MSIX",
+          installers: [
+            {
+              platform: "win",
+              source: "manifest",
+              bundleId: "not-a-package-family-name",
+              manifestUrl: "https://cdn.example.test/App.msix",
+              windowsKind: "msix",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("Package Family Name") });
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32 incomplete",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+              installCommand: "setup.exe /silent",
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("detection rule") });
+  });
+
+  it("refuses a per-user Win32 installer", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32 user",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+              installCommand: "setup.exe /silent",
+              installContext: "user",
+              detectionRules: [
+                { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("SYSTEM only") });
+  });
+
+  it("stores Win32 commands, detection rules and return codes", async () => {
+    const { db, service, headers } = await makeContext();
+
+    const created = await runEffect(
+      service.createApplication(request(headers), organizationId, {
+        name: "Win32",
+        installers: [
+          {
+            platform: "win",
+            source: "upload",
+            bundleId: "Vendor.Tool",
+            windowsKind: "win32",
+            installCommand: "setup.exe /silent",
+            uninstallCommand: "setup.exe /uninstall /silent",
+            detectionRules: [
+              { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+              { type: "msi", productCode: "8A69D345-D564-463C-AFF1-A69D9E530F96" },
+            ],
+            successReturnCodes: [0, 3010, 1641],
+          },
+        ],
+      }),
+    );
+
+    expect(db.store.application_installer[0]).toMatchObject({
+      applicationId: created.id,
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      successReturnCodes: [0, 3010, 1641],
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+        { type: "msi", productCode: "8A69D345-D564-463C-AFF1-A69D9E530F96" },
+      ],
+    });
+  });
+
+  it("queues Add and HostedInstall for an MSIX package", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const packageFamilyName = "Contoso.App_8wekyb3d8bbwe";
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-msix",
+      organizationId,
+      name: "Contoso",
+      platform: "win",
+      bundleId: packageFamilyName,
+      version: "1.0.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/Contoso.msix",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-msix",
+      organizationId,
+      applicationId: "win-msix",
+      platform: "win",
+      source: "manifest",
+      bundleId: packageFamilyName,
+      version: "1.0.0",
+      manifestUrl: "https://cdn.example.test/Contoso.msix",
+      windowsKind: "msix",
+      installContext: "system",
+      dependencies: ["https://cdn.example.test/Framework.msix"],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-msix" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-msix"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+
+    const add = db.store.device_command.find(
+      (row: any) => row.requestType === "WindowsAddApplication",
+    );
+    const install = db.store.device_command.find(
+      (row: any) => row.requestType === "InstallApplication",
+    );
+
+    expect(add?.payload.kind).toBe("Add");
+    expect(add?.payload.locURI).toContain(packageFamilyName);
+    expect(install?.payload.kind).toBe("Exec");
+    expect(install?.payload.locURI).toMatch(/\/HostedInstall$/);
+    expect(install?.payload.data).toContain("Framework.msix");
+  });
+
+  it("queues StoreInstall for a Microsoft Store package family name", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const packageFamilyName = "Microsoft.WindowsCalculator_8wekyb3d8bbwe";
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-store",
+      organizationId,
+      name: "Calculator",
+      platform: "win",
+      bundleId: packageFamilyName,
+      storeId: "9WZDNCRFHVN5",
+      version: null,
+      source: "store",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-store",
+      organizationId,
+      applicationId: "win-store",
+      platform: "win",
+      source: "store",
+      bundleId: packageFamilyName,
+      storeId: "9WZDNCRFHVN5",
+      windowsKind: "store",
+      installContext: "system",
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-store" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-store"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    const command = db.store.device_command[0]!;
+    expect(command.payload.kind).toBe("Exec");
+    expect(command.payload.locURI).toBe(
+      "./Device/Vendor/MSFT/EnterpriseModernAppManagement/AppInstallation/" +
+        packageFamilyName +
+        "/StoreInstall",
+    );
+  });
+
+  it("queues a Win32 package for the mattraxd agent", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+    const sha256 = "ab".repeat(32);
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256,
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0, 3010],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+
+    const command = db.store.device_command[0]!;
+    expect(command.requestType).toBe("WindowsWin32Install");
+    expect(command.payload).toMatchObject({
+      kind: "install",
+      applicationId: "win-win32",
+      installerId: "installer-win32",
+      bundleId: "Vendor.Tool",
+      url: "https://cdn.example.test/tool.exe",
+      sha256,
+      command: "setup.exe /silent",
+      context: "system",
+      successExitCodes: [0, 3010],
+      rebootExitCodes: [3010],
+    });
+    expect(command.payload.detectionRules).toEqual([
+      { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+    ]);
+    // A queued Win32 command is only an attempt; provenance is written when
+    // the agent reports a verified install.
+    expect(db.store.application_install).toHaveLength(0);
+  });
+
+  it("serves an uploaded Win32 package through a signed device URL", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "upload",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "upload",
+      bundleId: "Vendor.Tool",
+      fileName: "tool.exe",
+      sha256: "ab".repeat(32),
+      r2Key: "tenants/org-1/applications/installer-win32/tool.exe",
+      windowsKind: "win32",
+      installCommand: "tool.exe /S",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    const url: string = db.store.device_command[0]!.payload.url;
+    expect(url).toContain("https://enterprise.test/mdm/apple/assets/");
+    expect(url).toContain("token=");
+  });
+
+  it("does not queue Win32 work for a device without the agent capability", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0, 3010],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 0, skipped: 1 });
+    expect(result.message).toContain("mattraxd");
     expect(db.store.device_command).toHaveLength(0);
   });
 

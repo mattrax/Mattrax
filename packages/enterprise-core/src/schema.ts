@@ -5589,6 +5589,38 @@ export const applicationInstaller = mysqlTable(
     minOsVersion: shortText("min_os_version"),
     /** Capability the device must report (for example `vpp`). */
     requiredCapability: shortText("required_capability"),
+    /**
+     * Windows delivery mechanism: `msi`, `msix`, `appx`, `store` or
+     * `win32`. Null on non-Windows rows and on legacy installers, where the
+     * API infers the kind from the source and file name.
+     */
+    windowsKind: varchar("windows_kind", {
+      length: 16,
+      enum: ["msi", "msix", "appx", "store", "win32"],
+    }),
+    /** Win32 install command, run by the on-device executor. */
+    installCommand: text("install_command"),
+    /** Win32 uninstall command, run by the on-device executor. */
+    uninstallCommand: text("uninstall_command"),
+    /** Packaged-app install context: device (system) or user. */
+    installContext: varchar("install_context", { length: 16, enum: ["system", "user"] }),
+    /** Win32 detection rules; evaluated by the on-device executor. */
+    detectionRules: json("detection_rules").$type<
+      ReadonlyArray<{
+        type: "file" | "registry" | "msi";
+        path?: string | null;
+        key?: string | null;
+        valueName?: string | null;
+        productCode?: string | null;
+        exists?: boolean | null;
+        equals?: string | null;
+        version?: string | null;
+      }>
+    >(),
+    /** MSIX/AppX framework dependency package URLs. */
+    dependencies: json("dependencies").$type<ReadonlyArray<string>>(),
+    /** Win32 exit codes treated as success. Defaults to [0, 3010]. */
+    successReturnCodes: json("success_return_codes").$type<ReadonlyArray<number>>(),
     /** Higher values win when several installers match. */
     priority: int("priority").notNull().default(0),
     /**
@@ -5716,6 +5748,15 @@ export const applicationUninstall = mysqlTable(
     })
       .notNull()
       .default("queued"),
+    /**
+     * How removal is confirmed. `inventory` waits for the app to disappear
+     * from the device's application report. `command` is used for packaged
+     * apps Windows does not include in that inventory (MSIX/Store); it trusts
+     * the CSP command result instead of inventing an absence.
+     */
+    verification: varchar("verification", { length: 16, enum: ["inventory", "command"] })
+      .notNull()
+      .default("inventory"),
     requestedAt: timestamp("requested_at").notNull(),
     /** Inventory reported after this instant must show the app gone. */
     deadline: timestamp("deadline").notNull(),

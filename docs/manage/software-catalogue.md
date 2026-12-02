@@ -104,17 +104,18 @@ path because it changes what the application will install next.
 
 ## Platform and delivery matrix
 
-| Delivery method           | Target             | State today                                                   |
-| ------------------------- | ------------------ | ------------------------------------------------------------- |
-| Apple App Store           | macOS, iOS, iPadOS | Ready. `InstallApplication`; VPP if configured                |
-| Vendor PKG                | macOS              | Ready. `InstallEnterpriseApplication` with an inline manifest |
-| Signed package upload     | macOS, iOS         | Ready after the administrator uploads a signed PKG/IPA        |
-| Windows MSI               | Windows            | Ready. `EnterpriseDesktopAppManagement` over OMA-DM           |
-| Managed Google Play       | Android            | Ready. Compiled Android application policy                    |
-| Microsoft Store / MSIX    | Windows            | **Not wired** (#568)                                          |
-| Vendor EXE / Win32        | Windows            | **Not wired** (#568)                                          |
-| Vendor DMG / ZIP          | macOS              | **Needs packaging** into a signed PKG, then upload            |
-| Adobe Admin Console / ODT | macOS, Windows     | **Needs vendor packaging**; no generic installer              |
+| Delivery method           | Target             | State today                                                     |
+| ------------------------- | ------------------ | --------------------------------------------------------------- |
+| Apple App Store           | macOS, iOS, iPadOS | Ready. `InstallApplication`; VPP if configured                  |
+| Vendor PKG                | macOS              | Ready. `InstallEnterpriseApplication` with an inline manifest   |
+| Signed package upload     | macOS, iOS         | Ready after the administrator uploads a signed PKG/IPA          |
+| Windows MSI               | Windows            | Ready. `EnterpriseDesktopAppManagement` over OMA-DM             |
+| Managed Google Play       | Android            | Ready. Compiled Android application policy                      |
+| Microsoft Store           | Windows            | Ready once the Package Family Name is supplied. `StoreInstall`  |
+| MSIX package              | Windows            | Ready once the Package Family Name is supplied. `HostedInstall` |
+| Vendor EXE / Win32        | Windows            | **Needs installer commands**; `mattraxd` runs them as SYSTEM      |
+| Vendor DMG / ZIP          | macOS              | **Needs packaging** into a signed PKG, then upload              |
+| Adobe Admin Console / ODT | macOS, Windows     | **Needs vendor packaging**; no generic installer                |
 
 The dashboard shows these states on each method. Unsupported methods are visible but cannot be
 selected, so an administrator sees why rather than wondering where a button went.
@@ -209,7 +210,7 @@ administrator can see when the stored ids and URLs were last checked.
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | #431      | This delivery: title data, search, dashboard and add flow.                                                                                                                                                              |
 | #561      | Patch management. Needs a target version per title, eligibility from device inventory, deadlines and retries. The catalogue has no version to patch to yet.                                                             |
-| #568      | Windows Win32/MSIX/Store delivery. Unlocks the catalogue's `windows-exe`, `windows-msix` and `windows-store` methods and makes many Windows vendors one-click.                                                          |
+| #568      | Windows Win32/MSIX/Store delivery. MSIX and Store map to `EnterpriseModernAppManagement`; Win32 runs through the `mattraxd` agent, which downloads and verifies the package and evaluates detection rules.            |
 | OpenCode  | A terminal AI coding agent is catalogued but has no GUI or managed installer. It is a vendor-download reference until an administrator packages the CLI.                                                                |
 | Education | Google Classroom, Canvas, Kahoot!, Seesaw, Minecraft Education, Google Earth, ScratchJr and Scratch are catalogued with live App Store and Play ids where they exist. Scratch is web-only; ScratchJr is the tablet app. |
 | #589      | Versioned macOS PKG feed: Homebrew/Installomator releases, SHA-256, signing identity, provenance and refresh. Adding or re-adding a title pins a release (latest or an older version for rollback); automatic updates of installed apps remain #561. |

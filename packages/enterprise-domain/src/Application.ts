@@ -17,6 +17,52 @@ export const ApplicationSource = Schema.Literals(["manifest", "store", "upload"]
 
 export type ApplicationSource = typeof ApplicationSource.Type;
 
+/**
+ * How a Windows package is delivered.
+ *
+ * - `msi`  EnterpriseDesktopAppManagement (OMA-DM)
+ * - `msix` / `appx`  EnterpriseModernAppManagement HostedInstall
+ * - `store`  EnterpriseModernAppManagement StoreInstall
+ * - `win32`  an .exe package run by the mattraxd agent
+ *
+ * Windows MDM has no CSP that runs an installer, so Win32 commands are queued
+ * for the on-device agent rather than delivered over SyncML.
+ */
+export const WindowsPackageKind = Schema.Literals(["msi", "msix", "appx", "store", "win32"]);
+
+export type WindowsPackageKind = typeof WindowsPackageKind.Type;
+
+/** Device or user context for a packaged Windows app. */
+export const WindowsInstallContext = Schema.Literals(["system", "user"]);
+
+export type WindowsInstallContext = typeof WindowsInstallContext.Type;
+
+/**
+ * How a Win32 package proves it is installed.
+ *
+ * Detection is evaluated by the on-device executor. Windows MDM has no way to
+ * run it, so the rules are stored and shown in the dashboard rather than
+ * silently ignored.
+ */
+export const WindowsDetectionRule = Schema.Struct({
+  type: Schema.Literals(["file", "registry", "msi"]),
+  /** File path for `file` rules. Environment variables are expanded by the agent. */
+  path: Schema.optional(NullableString),
+  /** Registry path, for example `HKLM\\Software\\Vendor\\Product`. */
+  key: Schema.optional(NullableString),
+  valueName: Schema.optional(NullableString),
+  /** MSI ProductCode for `msi` rules. */
+  productCode: Schema.optional(NullableString),
+  /** Whether the file/key/value must exist. Defaults to true. */
+  exists: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  /** Optional value comparison for registry rules. */
+  equals: Schema.optional(NullableString),
+  /** Optional minimum file version for `file` rules. */
+  version: Schema.optional(NullableString),
+});
+
+export type WindowsDetectionRule = typeof WindowsDetectionRule.Type;
+
 export const ApplicationInstallerRow = Schema.Struct({
   id: InstallerId.schema,
   platform: ApplicationPlatform,
@@ -33,6 +79,20 @@ export const ApplicationInstallerRow = Schema.Struct({
   minOsVersion: Schema.optional(NullableString),
   /** Capability the device must report, e.g. `vpp` or `msi`. */
   requiredCapability: Schema.optional(NullableString),
+  /** Windows delivery mechanism. Absent on non-Windows rows and legacy data. */
+  windowsKind: Schema.optional(Schema.NullOr(WindowsPackageKind)),
+  /** Win32 install command run by the on-device executor. */
+  installCommand: Schema.optional(NullableString),
+  /** Win32 uninstall command run by the on-device executor. */
+  uninstallCommand: Schema.optional(NullableString),
+  /** Packaged-app install context (`system` = device, `user` = user). */
+  installContext: Schema.optional(Schema.NullOr(WindowsInstallContext)),
+  /** Win32 detection rules evaluated by the on-device executor. */
+  detectionRules: Schema.optional(Schema.NullOr(Schema.Array(WindowsDetectionRule))),
+  /** MSIX/AppX framework or dependency package URLs. */
+  dependencies: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  /** Exit codes a Win32 installer treats as success. Defaults to [0, 3010]. */
+  successReturnCodes: Schema.optional(Schema.NullOr(Schema.Array(Schema.Number))),
   priority: Schema.Number,
   /**
    * Expiry read from an uploaded `.ipa`'s embedded provisioning profile.
@@ -56,6 +116,14 @@ export const ApplicationInstallerInput = Schema.Struct({
   storeId: Schema.optional(NullableString),
   minOsVersion: Schema.optional(NullableString),
   requiredCapability: Schema.optional(NullableString),
+  /** Windows delivery mechanism; inferred from the file/source when omitted. */
+  windowsKind: Schema.optional(Schema.NullOr(WindowsPackageKind)),
+  installCommand: Schema.optional(NullableString),
+  uninstallCommand: Schema.optional(NullableString),
+  installContext: Schema.optional(Schema.NullOr(WindowsInstallContext)),
+  detectionRules: Schema.optional(Schema.NullOr(Schema.Array(WindowsDetectionRule))),
+  dependencies: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  successReturnCodes: Schema.optional(Schema.NullOr(Schema.Array(Schema.Number))),
   priority: Schema.optional(Schema.Number),
 });
 

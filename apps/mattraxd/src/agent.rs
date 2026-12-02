@@ -160,6 +160,10 @@ impl Agent {
 
         let _restricted_result_worker = self.restricted_results.start_worker();
         let _usage_worker = usage::start_system_worker(&self.state_path);
+        // Win32 installs run through the agent because Windows MDM has no
+        // installer CSP. Off Windows, or without a provisioned server URL and
+        // device token, this is an idle thread.
+        let _win32_worker = crate::win32::start_worker(crate::win32::config_from_env());
 
         loop {
             self.run_live_tick();

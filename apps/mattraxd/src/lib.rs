@@ -19,6 +19,7 @@ pub mod trigger;
 pub mod update;
 pub mod usage;
 pub mod util;
+pub mod win32;
 
 /// Package/build version embedded at compile time. `MATTRAXD_VERSION` lets a
 /// release workflow stamp a nightly or prerelease without editing Cargo.toml.

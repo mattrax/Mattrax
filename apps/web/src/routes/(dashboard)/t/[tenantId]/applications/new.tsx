@@ -19,7 +19,7 @@ const manifestSourceLabel = (platform: "apple" | "win" | "android"): string => {
     case "apple":
       return "Manifest URL";
     case "win":
-      return "MSI URL";
+      return "Package URL";
     default:
       return "Managed Google Play";
   }
@@ -30,7 +30,7 @@ const identityLabel = (platform: "apple" | "win" | "android"): string => {
     case "android":
       return "Managed Google Play package";
     case "win":
-      return "MSI ProductCode";
+      return "ProductCode / Package family name";
     default:
       return "Bundle / package ID";
   }
@@ -39,7 +39,7 @@ const identityLabel = (platform: "apple" | "win" | "android"): string => {
 const identityHint = (platform: "apple" | "win" | "android"): string | undefined => {
   switch (platform) {
     case "win":
-      return "The MSI ProductCode (GUID) for Windows installs.";
+      return "MSI ProductCode (GUID), or the Package Family Name for MSIX and Store apps.";
     case "android":
       return "Managed Google Play package, for example com.google.android.gm.";
     default:
@@ -51,14 +51,14 @@ const identityPlaceholder = (platform: "apple" | "win" | "android"): string =>
   platform === "android" ? "com.google.android.gm" : "com.example.app";
 
 const installerLabel = (platform: "apple" | "win" | "android"): string =>
-  platform === "win" ? "MSI URL" : "Manifest URL";
+  platform === "win" ? "Package URL" : "Manifest URL";
 
 const installerHint = (platform: "apple" | "win" | "android"): string => {
   switch (platform) {
     case "apple":
       return "An HTTPS itms-services manifest plist. Devices must be able to fetch it.";
     case "win":
-      return "An HTTPS link to a signed .msi. Windows installs it through the MDM channel.";
+      return "An HTTPS link to a signed .msi, .msix/.appx, or a Win32 package. Uploaded files install from tenant storage.";
     default:
       return "Managed Google Play installs by package name; this URL is metadata only.";
   }

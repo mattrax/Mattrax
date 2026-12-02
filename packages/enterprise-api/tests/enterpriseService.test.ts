@@ -8269,7 +8269,10 @@ describe("enterprise policy validation and enrollment", () => {
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "apple" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({ outcome: "no_apns" });
 
-    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledWindows: false });
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
+      enabledWindows: false,
+    });
     await runEffect(service.getEnrollment(enrollment.id, "secret-code", { platform: "win" }));
     expect(db.store.enrollment_attempt.at(-1)).toMatchObject({
       outcome: "disabled",
@@ -8368,7 +8371,7 @@ describe("Apple enrollment profile download", () => {
     );
 
     Object.assign(context.db.store.enterprise_enrollment[0], {
-        enrollmentAccess: "open",
+      enrollmentAccess: "open",
       enabledApple: true,
       maxDevices: 100,
     });
@@ -8498,7 +8501,10 @@ describe("Apple enrollment profile download", () => {
       ),
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
-    Object.assign(db.store.enterprise_enrollment[0], { enrollmentAccess: "open", enabledApple: false });
+    Object.assign(db.store.enterprise_enrollment[0], {
+      enrollmentAccess: "open",
+      enabledApple: false,
+    });
     await expect(
       runEffect(
         service.getAppleEnrollmentProfile(enrollment.id, "secret", { ip: "profile-disabled" }),
@@ -9917,9 +9923,7 @@ describe("tenant ownership error mapping", () => {
       _tag: "EnterpriseBadRequest",
       message: "A disabled directory user cannot be linked to a device.",
     });
-    expect(db.store.device_user).toEqual([
-      expect.objectContaining({ userId: "user-enabled" }),
-    ]);
+    expect(db.store.device_user).toEqual([expect.objectContaining({ userId: "user-enabled" })]);
   });
 
   it("prunes disabled ids from a mixed link write and clears on an empty one", async () => {
@@ -9999,5 +10003,189 @@ describe("tenant ownership error mapping", () => {
       message: "One or more child groups are not part of this tenant.",
     });
     expect(enterpriseErrorStatus(error._tag)).toBe(400);
+  });
+});
+
+describe("Windows Win32 application agent", () => {
+  const authorization = async (deviceId: string) => ({
+    authorization: `Bearer ${await scriptAgentToken(deviceId, authSecret)}`,
+  });
+
+  const tenantFor = async () => {
+    const context = await makeContext();
+
+    const tenant = await runEffect(
+      context.service.createTenant(request(context.headers), { name: "Acme", slug: "acme" }),
+    );
+
+    return { ...context, tenantId: tenant.id };
+  };
+
+  const seedDevice = (db: any, organizationId: string, id = "win-1") => {
+    const now = new Date(NOW);
+
+    db.store.device.push({
+      id,
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: id,
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+  };
+
+  const commandPayload = {
+    kind: "install",
+    applicationId: "app-1",
+    installerId: "installer-1",
+    name: "Vendor Tool",
+    bundleId: "Vendor.Tool",
+    version: "3.2",
+    url: "https://cdn.example.test/tool.exe",
+    sha256: "ab".repeat(32),
+    fileName: "tool.exe",
+    command: "tool.exe /S",
+    workingDirectory: null,
+    successExitCodes: [0],
+    rebootExitCodes: [3010],
+    detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+    context: "system",
+    timeoutSeconds: 3600,
+  };
+
+  const seedCommand = (db: any, organizationId: string, overrides: any = {}) => {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+    db.store.device_command.push({
+      id: "win32-command-1",
+      organizationId,
+      deviceId: "win-1",
+      requestType: "WindowsWin32Install",
+      payload: commandPayload,
+      userId: null,
+      status: "queued",
+      dedupeKey: "win32-dedupe",
+      expiresAt,
+      resultStatus: null,
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    });
+  };
+
+  it("hands a queued Win32 command to the authenticated Windows device", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+    seedCommand(db, tenantId);
+
+    const result = await runEffect(
+      service.syncWindowsAgentApps(request(await authorization("win-1"))),
+    );
+
+    expect(result.commands).toHaveLength(1);
+    expect(result.commands[0]).toMatchObject({
+      commandId: "win32-command-1",
+      kind: "install",
+      bundleId: "Vendor.Tool",
+      context: "system",
+    });
+    expect(db.store.device_command[0]).toMatchObject({ status: "sent" });
+    expect(db.store.device.find((device: any) => device.id === "win-1")?.capabilities).toContain(
+      "mattraxd",
+    );
+  });
+
+  it("records the reported install result against the command", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+    seedCommand(db, tenantId, { status: "sent" });
+
+    const result = await runEffect(
+      service.reportWindowsAgentAppResult(request(await authorization("win-1")), {
+        commandId: "win32-command-1",
+        applicationId: "app-1",
+        kind: "install",
+        outcome: "installed",
+        exitCode: 0,
+        version: "3.2.1",
+        rebootRequired: false,
+        detection: [{ rule: String.raw`file:C:\Program Files\Vendor\tool.exe`, detected: true }],
+        stdout: "done",
+        stderr: "",
+        detail: null,
+        durationMs: 1200,
+      }),
+    );
+
+    expect(result).toMatchObject({ status: "ok", duplicate: false, outcome: "installed" });
+    expect(db.store.device_command[0]).toMatchObject({
+      status: "succeeded",
+      resultStatus: "installed",
+    });
+    expect(db.store.application_install[0]).toMatchObject({
+      deviceId: "win-1",
+      applicationId: "app-1",
+      bundleId: "Vendor.Tool",
+    });
+    expect(db.store.device_application[0]).toMatchObject({
+      bundleId: "Vendor.Tool",
+      version: "3.2.1",
+    });
+  });
+
+  it("refuses a foreign command from a second Windows device", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId, "win-1");
+    seedDevice(db, tenantId, "win-2");
+    seedCommand(db, tenantId, { status: "sent" });
+
+    await expect(
+      runEffect(
+        service.reportWindowsAgentAppResult(request(await authorization("win-2")), {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "installed",
+          exitCode: 0,
+          detection: [],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+  });
+
+  it("refuses a non-Windows device and a foreign command", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId);
+
+    db.store.device.push({
+      id: "mac-1",
+      organizationId: tenantId,
+      proto: "apple",
+      status: "enrolled",
+      name: "Mac",
+      enrolledAt: new Date(NOW),
+      lastSeenAt: new Date(NOW),
+    });
+
+    await expect(
+      runEffect(service.syncWindowsAgentApps(request(await authorization("mac-1")))),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
+
+    seedCommand(db, tenantId, { status: "sent" });
+
+    await expect(
+      runEffect(
+        service.reportWindowsAgentAppResult(request(await authorization("mac-1")), {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "installed",
+          detection: [],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 });

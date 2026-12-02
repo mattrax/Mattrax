@@ -662,8 +662,10 @@ export const DISPATCH_DESCRIPTORS = {
   reportRestrictedSoftwareAgentResult: publicRoute,
   reportScriptAgentResult: publicRoute,
   reportWindowsActivation: publicRoute,
+  reportWindowsAgentAppResult: publicRoute,
   submitEnrollmentAnswers: publicRoute,
   syncScriptAgent: publicRoute,
+  syncWindowsAgentApps: publicRoute,
   uploadWindowsDiagnostics: publicRoute,
 } satisfies Record<DispatchMethod, DispatchDescriptor>;
 

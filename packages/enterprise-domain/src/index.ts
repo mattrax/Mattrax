@@ -62,6 +62,7 @@ export * from "./appProtection.ts";
 
 export * from "./appleWatch.ts";
 export * from "./windowsSecurity.ts";
+export * from "./windowsApps.ts";
 
 export * from "./scripts.ts";
 

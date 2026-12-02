@@ -2,9 +2,11 @@
  * Catalogue-app uninstall state.
  *
  * A command only proves the device accepted the request. Whether the app is
- * really gone is only knowable from the next application inventory, so an
- * uninstall is tracked until that report confirms (or contradicts) it. The
- * planning here is pure so the deadline rule is unit tested without a device.
+ * really gone is knowable from the next application inventory, or - for
+ * packages Windows does not inventory (MSIX/Store/Win32) - from the agent's
+ * command result and its detection rules. An uninstall is tracked until that
+ * evidence confirms (or contradicts) it. The planning here is pure so the
+ * deadline rule is unit tested without a device.
  */
 
 import { Schema } from "effect";
@@ -33,6 +35,12 @@ export type ApplicationUninstallCandidate = {
   readonly platform: ApplicationPlatform;
   readonly bundleId: string;
   readonly status: ApplicationUninstallStatus;
+  /**
+   * `inventory` (the default) waits for the app to leave the device's
+   * application report. `command` resolves from the MDM command result for
+   * packages Windows does not report in that inventory (MSIX/Store).
+   */
+  readonly verification?: "inventory" | "command" | null;
   readonly deadline: Date;
   readonly commandId?: string | null;
   readonly adamId?: string | null;
@@ -93,6 +101,10 @@ export const planApplicationUninstallReconciliation = (
 
   for (const row of rows) {
     if (row.status !== "queued") continue;
+
+    // Packaged Windows apps are not part of Win32AppInventory, so absence
+    // proves nothing. Their row is resolved from the CSP command result.
+    if (row.verification === "command") continue;
 
     const present = installed.find((application) =>
       sameApplicationBundle(row.platform, application.bundleId, row.bundleId),

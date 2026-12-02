@@ -1691,6 +1691,10 @@ export type EnterpriseServiceContract<R> = {
     request: HttpServerRequest,
     payload: PayloadOf<"reportWindowsActivation">,
   ) => ServiceEffect<"reportWindowsActivation", R>;
+  reportWindowsAgentAppResult: (
+    request: HttpServerRequest,
+    payload: PayloadOf<"reportWindowsAgentAppResult">,
+  ) => ServiceEffect<"reportWindowsAgentAppResult", R>;
   requestAccountRecovery: (
     request: HttpServerRequest,
     payload: PayloadOf<"requestAccountRecovery">,
@@ -1914,6 +1918,7 @@ export type EnterpriseServiceContract<R> = {
     payload: PayloadOf<"syncPolicies">,
   ) => ServiceEffect<"syncPolicies", R>;
   syncScriptAgent: (request: HttpServerRequest) => ServiceEffect<"syncScriptAgent", R>;
+  syncWindowsAgentApps: (request: HttpServerRequest) => ServiceEffect<"syncWindowsAgentApps", R>;
   syncTenantAndroid: (
     request: HttpServerRequest,
     tenantId: ParamOf<"syncTenantAndroid", "tenantId">,

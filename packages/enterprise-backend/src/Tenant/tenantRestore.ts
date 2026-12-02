@@ -185,6 +185,22 @@ export type ParsedBundle = {
       r2Key: string | null;
       minOsVersion: string | null;
       requiredCapability: string | null;
+      windowsKind?: "msi" | "msix" | "appx" | "store" | "win32" | null;
+      installCommand?: string | null;
+      uninstallCommand?: string | null;
+      installContext?: "system" | "user" | null;
+      detectionRules?: ReadonlyArray<{
+        type: "file" | "registry" | "msi";
+        path?: string | null;
+        key?: string | null;
+        valueName?: string | null;
+        productCode?: string | null;
+        exists?: boolean | null;
+        equals?: string | null;
+        version?: string | null;
+      }> | null;
+      dependencies?: ReadonlyArray<string> | null;
+      successReturnCodes?: ReadonlyArray<number> | null;
       priority: number;
       provisioningExpiresAt?: string | null;
     }>;
@@ -238,6 +254,113 @@ const text = (value: string | null | undefined, max: number): string | null => {
   if (trimmed.length > max) throw invalid(`A value is longer than ${max} characters`);
 
   return trimmed;
+};
+
+const WINDOWS_KINDS = new Set(["msi", "msix", "appx", "store", "win32"]);
+
+const GUID = /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i;
+
+/** A restored installer must not carry a kind, rule or code the agent refuses. */
+type RawDetectionRule = {
+  type?: string | null;
+  path?: string | null;
+  version?: string | null;
+  key?: string | null;
+  valueName?: string | null;
+  equals?: string | null;
+  productCode?: string | null;
+  exists?: boolean | null;
+};
+
+type RestoredDetectionRule =
+  | { type: "file"; path: string; version?: string; exists?: boolean }
+  | { type: "registry"; key: string; valueName?: string; equals?: string; exists?: boolean }
+  | { type: "msi"; productCode: string };
+
+const normaliseDetectionRules = (rules: unknown): ReadonlyArray<RestoredDetectionRule> | null => {
+  if (!Array.isArray(rules)) return null;
+
+  const normalised: RestoredDetectionRule[] = [];
+
+  for (const raw of rules) {
+    if (!raw || typeof raw !== "object") continue;
+
+    const rule = raw as RawDetectionRule;
+
+    if (rule.type === "file") {
+      const path = text(typeof rule.path === "string" ? rule.path : null, 4096);
+      const version = text(typeof rule.version === "string" ? rule.version : null, 64);
+
+      if (!path) continue;
+
+      normalised.push({
+        type: "file",
+        path,
+        ...(version ? { version } : {}),
+        ...(typeof rule.exists === "boolean" ? { exists: rule.exists } : {}),
+      });
+      continue;
+    }
+
+    if (rule.type === "registry") {
+      const key = text(typeof rule.key === "string" ? rule.key : null, 4096);
+      const valueName = text(typeof rule.valueName === "string" ? rule.valueName : null, 255);
+      const equals = text(typeof rule.equals === "string" ? rule.equals : null, 4096);
+
+      if (!key) continue;
+
+      normalised.push({
+        type: "registry",
+        key,
+        ...(valueName ? { valueName } : {}),
+        ...(equals ? { equals } : {}),
+        ...(typeof rule.exists === "boolean" ? { exists: rule.exists } : {}),
+      });
+      continue;
+    }
+
+    if (rule.type === "msi") {
+      const productCode = text(typeof rule.productCode === "string" ? rule.productCode : null, 64);
+
+      if (!productCode || !GUID.test(productCode)) continue;
+
+      normalised.push({ type: "msi", productCode });
+    }
+  }
+
+  return normalised.length > 0 ? normalised : null;
+};
+
+const normaliseSuccessCodes = (codes: ReadonlyArray<number> | null | undefined) => {
+  if (!codes) return null;
+
+  const normalised = [
+    ...new Set(
+      codes.filter((code) => Number.isSafeInteger(code) && code >= 0 && code <= 1_000_000),
+    ),
+  ].slice(0, 32);
+
+  return normalised.length > 0 ? normalised : null;
+};
+
+const normaliseDependencies = (dependencies: ReadonlyArray<string> | null | undefined) => {
+  if (!dependencies) return null;
+
+  const normalised = dependencies
+    .flatMap((value) => {
+      const url = text(value, 2048);
+
+      if (!url) return [];
+
+      try {
+        return new URL(url).protocol === "https:" ? [url] : [];
+      } catch {
+        return [];
+      }
+    })
+    .slice(0, 32);
+
+  return normalised.length > 0 ? normalised : null;
 };
 
 /**
@@ -678,6 +801,19 @@ export const parseTenantRestoreBundle = (
           r2Key: installer.r2Key ?? null,
           minOsVersion: text(installer.minOsVersion, 255),
           requiredCapability: text(installer.requiredCapability, 255),
+          windowsKind:
+            installer.windowsKind && WINDOWS_KINDS.has(installer.windowsKind)
+              ? installer.windowsKind
+              : null,
+          installCommand: text(installer.installCommand, 20_000),
+          uninstallCommand: text(installer.uninstallCommand, 20_000),
+          installContext:
+            installer.installContext === "system" || installer.installContext === "user"
+              ? installer.installContext
+              : null,
+          detectionRules: normaliseDetectionRules(installer.detectionRules),
+          dependencies: normaliseDependencies(installer.dependencies),
+          successReturnCodes: normaliseSuccessCodes(installer.successReturnCodes),
           priority: installer.priority ?? 0,
           provisioningExpiresAt: installer.provisioningExpiresAt ?? null,
         })),

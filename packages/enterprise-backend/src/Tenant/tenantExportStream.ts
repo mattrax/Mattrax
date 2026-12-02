@@ -1,7 +1,11 @@
 import { Effect, Option, Schema } from "effect";
 import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { schema } from "@mattrax/enterprise-core";
-import { JsonRecord, TENANT_EXPORT_MAX_ROWS, TENANT_EXPORT_VERSION } from "@mattrax/enterprise-domain";
+import {
+  JsonRecord,
+  TENANT_EXPORT_MAX_ROWS,
+  TENANT_EXPORT_VERSION,
+} from "@mattrax/enterprise-domain";
 import type {
   TenantExportApplication,
   TenantExportAuditEntry,
@@ -73,7 +77,9 @@ const safeFilename = (value: string) =>
 export const exportFilename = (organization: EnterpriseOrganization, now: Date): string =>
   `tenant-${safeFilename(organization.slug)}-${now.toISOString().slice(0, 10)}.json`;
 
-const exportMetadata = (value: string | null | undefined): Schema.Schema.Type<typeof JsonRecord> | null => {
+const exportMetadata = (
+  value: string | null | undefined,
+): Schema.Schema.Type<typeof JsonRecord> | null => {
   if (!value) return null;
 
   try {
@@ -107,7 +113,8 @@ type Totals = {
 
 export type ExportTotals = Totals & { readonly total: number };
 
-const countRows = (value: unknown): number => Number((value as { value?: unknown }[])?.[0]?.value ?? 0);
+const countRows = (value: unknown): number =>
+  Number((value as { value?: unknown }[])?.[0]?.value ?? 0);
 
 /** Counts for the progress denominator. Only root rows, never joined payloads. */
 export const exportTotals = (
@@ -314,7 +321,11 @@ export const readExportSectionPage = (
       const accountIds = [...new Set(rows.map((row) => row.accountId))];
       const accounts = accountIds.length
         ? yield* db
-            .select({ id: schema.account.id, name: schema.account.name, email: schema.account.email })
+            .select({
+              id: schema.account.id,
+              name: schema.account.name,
+              email: schema.account.email,
+            })
             .from(schema.account)
             .where(inArray(schema.account.id, accountIds))
         : [];
@@ -377,7 +388,11 @@ export const readExportSectionPage = (
       ];
       const devices = deviceIds.length
         ? yield* db
-            .select({ id: schema.device.id, name: schema.device.name, serial: schema.device.serial })
+            .select({
+              id: schema.device.id,
+              name: schema.device.name,
+              serial: schema.device.serial,
+            })
             .from(schema.device)
             .where(
               and(
@@ -389,9 +404,7 @@ export const readExportSectionPage = (
       const deviceById = new Map(devices.map((device) => [device.id, device]));
 
       const excludedUserIds = [
-        ...new Set(
-          exclusions.flatMap((row) => (row.target === "user" ? [row.targetId] : [])),
-        ),
+        ...new Set(exclusions.flatMap((row) => (row.target === "user" ? [row.targetId] : []))),
       ];
       const excludedUsers = excludedUserIds.length
         ? yield* db
@@ -557,6 +570,13 @@ export const readExportSectionPage = (
           r2Key: installer.r2Key,
           minOsVersion: installer.minOsVersion,
           requiredCapability: installer.requiredCapability,
+          windowsKind: installer.windowsKind,
+          installCommand: installer.installCommand,
+          uninstallCommand: installer.uninstallCommand,
+          installContext: installer.installContext,
+          detectionRules: installer.detectionRules,
+          dependencies: installer.dependencies,
+          successReturnCodes: installer.successReturnCodes,
           priority: installer.priority,
           provisioningExpiresAt: installer.provisioningExpiresAt
             ? iso(installer.provisioningExpiresAt)

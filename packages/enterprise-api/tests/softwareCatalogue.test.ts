@@ -427,13 +427,11 @@ describe("software catalogue API", () => {
     });
   });
 
-it("queues a large install in batched statements and dedupes a repeat", async () => {
+  it("queues a large install in batched statements and dedupes a repeat", async () => {
     const { db, service, headers } = makeContext();
     const added = await runEffect(
       service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-edge", {
-        methods: [
-          { methodId: "windows-msi", productCode: "8A69F5D9-4B3D-4F7E-9C5A-1B2C3D4E5F60" },
-        ],
+        methods: [{ methodId: "windows-msi", productCode: "8A69F5D9-4B3D-4F7E-9C5A-1B2C3D4E5F60" }],
       }),
     );
     const applicationId = added.applications[0]!.id;
@@ -488,6 +486,82 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     ).rejects.toBeInstanceOf(EnterpriseBadRequest);
 
     expect(db.store.application).toHaveLength(0);
+  });
+
+  it("adds a Microsoft Store title when its Package Family Name is supplied", async () => {
+    const { db, service, headers } = makeContext();
+
+    const created = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "windows-terminal", {
+        methods: [
+          {
+            methodId: "windows-store",
+            packageFamilyName: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+          },
+        ],
+      }),
+    );
+
+    expect(created.applications).toHaveLength(1);
+    expect(db.store.application[0]).toMatchObject({
+      platform: "win",
+      source: "store",
+      bundleId: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+      storeId: "9N0DX20HK701",
+    });
+    expect(db.store.application_installer[0]).toMatchObject({
+      windowsKind: "store",
+      installContext: "system",
+    });
+  });
+
+  it("queues a catalogue MSIX even when its URL has no extension", async () => {
+    const { db, service, headers } = makeContext();
+    const packageFamilyName = "MSTeams_8wekyb3d8bbwe";
+
+    const created = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams", {
+        methods: [{ methodId: "windows-msix", packageFamilyName }],
+      }),
+    );
+
+    expect(created.applications).toHaveLength(1);
+    expect(db.store.application_installer[0]).toMatchObject({
+      windowsKind: "msix",
+      installContext: "system",
+    });
+
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application_device.push({
+      deviceId: "win-1",
+      applicationId: created.applications[0]!.id,
+    });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, created.applications[0]!.id),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    expect(
+      db.store.device_command.find((row: any) => row.requestType === "WindowsAddApplication")
+        ?.payload.locURI,
+    ).toContain(packageFamilyName);
+    expect(
+      db.store.device_command.find((row: any) => row.requestType === "InstallApplication")?.payload
+        .locURI,
+    ).toMatch(/\/HostedInstall$/);
   });
 
   it("requires a ProductCode for a Windows MSI", async () => {
@@ -600,7 +674,6 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     );
     expect(other.additions).toEqual([]);
   });
-
 
   it("returns the versioned release feed on a title", async () => {
     const { service, headers } = makeContext();
@@ -772,7 +845,6 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
     ).rejects.toBeInstanceOf(EnterprisePermissionDenied);
   });
 
-
   it("re-adding a feed method advances or rolls back the existing installer", async () => {
     const { db, service, headers } = makeContext();
     const detail = await runEffect(
@@ -849,7 +921,6 @@ it("queues a large install in batched statements and dedupes a repeat", async ()
       sha256: current.sha256,
     });
   });
-
 
   it("derives per-device catalogue state on the application and device pages", async () => {
     const { db, service, headers } = makeContext();
