@@ -808,7 +808,6 @@ impl EndpointReporter {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (profiles, logger, force);
-            return;
         }
 
         #[cfg(target_os = "macos")]
