@@ -246,12 +246,25 @@ detection rules. It posts the outcome to
 provenance and device timeline entry.
 
 Win32 is **SYSTEM context only**: a per-user installer is rejected instead of being run in
-the wrong session. Mattrax does not unpack `.intunewin` archives, so upload the installer
+the wrong session. A device is only counted as queued after its agent has polled at least
+once; until then the install result says the device has not reported `mattraxd` (provision
+`MATTRAX_SERVER_URL` and `MATTRAX_DEVICE_TOKEN` on the device). Mattrax does not unpack `.intunewin` archives, so upload the installer
 the command expects (or host a vendor `.exe` URL with its SHA-256). Detection rules support
 a file path (optionally a minimum version), a registry key/value (optionally an expected
-value) and an MSI ProductCode. Exit `1618` ("another installation is in progress") is a
-retryable failure and the server leaves the command deferred; `3010` and any configured
-reboot code succeed and set `rebootRequired`.
+value) and an MSI ProductCode. File paths and registry keys expand `%ProgramFiles%`,
+`%ProgramData%`, `%SystemRoot%` and any other environment variable; a missing variable is
+reported as unevaluable rather than absent. File versions compare the Windows
+`FileVersion` (falling back to `ProductVersion`) numerically. Registry rules check the
+64-bit view and fall back to the 32-bit view, so a rule written for a 32-bit installer still
+matches on a 64-bit device.
+
+Exit `1618` ("another installation is in progress") is a retryable failure and the server
+leaves the command deferred. `3010` (or any configured reboot code) succeeds with
+`rebootRequired` when detection already matches. If the installer requests a reboot before
+the app can be observed, the agent reports `pending-reboot` and the command stays deferred
+until it is checked again, rather than failing. A rule the agent cannot evaluate (unsupported
+type, unset variable, unreadable version) makes the result `unsupported`: it is never
+treated as installed and never allows an uninstall to delete provenance.
 
 The command result is visible in device command history. MSI installs are reconciled with the
 daily `EnterpriseDesktopAppManagement/MSI?list=StructData` inventory. Packaged (MSIX/Store)

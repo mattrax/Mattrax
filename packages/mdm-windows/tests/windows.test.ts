@@ -932,6 +932,58 @@ describe("Windows enterprise backend", () => {
     expect(dateValue(device.lastSeenAt).getTime()).toBeGreaterThan(old.getTime());
   });
 
+  it("does not deliver a Win32 agent command over SyncML", async () => {
+    const { backend, db } = await setup();
+    const policy = await run(backend.getWindowsEnrollmentPolicy(""));
+    await run(backend.windowsEnroll(enrollmentRequest(policy.authToken, await makeCsr())));
+    suppressInventory(db);
+
+    const now = new Date();
+    const commands = (db.store[tableName(schema.deviceCommand)] ??= []);
+    commands.push({
+      id: "win32-command-1",
+      organizationId: "org-early",
+      deviceId: "device-1",
+      requestType: "WindowsWin32Install",
+      payload: { kind: "install", applicationId: "app-1" },
+      userId: null,
+      status: "queued",
+      dedupeKey: "win32-dedupe",
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+      resultStatus: null,
+      resultDetail: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const response = await run(
+      backend.windowsManagementCheckin(
+        { deviceId: "device-1", mdmOrigin },
+        {
+          sessionID: "1",
+          msgID: "1",
+          source: "device-1",
+          target: origin,
+          statuses: [],
+          alerts: [],
+        },
+      ),
+    );
+
+    expect(
+      response.commands.some(
+        (command) =>
+          command.locURI?.includes("Win32") ||
+          command.cmdID === "win32-command-1",
+      ),
+    ).toBe(false);
+
+    const [row] = db.store[tableName(schema.deviceCommand)].filter(
+      (command) => command.id === "win32-command-1",
+    );
+    expect(row).toMatchObject({ status: "queued" });
+  });
+
   it("requests inventory on the first check-in and throttles repeats", async () => {
     const { backend, db } = await setup();
     const policy = await run(backend.getWindowsEnrollmentPolicy(""));

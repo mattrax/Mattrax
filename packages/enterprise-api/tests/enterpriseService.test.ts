@@ -10006,6 +10006,9 @@ describe("Windows Win32 application agent", () => {
       context: "system",
     });
     expect(db.store.device_command[0]).toMatchObject({ status: "sent" });
+    expect(
+      db.store.device.find((device: any) => device.id === "win-1")?.capabilities,
+    ).toContain("mattraxd");
   });
 
   it("records the reported install result against the command", async () => {
@@ -10044,6 +10047,26 @@ describe("Windows Win32 application agent", () => {
       bundleId: "Vendor.Tool",
       version: "3.2.1",
     });
+  });
+
+  it("refuses a foreign command from a second Windows device", async () => {
+    const { db, service, tenantId } = await tenantFor();
+    seedDevice(db, tenantId, "win-1");
+    seedDevice(db, tenantId, "win-2");
+    seedCommand(db, tenantId, { status: "sent" });
+
+    await expect(
+      runEffect(
+        service.reportWindowsAgentAppResult(request(await authorization("win-2")), {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "installed",
+          exitCode: 0,
+          detection: [],
+        }),
+      ),
+    ).rejects.toBeInstanceOf(EnterpriseBadRequest);
   });
 
   it("refuses a non-Windows device and a foreign command", async () => {

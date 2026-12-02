@@ -509,6 +509,64 @@ describe("software catalogue API", () => {
       bundleId: "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
       storeId: "9N0DX20HK701",
     });
+    expect(db.store.application_installer[0]).toMatchObject({
+      windowsKind: "store",
+      installContext: "system",
+    });
+  });
+
+  it("queues a catalogue MSIX even when its URL has no extension", async () => {
+    const { db, service, headers } = makeContext();
+    const packageFamilyName = "MSTeams_8wekyb3d8bbwe";
+
+    const created = await runEffect(
+      service.addSoftwareCatalogueTitle(request(headers), organizationId, "microsoft-teams", {
+        methods: [{ methodId: "windows-msix", packageFamilyName }],
+      }),
+    );
+
+    expect(created.applications).toHaveLength(1);
+    expect(db.store.application_installer[0]).toMatchObject({
+      windowsKind: "msix",
+      installContext: "system",
+    });
+
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application_device.push({
+      deviceId: "win-1",
+      applicationId: created.applications[0]!.id,
+    });
+
+    const result = await runEffect(
+      service.installApplication(
+        request(headers),
+        organizationId,
+        created.applications[0]!.id,
+      ),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    expect(
+      db.store.device_command.find(
+        (row: any) => row.requestType === "WindowsAddApplication",
+      )?.payload.locURI,
+    ).toContain(packageFamilyName);
+    expect(
+      db.store.device_command.find((row: any) => row.requestType === "InstallApplication")
+        ?.payload.locURI,
+    ).toMatch(/\/HostedInstall$/);
   });
 
   it("requires a ProductCode for a Windows MSI", async () => {

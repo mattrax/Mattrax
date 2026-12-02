@@ -84,16 +84,28 @@ and reboot exit codes, detection rules and a timeout. The agent:
 1. rejects a per-user context (SYSTEM only) and anything that is not HTTPS;
 2. streams the package with `curl.exe` into a per-app temp directory;
 3. hashes the file and refuses to execute it when the digest does not match;
-4. runs the command with `cmd.exe /C` in that directory, as SYSTEM, under the
-   timeout, capturing bounded stdout/stderr;
+   the download is capped at 8 GiB and the package lives under
+   `%ProgramData%\Mattrax\win32\<nonce>`, a SYSTEM-only directory the agent
+   refuses to reuse;
+4. runs the command with `cmd.exe /D /S /C` and a verbatim (raw) command
+   line in that directory, as SYSTEM, under the timeout, capturing bounded
+   stdout/stderr while reading and killing the whole process tree at the
+   deadline;
 5. classifies the exit code (`0` success, `3010` success + reboot, `1618`
    retry later, anything else a failure);
 6. evaluates the file/registry/MSI detection rules and reports the version,
-   reboot flag and per-rule diagnostics;
+   reboot flag and per-rule diagnostics. Paths expand environment variables,
+   file versions use `FileVersion` then `ProductVersion`, and registry lookups
+   try the 64-bit view before the 32-bit view. A rule that cannot be evaluated
+   is `unsupported`, never "absent";
 7. removes the temp directory.
 
 Before running an install the detection rules are evaluated, so the command is
 idempotent and a check-in does not reinstall an app that is already present.
+The agent's `MATTRAX_*` environment is removed from the installer process. A
+`3010` (or configured reboot code) before detection can observe the change is
+reported as `pending-reboot` and the server defers the command; it is not a
+failure.
 `.intunewin` archives are not unpacked: the command must target a file the
 agent can execute or an installer it can invoke.
 

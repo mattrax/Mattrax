@@ -104,13 +104,21 @@ pub struct DetectionResult {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// Three-valued detection. "Cannot evaluate" is not "absent": an unreadable
+/// rule must never let an uninstall delete provenance it did not prove gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectionState {
+    Present,
+    Absent,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionEvaluation {
-    /// Every rule is satisfied. An empty rule list is never "detected": the
-    /// server refuses to queue a Win32 command without one.
+    pub state: DetectionState,
+    /// Every rule is satisfied. False for Unknown, which is why callers must
+    /// branch on state rather than treat this as the only signal.
     pub detected: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub results: Vec<DetectionResult>,
 }
@@ -131,34 +139,75 @@ fn rule_required(rule: &DetectionRule) -> bool {
     rule.exists.unwrap_or(true)
 }
 
-fn version_at_least(actual: &str, required: &str) -> bool {
-    let parse = |value: &str| -> Option<Vec<u64>> {
-        let mut parts = Vec::new();
+/// Expand %NAME% environment references. A missing variable is Unknown, not
+/// an absent file: treating an unset %ProgramFiles% as "not installed" would
+/// silently reinstall or, worse, report a successful uninstall.
+pub fn expand_env_vars(
+    value: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
 
-        for component in value.trim().split('.') {
-            // A vendor suffix (1.2.3-beta) is not part of the numeric order.
-            let digits = component
-                .chars()
-                .take_while(|character| character.is_ascii_digit())
-                .collect::<String>();
+    while let Some(start) = rest.find('%') {
+        output.push_str(&rest[..start]);
 
-            if digits.is_empty() {
-                return None;
-            }
+        let after = &rest[start + 1..];
 
-            parts.push(digits.parse().ok()?);
+        let Some(end) = after.find('%') else {
+            // An unmatched % is literal text, not a variable.
+            output.push_str(&rest[start..]);
+            return Ok(output);
+        };
+
+        let name = &after[..end];
+
+        if name.is_empty() || name.contains('%') {
+            output.push_str(&rest[start..start + 1]);
+            rest = after;
+            continue;
         }
 
-        (!parts.is_empty()).then_some(parts)
-    };
+        match lookup(name) {
+            Some(expanded) => output.push_str(&expanded),
+            None => return Err(format!("The environment variable %{name}% is not set.")),
+        }
 
-    let Some(actual) = parse(actual) else {
-        return false;
-    };
-    let Some(required) = parse(required) else {
-        return false;
-    };
+        rest = &after[end + 1..];
+    }
 
+    output.push_str(rest);
+
+    Ok(output)
+}
+
+fn parse_version(value: &str) -> Option<Vec<u64>> {
+    let trimmed = value.trim().trim_start_matches(['v', 'V']);
+    let mut parts = Vec::new();
+
+    for component in trimmed.split('.') {
+        // A vendor suffix (1.2.3-beta) is not part of the numeric order.
+        let digits = component
+            .trim()
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect::<String>();
+
+        if digits.is_empty() {
+            return None;
+        }
+
+        parts.push(digits.parse().ok()?);
+    }
+
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Compare dotted versions. None means one side is not numeric, which the
+/// caller must treat as Unknown rather than a failed comparison.
+pub fn version_at_least(actual: &str, required: &str) -> Option<bool> {
+    let actual = parse_version(actual)?;
+    let required = parse_version(required)?;
     let length = actual.len().max(required.len());
 
     for index in 0..length {
@@ -166,118 +215,220 @@ fn version_at_least(actual: &str, required: &str) -> bool {
         let right = required.get(index).copied().unwrap_or(0);
 
         if left != right {
-            return left > right;
+            return Some(left > right);
         }
     }
 
-    true
+    Some(true)
+}
+
+fn unknown_rule(
+    description: String,
+    detail: impl Into<String>,
+) -> (DetectionResult, DetectionState) {
+    (
+        DetectionResult {
+            rule: description,
+            detected: false,
+            detail: Some(detail.into()),
+        },
+        DetectionState::Unknown,
+    )
 }
 
 fn evaluate_rule(
     rule: &DetectionRule,
     probe: &dyn Probe,
     version: &mut Option<String>,
-) -> DetectionResult {
+) -> (DetectionResult, DetectionState) {
     let description = rule.description();
     let required = rule_required(rule);
+    let expand = |value: &str| expand_env_vars(value, |name| std::env::var(name).ok());
 
-    let (present, observed) = match rule.kind.as_str() {
+    let (presence, observed, detail) = match rule.kind.as_str() {
         "file" => {
             let path = rule.path.as_deref().unwrap_or("").trim();
 
             if path.is_empty() {
-                return DetectionResult {
-                    rule: description,
-                    detected: false,
-                    detail: Some("The rule has no path.".into()),
-                };
+                return unknown_rule(description, "The rule has no path.");
             }
 
-            let exists = probe.file_exists(path);
-            let file_version = exists.then(|| probe.file_version(path)).flatten();
-
-            if let Some(found) = file_version.as_ref() {
-                if version.is_none() {
-                    *version = Some(found.clone());
-                }
-            }
-
-            let satisfied = if !exists {
-                false
-            } else if let Some(required_version) =
-                rule.version.as_deref().filter(|value| !value.is_empty())
-            {
-                match file_version.as_deref() {
-                    Some(found) => version_at_least(found, required_version),
-                    None => false,
-                }
-            } else {
-                true
+            let path = match expand(path) {
+                Ok(path) => path,
+                Err(error) => return unknown_rule(description, error),
             };
 
-            (satisfied, file_version)
+            let exists = probe.file_exists(&path);
+
+            if !exists {
+                (DetectionState::Absent, None, None)
+            } else {
+                let file_version = probe.file_version(&path);
+
+                if let Some(found) = file_version.as_ref() {
+                    if version.is_none() {
+                        *version = Some(found.clone());
+                    }
+                }
+
+                match rule.version.as_deref().filter(|value| !value.is_empty()) {
+                    Some(required_version) => match file_version.as_deref() {
+                        Some(found) => match version_at_least(found, required_version) {
+                            Some(true) => (DetectionState::Present, file_version, None),
+                            Some(false) => (DetectionState::Absent, file_version, None),
+                            None => {
+                                return unknown_rule(
+                                    description,
+                                    format!(
+                                        "The file reports version '{found}', which cannot be compared with '{required_version}'."
+                                    ),
+                                );
+                            }
+                        },
+                        None => {
+                            return unknown_rule(
+                                description,
+                                "The file exists but reports no version, so the version rule cannot be evaluated.",
+                            );
+                        }
+                    },
+                    None => (DetectionState::Present, file_version, None),
+                }
+            }
         }
         "registry" => {
             let key = rule.key.as_deref().unwrap_or("").trim();
 
             if key.is_empty() {
-                return DetectionResult {
-                    rule: description,
-                    detected: false,
-                    detail: Some("The rule has no registry key.".into()),
-                };
+                return unknown_rule(description, "The rule has no registry key.");
             }
 
+            let key = match expand(key) {
+                Ok(key) => key,
+                Err(error) => return unknown_rule(description, error),
+            };
+
             let value_name = rule.value_name.as_deref().filter(|name| !name.is_empty());
-            let value = probe.registry_value(key, value_name);
-            let satisfied = match value.as_deref() {
+            let value = probe.registry_value(&key, value_name);
+
+            match value.as_deref() {
                 Some(data) => {
                     match rule
                         .equals
                         .as_deref()
                         .filter(|expected| !expected.is_empty())
                     {
-                        Some(expected) => data == expected,
-                        None => true,
+                        Some(expected) => {
+                            let expected = match expand(expected) {
+                                Ok(expected) => expected,
+                                Err(error) => return unknown_rule(description, error),
+                            };
+
+                            if data == expected {
+                                (DetectionState::Present, value, None)
+                            } else {
+                                (DetectionState::Absent, value, None)
+                            }
+                        }
+                        None => (DetectionState::Present, value, None),
                     }
                 }
-                None => false,
-            };
-
-            (satisfied, value)
+                None => (DetectionState::Absent, None, None),
+            }
         }
         "msi" => {
             let product_code = rule.product_code.as_deref().unwrap_or("").trim();
+            let trimmed =
+                product_code.trim_matches(|character| character == '{' || character == '}');
 
-            (probe.msi_product_installed(product_code), None)
+            if !is_guid(trimmed) {
+                return unknown_rule(description, "The MSI rule has no valid ProductCode GUID.");
+            }
+
+            let installed = probe.msi_product_installed(trimmed);
+
+            (
+                if installed {
+                    DetectionState::Present
+                } else {
+                    DetectionState::Absent
+                },
+                None,
+                None,
+            )
         }
         other => {
-            return DetectionResult {
-                rule: description,
-                detected: false,
-                detail: Some(format!("Unsupported detection rule type '{other}'.")),
-            };
+            return unknown_rule(
+                description,
+                format!("Unsupported detection rule type '{other}'."),
+            );
         }
     };
 
-    DetectionResult {
-        rule: description,
-        detected: present == required,
-        detail: observed.filter(|_| required),
+    if presence == DetectionState::Unknown {
+        return unknown_rule(description, detail.unwrap_or_else(|| "unknown".into()));
     }
+
+    let satisfied = (presence == DetectionState::Present) == required;
+    let state = if satisfied {
+        DetectionState::Present
+    } else {
+        DetectionState::Absent
+    };
+
+    (
+        DetectionResult {
+            rule: description,
+            detected: satisfied,
+            detail: detail.or(observed.filter(|_| required)),
+        },
+        state,
+    )
+}
+
+fn is_guid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// Evaluate every rule. Detection is an AND across rules, matching Intune.
+/// Any Unknown rule makes the whole evaluation Unknown, so callers never
+/// mistake "could not check" for "absent".
 pub fn evaluate_detection(rules: &[DetectionRule], probe: &dyn Probe) -> DetectionEvaluation {
     let mut results = Vec::with_capacity(rules.len());
     let mut version = None;
+    let mut unknown = rules.is_empty();
+    let mut all_satisfied = !rules.is_empty();
 
     for rule in rules {
-        results.push(evaluate_rule(rule, probe, &mut version));
+        let (result, state) = evaluate_rule(rule, probe, &mut version);
+
+        if state == DetectionState::Unknown {
+            unknown = true;
+            all_satisfied = false;
+        } else if state == DetectionState::Absent {
+            all_satisfied = false;
+        }
+
+        results.push(result);
     }
 
+    let state = if unknown {
+        DetectionState::Unknown
+    } else if all_satisfied {
+        DetectionState::Present
+    } else {
+        DetectionState::Absent
+    };
+
     DetectionEvaluation {
-        detected: !results.is_empty() && results.iter().all(|result| result.detected),
+        state,
+        detected: state == DetectionState::Present,
         version,
         results,
     }
@@ -385,6 +536,24 @@ pub struct ExecutionResult {
 }
 
 impl ExecutionResult {
+    fn unsupported(command: &Win32Command, detail: String) -> Self {
+        Self {
+            command_id: command.command_id.clone(),
+            application_id: command.application_id.clone(),
+            kind: command.kind.clone(),
+            outcome: "unsupported".into(),
+            exit_code: None,
+            version: None,
+            reboot_required: None,
+            retryable: None,
+            detection: Vec::new(),
+            stdout: String::new(),
+            stderr: String::new(),
+            detail: Some(detail),
+            duration_ms: None,
+        }
+    }
+
     fn failed(command: &Win32Command, detail: String, retryable: bool) -> Self {
         Self {
             command_id: command.command_id.clone(),
@@ -574,10 +743,13 @@ pub fn execute(
 
     let root = temp_root.join(temp_directory_name(&command.application_id));
 
-    if let Err(error) = fs::create_dir_all(&root) {
+    if let Err(error) = fs::create_dir(&root) {
         return ExecutionResult::failed(
             command,
-            format!("Could not create the package temp directory: {error}"),
+            format!(
+                "Could not create the package temp directory at {} (it must not already exist): {error}",
+                root.display()
+            ),
             false,
         );
     }
@@ -637,11 +809,11 @@ fn execute_in(
     started: Instant,
 ) -> ExecutionResult {
     // Idempotency: a check-in repeats the same command, so satisfy it from the
-    // detection rules before downloading or running anything. An installed app
-    // is not reinstalled and an absent app has nothing to uninstall.
+    // detection rules before downloading or running anything. Unknown is not
+    // absent: an uninstall it cannot verify must not delete provenance.
     let before = evaluate_detection(&command.detection_rules, probe);
 
-    if command.is_install() && before.detected {
+    if command.is_install() && before.state == DetectionState::Present {
         return already_satisfied(
             command,
             "installed",
@@ -651,7 +823,7 @@ fn execute_in(
         );
     }
 
-    if !command.is_install() && !before.detected {
+    if !command.is_install() && before.state == DetectionState::Absent {
         return already_satisfied(
             command,
             "removed",
@@ -661,8 +833,18 @@ fn execute_in(
         );
     }
 
+    if !command.is_install() && before.state == DetectionState::Unknown {
+        return already_satisfied(
+            command,
+            "unsupported",
+            before,
+            "The detection rules cannot be evaluated, so the uninstall was not attempted.",
+            started,
+        );
+    }
+
     if command.is_install() {
-        let Some(url) = command.url.as_deref() else {
+        let Some(url) = command.url.as_deref().map(str::trim) else {
             return ExecutionResult::failed(
                 command,
                 "The command has no package URL.".into(),
@@ -739,6 +921,7 @@ fn execute_in(
         evaluate_detection(&command.detection_rules, probe)
     } else {
         DetectionEvaluation {
+            state: DetectionState::Unknown,
             detected: false,
             version: None,
             results: Vec::new(),
@@ -753,13 +936,14 @@ fn execute_in(
         ExitClass::Failure => ("failed", None, None),
         ExitClass::Success | ExitClass::RebootRequired => {
             let reboot = (class == ExitClass::RebootRequired).then_some(true);
-            let satisfied = if command.is_install() {
-                evaluation.detected
+
+            let installed = if command.is_install() {
+                evaluation.state == DetectionState::Present
             } else {
-                !evaluation.detected
+                evaluation.state == DetectionState::Absent
             };
 
-            if satisfied {
+            if installed {
                 (
                     if command.is_install() {
                         "installed"
@@ -769,16 +953,40 @@ fn execute_in(
                     None,
                     reboot,
                 )
+            } else if class == ExitClass::RebootRequired {
+                // 3010 says the install needs a reboot before it can be
+                // observed, including when detection is currently unreadable.
+                // Keep the command deferred instead of failing it.
+                ("pending-reboot", None, reboot)
+            } else if evaluation.state == DetectionState::Unknown {
+                // A command that ran but could not be verified is Unsupported,
+                // not a success or a hard "not detected".
+                ("unsupported", None, reboot)
             } else {
                 ("not-detected", None, reboot)
             }
         }
     };
 
+    let unknown_detail = evaluation
+        .results
+        .iter()
+        .find(|result| !result.detected && result.detail.is_some())
+        .and_then(|result| result.detail.clone());
+
     let detail = if let Some(error) = output.error.as_deref() {
         Some(error.to_owned())
     } else if output.timed_out {
         Some("The command exceeded its timeout and was stopped.".into())
+    } else if outcome == "unsupported" {
+        Some(unknown_detail.unwrap_or_else(|| {
+            "The detection rules could not be evaluated, so the result is unknown.".into()
+        }))
+    } else if outcome == "pending-reboot" {
+        Some(
+            "The installer requested a reboot; the command is deferred so detection can be checked after it."
+                .into(),
+        )
     } else if outcome == "not-detected" {
         Some(if command.is_install() {
             "The command exited successfully but the detection rules still report the app as absent."
@@ -832,10 +1040,81 @@ impl Probe for NullProbe {
     }
 }
 
+/// Parse the data column of one reg.exe result line.
+///
+/// reg.exe separates the name and type with runs of spaces (Wine uses four
+/// spaces, Windows usually a tab). Splitting on tabs therefore finds no data
+/// column and every value-name rule silently reports absent. Find the REG_*
+/// type token instead and take everything after it, preserving the value
+/// text's own spacing.
+pub fn parse_reg_query(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let line = line.trim_end();
+
+        // Value lines are indented; the key line is not. Skipping the key line
+        // also avoids matching a key whose name contains "REG_".
+        if !line.chars().next().is_some_and(char::is_whitespace) {
+            continue;
+        }
+
+        let Some(position) = line.find("REG_") else {
+            continue;
+        };
+
+        // The type must start a token, not appear inside a value name.
+        if position > 0
+            && !line[..position]
+                .chars()
+                .last()
+                .is_some_and(char::is_whitespace)
+        {
+            continue;
+        }
+
+        let rest = &line[position..];
+
+        let Some(type_end) = rest.find(char::is_whitespace) else {
+            return Some(String::new());
+        };
+
+        return Some(rest[type_end..].trim().to_owned());
+    }
+
+    None
+}
+
+/// Wait for a reader thread's payload but never block the daemon forever.
+/// A grandchild can keep a pipe open after the tree was killed; the caller
+/// abandons the reader instead of wedging the whole application channel.
+pub fn receive_with_deadline<T>(
+    receiver: std::sync::mpsc::Receiver<T>,
+    deadline: Duration,
+) -> Option<T> {
+    receiver.recv_timeout(deadline).ok()
+}
+
+pub fn is_agent_env_name(name: &str) -> bool {
+    name.to_ascii_uppercase().starts_with("MATTRAX_")
+}
+
+/// Remove the agent's own environment from a child so the device token cannot
+/// be reflected into captured installer output or inherited by a spawned shell.
+pub fn scrub_agent_environment(command: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        if is_agent_env_name(&key.to_string_lossy()) {
+            command.env_remove(key);
+        }
+    }
+}
+
+pub const MAX_PACKAGE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
     use std::thread;
 
     pub struct SystemProbe;
@@ -850,6 +1129,22 @@ mod platform {
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// Try the 64-bit view first, then the 32-bit view. A rule written for a
+    /// 32-bit installer otherwise reports absent on a 64-bit device.
+    fn reg_query_views(arguments: &[&str]) -> Option<String> {
+        let mut sixty_four = arguments.to_vec();
+        sixty_four.push("/reg:64");
+
+        if let Some(output) = reg_query(&sixty_four) {
+            return Some(output);
+        }
+
+        let mut thirty_two = arguments.to_vec();
+        thirty_two.push("/reg:32");
+
+        reg_query(&thirty_two)
+    }
+
     impl Probe for SystemProbe {
         fn file_exists(&self, path: &str) -> bool {
             Path::new(path).exists()
@@ -857,14 +1152,17 @@ mod platform {
 
         fn file_version(&self, path: &str) -> Option<String> {
             // FileVersionInfo has no stable command-line surface, so PowerShell
-            // reads it. The path travels through the environment to keep
-            // quoting out of the command text.
-            let output = Command::new("powershell.exe")
+            // reads it. FileVersion is the product's display version; fall back
+            // to ProductVersion for installers that only populate one.
+            let mut command = Command::new("powershell.exe");
+            scrub_agent_environment(&mut command);
+
+            let output = command
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
-                    "$env:MATTRAX_DETECT_PATH | ForEach-Object { (Get-Item -LiteralPath $_ -ErrorAction Stop).VersionInfo.ProductVersion }",
+                    "$item = Get-Item -LiteralPath $env:MATTRAX_DETECT_PATH -ErrorAction Stop; $v = $item.VersionInfo.FileVersion; if ([string]::IsNullOrWhiteSpace($v)) { $v = $item.VersionInfo.ProductVersion }; $v",
                 ])
                 .env("MATTRAX_DETECT_PATH", path)
                 .output()
@@ -881,16 +1179,11 @@ mod platform {
 
         fn registry_value(&self, key: &str, value_name: Option<&str>) -> Option<String> {
             match value_name {
-                None => reg_query(&["query", key]).map(|_| String::new()),
+                None => reg_query_views(&["query", key]).map(|_| String::new()),
                 Some(name) => {
-                    let output = reg_query(&["query", key, "/v", name])?;
+                    let output = reg_query_views(&["query", key, "/v", name])?;
 
-                    output.lines().find_map(|line| {
-                        let columns = line.split('\t').map(str::trim).collect::<Vec<_>>();
-
-                        (columns.len() >= 3 && columns[1].eq_ignore_ascii_case(name))
-                            .then(|| columns[2..].join(" "))
-                    })
+                    parse_reg_query(&output)
                 }
             }
         }
@@ -901,7 +1194,7 @@ mod platform {
                 .trim_matches(|character| character == '{' || character == '}')
                 .to_uppercase();
 
-            if trimmed.is_empty() {
+            if !is_guid(trimmed.as_str()) {
                 return false;
             }
 
@@ -917,7 +1210,7 @@ mod platform {
                 format!("HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{code}"),
             ]
             .iter()
-            .any(|key| reg_query(&["query", key]).is_some())
+            .any(|key| reg_query_views(&["query", key]).is_some())
         }
     }
 
@@ -925,6 +1218,7 @@ mod platform {
 
     impl PackageFetcher for CurlFetcher {
         fn fetch(&self, url: &str, destination: &Path) -> Result<(), String> {
+            let max_filesize = MAX_PACKAGE_BYTES.to_string();
             let output = Command::new("curl.exe")
                 .args([
                     "--fail",
@@ -939,37 +1233,56 @@ mod platform {
                     "30",
                     "--max-time",
                     "3600",
+                    "--max-filesize",
+                    &max_filesize,
                     "--output",
                 ])
                 .arg(destination)
-                .arg(url)
+                .arg(url.trim())
                 .output()
                 .map_err(|error| format!("could not start curl: {error}"))?;
 
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&output.stderr)
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr)
                     .trim()
                     .chars()
                     .take(500)
-                    .collect())
+                    .collect());
             }
+
+            let size = fs::metadata(destination)
+                .map_err(|error| format!("could not stat the downloaded package: {error}"))?
+                .len();
+
+            if size > MAX_PACKAGE_BYTES {
+                return Err(format!(
+                    "The downloaded package is {size} bytes, above the {MAX_PACKAGE_BYTES}-byte limit."
+                ));
+            }
+
+            Ok(())
         }
     }
 
     pub struct SystemRunner;
 
     impl CommandRunner for SystemRunner {
-        fn run(&self, command: &str, directory: &Path, timeout: Duration) -> CommandOutput {
-            let mut child = match Command::new("cmd.exe")
-                .args(["/D", "/S", "/C", command])
+        fn run(&self, command_line: &str, directory: &Path, timeout: Duration) -> CommandOutput {
+            let mut command = Command::new("cmd.exe");
+            scrub_agent_environment(&mut command);
+
+            // raw_arg appends the command line verbatim. Passing it through the
+            // normal argument encoder applies MSVCRT quoting and turns
+            // "C:\Program Files\...\setup.exe" /S into broken quoting.
+            command
+                .args(["/D", "/S", "/C"])
+                .raw_arg(command_line)
                 .current_dir(directory)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
+                .stderr(Stdio::piped());
+
+            let mut child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
                     return CommandOutput {
@@ -982,36 +1295,49 @@ mod platform {
                 }
             };
 
-            let stdout = child.stdout.take().map(|mut pipe| {
+            let (stdout_sender, stdout_receiver) = mpsc::channel();
+            let (stderr_sender, stderr_receiver) = mpsc::channel();
+
+            if let Some(mut pipe) = child.stdout.take() {
                 thread::spawn(move || {
-                    let mut data = Vec::new();
-                    let _ = pipe.read_to_end(&mut data);
-                    data
-                })
-            });
-            let stderr = child.stderr.take().map(|mut pipe| {
+                    let data = crate::util::read_capped(&mut pipe, crate::OUTPUT_LIMIT)
+                        .map(|(data, _)| data)
+                        .unwrap_or_default();
+                    let _ = stdout_sender.send(data);
+                });
+            }
+
+            if let Some(mut pipe) = child.stderr.take() {
                 thread::spawn(move || {
-                    let mut data = Vec::new();
-                    let _ = pipe.read_to_end(&mut data);
-                    data
-                })
-            });
+                    let data = crate::util::read_capped(&mut pipe, crate::OUTPUT_LIMIT)
+                        .map(|(data, _)| data)
+                        .unwrap_or_default();
+                    let _ = stderr_sender.send(data);
+                });
+            }
 
             let timed_out = wait_with_timeout(&mut child, timeout);
             let status = child.wait().ok();
 
             CommandOutput {
                 exit_code: status.and_then(|status| status.code()),
-                stdout: stdout
-                    .and_then(|reader| reader.join().ok())
+                stdout: receive_with_deadline(stdout_receiver, Duration::from_secs(2))
                     .unwrap_or_default(),
-                stderr: stderr
-                    .and_then(|reader| reader.join().ok())
+                stderr: receive_with_deadline(stderr_receiver, Duration::from_secs(2))
                     .unwrap_or_default(),
                 timed_out,
                 error: None,
             }
         }
+    }
+
+    fn kill_tree(child: &mut Child) {
+        let pid = child.id().to_string();
+
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid])
+            .output();
+        let _ = child.kill();
     }
 
     fn wait_with_timeout(child: &mut Child, timeout: Duration) -> bool {
@@ -1025,15 +1351,70 @@ mod platform {
             }
 
             if terminated_at.is_none() && started.elapsed() >= timeout {
-                let _ = child.kill();
+                // cmd.exe may have spawned an installer. Killing only cmd
+                // leaves the grandchild running (and holding the pipes), so
+                // kill the whole tree and then close our side.
+                kill_tree(child);
                 terminated_at = Some(Instant::now());
             } else if terminated_at.is_some_and(|at| at.elapsed() >= TERMINATE_GRACE) {
-                let _ = child.kill();
+                kill_tree(child);
                 return true;
             }
 
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Create the unique per-run base directory, refusing a pre-existing path,
+    /// and restrict it to SYSTEM. A predictable directory under %TEMP% lets a
+    /// local user plant an executable in the installer's cwd.
+    pub fn prepare_temp_root(root: &Path) -> Result<(), String> {
+        if let Some(parent) = root.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create the package root: {error}"))?;
+        }
+
+        match fs::create_dir(root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(
+                    "The package temp directory already exists; refusing to reuse it.".into(),
+                );
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not create the package temp directory: {error}"
+                ));
+            }
+        }
+
+        let output = Command::new("icacls")
+            .arg(root)
+            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F"])
+            .output()
+            .map_err(|error| format!("could not restrict the package directory: {error}"))?;
+
+        if !output.status.success() {
+            let _ = fs::remove_dir_all(root);
+
+            return Err(String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(500)
+                .collect());
+        }
+
+        Ok(())
+    }
+
+    pub fn agent_temp_root() -> PathBuf {
+        let base = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+
+        base.join("Mattrax")
+            .join("win32")
+            .join(crate::util::random_hex(16))
     }
 }
 
@@ -1082,6 +1463,17 @@ mod platform {
             }
         }
     }
+
+    pub fn prepare_temp_root(root: &Path) -> Result<(), String> {
+        fs::create_dir_all(root)
+            .map_err(|error| format!("could not create the package root: {error}"))
+    }
+
+    pub fn agent_temp_root() -> PathBuf {
+        std::env::temp_dir()
+            .join("mattrax-win32")
+            .join(crate::util::random_hex(16))
+    }
 }
 
 pub use platform::{CurlFetcher, SystemProbe, SystemRunner};
@@ -1092,22 +1484,33 @@ pub use platform::{CurlFetcher, SystemProbe, SystemRunner};
 /// the server contract stay honest about what happened.
 pub fn run_live(command: &Win32Command) -> ExecutionResult {
     if cfg!(not(windows)) {
-        return ExecutionResult::failed(
+        return ExecutionResult::unsupported(
             command,
             "Win32 execution is only supported on Windows.".into(),
+        );
+    }
+
+    let temp_root = platform::agent_temp_root();
+
+    if let Err(error) = platform::prepare_temp_root(&temp_root) {
+        return ExecutionResult::failed(
+            command,
+            format!("Could not prepare the package directory: {error}"),
             false,
         );
     }
 
-    let temp_root = std::env::temp_dir().join("mattrax-win32");
-
-    execute(
+    let result = execute(
         command,
         &temp_root,
         &SystemProbe,
         &CurlFetcher,
         &SystemRunner,
-    )
+    );
+
+    let _ = fs::remove_dir_all(&temp_root);
+
+    result
 }
 
 #[cfg(test)]
@@ -1274,12 +1677,133 @@ mod tests {
 
     #[test]
     fn compares_dotted_versions_numerically() {
-        assert!(version_at_least("1.2.10", "1.2.9"));
-        assert!(version_at_least("1.2", "1.2.0"));
-        assert!(version_at_least("2.0.0.0", "1.9.9"));
-        assert!(!version_at_least("1.2.9", "1.2.10"));
-        assert!(version_at_least("1.2.3-beta", "1.2.3"));
-        assert!(!version_at_least("", "1.0"));
+        assert_eq!(version_at_least("1.2.10", "1.2.9"), Some(true));
+        assert_eq!(version_at_least("1.2", "1.2.0"), Some(true));
+        assert_eq!(version_at_least("2.0.0.0", "1.9.9"), Some(true));
+        assert_eq!(version_at_least("v1.2.3", "1.2.3"), Some(true));
+        assert_eq!(version_at_least("1.2.9", "1.2.10"), Some(false));
+        assert_eq!(version_at_least("1.2.3-beta", "1.2.3"), Some(true));
+        assert_eq!(version_at_least("", "1.0"), None);
+        assert_eq!(version_at_least("not-a-version", "1.0"), None);
+    }
+
+    #[test]
+    fn identifies_agent_environment_variables() {
+        assert!(is_agent_env_name("MATTRAX_DEVICE_TOKEN"));
+        assert!(is_agent_env_name("mattrax_server_url"));
+        assert!(!is_agent_env_name("PATH"));
+        assert!(!is_agent_env_name("ProgramFiles"));
+    }
+
+    #[test]
+    fn expands_windows_environment_variables() {
+        let lookup = |name: &str| match name {
+            "ProgramFiles" => Some(r"C:\Program Files".into()),
+            "ProgramData" => Some(r"C:\ProgramData".into()),
+            _ => None,
+        };
+
+        assert_eq!(
+            expand_env_vars(r"%ProgramFiles%\Vendor\tool.exe", lookup).unwrap(),
+            r"C:\Program Files\Vendor\tool.exe"
+        );
+        assert_eq!(
+            expand_env_vars(r"%ProgramData%\Vendor", lookup).unwrap(),
+            r"C:\ProgramData\Vendor"
+        );
+        assert!(expand_env_vars(r"%Missing%\tool.exe", lookup).is_err());
+        assert_eq!(expand_env_vars("plain", lookup).unwrap(), "plain");
+    }
+
+    #[test]
+    fn parses_reg_query_output_with_tabs_and_wine_spaces() {
+        // Windows reg.exe pads with tabs (and sometimes spaces around them).
+        assert_eq!(
+            parse_reg_query(
+                "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\r\n    Version    REG_SZ    3.2.1\r\n\r\n"
+            )
+            .as_deref(),
+            Some("3.2.1")
+        );
+
+        // Wine (and some locale builds) uses four spaces instead of a tab.
+        assert_eq!(
+            parse_reg_query(
+                "HKEY_CURRENT_USER\\Software\\Vendor\n    Version    REG_SZ    3.2.1\n"
+            )
+            .as_deref(),
+            Some("3.2.1")
+        );
+
+        assert_eq!(
+            parse_reg_query(
+                "HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\n    Enabled    REG_DWORD    0x1\n"
+            )
+            .as_deref(),
+            Some("0x1")
+        );
+
+        // A REG_EXPAND_SZ value keeps its internal spacing.
+        assert_eq!(
+            parse_reg_query(
+                "HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\n    Path    REG_EXPAND_SZ    C:\\Program Files\\Vendor  App\n"
+            )
+            .as_deref(),
+            Some(r"C:\Program Files\Vendor  App")
+        );
+
+        assert_eq!(
+            parse_reg_query("KEY\n    Name    REG_SZ\n").as_deref(),
+            Some("")
+        );
+        assert_eq!(parse_reg_query("KEY\n    nothing here\n"), None);
+    }
+
+    #[test]
+    fn a_reader_that_never_finishes_is_abandoned() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = sender.send(vec![b'x']);
+        });
+
+        let started = Instant::now();
+        let value = receive_with_deadline(receiver, Duration::from_millis(20));
+
+        assert!(value.is_none());
+        assert!(started.elapsed() < Duration::from_millis(300));
+    }
+
+    #[test]
+    fn an_unknown_rule_is_not_treated_as_absent() {
+        let probe = FakeProbe::default();
+        let rule = DetectionRule {
+            kind: "mystery".into(),
+            path: None,
+            key: None,
+            value_name: None,
+            product_code: None,
+            exists: None,
+            equals: None,
+            version: None,
+        };
+
+        let evaluation = evaluate_detection(&[rule], &probe);
+        assert_eq!(evaluation.state, DetectionState::Unknown);
+        assert!(!evaluation.results[0].detected);
+        assert!(evaluation.results[0].detail.is_some());
+    }
+
+    #[test]
+    fn a_version_rule_that_cannot_be_read_is_unknown() {
+        let path = r"C:\Program Files\Vendor\tool.exe";
+        let mut probe = FakeProbe::default();
+        // The file exists but reports no version.
+        probe.files.insert(path.into(), None);
+
+        let evaluation = evaluate_detection(&[file_rule(path, Some("3.0"))], &probe);
+        assert_eq!(evaluation.state, DetectionState::Unknown);
     }
 
     #[test]
@@ -1450,6 +1974,105 @@ mod tests {
         let result = execute(&command, directory.path(), &FsProbe, &fetcher, &runner);
         assert_eq!(result.outcome, "installed");
         assert_eq!(result.reboot_required, Some(true));
+    }
+
+    #[test]
+    fn a_reboot_before_detection_is_pending_not_a_failure() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let bytes = b"package-bytes".to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let mut command = command("install");
+        command.sha256 = Some(
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        );
+
+        let fetcher = FakeFetcher {
+            bytes,
+            ..Default::default()
+        };
+        let runner = FakeRunner {
+            exit_code: Some(3010),
+            ..Default::default()
+        };
+        // The installer exits 3010 but the rule still reports absent.
+        let probe = FakeProbe::default();
+
+        let result = execute(&command, directory.path(), &probe, &fetcher, &runner);
+
+        assert_eq!(result.outcome, "pending-reboot");
+        assert_eq!(result.reboot_required, Some(true));
+    }
+
+    #[test]
+    fn an_uninstall_with_an_unknown_rule_is_unsupported_and_not_run() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let fetcher = FakeFetcher::default();
+        let runner = FakeRunner::default();
+        let probe = FakeProbe::default();
+        let mut command = command("uninstall");
+        command.url = None;
+        command.sha256 = None;
+        command.detection_rules = vec![DetectionRule {
+            kind: "mystery".into(),
+            path: None,
+            key: None,
+            value_name: None,
+            product_code: None,
+            exists: None,
+            equals: None,
+            version: None,
+        }];
+
+        let result = execute(&command, directory.path(), &probe, &fetcher, &runner);
+
+        assert_eq!(result.outcome, "unsupported");
+        assert!(runner.calls.borrow().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_a_real_registry_value() {
+        let value = SystemProbe.registry_value(
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            Some("ProductName"),
+        );
+
+        assert!(value.is_some_and(|value| !value.trim().is_empty()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_quoted_command_line_reaches_cmd_verbatim() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let output = SystemRunner.run(
+            "echo \"C:\\Program Files\\Vendor\\tool.exe\"",
+            directory.path(),
+            Duration::from_secs(10),
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+
+        assert!(text.contains(r"C:\Program Files\Vendor\tool.exe"), "{text}");
+        assert!(!output.timed_out);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hung_installer_tree_is_killed_at_the_deadline() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let started = Instant::now();
+        let output = SystemRunner.run(
+            "ping -n 30 127.0.0.1 >nul",
+            directory.path(),
+            Duration::from_secs(1),
+        );
+
+        assert!(output.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]

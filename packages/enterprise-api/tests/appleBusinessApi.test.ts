@@ -1115,6 +1115,31 @@ describe("Apple Business Manager API flow", () => {
     ).rejects.toMatchObject({ message: expect.stringContaining("detection rule") });
   });
 
+  it("refuses a per-user Win32 installer", async () => {
+    const { service, headers } = await makeContext();
+
+    await expect(
+      runEffect(
+        service.createApplication(request(headers), organizationId, {
+          name: "Win32 user",
+          installers: [
+            {
+              platform: "win",
+              source: "upload",
+              bundleId: "Vendor.Tool",
+              windowsKind: "win32",
+              installCommand: "setup.exe /silent",
+              installContext: "user",
+              detectionRules: [
+                { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ message: expect.stringContaining("SYSTEM only") });
+  });
+
   it("stores Win32 commands, detection rules and return codes", async () => {
     const { db, service, headers } = await makeContext();
 
@@ -1286,6 +1311,7 @@ describe("Apple Business Manager API flow", () => {
       status: "enrolled",
       name: "PC 1",
       serial: "WIN-1",
+      capabilities: ["mattraxd"],
       enrolledAt: now,
       lastSeenAt: now,
     });
@@ -1345,7 +1371,122 @@ describe("Apple Business Manager API flow", () => {
     expect(command.payload.detectionRules).toEqual([
       { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
     ]);
-    expect(db.store.application_install).toHaveLength(1);
+    // A queued Win32 command is only an attempt; provenance is written when
+    // the agent reports a verified install.
+    expect(db.store.application_install).toHaveLength(0);
+  });
+
+  it("serves an uploaded Win32 package through a signed device URL", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      capabilities: ["mattraxd"],
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "upload",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "upload",
+      bundleId: "Vendor.Tool",
+      fileName: "tool.exe",
+      sha256: "ab".repeat(32),
+      r2Key: "tenants/org-1/applications/installer-win32/tool.exe",
+      windowsKind: "win32",
+      installCommand: "tool.exe /S",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 1, skipped: 0 });
+    const url: string = db.store.device_command[0]!.payload.url;
+    expect(url).toContain("https://enterprise.test/mdm/apple/assets/");
+    expect(url).toContain("token=");
+  });
+
+  it("does not queue Win32 work for a device without the agent capability", async () => {
+    const { db, service, headers } = await makeContext();
+    const now = new Date();
+
+    db.store.device.push({
+      id: "win-1",
+      organizationId,
+      proto: "win",
+      status: "enrolled",
+      name: "PC 1",
+      serial: "WIN-1",
+      enrolledAt: now,
+      lastSeenAt: now,
+    });
+    db.store.application.push({
+      id: "win-win32",
+      organizationId,
+      name: "Vendor Tool",
+      platform: "win",
+      bundleId: "Vendor.Tool",
+      version: "3.0",
+      source: "manifest",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_installer.push({
+      id: "installer-win32",
+      organizationId,
+      applicationId: "win-win32",
+      platform: "win",
+      source: "manifest",
+      bundleId: "Vendor.Tool",
+      manifestUrl: "https://cdn.example.test/tool.exe",
+      sha256: "ab".repeat(32),
+      windowsKind: "win32",
+      installCommand: "setup.exe /silent",
+      uninstallCommand: "setup.exe /uninstall /silent",
+      installContext: "system",
+      detectionRules: [{ type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` }],
+      successReturnCodes: [0, 3010],
+      priority: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.store.application_device.push({ deviceId: "win-1", applicationId: "win-win32" });
+
+    const result = await runEffect(
+      service.installApplication(request(headers), organizationId, "win-win32"),
+    );
+
+    expect(result).toMatchObject({ queued: 0, skipped: 1 });
+    expect(result.message).toContain("mattraxd");
+    expect(db.store.device_command).toHaveLength(0);
   });
 
   it("does not claim Android success when Android Management is not configured", async () => {

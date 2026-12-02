@@ -8,6 +8,7 @@ import {
   COMMAND_EXPIRED_DETAIL,
   DEVICE_COMMAND_ACTIVE_LIMIT,
   RECONCILED_RESULT_STATUS,
+  WINDOWS_AGENT_APPLICATION_REQUEST_TYPES,
   SYSTEM_AUDIT_ACTIONS,
   isWindowsAgentApplicationRequest,
   planCommandDeliveryBatch,
@@ -394,6 +395,37 @@ export const windowsMsiUninstallPayload = (input: {
 
 
 /**
+ * Capability the agent records on a device when it first polls. Without it the
+ * server does not queue Win32 work: a device with no provisioned agent would
+ * otherwise report "queued" and expire 24 hours later.
+ */
+export const WINDOWS_AGENT_CAPABILITY = "mattraxd";
+
+export const deviceHasWindowsAgent = (device: {
+  readonly capabilities?: unknown;
+}): boolean =>
+  Array.isArray(device.capabilities) &&
+  device.capabilities.some(
+    (value) => typeof value === "string" && value === WINDOWS_AGENT_CAPABILITY,
+  );
+
+/** The installer kind a catalogue deployment maps to. */
+export const windowsKindForCatalogueKind = (kind: string): WindowsPackageKind | undefined => {
+  switch (kind) {
+    case "windows-msi":
+      return "msi";
+    case "windows-msix":
+      return "msix";
+    case "windows-store":
+      return "store";
+    case "windows-exe":
+      return "win32";
+    default:
+      return undefined;
+  }
+};
+
+/**
  * Build the payload for a Win32 install or uninstall.
  *
  * The package is fetched by the agent, so an install needs an absolute HTTPS
@@ -477,6 +509,17 @@ export const windowsWin32PayloadProblem = (input: {
 }): string | undefined => {
   if (!input.command.trim()) return "A Win32 command needs a command line.";
 
+  for (const rule of input.detectionRules ?? []) {
+    if (rule.type === "file" && !rule.path?.trim())
+      return "A file detection rule needs a path.";
+
+    if (rule.type === "registry" && !rule.key?.trim())
+      return "A registry detection rule needs a registry key.";
+
+    if (rule.type === "msi" && !isMsiProductCode(rule.productCode))
+      return "An MSI detection rule needs a valid ProductCode GUID.";
+  }
+
   if (input.kind === "install") {
     const url = input.url?.trim();
 
@@ -556,15 +599,17 @@ export const windowsAgentApplicationCommands = (
           eq(schema.deviceCommand.organizationId, organizationId),
           eq(schema.deviceCommand.deviceId, deviceId),
           inArray(schema.deviceCommand.status, [...ACTIVE_COMMAND_STATUSES]),
+          // Filter in SQL so a busy device's unrelated commands cannot push a
+          // Win32 command past the 100-row active limit.
+          inArray(schema.deviceCommand.requestType, [
+            ...WINDOWS_AGENT_APPLICATION_REQUEST_TYPES,
+          ]),
         ),
       )
       .orderBy(asc(schema.deviceCommand.createdAt))
       .limit(DEVICE_COMMAND_ACTIVE_LIMIT);
 
-    const plan = planCommandDeliveryBatch(
-      rows.filter((row) => isWindowsAgentApplicationRequest(row.requestType)),
-      now,
-    );
+    const plan = planCommandDeliveryBatch(rows, now);
 
     if (plan.expire.length > 0)
       yield* db
@@ -679,6 +724,43 @@ export const recordWindowsAgentApplicationResult = (
     const detail = resultDetailFor(input);
     const detection = detectionSummary(input);
 
+    // A reboot code before the detection rules can observe the install is not
+    // a failure: defer it so the command is retried after the reboot.
+    if (input.outcome === "pending-reboot") {
+      yield* db
+        .update(schema.deviceCommand)
+        .set({
+          status: "deferred",
+          dedupeKey: null,
+          resultStatus: "pending_reboot",
+          resultDetail:
+            detail ??
+            "The installer requested a reboot; the agent will verify the install after it.",
+          updatedAt: now,
+        })
+        .where(eq(schema.deviceCommand.id, row.id));
+
+      yield* writeSystemAudit(
+        db,
+        {
+          organizationId: device.organizationId,
+          action: SYSTEM_AUDIT_ACTIONS.commandNotNow,
+          targetType: "device_command",
+          targetId: row.id,
+          deviceId: device.id,
+          protocol: "win",
+          metadata: {
+            platform: "win",
+            bundleId: payload.bundleId,
+            reason: "The installer requested a reboot; detection is retried after it.",
+          },
+        },
+        {},
+      );
+
+      return { status: "ok" as const, duplicate: false, outcome: input.outcome };
+    }
+
     // 1618 means another installation owns the installer mutex. The command
     // stays active and the agent polls again after the deferred retry window,
     // rather than reporting a failure an operator would chase.
@@ -721,14 +803,16 @@ export const recordWindowsAgentApplicationResult = (
       (payload.kind === "install" && input.outcome === "installed") ||
       (payload.kind === "uninstall" && input.outcome === "removed");
 
+    const failureStatus = input.outcome === "unsupported" ? "unsupported" : "failed";
+
     const resultStatus =
       payload.kind === "install"
         ? input.outcome === "installed"
           ? "installed"
-          : "failed"
+          : failureStatus
         : input.outcome === "removed"
           ? "removed"
-          : "failed";
+          : failureStatus;
 
     const resultDetail = [
       succeeded ? null : "The command did not satisfy its detection rules.",
@@ -799,6 +883,20 @@ export const recordWindowsAgentApplicationResult = (
             eq(schema.applicationUninstall.deviceId, device.id),
             eq(schema.applicationUninstall.applicationId, payload.applicationId),
             eq(schema.applicationUninstall.status, "queued"),
+          ),
+        );
+    }
+
+    // The row is written when the command is queued as "attempted". A
+    // terminal failure must not leave it looking like an installed app that a
+    // later uninstall is allowed to remove.
+    if (!succeeded && payload.kind === "install") {
+      yield* db
+        .delete(schema.applicationInstall)
+        .where(
+          and(
+            eq(schema.applicationInstall.deviceId, device.id),
+            eq(schema.applicationInstall.applicationId, payload.applicationId),
           ),
         );
     }

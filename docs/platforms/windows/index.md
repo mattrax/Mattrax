@@ -202,19 +202,34 @@ stderr, and posts the result to `POST /api/v1/windows-agent/apps/results`.
 
 The result records the installed version, whether a reboot is required, and a per-rule
 detection report. Detection rules are file existence and optional minimum file version,
-registry key/value existence or equality, and MSI ProductCode presence. Exit `3010` (or any
-configured reboot code) is a success with `rebootRequired`; `1618` is a retryable failure
-and the command stays deferred; every other code not in the accepted list fails. A command
+registry key/value existence or equality, and MSI ProductCode presence. Paths expand
+`%ProgramFiles%`, `%ProgramData%`, `%SystemRoot%` and other environment variables. File
+versions use `FileVersion` with `ProductVersion` as a fallback, and registry rules check
+the 64-bit view before the 32-bit view. A rule the agent cannot evaluate is `unsupported`,
+never "absent".
+
+Exit `3010` (or any configured reboot code) is a success with `rebootRequired` when
+detection matches; if the reboot comes before detection can observe the install, the result
+is `pending-reboot` and the command stays deferred. `1618` is a retryable failure and the
+command stays deferred; every other code not in the accepted list fails. A command
 is idempotent: before running it the agent evaluates the detection rules, so a check-in does
 not reinstall an app that is already present.
 
 Win32 is **SYSTEM context only** in this release. A per-user installer is rejected, and
 `.intunewin` archives are not unpacked — upload the installer the command expects or host
-a vendor `.exe` URL with its SHA-256. See [Applications](/manage/applications#windows).
+a vendor `.exe` URL with its SHA-256. Package bytes land in
+`%ProgramData%\Mattrax\win32\<random nonce>`, a directory created for the run and
+restricted to SYSTEM with an explicit DACL; a pre-existing path is refused, so a local user
+cannot plant an executable in the installer's working directory. Downloads are capped
+(8 GiB), stdout/stderr are capped while reading, and the agent's own `MATTRAX_*` environment
+is removed from the installer process so the device token cannot leak into captured output.
+See [Applications](/manage/applications#windows).
 
 The agent reads its server URL and device token from `MATTRAX_SERVER_URL` and
 `MATTRAX_DEVICE_TOKEN`. Without both it does not poll; the release workflow publishes the
-binary but there is no Windows installer that provisions them yet.
+binary but there is no Windows installer that provisions them yet. The first successful poll
+records a `mattraxd` capability on the device. Until then a Win32 install is not counted as
+queued: the install result says the device has not reported the agent.
 
 Autopilot metadata is separate and still available from the Autopilot pages.
 

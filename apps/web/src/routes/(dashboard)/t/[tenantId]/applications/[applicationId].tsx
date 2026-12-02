@@ -606,7 +606,7 @@ export default function ApplicationDetailPage() {
               tone: "success",
               text:
                 result.message ??
-                `Queued ${result.queued} uninstall command(s); the device timeline shows when each inventory confirms removal.`,
+                `Queued ${result.queued} uninstall command(s); the device timeline shows when the command result or a later inventory confirms removal.`,
             }
           : {
               tone: "warning",
@@ -1574,10 +1574,13 @@ export default function ApplicationDetailPage() {
                                 <Show when={installer.windowsKind === "win32"}>
                                   <p class="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:col-span-2">
                                     Win32 installs run as SYSTEM only; per-user installs are not
-                                    supported. Mattrax does not unpack .intunewin packages, so
-                                    upload the installer the command expects (or use a vendor
-                                    .exe URL with its SHA-256). Detection rules support file,
-                                    registry and MSI product code checks in this release.
+                                    supported. The assigned device must have the mattraxd agent
+                                    provisioned with MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN;
+                                    until its first poll Mattrax reports that nothing was queued.
+                                    Mattrax does not unpack .intunewin packages, so upload the
+                                    installer the command expects (or use a vendor .exe URL with its
+                                    SHA-256). Detection rules support file, registry and MSI product
+                                    code checks in this release.
                                   </p>
                                 </Show>
                               </Show>

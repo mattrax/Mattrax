@@ -424,6 +424,99 @@ describe("Windows Win32 agent delivery", () => {
     ).toHaveLength(1);
   });
 
+  it("defers a pending-reboot result instead of failing it", async () => {
+    const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-command-1",
+          applicationId: "app-1",
+          kind: "install",
+          outcome: "pending-reboot",
+          exitCode: 3010,
+          rebootRequired: true,
+          detection: [],
+          detail: "The installer requested a reboot.",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", outcome: "pending-reboot" });
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "deferred",
+      resultStatus: "pending_reboot",
+    });
+    expect(db.store.application_install ?? []).toHaveLength(0);
+    expect(
+      db.store.audit_log!.filter((row) => row.action === "device.command_not_now"),
+    ).toHaveLength(1);
+  });
+
+  it("never deletes provenance for an unsupported uninstall result", async () => {
+    const payload = windowsWin32CommandPayload({
+      kind: "uninstall",
+      applicationId: "app-1",
+      installerId: "installer-1",
+      name: "Vendor Tool",
+      bundleId: "Vendor.Tool",
+      command: "tool.exe /uninstall",
+      detectionRules: [
+        { type: "file", path: String.raw`C:\Program Files\Vendor\tool.exe` },
+      ],
+    });
+
+    const db = makeDb({
+      device_command: [
+        commandRow({
+          id: "win32-uninstall-1",
+          requestType: "WindowsWin32Uninstall",
+          payload,
+          status: "sent",
+        }),
+      ],
+      application_install: [
+        {
+          id: "install-1",
+          organizationId,
+          deviceId,
+          applicationId: "app-1",
+          installerId: "installer-1",
+          platform: "win",
+          bundleId: "Vendor.Tool",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+
+    const result = await runEffect(
+      recordWindowsAgentApplicationResult(
+        db,
+        { id: deviceId, organizationId },
+        {
+          commandId: "win32-uninstall-1",
+          applicationId: "app-1",
+          kind: "uninstall",
+          outcome: "unsupported",
+          detection: [{ rule: String.raw`file:C:\missing`, detected: false, detail: "unknown" }],
+          detail: "The detection rules cannot be evaluated.",
+        },
+        now,
+      ),
+    );
+
+    expect(result).toMatchObject({ status: "ok", outcome: "unsupported" });
+    expect(db.store.device_command![0]).toMatchObject({
+      status: "failed",
+      resultStatus: "unsupported",
+    });
+    expect(db.store.application_install).toHaveLength(1);
+  });
+
   it("records a failed detection as a failure with diagnostics", async () => {
     const db = makeDb({ device_command: [commandRow({ status: "sent" })] });
 

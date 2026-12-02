@@ -2,9 +2,11 @@
  * Catalogue-app uninstall state.
  *
  * A command only proves the device accepted the request. Whether the app is
- * really gone is only knowable from the next application inventory, so an
- * uninstall is tracked until that report confirms (or contradicts) it. The
- * planning here is pure so the deadline rule is unit tested without a device.
+ * really gone is knowable from the next application inventory, or - for
+ * packages Windows does not inventory (MSIX/Store/Win32) - from the agent's
+ * command result and its detection rules. An uninstall is tracked until that
+ * evidence confirms (or contradicts) it. The planning here is pure so the
+ * deadline rule is unit tested without a device.
  */
 
 import { Schema } from "effect";

@@ -873,6 +873,9 @@ import {
   windowsMsixUninstallPayload,
   windowsPackageKindFor,
   windowsPackageKindUnsupportedReason,
+  windowsKindForCatalogueKind,
+  WINDOWS_AGENT_CAPABILITY,
+  deviceHasWindowsAgent,
   windowsStoreInstallPayload,
   windowsStoreUninstallPayload,
   windowsWin32CommandPayload,
@@ -6043,6 +6046,14 @@ const createEnterpriseServiceImpl = ({
         const context = input.installer?.installContext ?? "system";
 
         if (kind === "win32") {
+          if (!deviceHasWindowsAgent(input.device))
+            return {
+              queued: false,
+              failed: true,
+              reason:
+                "This device has not reported the mattraxd agent, so no Win32 uninstall was queued. Provision MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN on the device.",
+            };
+
           const uninstallCommand = input.installer?.uninstallCommand?.trim();
 
           if (!uninstallCommand)
@@ -9006,6 +9017,9 @@ const createEnterpriseServiceImpl = ({
     const pfn = input.bundleId;
 
     if (input.kind === "win32") {
+      if (input.installContext === "user")
+        return "Win32 installs run as SYSTEM only; per-user installs are not supported in this release.";
+
       if (!input.installCommand)
         return "A Win32 installer needs an install command (for example setup.exe /silent).";
 
@@ -14605,8 +14619,17 @@ const createEnterpriseServiceImpl = ({
 
             const targets: Array<{ device: EnterpriseDevice; url: string }> = [];
             let packageProblem: string | null = null;
+            let needsAgent = 0;
 
             for (const device of groupDevices) {
+              // A device that has never polled the agent cannot run a Win32
+              // command. Counting it queued would expire 24 hours later with
+              // no evidence an operator could act on.
+              if (!deviceHasWindowsAgent(device)) {
+                needsAgent++;
+                continue;
+              }
+
               const hosted = yield* hostedUrlFor(device);
 
               if (!hosted.url) {
@@ -14617,13 +14640,20 @@ const createEnterpriseServiceImpl = ({
               targets.push({ device, url: hosted.url });
             }
 
+            if (needsAgent > 0) {
+              skipped += needsAgent;
+              reasons.push(
+                "Some assigned devices have not reported the mattraxd agent, so nothing was queued for them. Provision MATTRAX_SERVER_URL and MATTRAX_DEVICE_TOKEN on the device; the agent advertises itself on its first poll.",
+              );
+            }
+
             if (targets.length === 0) {
-              skipped += groupDevices.length;
+              skipped += groupDevices.length - needsAgent;
               reasons.push(packageProblem ?? "No device could receive this package.");
               continue;
             }
 
-            skipped += groupDevices.length - targets.length;
+            skipped += groupDevices.length - needsAgent - targets.length;
 
             const bundleId = installer.bundleId?.trim() ?? app.bundleId?.trim() ?? app.id;
             const payload = windowsWin32CommandPayload({
@@ -14665,18 +14695,8 @@ const createEnterpriseServiceImpl = ({
               })),
             );
 
-            yield* recordApplicationInstalls(
-              db,
-              targets.map((target) => ({
-                organizationId: ctx.organization.id,
-                deviceId: target.device.id,
-                applicationId: app.id,
-                installerId: installer.id,
-                platform: "win" as const,
-                bundleId: payload.bundleId,
-                at,
-              })),
-            );
+            // Provenance is written only when the agent proves the install.
+            // A queued Win32 command is an attempt, not an installed app.
 
             queued += targets.length;
             continue;
@@ -27003,6 +27023,24 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
+        // The first poll proves the agent is installed and provisioned.
+        // Persist that so installs can refuse devices that cannot run Win32.
+        const capabilities = Array.isArray(device.capabilities)
+          ? device.capabilities.filter(
+              (value): value is string => typeof value === "string",
+            )
+          : [];
+
+        if (!capabilities.includes(WINDOWS_AGENT_CAPABILITY)) {
+          yield* db
+            .update(schema.device)
+            .set({
+              capabilities: [...capabilities, WINDOWS_AGENT_CAPABILITY],
+            })
+            .where(eq(schema.device.id, device.id));
+
+        }
+
         return yield* windowsAgentApplicationCommands(
           db,
           device.organizationId,
@@ -34597,6 +34635,15 @@ const createEnterpriseServiceImpl = ({
                 version: planned.version,
                 sha256: planned.sha256,
                 minOsVersion: planned.minOsVersion,
+                windowsKind:
+                  planned.platform === "win"
+                    ? (windowsKindForCatalogueKind(planned.kind) ?? null)
+                    : null,
+                installContext:
+                  planned.platform === "win" &&
+                  (planned.kind === "windows-msix" || planned.kind === "windows-store")
+                    ? "system"
+                    : null,
               },
             ],
           });
