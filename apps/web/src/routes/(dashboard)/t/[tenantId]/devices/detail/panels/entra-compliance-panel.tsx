@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/solid-query";
 import { For, Show } from "solid-js";
-import { enterpriseQueries } from "~/lib/enterprise/queries";
-import { useCan } from "~/lib/permissions";
 import { Chip, DetailCard } from "../device-detail-ui";
+import { useDevicePageDeps } from "../../device-page-deps";
 
 const STATE_TONE = {
   compliant: "success",
@@ -28,10 +27,11 @@ export default function EntraCompliancePanel(props: {
   tenantId: string | undefined;
   deviceId: string | undefined;
 }) {
-  const { can } = useCan();
+  const deps = useDevicePageDeps();
+  const { can } = deps.permissions.useCan();
   const readable = () => can("identity.read");
   const preview = useQuery(() =>
-    enterpriseQueries.entraCompliancePreview(props.tenantId, props.deviceId),
+    deps.enterpriseQueries.entraCompliancePreview(props.tenantId, props.deviceId),
   );
   const status = () => preview.data?.devices[0];
 

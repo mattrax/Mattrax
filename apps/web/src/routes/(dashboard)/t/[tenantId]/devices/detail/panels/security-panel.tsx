@@ -6,7 +6,6 @@ import {
   SECURITY_POSTURE_LABELS,
 } from "@mattrax/enterprise-domain/client";
 import type { SecurityPosture } from "@mattrax/enterprise-domain/client";
-import { enterpriseQueries } from "~/lib/enterprise/queries";
 import TimeHoverCard from "~/components/time-hover-card";
 import { useDevicePageDeps } from "../../device-page-deps";
 import { Chip, DetailCard, MetaRow } from "../device-detail-ui";
@@ -75,7 +74,7 @@ export default function SecurityPanel(props: { tenantId?: string; deviceId?: str
   // every device page into an error card. Hide the panel and skip the request.
   const allowed = () => can("security.read");
   const security = useQuery(() => ({
-    ...enterpriseQueries.deviceSecurity(props.tenantId, props.deviceId),
+    ...deps.enterpriseQueries.deviceSecurity(props.tenantId, props.deviceId),
     enabled: allowed(),
   }));
   const data = () => (allowed() && security.isSuccess ? security.data : undefined);
