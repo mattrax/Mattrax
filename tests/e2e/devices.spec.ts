@@ -194,7 +194,7 @@ async function mockDeviceDetail(
           push: { configured: false, consecutiveFailures: 0, invalidToken: false },
         });
       case "/applications":
-        return fulfillJson(route, { applications: [] });
+        return fulfillJson(route, { applications: [], catalogue: [] });
       case "/apple-users":
         return fulfillJson(route, { users: [], enrollmentMode: "device" });
       case "/activity":
@@ -237,7 +237,7 @@ async function mockDeviceDetail(
           capability: "unsupported",
           capabilityDetail: "No endpoint-protection agent reported.",
           required: false,
-          posture: "unprotected",
+          posture: "not_reporting",
           postureDetail: "No endpoint-protection agent reported.",
           agent: null,
           products: [],
