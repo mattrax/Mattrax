@@ -1451,6 +1451,7 @@ class InsertBuilder {
   private readonly table: string;
   private readonly beforeWrite: BeforeWrite;
   private rows: Row[] = [];
+  private ignoreDuplicates = false;
 
   constructor(store: Store, table: string, beforeWrite: BeforeWrite) {
     this.store = store;
@@ -1465,6 +1466,8 @@ class InsertBuilder {
   }
 
   ignore() {
+    this.ignoreDuplicates = true;
+
     return this;
   }
 
@@ -1486,9 +1489,26 @@ class InsertBuilder {
 
       if (failure) return Effect.fail(failure.error);
 
-      this.store[this.table].push(...this.rows.map((row) => ({ ...row })));
+      const rows =
+        this.ignoreDuplicates && this.table === "apple_watch_profile_use"
+          ? this.rows.filter(
+              (row) =>
+                !this.store[this.table].some(
+                  (existing) =>
+                    existing.deviceId === row.deviceId &&
+                    existing.tokenHash === row.tokenHash,
+                ),
+            )
+          : this.rows;
 
-      return Effect.succeed(this.rows);
+      this.store[this.table].push(...rows.map((row) => ({ ...row })));
+
+      // SAFETY: production MySQL returns affectedRows on the insert result;
+      // this fake returns the inserted rows with the same field attached.
+      const result: Array<Row> & { affectedRows?: number } = rows.map((row) => ({ ...row }));
+      result.affectedRows = rows.length;
+
+      return Effect.succeed(result);
     })[Symbol.iterator]();
   }
 }

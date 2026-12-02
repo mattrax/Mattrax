@@ -126,9 +126,9 @@ Applications → **Apps & Books** shows every licence pool for the tenant's loca
 purchased, assigned, available and over-allocated seat counts, the directory people who
 hold user seats, and a warning when local assignments exceed the purchased total. Apple's
 reported assigned count can lag the local rows, so the view uses the larger of the two and
-reports the excess separately. Availability is bounded by both the reservation-aware pool
-and Apple's last synced availability, and retired licences are shown rather than counted
-as free seats.
+reports the excess separately. Availability is the stored pool capped by the unassigned
+part of the purchased total (`min(storedAvailable, total - assigned)`), and retired
+licences are shown rather than counted as free seats.
 Apple's documented event statuses are `PENDING`, `COMPLETE` and `FAILED`. A `PENDING`
 seat keeps its reservation and is settled by the scheduled Apps & Books sync; only a
 terminal `FAILED` event returns it to the pool.

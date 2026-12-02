@@ -692,14 +692,14 @@ describe("Apple Business Manager API flow", () => {
       location: "ORG12345",
       totalLicenses: 1,
       assignedSeats: 2,
-      availableSeats: 4,
+      availableSeats: 0,
       overAllocatedSeats: 1,
     });
     expect(listed.assets[0]).toMatchObject({
       adamId: "361309726",
       totalLicenses: 1,
       assignedSeats: 2,
-      availableSeats: 4,
+      availableSeats: 0,
       overAllocatedSeats: 1,
     });
     expect(listed.assets[0]).toMatchObject({ userCount: 2, usersTruncated: true });
@@ -1368,6 +1368,21 @@ describe("Apple Business Manager API flow", () => {
           outcome.status === "rejected" && outcome.reason instanceof EnterpriseForbidden,
       ),
     ).toHaveLength(1);
+
+    const rotated = await setupWatch();
+    const tokenB = await tokenFor(
+      "device-1",
+      Math.floor(Date.now() / 1000) + 3600,
+    );
+    const tokenC = await tokenFor(
+      "device-1",
+      Math.floor(Date.now() / 1000) + 7200,
+    );
+    await runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenB));
+    await runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenC));
+    await expect(
+      runEffect(rotated.service.getAppleWatchEnrollmentProfile(tokenB)),
+    ).rejects.toBeInstanceOf(EnterpriseForbidden);
 
     const expired = await setupWatch();
     await expect(

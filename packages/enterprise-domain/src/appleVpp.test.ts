@@ -73,7 +73,7 @@ describe("Apps & Books seat accounting", () => {
         appleAvailableLicenses: 3,
         retiredLicenses: 0,
       }),
-    ).toMatchObject({ assignedSeats: 3, availableSeats: 3, overAllocatedSeats: 0 });
+    ).toMatchObject({ assignedSeats: 3, availableSeats: 2, overAllocatedSeats: 0 });
   });
 
   it("shows retired licences without treating them as free seats", () => {
@@ -107,6 +107,20 @@ describe("Apps & Books seat accounting", () => {
       overAllocatedSeats: 0,
       unlimited: true,
     });
+  });
+
+  it("caps stored availability to the unassigned part of the pool", () => {
+    expect(
+      vppSeatCounts({
+        totalLicenses: 1,
+        reportedAssigned: 2,
+        deviceSeats: 2,
+        userAssignedSeats: 0,
+        pendingSeats: 0,
+        appleAvailableLicenses: 4,
+        retiredLicenses: 0,
+      }),
+    ).toMatchObject({ assignedSeats: 2, availableSeats: 0, overAllocatedSeats: 1 });
   });
 
   it("uses local divergence when Apple's availability is stale", () => {

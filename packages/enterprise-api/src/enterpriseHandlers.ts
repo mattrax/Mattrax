@@ -22395,60 +22395,27 @@ const createEnterpriseServiceImpl = ({
             }),
           );
 
-        // Short-lived token, consumed once. The hash is enough to compare; the
-        // token itself is never stored. The claim is a conditional write inside
-        // one transaction, so two concurrent fetches cannot both win.
+        // A row is the permission to serve one token. The composite primary
+        // key (deviceId, tokenHash) makes INSERT IGNORE itself the atomic
+        // claim: rotating to a later token adds a row instead of overwriting
+        // an older one, so every consumed hash stays consumed until expiry.
         const tokenHash = yield* sha256Hex(
           bytesToArrayBuffer(new TextEncoder().encode(token)),
         );
-        const claimed = yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            const at = now();
-            const [existing] = yield* tx
-              .select()
-              .from(schema.appleWatchProfileUse)
-              .where(eq(schema.appleWatchProfileUse.deviceId, device.id))
-              .limit(1);
+        const at = now();
+        const claim = yield* db
+          .insert(schema.appleWatchProfileUse)
+          .ignore()
+          .values({
+            deviceId: device.id,
+            tokenHash,
+            consumedAt: at,
+            expiresAt: new Date(signed.expiresAt * 1000),
+            createdAt: at,
+            updatedAt: at,
+          });
 
-            if (!existing)
-              yield* tx
-                .insert(schema.appleWatchProfileUse)
-                .ignore()
-                .values({
-                  deviceId: device.id,
-                  tokenHash,
-                  consumedAt: null,
-                  createdAt: at,
-                  updatedAt: at,
-                });
-
-            const result =
-              existing && existing.tokenHash !== tokenHash
-                ? yield* tx
-                    .update(schema.appleWatchProfileUse)
-                    .set({ tokenHash, consumedAt: at, updatedAt: at })
-                    .where(
-                      and(
-                        eq(schema.appleWatchProfileUse.deviceId, device.id),
-                        ne(schema.appleWatchProfileUse.tokenHash, tokenHash),
-                      ),
-                    )
-                : yield* tx
-                    .update(schema.appleWatchProfileUse)
-                    .set({ consumedAt: at, updatedAt: at })
-                    .where(
-                      and(
-                        eq(schema.appleWatchProfileUse.deviceId, device.id),
-                        eq(schema.appleWatchProfileUse.tokenHash, tokenHash),
-                        isNull(schema.appleWatchProfileUse.consumedAt),
-                      ),
-                    );
-
-            return Number(result.affectedRows) > 0;
-          }),
-        );
-
-        if (!claimed)
+        if (Number((claim as { affectedRows?: unknown }).affectedRows ?? 0) === 0)
           return yield* Effect.fail(
             new EnterpriseForbidden({
               message: "This Apple Watch enrollment link has already been used.",

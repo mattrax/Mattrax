@@ -4653,14 +4653,21 @@ export const appleWatchProfileUse = mysqlTable(
   "apple_watch_profile_use",
   {
     deviceId: id("device_id")
-      .primaryKey()
+      .notNull()
       .references(() => device.id, { onDelete: "cascade" }),
     tokenHash: shortText("token_hash").notNull(),
-    consumedAt: timestamp("consumed_at"),
+    consumedAt: timestamp("consumed_at").notNull(),
+    /** The token's own expiry; retention deletes rows after this instant. */
+    expiresAt: timestamp("expires_at").notNull(),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
   },
-  (table) => [index("apple_watch_profile_use_consumed_idx").on(table.consumedAt)],
+  (table) => [
+    // One row per consumed token, not one row per device: rotating to token C
+    // must not make the still-unexpired token B replayable.
+    primaryKey({ columns: [table.deviceId, table.tokenHash] }),
+    index("apple_watch_profile_use_expires_idx").on(table.expiresAt),
+  ],
 );
 
 export const enterpriseGroup = mysqlTable(

@@ -211,7 +211,10 @@ export const vppSeatCounts = (input: {
     // subtract pending a second time here.
     availableSeats: unlimited
       ? VPP_UNLIMITED_LICENCES
-      : Math.max(0, input.appleAvailableLicenses),
+      : Math.min(
+          Math.max(0, input.appleAvailableLicenses),
+          Math.max(0, input.totalLicenses - assignedSeats),
+        ),
     overAllocatedSeats: unlimited ? 0 : Math.max(0, assignedSeats - input.totalLicenses),
     unlimited,
     retiredLicenses: Math.max(0, input.retiredLicenses),
