@@ -1486,7 +1486,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
         Effect.gen(function* () {
           const { user } = yield* requireUser(request);
 
-          if (user.emailVerified) {
+          if (user.emailVerified && user.emailVerifiedBy === "mattrax") {
             // The account may have been created by a guest sign-up that proved
             // its address before the passkey existed; that path never ran the
             // token verification, so greet the account on its first request.
@@ -1579,7 +1579,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
           if (body.code !== undefined) {
             const { user } = yield* requireUser(request);
 
-            if (user.emailVerified) {
+            if (user.emailVerified && user.emailVerifiedBy === "mattrax") {
               // The account may have been created by a guest sign-up that
               // proved its address before the passkey existed; that path never
               // ran the token verification, so greet it on the first request.
@@ -1632,7 +1632,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
               );
             yield* db
               .update(schema.account)
-              .set({ emailVerified: true, updatedAt: new Date(now) })
+              .set({ emailVerified: true, emailVerifiedBy: "mattrax", updatedAt: new Date(now) })
               .where(eq(schema.account.id, user.id));
             yield* db
               .update(authIdentifiers)
@@ -1664,7 +1664,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
             );
           yield* db
             .update(schema.account)
-            .set({ emailVerified: true, updatedAt: new Date(now) })
+            .set({ emailVerified: true, emailVerifiedBy: "mattrax", updatedAt: new Date(now) })
             .where(eq(schema.account.id, user.id));
           yield* db
             .update(authIdentifiers)
@@ -1770,6 +1770,7 @@ export const makeEnterpriseAuthLive = (options: EnterpriseAuthOptions) =>
                   .set({
                     email: pending.newEmail,
                     emailVerified: true,
+                    emailVerifiedBy: "mattrax",
                     // Invalidate every other session: their claims still carry
                     // the old address.
                     authRevision: revision,

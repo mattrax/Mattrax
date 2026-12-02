@@ -17,6 +17,7 @@ export const PreloadedSession = Schema.Struct({
     name: Schema.String,
     email: Schema.String,
     emailVerified: Schema.Boolean,
+    emailVerifiedBy: Schema.optional(Schema.NullOr(Schema.Literals(["mattrax", "idp"]))),
   }),
   me: Schema.optional(MeResponse),
 });

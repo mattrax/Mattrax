@@ -132,7 +132,7 @@ export const makeSsoStrategy = (): AppAuthStrategyDefinition => ({
             if (!user.emailVerified)
               yield* services.db
                 .update(schema.account)
-                .set({ emailVerified: true, updatedAt: nowDate })
+                .set({ emailVerified: true, emailVerifiedBy: "idp", updatedAt: nowDate })
                 .where(eq(schema.account.id, user.id));
 
             const flowId = Sessions.AuthenticationFlowId.make(`sso:${crypto.randomUUID()}`);
@@ -170,6 +170,7 @@ export const makeSsoStrategy = (): AppAuthStrategyDefinition => ({
               name: user.name,
               email: user.email,
               emailVerified: true,
+              emailVerifiedBy: "idp",
             };
 
             const prepared = yield* services.completion.prepare({

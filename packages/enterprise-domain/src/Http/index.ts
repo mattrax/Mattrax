@@ -35,6 +35,7 @@ import { fleetMigrationApi } from "./MigrationApi.js";
 import { restrictedSoftwareAgentApi, restrictedSoftwareApi } from "./RestrictedSoftwareApi.js";
 import { scriptAgentApi, scriptApi } from "./ScriptApi.js";
 import { securityApi, securityIngestApi } from "./SecurityApi.js";
+import { enterpriseSelfServiceApi, enterpriseSelfServiceEntryApi } from "./SelfServiceApi.js";
 import { applicationUsageAgentApi, softwareComplianceApi } from "./SoftwareComplianceApi.js";
 
 export * from "./AccountApi.js";
@@ -79,6 +80,8 @@ export * from "./Params.js";
 
 export * from "./ScriptApi.js";
 
+export * from "./SelfServiceApi.js";
+
 export * from "./RestrictedSoftwareApi.js";
 
 export * from "./SecurityApi.js";
@@ -118,6 +121,8 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   | typeof softwareComplianceApi
   | typeof enterpriseJobApi
   | typeof enterpriseSchoolApi
+  | typeof enterpriseSelfServiceApi
+  | typeof enterpriseSelfServiceEntryApi
   | typeof enterpriseVppUserApi
 > = HttpApi.make("MattraxEnterprise")
   .add(enterpriseAccountApi)
@@ -142,6 +147,8 @@ export const enterpriseHttpApi: HttpApi.HttpApi<
   .add(softwareComplianceApi)
   .add(enterpriseJobApi)
   .add(enterpriseSchoolApi)
+  .add(enterpriseSelfServiceApi)
+  .add(enterpriseSelfServiceEntryApi)
   .add(enterpriseVppUserApi);
 
 const authHttpGroup = AuthContract.httpGroup(AuthApi);
@@ -276,7 +283,9 @@ export type EnterpriseClient = HttpApiClient.Client<typeof enterpriseAccountApi>
   HttpApiClient.Client<typeof softwareComplianceApi> &
   HttpApiClient.Client<typeof enterpriseJobApi> &
   HttpApiClient.Client<typeof enterpriseSchoolApi> &
-  HttpApiClient.Client<typeof enterpriseVppUserApi>;
+  HttpApiClient.Client<typeof enterpriseVppUserApi> &
+  HttpApiClient.Client<typeof enterpriseSelfServiceApi> &
+  HttpApiClient.Client<typeof enterpriseSelfServiceEntryApi>;
 
 export type EnterpriseClientOptions = NonNullable<Parameters<typeof HttpApiClient.make>[1]>;
 

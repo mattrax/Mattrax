@@ -607,6 +607,10 @@ const matchesLeaf = (sql: string, params: any[], row: Row): boolean => {
 
   if (isNull) return rowValue(row, isNull[1], isNull[2]) == null;
 
+  const isNotNull = sql.match(/^(?:"([^"]+)"\.)?"([^"]+)"\s+is\s+not\s+null$/i);
+
+  if (isNotNull) return rowValue(row, isNotNull[1], isNotNull[2]) != null;
+
   // `date_format("device"."last_seen_at", '%Y-%m-%d') like $1`.
   const dateFormatLike = sql.match(
     /^date_format\("([^"]+)"\."([^"]+)",\s*'([^']*)'\)\s+like\s+\$(\d+)$/i,

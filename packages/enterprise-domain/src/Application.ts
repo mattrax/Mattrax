@@ -143,6 +143,8 @@ export const ApplicationRow = Schema.Struct({
   size: Schema.optional(Schema.NullOr(Schema.Number)),
   sha256: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
+  /** Administrator-authored copy shown to end users in Self Service. */
+  selfServiceDescription: Schema.optional(NullableString),
   installers: Schema.Array(ApplicationInstallerRow),
   groupsCount: Schema.optional(Schema.Number),
   /** Directory user groups assigned this application. */
@@ -266,6 +268,8 @@ export const CreateApplicationRequest = Schema.Struct({
   manifestUrl: Schema.optional(NullableString),
   storeId: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
+  /** End-user copy for the Self Service portal; never the internal notes. */
+  selfServiceDescription: Schema.optional(NullableString),
   installers: Schema.optional(Schema.Array(ApplicationInstallerInput)),
   /** Remove the app from devices that lose their assignment. */
   removeOnUnassign: Schema.optional(Schema.Boolean),
@@ -383,6 +387,8 @@ export const SaveApplicationRequest = Schema.Struct({
   manifestUrl: Schema.optional(NullableString),
   storeId: Schema.optional(NullableString),
   notes: Schema.optional(NullableString),
+  /** End-user copy for the Self Service portal; never the internal notes. */
+  selfServiceDescription: Schema.optional(NullableString),
   /** Replace the installer set. Omit to keep it unchanged. */
   installers: Schema.optional(Schema.Array(ApplicationInstallerInput)),
   /** Remove the app from devices that lose their assignment. */

@@ -166,6 +166,7 @@ export type ParsedBundle = {
     sha256: string | null;
     r2Key: string | null;
     notes: string | null;
+    selfServiceDescription?: string | null;
     catalogueTitleId?: string | null;
     catalogueMethodId?: string | null;
     catalogueTarget?: string | null;
@@ -782,6 +783,7 @@ export const parseTenantRestoreBundle = (
         sha256: text(application.sha256, 255),
         r2Key: application.r2Key ?? null,
         notes: text(application.notes, 10_000),
+        selfServiceDescription: text(application.selfServiceDescription, 2_000),
         catalogueTitleId: text(application.catalogueTitleId, 255),
         catalogueMethodId: text(application.catalogueMethodId, 255),
         catalogueTarget: text(application.catalogueTarget, 32),

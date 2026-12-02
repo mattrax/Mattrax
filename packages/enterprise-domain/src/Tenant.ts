@@ -24,6 +24,8 @@ export const AccountInfo = Schema.Struct({
   name: Schema.String,
   email: Schema.String,
   emailVerified: Schema.Boolean,
+  /** Which authority proved the address; null means legacy/invitation. */
+  emailVerifiedBy: Schema.optional(Schema.NullOr(Schema.Literals(["mattrax", "idp"]))),
   image: Schema.optional(NullableString),
   /** Whether an authenticator app or a passkey is enrolled for this account. */
   mfaEnabled: Schema.Boolean,

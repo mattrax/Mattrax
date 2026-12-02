@@ -195,6 +195,7 @@ const STEP_UP_ACTION_LABELS = {
   "android-disconnect": "disconnect Android Enterprise",
   "script-change": "change this script",
   "script-run": "run this script on your devices",
+  "self-service-change": "change the Self Service portal",
   "restricted-software-change": "change this restricted software rule",
   "security-settings": "change endpoint-protection policy",
   "security-provider-change": "change an endpoint-security provider",

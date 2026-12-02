@@ -345,6 +345,7 @@ export const routes = {
       softwareCatalogueTitle: (titleId: string) =>
         `${base}/applications/catalogue/${segment(titleId)}`,
       scripts: () => `${base}/scripts`,
+      selfService: () => `${base}/self-service`,
       restrictedSoftware: () => `${base}/restricted-software`,
       security: () => `${base}/security`,
       restrictedSoftwareRule: (ruleId: string) => `${base}/restricted-software/${segment(ruleId)}`,
@@ -372,6 +373,7 @@ export const routes = {
           | "integrations"
           | "audit"
           | "os-updates"
+          | "self-service"
           | "billing"
           | "storage"
           | "about",

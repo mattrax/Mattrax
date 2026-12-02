@@ -10,6 +10,7 @@ import { createGroupsQueries } from "./groups-queries";
 import { createIntegrationsQueries } from "./integrations-queries";
 import { createPoliciesQueries } from "./policies-queries";
 import { createSearchQueries } from "./search-queries";
+import { createSelfServiceQueries } from "./self-service";
 import { createSidebarQueries } from "./sidebar-queries";
 import { createSecurityQueries } from "./security-queries";
 import { createSoftwareQueries } from "./software-queries";
@@ -41,6 +42,7 @@ export const createEnterpriseQueries = (api: Enterprise) => {
     ...createAccessQueries(api),
     ...createIntegrationsQueries(api),
     ...createBillingQueries(api),
+    ...createSelfServiceQueries(api),
   };
 };
 

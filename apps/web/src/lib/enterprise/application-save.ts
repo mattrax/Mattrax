@@ -113,6 +113,8 @@ export const applicationAssignmentDiff = (
 export type ApplicationSaveDraft = {
   name: string;
   notes: string | null;
+  /** End-user Self Service copy; never the internal notes. */
+  selfServiceDescription: string | null;
   removeOnUnassign: boolean;
   expectedUpdatedAt?: string;
   installers: InstallerDraft[];
@@ -188,13 +190,19 @@ const installerDraftPayload = (installer: InstallerDraft) => ({
  */
 export const applicationMetadataPatch = (
   current: ApplicationNode | undefined,
-  draft: Pick<ApplicationSaveDraft, "name" | "notes" | "removeOnUnassign" | "installers">,
+  draft: Pick<
+    ApplicationSaveDraft,
+    "name" | "notes" | "selfServiceDescription" | "removeOnUnassign" | "installers"
+  >,
 ): Omit<SaveApplicationRequest, "assignments" | "expectedUpdatedAt"> | undefined => {
   if (!current) return undefined;
 
   const patch = {
     ...(draft.name !== current.name ? { name: draft.name } : {}),
     ...((draft.notes ?? "") !== (current.notes ?? "") ? { notes: draft.notes } : {}),
+    ...((draft.selfServiceDescription ?? "") !== (current.selfServiceDescription ?? "")
+      ? { selfServiceDescription: draft.selfServiceDescription }
+      : {}),
     ...(draft.removeOnUnassign !== (current.removeOnUnassign ?? false)
       ? { removeOnUnassign: draft.removeOnUnassign }
       : {}),

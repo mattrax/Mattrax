@@ -122,7 +122,9 @@ type EnterpriseApiClient = Effect.Success<ReturnType<typeof clientEffect>>["Ente
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseOnboarding"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseApproval"] &
   Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseJob"] &
-  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSchool"];
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSchool"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSelfService"] &
+  Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseSelfServiceEntry"];
 
 type EnterpriseAccountClient = Effect.Success<ReturnType<typeof clientEffect>>["EnterpriseAccount"];
 
@@ -497,6 +499,8 @@ function endpoint<A, E>(
         ...client.EnterpriseApproval,
         ...client.EnterpriseJob,
         ...client.EnterpriseSchool,
+        ...client.EnterpriseSelfService,
+        ...client.EnterpriseSelfServiceEntry,
       })),
     call,
     options,

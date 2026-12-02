@@ -13,6 +13,7 @@ import { createSecurityClient } from "./security";
 import { createSidebarClient } from "./sidebar";
 import { createSoftwareClient } from "./software";
 import { createTenantsClient } from "./tenants";
+import { createSelfServiceClient } from "./self-service";
 import { createWebhooksClient } from "./webhooks";
 
 /**
@@ -37,6 +38,7 @@ const clientFactories = {
   access: createAccessClient,
   webhooks: createWebhooksClient,
   billing: createBillingClient,
+  selfService: createSelfServiceClient,
 } as const;
 
 export type EnterpriseClients = {
@@ -80,6 +82,7 @@ export const createEnterpriseClients = (
   access: merge(createAccessClient(), overrides.access),
   webhooks: merge(createWebhooksClient(), overrides.webhooks),
   billing: merge(createBillingClient(), overrides.billing),
+  selfService: merge(createSelfServiceClient(), overrides.selfService),
 });
 
 /**
@@ -117,6 +120,7 @@ export const composeEnterprise = (clients: EnterpriseClients): Enterprise => ({
   ...clients.access,
   ...clients.webhooks,
   ...clients.billing,
+  ...clients.selfService,
 });
 
 export const defaultEnterpriseClients = createEnterpriseClients();

@@ -37,7 +37,32 @@ export { AppleUserActionName };
 
 export const IdParam = { id: Schema.String };
 
-export const TenantParam = { tenantId: TenantId.schema };
+/** Tenant path parameters, named so declaration emit references one shape. */
+export type TenantParamsSchema = Schema.Struct<{ readonly tenantId: typeof TenantId.schema }>;
+
+export const TenantParam: TenantParamsSchema = Schema.Struct({ tenantId: TenantId.schema });
+
+/**
+ * The end-user portal addresses its tenant by slug, not by the member-scoped
+ * tenant id: the visitor may not be a member and only knows the published URL.
+ * The API resolves it tenant-scoped exactly like an id.
+ */
+export const TenantSlugParam = { tenantSlug: Schema.String };
+
+export const TenantSlugApplicationParam = {
+  tenantSlug: Schema.String,
+  id: ApplicationId.schema,
+};
+
+export const TenantSlugScriptParam = {
+  tenantSlug: Schema.String,
+  id: ScriptId.schema,
+};
+
+export const TenantSlugApprovalParam = {
+  tenantSlug: Schema.String,
+  approvalId: Schema.String,
+};
 
 export const TenantJobParam = {
   tenantId: TenantId.schema,

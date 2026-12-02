@@ -44,6 +44,7 @@ const resolved = (id: string): EnterpriseAuthResolved => ({
     name: "Owner",
     email: `${id}@example.com`,
     emailVerified: true,
+    emailVerifiedBy: "mattrax",
     image: null,
     authRevision: "revision-1",
     defaultTenantId: null,

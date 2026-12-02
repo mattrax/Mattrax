@@ -457,6 +457,30 @@ export const DISPATCH_DESCRIPTORS = {
   syncPolicies: tenant("policies.write"),
   uploadPolicyApplication: tenant("policies.write"),
 
+  // End-user portal (session only) --------------------------------
+  // The account is resolved to a directory person in the slug's tenant, so no
+  // tenant permission applies. The service checks the tenant switch, item
+  // publication, assignment and device ownership itself.
+  getSelfServiceEntry: account,
+  getSelfServiceEntryApproval: account,
+  installSelfServiceEntryApplication: account,
+  runSelfServiceEntryScript: account,
+
+  // self_service.read ---------------------------------------------
+  getSelfServicePortal: tenant("self_service.read"),
+
+  // self_service.use ----------------------------------------------
+  // The only member-writable operations: they install or run one item the
+  // tenant has already published, scoped to a device linked to the caller.
+  installSelfServiceApplication: tenant("self_service.use"),
+  runSelfServiceScript: tenant("self_service.use"),
+
+  // self_service.write --------------------------------------------
+  getSelfServiceAdmin: tenant("self_service.write"),
+  patchSelfServiceApplication: tenant("self_service.write"),
+  patchSelfServiceScript: tenant("self_service.write"),
+  patchSelfServiceSettings: tenant("self_service.write"),
+
   // restricted_software.read --------------------------------------
   getDeviceRestrictedSoftware: tenant("restricted_software.read"),
   getRestrictedSoftware: tenant("restricted_software.read"),

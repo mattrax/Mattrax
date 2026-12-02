@@ -16,6 +16,7 @@ export type SettingsTabId =
   | "migration"
   | "backups"
   | "os-updates"
+  | "self-service"
   | "integrations"
   | "audit"
   | "billing"
@@ -104,6 +105,13 @@ export const SETTINGS_TABS: ReadonlyArray<SettingsTab> = [
     label: "OS updates",
     group: "Fleet",
     description: "Set minimum OS versions, enforcement and the window devices get to update.",
+  },
+  {
+    id: "self-service",
+    label: "Self Service",
+    group: "Fleet",
+    description:
+      "Publish approved applications and scripts to a member-facing portal, and set its help links.",
   },
   {
     id: "integrations",

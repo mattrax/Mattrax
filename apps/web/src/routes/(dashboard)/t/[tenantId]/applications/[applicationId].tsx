@@ -323,6 +323,7 @@ export default function ApplicationDetailPage() {
   const [storefrontNotice, setStorefrontNotice] = createSignal<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = createSignal(false);
   const [notes, setNotes] = createSignal("");
+  const [selfServiceDescription, setSelfServiceDescription] = createSignal("");
   const [groupIds, setGroupIds] = createSignal<Set<string>>(new Set());
   const [userGroupIds, setUserGroupIds] = createSignal<Set<string>>(new Set());
   const [deviceIds, setDeviceIds] = createSignal<Set<string>>(new Set());
@@ -374,6 +375,7 @@ export default function ApplicationDetailPage() {
         })),
       );
       setNotes(value.notes ?? "");
+      setSelfServiceDescription(value.selfServiceDescription ?? "");
       setGroupIds(new Set(value.groups.map((group) => group.id)));
       setUserGroupIds(new Set(value.userGroups.map((group) => group.id)));
       setDeviceIds(new Set(value.devices.map((device) => device.id)));
@@ -472,6 +474,7 @@ export default function ApplicationDetailPage() {
             ...current,
             name: draft.name,
             notes: draft.notes,
+            selfServiceDescription: draft.selfServiceDescription,
             removeOnUnassign: draft.removeOnUnassign,
             installers: draft.installers.map((installer) =>
               installerFromDraft(
@@ -545,6 +548,7 @@ export default function ApplicationDetailPage() {
     const draft = {
       name: name(),
       notes: notes() || null,
+      selfServiceDescription: selfServiceDescription() || null,
       removeOnUnassign: removeOnUnassign(),
       expectedUpdatedAt: guard.expectedUpdatedAt(),
       installers: installers().map((installer) => ({ ...installer })),
@@ -1653,6 +1657,17 @@ export default function ApplicationDetailPage() {
                       class={textareaClass}
                       value={notes()}
                       onInput={(e) => setNotes(e.currentTarget.value)}
+                    />
+                  </Field>
+                  <Field
+                    label="Self Service description"
+                    hint="Shown to end users in the portal. Internal notes stay private."
+                  >
+                    <textarea
+                      disabled={!writable()}
+                      class={textareaClass}
+                      value={selfServiceDescription()}
+                      onInput={(e) => setSelfServiceDescription(e.currentTarget.value)}
                     />
                   </Field>
                   <label class="flex items-start gap-2.5 rounded-lg border border-border bg-surface p-3">

@@ -6,6 +6,7 @@ import { AzureOidc } from "./azureOidc.js";
 import { Db, schema } from "@mattrax/enterprise-core";
 import { appleRemotemanagementRedirect } from "./appleByod.js";
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
+import { ssoAutoProvisionedAccountValues } from "./ssoIdentity.js";
 import { ssoRoutes } from "./sso.js";
 import type { SsoRoutesOptions } from "./sso.js";
 
@@ -671,6 +672,22 @@ describe("Entra SSO callback failures", () => {
     expect(db.store.loginAttempt).toMatchObject([
       { accountId: "account-1", failureReason: "sso_rejected" },
     ]);
+  });
+
+  it("stamps auto-provisioned accounts as IdP-verified, not Mattrax-verified", () => {
+    const values = ssoAutoProvisionedAccountValues({
+      accountId: "account-victim",
+      email: "victim@corp.example",
+      authRevision: "revision-1",
+      timestamp: new Date(NOW),
+    });
+
+    expect(values).toMatchObject({
+      email: "victim@corp.example",
+      emailVerified: true,
+      emailVerifiedBy: "idp",
+      source: "sso",
+    });
   });
 
   it("redirects an unverified email domain", async () => {

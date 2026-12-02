@@ -155,6 +155,7 @@ export default defineConfig({
             { text: "Patch management", link: "/manage/patch-management" },
             { text: "Software catalogue", link: "/manage/software-catalogue" },
             { text: "Scripts", link: "/manage/scripts" },
+            { text: "Self Service", link: "/manage/self-service" },
             { text: "Restricted software", link: "/manage/restricted-software" },
             { text: "Endpoint security", link: "/manage/endpoint-security" },
             { text: "AI agents and MCP", link: "/manage/mcp" },
