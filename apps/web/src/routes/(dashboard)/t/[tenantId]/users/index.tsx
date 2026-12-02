@@ -6,8 +6,8 @@ import { EmptyState, LinkButton, Page, PageHeader } from "~/components/mdm/commo
 import { MdmPersistentColumnsTable } from "~/components/mdm/entity-table";
 import type { MdmColumn } from "~/components/mdm/entity-table";
 import { User } from "~/components/ui/app-icons";
-import { enterpriseQueries } from "~/lib/enterprise";
-import type { UserListRow } from "~/lib/enterprise";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { UserListRow } from "@mattrax/enterprise-domain/client";
 import { preloadPage } from "~/lib/page-data";
 import { useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";

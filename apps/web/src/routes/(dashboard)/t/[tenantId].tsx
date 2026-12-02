@@ -5,15 +5,12 @@ import { isServer } from "@solidjs/web";
 import { createEffect, Loading, Show } from "solid-js";
 import type { ParentProps } from "solid-js";
 import { authClient } from "~/lib/auth";
-import { meQueryOptions, resolveActiveTenant } from "~/lib/enterprise";
+import { meQueryOptions } from "~/lib/enterprise/queries";
+import { resolveActiveTenant } from "~/lib/enterprise/tenant-access";
 import { canonicalTenantParam } from "~/lib/tenant";
 import { errorTag, raisedFailure } from "~/lib/errors";
-import {
-  AccessDenied,
-  firstReadableTenantSection,
-  permissionForTenantPath,
-  useCan,
-} from "~/lib/permissions";
+import { AccessDenied, useCan } from "~/lib/permissions";
+import { firstReadableTenantSection, permissionForTenantPath } from "~/lib/settings-permissions";
 import { startTenantRealtime } from "~/lib/realtime";
 import { LoadingState } from "@mattrax/ui";
 

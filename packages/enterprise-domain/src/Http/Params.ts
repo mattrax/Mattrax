@@ -14,6 +14,7 @@ import {
   InvitationId,
   JobId,
   MigrationEntryId,
+  PatchPolicyId,
   PolicyId,
   PreRegistrationId,
   ReportId,
@@ -35,7 +36,10 @@ export { AppleUserActionName };
 
 export const IdParam = { id: Schema.String };
 
-export const TenantParam = { tenantId: TenantId.schema };
+/** Tenant path parameters, named so declaration emit references one shape. */
+export type TenantParamsSchema = Schema.Struct<{ readonly tenantId: typeof TenantId.schema }>;
+
+export const TenantParam: TenantParamsSchema = Schema.Struct({ tenantId: TenantId.schema });
 
 export const TenantJobParam = {
   tenantId: TenantId.schema,
@@ -65,6 +69,11 @@ export const TenantApplicationParam = {
 export const TenantScriptParam = {
   tenantId: TenantId.schema,
   id: ScriptId.schema,
+};
+
+export const TenantPatchPolicyParam = {
+  tenantId: TenantId.schema,
+  id: PatchPolicyId.schema,
 };
 
 export const TenantRestrictedSoftwareParam = {

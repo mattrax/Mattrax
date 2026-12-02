@@ -1,6 +1,6 @@
 import type { InfiniteData, QueryClient } from "@tanstack/solid-query";
-import { enterpriseKeys } from "~/lib/enterprise";
-import type { DeviceRow, Entity, MeResponse, RowFor } from "~/lib/enterprise";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import type { DeviceRow, Entity, MeResponse, RowFor } from "@mattrax/enterprise-domain/client";
 
 /** The shape every entity list endpoint returns. */
 type RowsResponse<T> = { rows: T[] };

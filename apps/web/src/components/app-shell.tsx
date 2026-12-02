@@ -67,7 +67,7 @@ import {
   User,
   UsersRound,
 } from "~/components/ui/app-icons";
-import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise";
+import { enterpriseQueries, meQueryOptions } from "~/lib/enterprise/queries";
 import {
   EMPTY_SIDEBAR_PREFERENCE,
   applySidebarDrag,
@@ -90,7 +90,8 @@ import { routes } from "~/lib/routes";
 import { supportUrl } from "~/lib/support-config-store";
 import { resolveLandingTenant } from "~/lib/tenant";
 import { announce, announcementText, Toaster } from "~/components/toast";
-import { firstReadableSettingsTab, tenantRoleName, useCan } from "~/lib/permissions";
+import { firstReadableSettingsTab } from "~/lib/settings-permissions";
+import { tenantRoleName, useCan } from "~/lib/permissions";
 import { settingsTabById } from "~/components/settings/settings-tabs";
 import { cn } from "~/lib/utils";
 import { isHydrated } from "~/lib/query-client";
@@ -176,8 +177,6 @@ export function rememberTenant(id: string | undefined) {
  * `announce` and the visible toast surface live in `~/components/toast`; the
  * re-export keeps the original import path working.
  */
-export { announce } from "~/components/toast";
-
 function TenantSwitcher(props: {
   activeId: string | undefined;
   userId: string | undefined;
@@ -575,6 +574,9 @@ function navFor(tenantId: string | undefined): NavItem[] {
       permission: "policies.read",
     }),
     item("applications", "Applications", tenant.applications(), Package, "tenant", {
+      permission: "applications.read",
+    }),
+    item("patch-management", "Patch management", tenant.patchPolicies(), RefreshCw, "tenant", {
       permission: "applications.read",
     }),
     item("scripts", "Scripts", tenant.scripts(), CommandIcon, "tenant", {
@@ -1047,7 +1049,7 @@ function SidebarPanel(props: {
               props.collapsed && "mx-auto size-8 justify-center px-0",
             )}
             aria-pressed={props.editing ? "true" : "false"}
-            aria-label={props.editing ? "Finish editing the sidebar" : "Edit the sidebar"}
+            aria-label={props.editing ? "Done editing the sidebar" : "Edit sidebar"}
             title={props.editing ? "Finish editing" : "Edit sidebar"}
             onClick={props.onToggleEditing}
           >
@@ -1261,11 +1263,6 @@ export function AppShell(props: {
     requestAnimationFrame(() => document.getElementById("main")?.focus({ preventScroll: true }));
   });
 
-  /**
-   * Switch tenants from the shell, which outlives the mobile navigation sheet.
-   * The switcher lives inside that sheet; navigating from the sheet's own
-   * component is lost when the sheet unmounts on close.
-   */
   /**
    * Switch tenants with a document navigation.
    *

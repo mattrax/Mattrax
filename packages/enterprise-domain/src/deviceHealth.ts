@@ -4,7 +4,7 @@ import type {
   DeviceHealthCounts,
   DeviceHealthLevel,
   DeviceHealthReason,
-} from "./enterprise.ts";
+} from "./Device.js";
 import { deriveDevicePresence } from "./devicePresence.ts";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

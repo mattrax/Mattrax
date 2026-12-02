@@ -15,12 +15,12 @@ import type { PlanLimitsConfig, RestrictedSoftwareProfileState } from "@mattrax/
 import type { EnterpriseDb } from "@mattrax/enterprise-core";
 import {
   DeviceHealthManagementApp,
-  appleSoftwareUpdateEnforcementDeclaration,
   appleSoftwareUpdateEnforcementSupported,
   deriveDeviceHealth,
   installerSkipReason,
+  isOsUpdateConfigurationKind,
   osPolicyPlatformForDevice,
-  osPolicyRuleFromRow,
+  osPolicyRuleFromConfiguration,
   resolveTenantBranding,
   selectInstaller,
   shouldApplyReportedName,
@@ -62,6 +62,8 @@ import {
   buildRemoveApplicationPayload,
   isAppleIpaUpload,
   verifyAppleAssetTokenEffect,
+  signAppleWatchPairingTokenEffect,
+  appleWatchPairingTokenExpiresAt,
 } from "@mattrax/dm-apple";
 import { serializePlist } from "@mattrax/plist";
 import { buildAdeEnrollmentProfile } from "./adeProfile.js";
@@ -76,7 +78,7 @@ import {
   isAppleMailKind,
   loadCertificateMaterials,
 } from "@mattrax/mdm-core";
-import { ApnsPrivateKeyJwk } from "./apnsKey.js";
+import { ApnsPrivateKeyJwk } from "@mattrax/crypto";
 import { parseManagedCertificates } from "./managedCertificates.js";
 import {
   planAppleRestrictedSoftwareCandidates,
@@ -112,7 +114,11 @@ import {
   profileDigest,
 } from "./legacyDelivery.js";
 import { policyApplicationKey } from "@mattrax/enterprise-domain";
-import { resolveAssignedScriptIds, scriptAgentToken } from "@mattrax/enterprise-domain";
+import {
+  parseScriptConfigurationKind,
+  resolveAssignedScriptIds,
+  scriptAgentToken,
+} from "@mattrax/enterprise-domain";
 import {
   InternalServerError,
   ManagementBackend,
@@ -131,11 +137,7 @@ import { certificateDeviceIdsFor, createWindowsBackend } from "@mattrax/mdm-wind
 import { assignedApplicationIdsForDevice } from "@mattrax/mdm-core";
 import { normalizeIssuedCertificateSerial } from "@mattrax/mdm-core";
 import { isPlistObject } from "@mattrax/mdm-core";
-import type {
-  PlistInput,
-  PlistObject,
-  WebhookDestinationPolicyService,
-} from "@mattrax/mdm-core";
+import type { PlistInput, PlistObject, WebhookDestinationPolicyService } from "@mattrax/mdm-core";
 import { parseDeviceInventory } from "@mattrax/mdm-core";
 import {
   APPLE_MANAGED_LOCAL_ADMIN_USERNAME,
@@ -221,19 +223,6 @@ const DEVICE_INFORMATION_CONFIGURATION_ID = "13DE3EE0-D5A8-46E9-B967-27E56A4D918
 const MANAGEMENT_DECLARATION_ID = "F8C4C3A1-2B6E-4D7F-A9E5-3C8B7D9E2F4A";
 
 const MANAGEMENT_DECLARATION_SERVER_TOKEN = "CFC79DC6-B2A3-434D-8F2A-E03E11197A67";
-
-/**
- * Built-in DDM software-update enforcement declaration.
- *
- * The declaration is generated from the tenant OS policy rather than stored
- * as a policy configuration, so an enforcing rule reaches every supervised
- * Apple device without the operator assigning a policy to a group.
- */
-export const OS_UPDATE_ENFORCEMENT_ACTIVATION_ID = "2E0D4D7C-6F16-4A8C-9D28-2B7C3A1F5E90";
-
-export const OS_UPDATE_ENFORCEMENT_ACTIVATION_SERVER_TOKEN = "B0F7C8A4-7D3E-42B1-8A5C-6C1E9D2F4A73";
-
-export const OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID = "C6A1E9D4-3B72-4F58-8E0A-7D5B2C4F1A96";
 
 /**
  * Base DDM status subscription. Devices also subscribe the platform-specific
@@ -590,6 +579,7 @@ const scopedConfigurations = (
       data: configuration.data,
       hash: configuration.hash ?? "",
       organizationId: device.organizationId,
+      ...(configuration.updatedAt !== undefined ? { updatedAt: configuration.updatedAt } : {}),
       scope: configuration.scope === "user" ? "user" : "device",
       groupId:
         configuration.scope === "group"
@@ -602,11 +592,53 @@ const scopedConfigurations = (
         apple: applePolicySupport,
       }),
     );
-    const delivered = scoped.delivered.filter(
+    const deliveryEligible = scoped.delivered.filter(
       (configuration) =>
         configuration.kind !== APPLE_LOCK_SCREEN_MESSAGE_CONFIGURATION_KIND &&
         isAppleConfigurationKind(configuration.kind),
     );
+
+    // An OS-update rule only becomes a declaration when the rule enforces, the
+    // device can apply Apple's declaration, and the device is supervised. A
+    // warn/off rule stays in the effective policy for compliance but must not
+    // put an empty configuration in the DDM set, which Apple would reject.
+    const osUpdateRows = deliveryEligible.filter((configuration) =>
+      isOsUpdateConfigurationKind(configuration.kind),
+    );
+    let osUpdateDeliverable = false;
+
+    if (
+      osUpdateRows.length > 0 &&
+      mode === "ddm" &&
+      appleSoftwareUpdateEnforcementSupported(device)
+    ) {
+      const [apple] = yield* db
+        .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+        .from(s.deviceApple)
+        .where(eq(s.deviceApple.deviceId, device.id))
+        .limit(1);
+
+      osUpdateDeliverable = apple?.enrollmentMode !== "user";
+    }
+
+    const delivered = deliveryEligible.filter((configuration) => {
+      if (!isOsUpdateConfigurationKind(configuration.kind)) return true;
+      if (!osUpdateDeliverable) return false;
+
+      const rule = osPolicyRuleFromConfiguration({
+        kind: configuration.kind,
+        data: configuration.data,
+        updatedAt: configuration.updatedAt ?? new Date(0),
+      });
+
+      // A macOS rule must never leak onto an iPhone just because both use the
+      // Apple transport; the kind encodes the family for exactly this check.
+      return (
+        rule?.platform === osPolicyPlatformForDevice(device) &&
+        rule.enforcement === "enforce" &&
+        rule.minimumVersion !== null
+      );
+    });
     const skipped = [...scoped.skipped];
 
     // A restored policy has public certificate metadata but no sealed PKCS#12
@@ -712,81 +744,6 @@ const deviceTokenFor = (deviceId: string) =>
     return apple?.deviceToken ?? deviceId;
   }).pipe(Effect.mapError(internal));
 
-type OsUpdateEnforcement = {
-  readonly serverToken: string;
-  readonly declaration: NonNullable<ReturnType<typeof appleSoftwareUpdateEnforcementDeclaration>>;
-};
-
-/**
- * The tenant OS policy compiled to a DDM declaration for one device.
- *
- * Delivery conditions are deliberately conservative: only DDM devices whose
- * OS Apple supports, whose enrolment is supervised, and whose platform rule is
- * `enforce` get the declaration. Everything else is left to the explicit
- * `ScheduleOSUpdate` fallback. A `warn` rule changes no device, so it emits
- * nothing. The server token is derived from the rule and its timestamp, so a
- * rule edit (including a deferral restart) makes the device fetch it again.
- */
-const osUpdateEnforcementForDevice = (
-  device: DeviceRow,
-  mode: "ddm" | "legacy",
-): Effect.Effect<OsUpdateEnforcement | null, ReturnType<typeof internal>, Db> =>
-  Effect.gen(function* () {
-    if (mode !== "ddm") return null;
-
-    const platform = osPolicyPlatformForDevice(device);
-
-    if (!platform || platform === "windows" || platform === "android") return null;
-
-    if (!appleSoftwareUpdateEnforcementSupported(device)) return null;
-
-    const db = yield* Db;
-
-    const [apple] = yield* db
-      .select({ enrollmentMode: s.deviceApple.enrollmentMode })
-      .from(s.deviceApple)
-      .where(eq(s.deviceApple.deviceId, device.id))
-      .limit(1);
-
-    // A user-enrolled device is BYOD and cannot apply a system-scoped,
-    // supervised declaration. Apple only allows supervised enrolment.
-    if (apple?.enrollmentMode === "user") return null;
-
-    const [row] = yield* db
-      .select({
-        platform: s.tenantOsPolicy.platform,
-        minimumVersion: s.tenantOsPolicy.minimumVersion,
-        enforcement: s.tenantOsPolicy.enforcement,
-        deferralDays: s.tenantOsPolicy.deferralDays,
-        updatedAt: s.tenantOsPolicy.updatedAt,
-      })
-      .from(s.tenantOsPolicy)
-      .where(
-        and(
-          eq(s.tenantOsPolicy.organizationId, device.organizationId),
-          eq(s.tenantOsPolicy.platform, platform),
-        ),
-      )
-      .limit(1);
-
-    if (!row) return null;
-
-    const declaration = appleSoftwareUpdateEnforcementDeclaration(osPolicyRuleFromRow(row));
-
-    if (!declaration) return null;
-
-    const serverToken = (yield* hashTokenEffect(
-      JSON.stringify({
-        identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-        platform,
-        updatedAt: row.updatedAt.toISOString(),
-        declaration,
-      }),
-    )).toUpperCase();
-
-    return { declaration, serverToken };
-  }).pipe(Effect.mapError(internal));
-
 const declarationItemsForDevice = (
   device: DeviceRow,
   deviceToken: string,
@@ -849,23 +806,6 @@ const declarationItemsForDevice = (
         { concurrency: DECLARATION_TOKEN_CONCURRENCY },
       )),
     ];
-
-    // The tenant OS policy is a system declaration, not a policy
-    // configuration: every supervised DDM device gets the same enforcement
-    // target without an assignment. Its activation is separate from the
-    // device-information activation so the two tokens change independently.
-    const osUpdateEnforcement = yield* osUpdateEnforcementForDevice(device, mode);
-
-    if (osUpdateEnforcement) {
-      activations.push({
-        identifier: OS_UPDATE_ENFORCEMENT_ACTIVATION_ID,
-        serverToken: OS_UPDATE_ENFORCEMENT_ACTIVATION_SERVER_TOKEN,
-      });
-      configurations.push({
-        identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-        serverToken: osUpdateEnforcement.serverToken,
-      });
-    }
 
     // Intentionally fatal for the same reason as the configuration tokens.
     const assets = yield* Effect.forEach(
@@ -1078,9 +1018,7 @@ const declarationTokensForItems = (
   items: DdmDeclarationItems,
 ): Effect.Effect<DdmTokens, AppleDeclarationTokenError> => {
   const categoryToken = (category: keyof DdmDeclarationItems) =>
-    hashTokenEffect(
-      items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
-    );
+    hashTokenEffect(items[category].map((item) => `${item.identifier}_MTTX_${item.serverToken}`));
 
   return Effect.all(
     {
@@ -2817,20 +2755,22 @@ const newestSuccessfulProfileCommandId = (
 ): Effect.Effect<string | null, unknown, Db> =>
   Effect.gen(function* () {
     const db = yield* Db;
-    const [row] = yield* db
-      .select({ id: s.deviceCommand.id })
-      .from(s.deviceCommand)
-      .where(
-        and(
-          eq(s.deviceCommand.deviceId, deviceId),
-          inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
-          eq(s.deviceCommand.status, "succeeded"),
-        ),
-      )
-      // Tie-break on the id so two commands written in the same millisecond
-      // still resolve deterministically.
-      .orderBy(desc(s.deviceCommand.createdAt), desc(s.deviceCommand.id))
-      .limit(1);
+    const [row] = yield* (
+      db
+        .select({ id: s.deviceCommand.id })
+        .from(s.deviceCommand)
+        .where(
+          and(
+            eq(s.deviceCommand.deviceId, deviceId),
+            inArray(s.deviceCommand.requestType, ["InstallProfile", "RemoveProfile"]),
+            eq(s.deviceCommand.status, "succeeded"),
+          ),
+        )
+        // Tie-break on the id so two commands written in the same millisecond
+        // still resolve deterministically.
+        .orderBy(desc(s.deviceCommand.createdAt), desc(s.deviceCommand.id))
+        .limit(1)
+    );
 
     return row?.id ?? null;
   });
@@ -3543,10 +3483,24 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
           .from(s.groupDevice)
           .where(eq(s.groupDevice.deviceId, device.id));
 
-        const assigned = resolveAssignedScriptIds(assignments, {
-          deviceId: device.id,
-          groupIds: new Set(memberships.map((row) => row.groupId)),
-        });
+        const assigned = new Set(
+          resolveAssignedScriptIds(assignments, {
+            deviceId: device.id,
+            groupIds: new Set(memberships.map((row) => row.groupId)),
+          }),
+        );
+
+        // Policy delivery is the primary path: a script configuration kind
+        // resolves through scope, priority and exclusion like any other
+        // setting. `script_assignment` rows remain a compatibility shim, so
+        // the two sources are unioned and a script still runs once.
+        const effective = yield* resolveEffectivePolicyForDevice(db, device);
+
+        for (const configuration of effective.configurations) {
+          const scriptId = parseScriptConfigurationKind(configuration.kind);
+
+          if (scriptId) assigned.add(scriptId);
+        }
 
         const candidates = scripts.filter((script) => assigned.has(script.id));
 
@@ -3610,7 +3564,8 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               name: script.name,
               description: script.description,
               language: script.language,
-              body: script.body,
+              // TypeScript is compiled at save time; the device runs JavaScript.
+              body: script.compiledBody ?? script.body,
               runAs: script.runAs,
               timeoutSeconds: script.timeoutSeconds,
               environment: (environment ?? []).map(({ name, value, secret }) => ({
@@ -5303,6 +5258,59 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
         provideDb(
           Effect.gen(function* () {
             return yield* Effect.gen(function* () {
+              if (Predicate.isTagged("WatchPairing")(event)) {
+                // Bind the request to the certificate that is actually on the
+                // connection. The plist's PhoneUDID is caller-controlled, so a
+                // plain lookup by that UDID would let any enrolled device ask
+                // for another phone's watch pairing token.
+                const phone = yield* findDeviceByScope(scope, true);
+
+                if (!phone || phone.status !== "enrolled" || phone.dmIdentifier !== event.phoneUdid)
+                  return yield* Effect.fail(new UnknownDevice());
+
+                // A User Enrollment (BYOD) phone is not supervised, so Apple's
+                // watch pairing prerequisites cannot be met.
+                const [phoneApple] = yield* db
+                  .select({ enrollmentMode: s.deviceApple.enrollmentMode })
+                  .from(s.deviceApple)
+                  .where(eq(s.deviceApple.deviceId, phone.id))
+                  .limit(1);
+
+                if (phoneApple?.enrollmentMode === "user")
+                  return yield* Effect.fail(new UnknownDevice());
+
+                // The profile capability is only advertised when the tenant
+                // opted in and ABM is connected. Enforce the same gate at
+                // runtime: disabling the flag or disconnecting ABM must stop
+                // an already-provisioned profile from minting tokens.
+                const [organization] = yield* db
+                  .select({
+                    watchEnabled: s.organization.appleWatchEnrollmentEnabled,
+                    abmConfigured: s.appleBusinessManager.organizationId,
+                  })
+                  .from(s.organization)
+                  .leftJoin(
+                    s.appleBusinessManager,
+                    eq(s.appleBusinessManager.organizationId, s.organization.id),
+                  )
+                  .where(eq(s.organization.id, phone.organizationId))
+                  .limit(1);
+
+                if (!organization?.watchEnabled || !organization.abmConfigured)
+                  return yield* Effect.fail(new UnknownDevice());
+
+                if (!authSecret) return yield* Effect.fail(new InternalServerError());
+
+                const pairingToken = yield* signAppleWatchPairingTokenEffect(authSecret, {
+                  phoneUdid: event.phoneUdid,
+                  watchUdid: event.watchUdid,
+                  securityToken: event.securityToken,
+                  expiresAt: appleWatchPairingTokenExpiresAt(),
+                }).pipe(Effect.mapError(() => new InternalServerError()));
+
+                return { pairingToken };
+              }
+
               if (Predicate.isTagged("Authenticate")(event)) {
                 const organizationId = certificateOu(scope.identityCertificate);
 
@@ -5571,6 +5579,13 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     );
                 }
 
+                const watchPairingFields = event.watchPairing
+                  ? {
+                      pairedPhoneUdid: event.watchPairing.phoneUdid,
+                      pairedAt: now(),
+                    }
+                  : {};
+
                 yield* db
                   .insert(s.deviceApple)
                   .values({
@@ -5583,6 +5598,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                     unlockToken: null,
                     deviceToken: TokenId.make() + TokenId.make(),
                     tokenUpdatedAt: null,
+                    ...watchPairingFields,
                   })
                   .onDuplicateKeyUpdate({
                     set: {
@@ -5594,6 +5610,7 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                       unlockToken: null,
                       deviceToken: TokenId.make() + TokenId.make(),
                       tokenUpdatedAt: null,
+                      ...watchPairingFields,
                     },
                   });
                 yield* bindAppleIdentityCertificate(
@@ -7143,9 +7160,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             ).pipe(Effect.mapError(internal));
 
             const token = yield* hashTokenEffect(
-              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-              ),
+              [
+                ...items.activations,
+                ...items.configurations,
+                ...items.assets,
+                ...items.management,
+              ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
             );
 
             if (device.ddmDeclarationsToken === token) return { _tag: "Idle" as const };
@@ -7291,7 +7311,11 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
 
       getAppleDeclarationItems: (
         scope: CheckinScope,
-      ): Effect.Effect<DdmDeclarationItems, UnknownDevice | InternalServerError, HttpClient.HttpClient> =>
+      ): Effect.Effect<
+        DdmDeclarationItems,
+        UnknownDevice | InternalServerError,
+        HttpClient.HttpClient
+      > =>
         provideDb(
           Effect.gen(function* () {
             const device = yield* requireDevice(scope);
@@ -7375,9 +7399,12 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
             ).pipe(Effect.mapError(internal));
 
             const token = yield* hashTokenEffect(
-              [...items.activations, ...items.configurations, ...items.assets, ...items.management].map(
-                (item) => `${item.identifier}_MTTX_${item.serverToken}`,
-              ),
+              [
+                ...items.activations,
+                ...items.configurations,
+                ...items.assets,
+                ...items.management,
+              ].map((item) => `${item.identifier}_MTTX_${item.serverToken}`),
             );
 
             if (device.ddmDeclarationsToken !== token)
@@ -7527,19 +7554,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
               };
             }
 
-            if (type === "activation" && identifier === OS_UPDATE_ENFORCEMENT_ACTIVATION_ID) {
-              const enforcement = yield* osUpdateEnforcementForDevice(device, mode);
-
-              if (!enforcement) return null;
-
-              return {
-                Type: "com.apple.activation.simple",
-                Identifier: OS_UPDATE_ENFORCEMENT_ACTIVATION_ID,
-                ServerToken: OS_UPDATE_ENFORCEMENT_ACTIVATION_SERVER_TOKEN,
-                Payload: { StandardConfigurations: [OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID] },
-              };
-            }
-
             if (type === "activation") {
               const { configurations: rows } = yield* scopedConfigurations(device, mode).pipe(
                 Effect.mapError(internal),
@@ -7568,19 +7582,6 @@ export class ManagementBackendEnterpriseLive extends ManagementBackend {
                 Identifier: DEVICE_INFORMATION_CONFIGURATION_ID,
                 ServerToken: yield* deviceInformationConfigurationTokenEffect(statusItems),
                 Payload: { StatusItems: statusItems.map((Name) => ({ Name })) },
-              };
-            }
-
-            if (type === "configuration" && identifier === OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID) {
-              const enforcement = yield* osUpdateEnforcementForDevice(device, mode);
-
-              if (!enforcement) return null;
-
-              return {
-                Type: enforcement.declaration.Type,
-                Identifier: OS_UPDATE_ENFORCEMENT_CONFIGURATION_ID,
-                ServerToken: enforcement.serverToken,
-                Payload: enforcement.declaration.Payload,
               };
             }
 

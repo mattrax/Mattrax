@@ -330,6 +330,18 @@ export const DeviceSearchQuery = Schema.Struct({
    * four-digit year.
    */
   q: Schema.optional(Schema.String),
+  /**
+   * How `q` is matched.
+   *
+   * `substring` (the API default) keeps the historical `LIKE '%text%'` coverage
+   * across every searchable column. Selective terms use the ngram FULLTEXT
+   * index with LIKE verification; broad or very short terms keep LIKE.
+   * `prefix` matches `LIKE 'text%'` through per-column `UNION ALL` branches on
+   * the tenant-leading indexes for name, serial and dmIdentifier. The device
+   * table offers it as an opt-in "Starts with" mode. See
+   * `docs/manage/devices.md`.
+   */
+  match: Schema.optional(Schema.Literals(["substring", "prefix"])),
   /** Shareable structured filter encoded by `formatDeviceQueryText`. */
   query: Schema.optional(Schema.String),
   status: Schema.optional(DeviceStatus),

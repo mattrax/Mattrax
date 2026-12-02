@@ -6,9 +6,9 @@ export const SIDEBAR_SECTION_PREFIX = "section:";
 export const SIDEBAR_DASHBOARD_PREFIX = "dashboard:";
 
 /**
- * The built-in tenant sections that can appear in the rail. Keep this in sync
- * with `navFor` in `apps/web/src/components/app-shell.tsx`; Settings is not
- * part of the scrollable rail and cannot be reordered.
+ * The built-in tenant sections that can appear in the rail, in rail order.
+ * `app-shell.test.ts` checks that `navFor` renders exactly these; Settings is
+ * not part of the scrollable rail and cannot be reordered.
  */
 export const SIDEBAR_SECTION_IDS = [
   "overview",
@@ -18,6 +18,7 @@ export const SIDEBAR_SECTION_IDS = [
   "groups",
   "policies",
   "applications",
+  "patch-management",
   "scripts",
   "self-service",
   "restricted-software",

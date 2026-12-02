@@ -277,7 +277,6 @@ export const mergeAttributeValues = (input: {
 const visibleDefinitions = (definitions: ReadonlyArray<AttributeDefinition>) =>
   definitions.flatMap((definition) => (definition.visibility === "visible" ? [definition] : []));
 
-/** CSV columns for the tenant's visible attributes, after the standard columns. */
 export const attributeCsvHeaders = (definitions: ReadonlyArray<AttributeDefinition>) =>
   visibleDefinitions(definitions).map((definition) => `attribute:${definition.key}`);
 

@@ -89,6 +89,11 @@ contain symbol names.
 
 - Docker 24 or newer, on a `linux/amd64` host (or emulation).
 - A MySQL 26.10 database. `apps/docker/docker-compose.yml` starts one next to the app.
+  Device text search needs InnoDB FULLTEXT with the `ngram` parser and
+  `ngram_token_size=2` (the compose file pins it); MySQL-compatible proxies
+  without FULLTEXT (for example PlanetScale/Vitess) are unsupported. The
+  setting is read at server start, so recreate the container rather than
+  changing it live.
 - An HTTPS reverse proxy in front of the container. `ORIGIN` must be `https://`,
   because WebAuthn passkeys and email magic links require a secure origin.
 
@@ -513,6 +518,16 @@ deployment exposes.
   `mattrax-mysql` volume: dump from the old container with
   `mysqldump --databases mattrax`, start 26.10 with an empty volume, and load the
   dump before starting the app. A development stack can simply recreate the volume.
+- **Device search FULLTEXT upgrade.** The device-search migration adds a
+  stored generated column, backfills `search_org`, and builds a FULLTEXT
+  index. MySQL rebuilds the `device` table (COPY algorithm) and then builds the
+  FTS index, so schedule a maintenance window proportional to fleet size. The
+  migration is guarded/resumable: triggers are installed before the backfill,
+  each step checks `information_schema`, and re-running it skips completed
+  steps. The UPDATE trigger only recomputes `search_org` when
+  `organization_id` changes, so a normal check-in pays the equality check
+  (about 21 µs/row over 1,000 local updates) rather than the normalisation
+  regexp. The FTS columns/index/triggers are outside the drizzle snapshot.
 - **Backups.** Back up MySQL and the `mattrax-data` volume. The volume holds
   tenant file uploads, configuration profiles, app packages and backups created
   by the scheduled job.

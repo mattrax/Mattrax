@@ -23,7 +23,7 @@ import type { RegistrationPayload } from "./auth";
 import type { BulkResult } from "./bulk-members";
 import { HEALTH_LEVELS } from "./device-health";
 import type { HealthLevel } from "./device-health";
-import type { ApplicationInstallerPayload } from "./enterprise";
+import type { ApplicationInstallerPayload } from "~/lib/enterprise/applications";
 import type { AdministratorRoleChoice, RoleChoice } from "./role-choice";
 import {
   DEVICE_ACTIVATION_FILTERS,

@@ -2,12 +2,27 @@ import { BackupId, EnrollmentId, JobId } from "@mattrax/crypto";
 import type { RouteParam, EnterpriseRequestContext } from "./transport";
 import { required, endpoint, cutoverEndpoint, download } from "./transport";
 import { Schema } from "effect";
-import type { CutoverExportRequest, CutoverImportRequest, CutoverPreviewRequest, CutoverPreflightQuery, TenantImportRequest, BackupUploadRestorePreviewResponse, TenantJobInfo, TenantJobListQuery, TenantJobStarted } from "@mattrax/enterprise-domain/client";
+import type {
+  CutoverExportRequest,
+  CutoverImportRequest,
+  CutoverPreviewRequest,
+  CutoverPreflightQuery,
+  TenantImportRequest,
+  BackupUploadRestorePreviewResponse,
+  TenantJobInfo,
+  TenantJobListQuery,
+  TenantJobStarted,
+} from "@mattrax/enterprise-domain/client";
 
 /** Tenants, backups, import/export, cutover and onboarding. */
 export const createTenantsClient = () => ({
   getEnrollment: (id: RouteParam, code?: string) =>
-    endpoint((api) => api.getEnrollment({ params: { id: EnrollmentId.fromParam(required(id, "id")) }, query: { code } })),
+    endpoint((api) =>
+      api.getEnrollment({
+        params: { id: EnrollmentId.fromParam(required(id, "id")) },
+        query: { code },
+      }),
+    ),
   listTenants: (context: EnterpriseRequestContext = {}) =>
     endpoint((api) => api.listTenants({}), { ...context }),
   createTenant: (payload: {
@@ -106,7 +121,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.pinTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-pin" },
     ),
@@ -115,7 +133,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.unpinTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-pin" },
     ),
@@ -124,7 +145,10 @@ export const createTenantsClient = () => ({
     endpoint(
       (api) =>
         api.deleteTenantBackup({
-          params: { tenantId: required(tenantId, "tenantId"), id: BackupId.fromParam(required(id, "id")) },
+          params: {
+            tenantId: required(tenantId, "tenantId"),
+            id: BackupId.fromParam(required(id, "id")),
+          },
         }),
       { stepUp: "backup-delete" },
     ),
@@ -188,6 +212,9 @@ export const createTenantsClient = () => ({
       metadata: Record<string, Schema.Json> | null;
       appStoreRegion: string | null;
       autoUnlinkUnavailableApplications: boolean;
+      applicationUsageEnabled: boolean;
+      applicationUsageRetentionDays: number;
+      appleWatchEnrollmentEnabled: boolean;
     }>,
   ) =>
     endpoint((api) =>

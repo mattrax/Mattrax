@@ -8,7 +8,8 @@ import { Page } from "~/components/mdm/common";
 import { Button, Card } from "@mattrax/ui";
 import { Sparkles } from "~/components/ui/app-icons";
 import { errorMessage } from "~/lib/errors";
-import { enterprise, meQueryOptions } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { meQueryOptions } from "~/lib/enterprise/queries";
 import { authClient } from "~/lib/auth";
 import {
   parsePolicyDraft,

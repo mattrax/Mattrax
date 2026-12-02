@@ -13,8 +13,10 @@ import {
 } from "~/components/mdm/common";
 import { CommandIcon, Sparkles, MonitorSmartphone, ShieldCheck } from "~/components/ui/app-icons";
 import { toast, toastFailure } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { SelfServiceApplication, SelfServiceScript } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { SelfServiceApplication, SelfServiceScript } from "@mattrax/enterprise-domain/client";
 import { preloadPage } from "~/lib/page-data";
 import { AccessDenied, useCan } from "~/lib/permissions";
 import { queryClient } from "~/lib/query-client";

@@ -5,13 +5,10 @@ import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceRow, DeviceSearchRow, GroupRow } from "@mattrax/enterprise-domain/client";
-import {
-  cacheEntityRows,
-  enterpriseKeys,
-  enterpriseQueries,
-  entitySummaryPlaceholder,
-} from "~/lib/enterprise";
-import type { EnterpriseRequestContext } from "~/lib/enterprise";
+import { cacheEntityRows, entitySummaryPlaceholder } from "~/lib/enterprise/entity-cache";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { EnterpriseRequestContext } from "~/lib/enterprise/transport";
 
 const tenantId = "tenant-1";
 

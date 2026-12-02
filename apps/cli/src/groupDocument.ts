@@ -11,7 +11,7 @@ import type {
 } from "@mattrax/enterprise-domain/client";
 import { DynamicGroupKind, DynamicGroupRules } from "@mattrax/enterprise-domain/client";
 import type { DeviceRow, GroupNode, GroupRow, PolicyRow } from "@mattrax/enterprise-domain/client";
-import { CliFailure } from "./settings.ts";
+import { CliFailure } from "./failure.ts";
 import { formatPolicyIssues, stableJson } from "./policyDocument.ts";
 import type { PolicyDocumentIssue } from "./policyDocument.ts";
 

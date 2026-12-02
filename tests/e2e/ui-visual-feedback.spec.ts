@@ -74,7 +74,7 @@ test.describe("UI visual feedback", () => {
     const tenant = await bootstrapFreshTenant(page, "Badge Contrast Tenant");
 
     // Original case: "success badges meet contrast in light and dark themes".
-    await page.route("**/api/v1/tenants/*/users", (route) =>
+    await page.route("**/api/v1/tenants/*/users*", (route) =>
       route.fulfill({
         json: {
           rows: [
@@ -89,6 +89,7 @@ test.describe("UI visual feedback", () => {
               deviceCount: 0,
             },
           ],
+          total: 1,
         },
       }),
     );
@@ -123,7 +124,9 @@ test.describe("UI visual feedback", () => {
       await expect(page.locator('[data-success-badge="active"]')).toBeVisible();
       await expectNoContrastViolations(page, '[data-success-badge="active"]');
 
-      await gotoHydrated(page, `/t/${tenant.id}/settings/management`);
+      // The per-OS Management split keeps the enrollment status chip on the
+      // Windows page; `/settings/management` now lands on Apple.
+      await gotoHydrated(page, `/t/${tenant.id}/settings/management/windows`);
       await expect(
         page.locator('[data-status-tone="success"]').filter({ hasText: "Enrollment available" }),
       ).toBeVisible();

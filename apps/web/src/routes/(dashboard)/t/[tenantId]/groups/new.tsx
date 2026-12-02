@@ -13,8 +13,10 @@ import GroupRuleBuilder from "~/components/mdm/group-rules";
 import { Badge } from "@mattrax/ui";
 import { Button } from "@mattrax/ui";
 import { Input } from "@mattrax/ui";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { DynamicGroupKind, DynamicGroupRules } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { DynamicGroupKind, DynamicGroupRules } from "@mattrax/enterprise-domain/client";
 import { AccessDenied, useCan } from "~/lib/permissions";
 
 export default function NewGroupPage() {

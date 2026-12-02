@@ -7,8 +7,6 @@
 
 import type { AppleByodDomainOption } from "@mattrax/enterprise-domain";
 
-export type { AppleByodDomainOption } from "@mattrax/enterprise-domain";
-
 /** FQDN without scheme, path, port or trailing dot; null when invalid. */
 export const normalizeAppleByodDomain = (value: string | null | undefined) => {
   const trimmed = value?.trim().toLowerCase().replace(/\.$/, "");
@@ -65,20 +63,15 @@ export const appleByodBlockers = (input: {
     blockers.push(
       "Choose a verified domain. The Managed Apple Account domain must answer the discovery document.",
     );
-    else if (!input.domains.some((option) => option.domain === input.domain))
-      blockers.push(
-        input.domain + " is not a verified domain for this tenant. Refresh Entra domains.",
-      );
+  else if (!input.domains.some((option) => option.domain === input.domain))
+    blockers.push(
+      input.domain + " is not a verified domain for this tenant. Refresh Entra domains.",
+    );
 
-    if (
-      input.hosted &&
-      input.domain &&
-      input.deploymentHost &&
-      input.domain !== input.deploymentHost
-    )
-      blockers.push(
-        "Custom tenant hostnames are not available on Mattrax Cloud yet (issues 460 and 526). Account-driven enrollment needs a self-hosted deployment on the tenant's domain.",
-      );
+  if (input.hosted && input.domain && input.deploymentHost && input.domain !== input.deploymentHost)
+    blockers.push(
+      "Custom tenant hostnames are not available on Mattrax Cloud yet (issues 460 and 526). Account-driven enrollment needs a self-hosted deployment on the tenant's domain.",
+    );
 
   if (!input.ssoEnabled)
     blockers.push("Enable Microsoft Entra single sign-on. Account-driven enrollment uses it.");
@@ -94,9 +87,7 @@ export const appleByodExposure = (input: {
   readonly enabled: boolean;
   readonly hardwareValidationRequired: boolean;
   readonly hardwareValidatedAt: Date | null;
-}) =>
-  input.enabled &&
-  (!input.hardwareValidationRequired || input.hardwareValidatedAt !== null);
+}) => input.enabled && (!input.hardwareValidationRequired || input.hardwareValidatedAt !== null);
 
 /**
  * Why an access token cannot be redeemed, or null when it is valid.

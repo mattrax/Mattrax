@@ -7,8 +7,6 @@ import type {
 } from "@mattrax/management-backend";
 import type { PlistValue } from "@mattrax/plist";
 
-export { PlistParseError, PlistSerializeError } from "@mattrax/plist";
-
 export class MdmError extends Data.TaggedError("MdmError")<{ message: string; cause?: unknown }> {}
 
 export class DeviceNotFound extends Data.TaggedError("DeviceNotFound")<{ deviceId: string }> {}
@@ -66,9 +64,49 @@ export const AuthenticatePlist = Schema.Struct({
   Model: Schema.optional(Schema.String),
   ModelName: Schema.optional(Schema.String),
   ProductName: Schema.optional(Schema.String),
+  /**
+   * Apple Watch pairing token. Apple documents it inside `MachineInfo`; some
+   * watchOS builds put the key at the top level of the Authenticate body, so
+   * both shapes are accepted.
+   */
+  PAIRING_TOKEN: Schema.optional(Schema.Union([Schema.String, Schema.Uint8Array])),
+  MachineInfo: Schema.optional(
+    Schema.Struct({
+      PAIRING_TOKEN: Schema.optional(Schema.Union([Schema.String, Schema.Uint8Array])),
+      PRODUCT: Schema.optional(Schema.String),
+      OS_VERSION: Schema.optional(Schema.String),
+      SERIAL: Schema.optional(Schema.String),
+    }),
+  ),
 });
 
 export type AuthenticatePlist = typeof AuthenticatePlist.Type;
+
+/** Apple Watch model identifiers (for example `Watch6,1`). */
+export const isAppleWatchModel = (model: string | null | undefined): boolean =>
+  /^Watch\d+,\d+$/i.test(model?.trim() ?? "");
+
+/**
+ * The watch pairing token from either shape Apple sends, and the model the
+ * request names. A watch is rejected before the backend unless the token is
+ * valid; an iPhone is unaffected.
+ */
+export const appleWatchAuthenticate = (auth: AuthenticatePlist) => {
+  const model = auth.Model ?? auth.ModelName ?? auth.ProductName ?? auth.MachineInfo?.PRODUCT;
+  const rawToken = auth.PAIRING_TOKEN ?? auth.MachineInfo?.PAIRING_TOKEN;
+  const pairingToken =
+    typeof rawToken === "string"
+      ? rawToken.trim()
+      : rawToken instanceof Uint8Array
+        ? new TextDecoder().decode(rawToken).trim()
+        : undefined;
+
+  return {
+    isWatch: isAppleWatchModel(model),
+    model,
+    pairingToken: pairingToken || undefined,
+  };
+};
 
 export const TokenUpdatePlist = Schema.Struct({
   MessageType: Schema.Literal("TokenUpdate"),
@@ -397,8 +435,8 @@ export type DdmDeclarationItemsResponseMatchesCanonical = Assert<
 >;
 
 // The per-type tokens are backend bookkeeping; only the combined declarations
-// token crosses to the device. A new canonical field must still be classified
-// here instead of being dropped silently.
+// token crosses to the device. `satisfies` forces new canonical fields to be
+// classified here instead of being dropped silently.
 const ddmTokensKeys = {
   declarationsToken: "DeclarationsToken",
 } as const satisfies WireKeys<

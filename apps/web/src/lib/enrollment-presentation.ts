@@ -1,6 +1,10 @@
 import { Schema } from "effect";
 import { DEFAULT_SUPPORT_EMAIL } from "@mattrax/enterprise-domain/client";
-import type { AndroidEnrollment, PlatformEnrollment, WindowsEnrollment } from "~/lib/enterprise";
+import type {
+  AndroidEnrollment,
+  PlatformEnrollment,
+  WindowsEnrollment,
+} from "@mattrax/enterprise-domain/client";
 import type { EnrollmentPlatform } from "~/lib/enrollment-platform";
 
 export type EnrollmentLinkProblemStatus = "expired" | "invalid" | "unavailable";

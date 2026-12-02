@@ -5,8 +5,10 @@ import { Button, Checkbox, Input, Textarea } from "@mattrax/ui";
 import { EmptyState, ErrorText, Panel, PageSkeleton, QueryError } from "~/components/mdm/common";
 import { Plus, X } from "~/components/ui/app-icons";
 import { toast, toastFailure } from "~/components/toast";
-import { enterprise, enterpriseKeys, enterpriseQueries } from "~/lib/enterprise";
-import type { SelfServiceAdminItem, SelfServiceLink } from "~/lib/enterprise";
+import { enterprise } from "~/lib/enterprise/clients";
+import { enterpriseKeys } from "~/lib/enterprise/keys";
+import { enterpriseQueries } from "~/lib/enterprise/queries";
+import type { SelfServiceAdminItem, SelfServiceLink } from "@mattrax/enterprise-domain/client";
 import { useCan } from "~/lib/permissions";
 
 const linkId = () =>

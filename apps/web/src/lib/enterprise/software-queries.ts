@@ -26,6 +26,24 @@ export const createSoftwareQueries = (api: Enterprise) => {
       queryFn: () => api.listScripts(tenantId),
       enabled: Boolean(tenantId) && !isServer,
     }),
+  patchPolicies: (tenantId: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.patchPolicies(tenantId),
+      queryFn: () => api.listPatchPolicies(tenantId),
+      enabled: Boolean(tenantId) && !isServer,
+    }),
+  patchPolicy: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.patchPolicy(tenantId, id),
+      queryFn: () => api.getPatchPolicy(tenantId, id),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
+  devicePatchStatus: (tenantId: RouteParam, id: RouteParam) =>
+    enterpriseQueryOptions({
+      queryKey: enterpriseKeys.devicePatchStatus(tenantId, id),
+      queryFn: () => api.getDevicePatchStatus(tenantId, id),
+      enabled: Boolean(tenantId && id) && !isServer,
+    }),
   restrictedSoftware: (tenantId: RouteParam) =>
     enterpriseQueryOptions({
       queryKey: enterpriseKeys.restrictedSoftware(tenantId),

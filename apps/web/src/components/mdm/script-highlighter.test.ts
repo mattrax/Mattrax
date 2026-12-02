@@ -21,6 +21,18 @@ describe("script highlighter", () => {
     expect(powershell).toContain("Get-ChildItem");
   });
 
+  it("highlights TypeScript", async () => {
+    const html = await highlightScript(
+      'interface Report { ok: boolean }\nconst report: Report = { ok: true };',
+      "typescript",
+      "dark",
+    );
+
+    expect(colouredSpans(html)).toBeGreaterThan(0);
+    expect(html).toContain("interface");
+    expect(html).toContain("boolean");
+  });
+
   it("resolves a different theme without reloading the grammars", async () => {
     const light = await highlightScript("echo hello", "bash", "light");
     const dark = await highlightScript("echo hello", "bash", "dark");

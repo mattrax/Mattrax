@@ -1,7 +1,7 @@
 import type { DirectorySyncCounts } from "@mattrax/enterprise-domain/client";
 import { describe, expect, it } from "vitest";
 import {
-  DIRECTORY_SYNC_STALE_MS,
+  ENTRA_SYNC_STALE_MS,
   directorySyncProgress,
   directorySyncRunIsStale,
   formatDirectorySyncCounts,
@@ -51,7 +51,7 @@ describe("directorySyncRunIsStale", () => {
     expect(
       directorySyncRunIsStale({
         remoteStatus: "running",
-        lastAttemptedAt: new Date(now - DIRECTORY_SYNC_STALE_MS - 1).toISOString(),
+        lastAttemptedAt: new Date(now - ENTRA_SYNC_STALE_MS - 1).toISOString(),
         now,
       }),
     ).toBe(true);

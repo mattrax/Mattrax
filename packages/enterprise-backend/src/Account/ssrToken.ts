@@ -14,12 +14,6 @@ import type { SsrTokenTenant, SsrTokenAccount } from "@mattrax/enterprise-domain
 import { signToken, verifyToken } from "@mattrax/enterprise-tokens";
 import type { TokenError } from "@mattrax/enterprise-tokens";
 
-export {
-  SSR_REVISION_COOKIE,
-  SSR_TOKEN_COOKIE,
-  SSR_TOKEN_TTL_MILLIS,
-} from "@mattrax/enterprise-domain";
-
 export type SignSsrTokenInput = {
   readonly subjectId: string;
   readonly sessionId: string;

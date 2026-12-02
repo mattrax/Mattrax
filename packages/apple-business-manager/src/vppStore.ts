@@ -13,6 +13,9 @@ export type VppStatus = "unconfigured" | "active" | "error";
 
 export type VppAssignmentState = "assigned" | "revoked" | "failed";
 
+/** User assignments also wait for Apple's asynchronous event. */
+export type VppUserAssignmentState = "assigned" | "pending" | "revoked" | "failed";
+
 /** The tenant's stored content token and sync state. */
 export type VppTenantRecord = {
   readonly organizationId: string;
@@ -162,6 +165,54 @@ export type VppAssignmentInsert = VppAssignmentPatch & {
   readonly createdAt: Date;
 };
 
+/** The directory columns user licence assignment needs. */
+export type VppUserRecord = {
+  readonly id: string;
+  readonly email: string;
+  readonly name: string;
+  readonly disabled: boolean;
+};
+
+/** A user-to-asset assignment row. */
+export type VppUserAssignmentRecord = {
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly adamId: string;
+  readonly clientUserId: string | null;
+  readonly pricingParam: string | null;
+  readonly state: VppUserAssignmentState;
+  readonly eventId: string | null;
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+export type VppUserAssignmentPatch = Partial<{
+  clientUserId: string | null;
+  pricingParam: string | null;
+  state: VppUserAssignmentState;
+  eventId: string | null;
+  lastError: string | null;
+  updatedAt: Date;
+}>;
+
+type VppUserAssignmentInsertBase = Omit<VppUserAssignmentPatch, "state" | "clientUserId"> & {
+  readonly userId: string;
+  readonly adamId: string;
+  readonly createdAt: Date;
+};
+
+/** Active rows name the Apple Account the seat is keyed by; failures may not. */
+export type VppUserAssignmentInsert =
+  | (VppUserAssignmentInsertBase & {
+      readonly state: "assigned" | "pending" | "revoked";
+      readonly clientUserId: string;
+    })
+  | (VppUserAssignmentInsertBase & {
+      readonly state: "failed";
+      readonly clientUserId: string | null;
+    });
+
 /**
  * Tenant-scoped persistence used by the Apps and Books service. `listTenants`
  * is the only cross-tenant read, and it exists solely for the scheduled sync.
@@ -195,7 +246,7 @@ export interface VppStore {
     patch: VppTenantPatch,
   ) => Effect.Effect<void, unknown>;
 
-  /** Delete the token, its licence pools and device assignments. */
+  /** Delete the token, its licence pools and device/user assignments. */
   readonly deleteTenant: (organizationId: string) => Effect.Effect<void, unknown>;
 
   readonly listCatalogue: (
@@ -298,5 +349,89 @@ export interface VppStore {
     deviceId: string,
     adamId: string,
     patch: VppAssignmentPatch,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly findUser: (
+    organizationId: string,
+    userId: string,
+  ) => Effect.Effect<VppUserRecord | undefined, unknown>;
+
+  /** Load a fan-out target set of directory people in one query. */
+  readonly findUsers: (
+    organizationId: string,
+    userIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<VppUserRecord>, unknown>;
+
+  readonly findUserAssignment: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+  ) => Effect.Effect<VppUserAssignmentRecord | undefined, unknown>;
+
+  /** Every user assignment for one asset, so a fan-out can detect conflicts. */
+  readonly listUserAssignments: (
+    organizationId: string,
+    adamId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /**
+   * Assigned user licences whose directory person is disabled. The scheduled
+   * sync returns these seats to Apple rather than leaving them stranded.
+   */
+  readonly listInactiveUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /** Every user assignment whose Apple event has not settled yet. */
+  readonly listPendingUserAssignments: (
+    organizationId: string,
+  ) => Effect.Effect<ReadonlyArray<VppUserAssignmentRecord>, unknown>;
+
+  /**
+   * Atomically reduce a user-assignable pool. The service reserves before it
+   * calls Apple so two concurrent assigns cannot both spend the last seat.
+   */
+  readonly reserveUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<boolean, unknown>;
+
+  /** Return reservations that Apple did not convert into an assignment. */
+  readonly releaseUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Add completed user assignments to the assigned counter atomically. */
+  readonly incrementUserAssetAssigned: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  /** Return an assigned user seat to the pool and decrement assigned atomically. */
+  readonly releaseAssignedUserAsset: (
+    organizationId: string,
+    adamId: string,
+    count: number,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly insertUserAssignment: (
+    organizationId: string,
+    assignment: VppUserAssignmentInsert,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly insertUserAssignments: (
+    organizationId: string,
+    assignments: ReadonlyArray<VppUserAssignmentInsert>,
+  ) => Effect.Effect<void, unknown>;
+
+  readonly updateUserAssignment: (
+    organizationId: string,
+    userId: string,
+    adamId: string,
+    patch: VppUserAssignmentPatch,
   ) => Effect.Effect<void, unknown>;
 }

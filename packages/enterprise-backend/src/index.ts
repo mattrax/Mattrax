@@ -1,3 +1,23 @@
+export {
+  CATALOGUE_RELEASE_FETCH_TIMEOUT_MS,
+  CATALOGUE_RELEASE_MAX_CASK_BYTES,
+  CATALOGUE_RELEASE_MAX_LABEL_BYTES,
+  applyCatalogueReleaseRefresh,
+  loadCatalogueReleases,
+  refreshCatalogueReleases,
+  selectCatalogueRelease,
+} from "./Catalogue/releases.ts";
+
+export type {
+  CatalogueReleaseFeedState,
+  CatalogueReleaseLoad,
+  CatalogueReleaseRecord,
+  CatalogueReleaseRefreshFailure,
+  CatalogueReleaseRefreshInput,
+  CatalogueReleaseRefreshResult,
+  CatalogueReleaseView,
+} from "./Catalogue/releases.ts";
+
 export { billingEntitlementRoutes } from "./billingEntitlement.ts";
 export type { BillingEntitlementConfig } from "./billingEntitlement.ts";
 
@@ -186,6 +206,7 @@ export {
   runScript,
   scriptAgentSync,
   scriptAssignedDeviceIds,
+  scriptDeliveryDeviceIdsForTenant,
   scriptDigest,
   scriptExecutionRetentionCutoff,
   scriptExecutionIsDeliverable,
@@ -199,6 +220,17 @@ export type {
   ScriptResultIngestion,
   ScriptSweepResult,
 } from "./Policy/scripts.ts";
+
+export {
+  createPatchPolicy,
+  deletePatchPolicy,
+  devicePatchStatus,
+  getPatchPolicyDetail,
+  listPatchPolicies,
+  markPatchUpdatesSkipped,
+  queuePatchPolicyUpdates,
+  updatePatchPolicy,
+} from "./Policy/patchPolicy.ts";
 
 export {
   createRestrictedSoftware,
@@ -284,11 +316,13 @@ export {
   signSsrToken,
   verifySsrRevision,
   verifySsrToken,
-  SSR_TOKEN_COOKIE,
-  SSR_TOKEN_TTL_MILLIS,
   type SignedSsrToken,
   type SignSsrTokenInput,
 } from "./Account/ssrToken.ts";
+
+// The cookie names are part of the domain contract; ssrToken.ts consumes them
+// without republishing them.
+export { SSR_TOKEN_COOKIE, SSR_TOKEN_TTL_MILLIS } from "@mattrax/enterprise-domain";
 
 export {
   DEFAULT_EMAIL_BRAND_COLOR,
@@ -383,6 +417,7 @@ export {
   drainEmailOutbox,
   emailOutboxBackoffMs,
   enqueueEmail,
+  enqueueEmailAtomic,
   purgeEmailOutbox,
   sendTransactionalEmail,
 } from "./Mail/emailOutbox.ts";
@@ -425,88 +460,156 @@ export type {
 
 export {
   ALL_MAINTENANCE_SWEEPS,
-  CREDENTIAL_ALERT_ACTION,
-  VPP_CLIENT_LOAD_FAILED,
-  loadCredentialAlertRecipients,
-  loadTenantAdminRecipients,
-  runAppleInventorySweep,
-  runArchiveRetentionSweep,
-  runAuthSessionSweep,
-  runBillingUsageSweep,
-  runCommandSweep,
-  runCredentialAlertSweep,
-  runCredentialIssuanceSweep,
-  runDashboardReportSweep,
-  runEmailOutboxSweep,
-  runEntraConsentCleanupSweep,
-  runFleetMigrationSweep,
-  runGroupMembershipSweep,
-  runInvitationExpirySweep,
   runMaintenance,
   runMaintenanceSweeps,
-  runRetentionSweep,
-  runScepLifecycleSweep,
-  runServerCertificateSweep,
-  runStaleDeviceSweep,
-  runTenantJobSweep,
-  runVppSyncSweep,
-  runWebhookSweep,
 } from "./Tenant/maintenance.ts";
+
+export {
+  CREDENTIAL_ALERT_ACTION,
+  loadCredentialAlertRecipients,
+  loadTenantAdminRecipients,
+  runCredentialAlertSweep,
+} from "./Tenant/sweeps/credentialAlerts.ts";
+
+export { VPP_CLIENT_LOAD_FAILED, runVppSyncSweep } from "./Tenant/sweeps/vpp.ts";
+
+export { runAppleInventorySweep } from "./Tenant/sweeps/appleInventory.ts";
+
+export { runArchiveRetentionSweep } from "./Tenant/sweeps/archiveRetention.ts";
+
+export { runAuthSessionSweep } from "./Tenant/sweeps/authSessions.ts";
+
+export { runBillingUsageSweep } from "./Tenant/sweeps/billing.ts";
+
+export { runCommandSweep } from "./Tenant/sweeps/commands.ts";
+
+export { runCredentialIssuanceSweep } from "./Tenant/sweeps/credentialIssuance.ts";
+
+export { runDashboardReportSweep } from "./Tenant/sweeps/dashboardReports.ts";
+
+export { runEmailOutboxSweep } from "./Tenant/sweeps/emailOutbox.ts";
+
+export { runEntraConsentCleanupSweep } from "./Tenant/sweeps/entraConsent.ts";
+
+export { runFleetMigrationSweep } from "./Tenant/sweeps/fleetMigrations.ts";
+
+export { runGroupMembershipSweep } from "./Tenant/sweeps/groupMembership.ts";
+
+export { runInvitationExpirySweep } from "./Tenant/sweeps/invitationExpiry.ts";
+
+export { runRetentionSweep } from "./Tenant/sweeps/retention.ts";
+
+export { runScepLifecycleSweep } from "./Tenant/sweeps/scepLifecycle.ts";
+
+export { runServerCertificateSweep } from "./Tenant/sweeps/serverCertificate.ts";
+
+export { runStaleDeviceSweep } from "./Tenant/sweeps/staleDevices.ts";
+
+export { runTenantJobSweep } from "./Tenant/sweeps/tenantJobs.ts";
+
+export { runWebhookSweep } from "./Tenant/sweeps/webhooks.ts";
 
 export type {
   AppleInventorySweepOptions,
   AppleInventorySweepResult,
+} from "./Tenant/sweeps/appleInventory.ts";
+
+export type {
   ArchiveRetentionSweepOptions,
   ArchiveRetentionSweepResult,
+} from "./Tenant/sweeps/archiveRetention.ts";
+
+export type {
   AuthSessionSweepOptions,
   AuthSessionSweepResult,
-  BillingUsageSweepOptions,
-  BillingUsageSweepResult,
-  CommandSweepOptions,
+} from "./Tenant/sweeps/authSessions.ts";
+
+export type { BillingUsageSweepOptions, BillingUsageSweepResult } from "./Tenant/sweeps/billing.ts";
+
+export type { CommandSweepOptions, CommandSweepResult } from "./Tenant/sweeps/commands.ts";
+
+export type {
   EntraConsentCleanupSweepOptions,
   EntraConsentCleanupSweepResult,
   EntraConsentRevocationOutcome,
-  CommandSweepResult,
+} from "./Tenant/sweeps/entraConsent.ts";
+
+export type {
   CredentialAlertRecipient,
   CredentialAlertSweepOptions,
   CredentialAlertSweepResult,
   CredentialAlertThreshold,
   CredentialExpiryNotification,
   CredentialExpiryNotifier,
+} from "./Tenant/sweeps/credentialAlerts.ts";
+
+export type {
   CredentialIssuanceDomain,
   CredentialIssuanceDomainObservation,
   CredentialIssuanceSweepOptions,
   CredentialIssuanceSweepResult,
+} from "./Tenant/sweeps/credentialIssuance.ts";
+
+export type {
   DashboardReportSweepOptions,
   DashboardReportSweepResult,
+} from "./Tenant/sweeps/dashboardReports.ts";
+
+export type {
   EmailOutboxSweepOptions,
   EmailOutboxSweepResult,
+} from "./Tenant/sweeps/emailOutbox.ts";
+
+export type {
   FleetMigrationSweepOptions,
   FleetMigrationSweepResult,
+} from "./Tenant/sweeps/fleetMigrations.ts";
+
+export type {
   GroupMembershipSweepOptions,
   GroupMembershipSweepResult,
+} from "./Tenant/sweeps/groupMembership.ts";
+
+export type {
   InvitationExpirySweepOptions,
   InvitationExpirySweepResult,
+} from "./Tenant/sweeps/invitationExpiry.ts";
+
+export type {
   MaintenanceOptions,
   MaintenanceResult,
-  MaintenanceRunConfig,
   MaintenanceSweepContext,
   MaintenanceSweepDefinition,
-  RetentionSweepOptions,
-  RetentionSweepResult,
+} from "./Tenant/sweeps/types.ts";
+
+export type { MaintenanceRunConfig } from "./Tenant/maintenance.ts";
+
+export type { RetentionSweepOptions, RetentionSweepResult } from "./Tenant/sweeps/retention.ts";
+
+export type {
   ScepLifecycleSweepOptions,
   ScepLifecycleSweepResult,
+} from "./Tenant/sweeps/scepLifecycle.ts";
+
+export type {
   ServerCertificateSweepOptions,
   ServerCertificateSweepResult,
+} from "./Tenant/sweeps/serverCertificate.ts";
+
+export type {
   StaleDeviceSweepOptions,
   StaleDeviceSweepResult,
-  TenantJobSweepOptions,
+} from "./Tenant/sweeps/staleDevices.ts";
+
+export type { TenantJobSweepOptions } from "./Tenant/sweeps/tenantJobs.ts";
+
+export type {
   VppClientLoader,
   VppSyncSweepOptions,
   VppSyncSweepResult,
-  WebhookSweepOptions,
-  WebhookSweepResult,
-} from "./Tenant/maintenance.ts";
+} from "./Tenant/sweeps/vpp.ts";
+
+export type { WebhookSweepOptions, WebhookSweepResult } from "./Tenant/sweeps/webhooks.ts";
 
 export {
   BACKUP_CONCURRENCY,
@@ -796,7 +899,7 @@ export {
   deriveDeviceHealth,
   groupDeviceHealthReasons,
   normalizeDeviceHealth,
-} from "./Device/deviceHealth.ts";
+} from "@mattrax/enterprise-domain";
 
 export {
   DEFAULT_SOFTWARE_UPDATE_CACHE_TTL_MS,
@@ -824,6 +927,7 @@ export {
 
 export {
   DEVICE_EXPORT_MAX_ROWS,
+  deviceSearchMatchMode,
   deviceSearchPlatforms,
   deviceSearchStatuses,
   deviceSearchTimestampFormats,
@@ -832,6 +936,7 @@ export {
   platformLabel,
   toCsv,
   type DeviceSearchFilters,
+  type DeviceSearchMatch,
 } from "./Device/deviceSearch.ts";
 
 export {
@@ -897,8 +1002,9 @@ export {
   runTenantRestoreJob,
   tenantRestoreInputKey,
   validateTenantRestoreBundle,
-  TenantRestoreError,
 } from "./Tenant/tenantRestore.ts";
+
+export { TenantRestoreError } from "./Tenant/restoreError.ts";
 
 export {
   assertNoActiveTenantTransfer,
@@ -996,6 +1102,12 @@ export {
 } from "./Device/windowsApplications.ts";
 
 export type { DeviceActivityPage } from "./Device/deviceActivity.ts";
+
+export {
+  loadSoftwareComplianceOrganization,
+  loadSoftwareComplianceReport,
+} from "./Software/complianceReport.ts";
+export type { SoftwareComplianceOrganization } from "./Software/complianceReport.ts";
 
 export type { RecoveryRequestResult, RecoveryVerifyResult } from "./Account/recovery.ts";
 

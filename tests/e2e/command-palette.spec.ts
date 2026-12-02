@@ -182,8 +182,9 @@ test.describe("command palette", () => {
       await input.fill("apns");
       // Settings commands are derived from the settings tab metadata, so the
       // destinations use the tab labels while the APNs keywords still find them.
-      await expect(page.getByRole("option", { name: /Delivery/ })).toBeVisible();
+      // Management is split by platform now; the old Delivery tab is gone.
       await expect(page.getByRole("option", { name: /Management/ })).toBeVisible();
+      await expect(page.getByRole("option", { name: /Delivery/ })).toHaveCount(0);
 
       await input.fill("E2E User");
       await expect(page.getByRole("option", { name: /E2E User/ })).toBeVisible();

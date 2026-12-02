@@ -6,7 +6,7 @@ import { flush } from "solid-js";
 import { AccountId } from "@mattrax/crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { recorder } from "../../../../../packages/config/testing/recorder.ts";
-import type { TenantAccount } from "~/lib/enterprise";
+import type { TenantAccount } from "@mattrax/enterprise-domain/client";
 import AdministratorRow from "./administrator-row";
 import type { AdministratorRoleChoice } from "./administrator-row";
 
