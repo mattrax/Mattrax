@@ -1,143 +1,82 @@
-import { ArrowRight, Check, ChevronDown } from "@mattrax/ui";
-import { For, Show } from "solid-js";
-import { Button } from "@mattrax/ui";
-import { authClient } from "~/lib/auth";
-import { publicPrimaryCta } from "~/lib/public-auth-cta";
+import { Check } from "@mattrax/ui";
+import { Show } from "solid-js";
 import { faqStructuredData } from "~/lib/site";
-import { Eyebrow, NoJsStartFree } from "./section-primitives";
+import { PrimaryCta } from "./marketing";
 
-type PricePlan = {
-  readonly name: string;
-  readonly price: string;
-  readonly suffix?: string;
-  readonly body: string;
-  readonly features: readonly string[];
-  readonly cta: string;
-  readonly href: string;
-  readonly secondary?: boolean;
-};
+const contactHref = "mailto:hello@mattrax.app?subject=Mattrax%20Enterprise";
 
-const plans: readonly PricePlan[] = [
-  {
-    name: "Cloud",
-    price: "Free",
-    suffix: "during alpha",
-    body: "Hosted MDM for pilots and small teams.",
-    features: [
-      "Free plan for pilots",
-      "Apple, Windows and Android",
-      "Dashboard, REST API and webhooks",
-      "Community support",
-    ],
-    cta: "Start free",
-    href: "/register",
-  },
-  {
-    name: "Enterprise",
-    price: "Custom",
-    body: "For procurement, security review and larger fleets.",
-    features: [
-      "Security review support",
-      "Migration planning",
-      "Priority support",
-      "Self-hosted licensing",
-    ],
-    cta: "Contact us",
-    href: "mailto:hello@mattrax.app?subject=Mattrax%20Enterprise",
-    secondary: true,
-  },
+const cloudFeatures = [
+  "Apple, Windows and Android",
+  "Dashboard, REST API and webhooks",
+  "Free plan for pilots",
+  "Community support",
 ];
 
-export function Pricing() {
-  const session = authClient.useSession();
-  const signedIn = () => Boolean(session().data?.user);
-  const action = (plan: PricePlan) =>
-    plan.href === "/register"
-      ? publicPrimaryCta(session().isPending, signedIn())
-      : { label: plan.cta, href: plan.href };
+const enterpriseFeatures = [
+  "Security review support",
+  "Migration planning",
+  "Priority support",
+  "Self-hosted licensing",
+];
 
+function Features(props: { items: readonly string[] }) {
   return (
-    <section id="pricing" class="lx-section" aria-labelledby="pricing-title">
-      <div class="lx-shell">
-        <Eyebrow>Pricing</Eyebrow>
-        <h2 id="pricing-title" class="lx-h2">
-          Free during alpha. Custom when procurement arrives.
-        </h2>
-        <p class="lx-lead">
-          Cloud includes the dashboard, REST API, MDM endpoints and webhooks for Apple, Windows and
-          Android.
-        </p>
+    <ul class="lp-feature-list">
+      {props.items.map((item) => (
+        <li>
+          <Check class="size-3.5" aria-hidden="true" />
+          {item}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
-        <div class="lx-price-grid">
-          <For each={plans}>
-            {(plan) => (
-              <div class="lx-price">
-                <p class="lx-price__name">{plan.name}</p>
-                <p class="lx-price__amount">
-                  <strong>{plan.price}</strong>
-                  <Show when={plan.suffix}>
-                    <span>{plan.suffix}</span>
-                  </Show>
-                </p>
-                <p class="lx-price__body">{plan.body}</p>
-
-                <ul>
-                  <For each={plan.features}>
-                    {(feature) => (
-                      <li>
-                        <Check class="size-3" aria-hidden="true" />
-                        {feature}
-                      </li>
-                    )}
-                  </For>
-                </ul>
-
-                <div class="lx-button-slot">
-                  <Show
-                    when={action(plan)}
-                    fallback={
-                      <div
-                        data-js-pending
-                        class="h-9 w-full animate-pulse rounded-lg bg-hover"
-                        aria-hidden="true"
-                      />
-                    }
-                  >
-                    {(value) => (
-                      <Button
-                        as="a"
-                        href={value().href}
-                        variant={plan.secondary ? "outline" : "default"}
-                        class="w-full"
-                      >
-                        {value().label}
-                      </Button>
-                    )}
-                  </Show>
-                  <Show when={plan.href === "/register"}>
-                    <NoJsStartFree class="w-full" />
-                  </Show>
-                </div>
-              </div>
-            )}
-          </For>
+export function Pricing() {
+  return (
+    <section id="pricing" class="lp-sec" aria-labelledby="pricing-title">
+      <div class="lp-wrap">
+        <div class="lp-heading">
+          <h2 id="pricing-title">Free during alpha.</h2>
+          <p>Custom pricing when procurement, security review or self-hosting arrives.</p>
         </div>
 
-        <p class="lx-price__micro">
-          Self-hosted deployments are licensed per enrolled device. Migration guides live in the{" "}
-          <a href="/docs/migration/" target="_self">
-            docs
-          </a>
-          .
-        </p>
+        <div class="lp-cards lp-cards-2">
+          <article class="lp-card">
+            <p class="lp-card-meta">Cloud</p>
+            <p class="lp-price">
+              <strong>Free</strong>
+              <span>during alpha</span>
+            </p>
+            <p>Hosted MDM for pilots and small teams.</p>
+            <Features items={cloudFeatures} />
+            <div class="lp-card-foot">
+              <PrimaryCta />
+            </div>
+          </article>
 
-        <p class="lx-price__micro">
+          <article class="lp-card">
+            <p class="lp-card-meta">Enterprise</p>
+            <p class="lp-price">
+              <strong>Custom</strong>
+            </p>
+            <p>For procurement, security review and larger fleets.</p>
+            <Features items={enterpriseFeatures} />
+            <div class="lp-card-foot">
+              <a href={contactHref} class="lp-btn lp-btn-line">
+                Contact us
+              </a>
+            </div>
+          </article>
+        </div>
+
+        <p class="lp-note">
           Alpha means best-effort support, nightly backups with up to a day of potential loss, and
           APIs that can still change. Read{" "}
           <a href="/docs/getting-started/alpha" target="_self">
             what alpha means
           </a>{" "}
-          before you rely on it for production.
+          before you rely on it in production.
         </p>
       </div>
     </section>
@@ -190,49 +129,37 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   },
 ];
 
-const faqJson = JSON.stringify(faqStructuredData(FAQ_ITEMS)).replaceAll("<", String.raw`\u003c`);
+const faqJson = JSON.stringify(faqStructuredData(FAQ_ITEMS)).replaceAll("<", String.raw`<`);
 
 export function Faq() {
   return (
-    <section id="faq" class="lx-section lx-faq" aria-labelledby="faq-title">
-      <div class="lx-shell">
-        <div class="lx-faq__grid">
-          <div>
-            <Eyebrow>Questions</Eyebrow>
-            <h2 id="faq-title" class="lx-h2">
-              The honest answers.
-            </h2>
-            <p class="lx-lead">
-              If something is preview or not implemented, the docs say so. The same applies here.
-              Migration detail lives in the docs, not on this page.
-            </p>
-          </div>
-
-          <div class="lx-faq__list">
-            <For each={FAQ_ITEMS}>
-              {(item) => (
-                <details>
-                  <summary>
-                    {item.question}
-                    <span class="disclosure-chevron"><ChevronDown class="size-3.5" aria-hidden="true" /></span>
-                  </summary>
-                  <div class="lx-faq__answer">
-                    <p>{item.answer}</p>
-                    <Show when={item.link}>
-                      {(link) => (
-                        <p>
-                          <a href={link().href} target="_self">
-                            {link().label}
-                          </a>
-                        </p>
-                      )}
-                    </Show>
-                  </div>
-                </details>
-              )}
-            </For>
-          </div>
+    <section id="faq" class="lp-sec" aria-labelledby="faq-title">
+      <div class="lp-wrap">
+        <div class="lp-heading">
+          <h2 id="faq-title">Straight answers.</h2>
+          <p>If something is preview or not implemented, the docs say so. So does this page.</p>
         </div>
+
+        <dl class="lp-faq">
+          {FAQ_ITEMS.map((item) => (
+            <div class="lp-faq-row">
+              <dt>{item.question}</dt>
+              <dd>
+                {item.answer}
+                <Show when={item.link}>
+                  {(link) => (
+                    <>
+                      <br />
+                      <a href={link().href} target="_self">
+                        {link().label} →
+                      </a>
+                    </>
+                  )}
+                </Show>
+              </dd>
+            </div>
+          ))}
+        </dl>
 
         <script type="application/ld+json">{faqJson}</script>
       </div>
@@ -240,67 +167,25 @@ export function Faq() {
   );
 }
 
-export function Closing() {
-  const session = authClient.useSession();
-  const signedIn = () => Boolean(session().data?.user);
-  const cta = () => publicPrimaryCta(session().isPending, signedIn());
-
+export function Coda() {
   return (
-    <section class="lx-closing" aria-labelledby="closing-title">
-      <div class="lx-shell">
-        <div class="lx-closing__panel">
-          <Eyebrow>Get started</Eyebrow>
-          <h2 id="closing-title" class="lx-h2">
-            A fleet you can explain.
-          </h2>
-          <p class="lx-closing__lead">
-            Create a tenant, enroll one device and deploy a baseline policy. Free during alpha,
-            cloud or self-hosted. Bring the compliance, migration and security questions — we'll
-            answer them directly.
-          </p>
-
-          <div class="lx-closing__actions">
-            <Show
-              when={cta()}
-              fallback={
-                <div
-                  data-js-pending
-                  class="h-10 w-32 animate-pulse rounded-lg bg-secondary"
-                  aria-hidden="true"
-                />
-              }
-            >
-              {(action) => (
-                <Button as="a" href={action().href} size="lg" class="h-10">
-                  {action().label}
-                  <ArrowRight class="size-3.5" />
-                </Button>
-              )}
-            </Show>
-            <NoJsStartFree />
-            <Button
-              as="a"
-              href="mailto:hello@mattrax.app?subject=Mattrax%20for%20our%20fleet"
-              variant="outline"
-              size="lg"
-              class="h-10"
-            >
-              Talk to us
-            </Button>
-            <a href="/docs/" target="_self" class="lx-link">
-              Read the docs
-            </a>
-          </div>
-
-          <p class="lx-closing__note">
-            <a href="/docs/migration/" target="_self">
-              Migration guides
-            </a>{" "}
-            ·{" "}
-            <a href="/docs/reference/production-readiness" target="_self">
-              Production readiness
-            </a>
-          </p>
+    <section class="lp-sec" aria-labelledby="coda-title">
+      <div class="lp-wrap lp-coda">
+        <h2 class="lp-display" id="coda-title">
+          A fleet you can explain.
+        </h2>
+        <p>
+          Create a tenant, enroll one device and deploy a baseline policy. Bring the compliance,
+          migration and security questions; we'll answer them directly.
+        </p>
+        <div class="lp-actions">
+          <PrimaryCta />
+          <a
+            href="mailto:hello@mattrax.app?subject=Mattrax%20for%20our%20fleet"
+            class="lp-btn lp-btn-line"
+          >
+            Talk to us
+          </a>
         </div>
       </div>
     </section>

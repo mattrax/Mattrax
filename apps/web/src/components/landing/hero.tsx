@@ -1,197 +1,180 @@
-import { ArrowRight } from "@mattrax/ui";
-import { For, Show } from "solid-js";
 import { Button } from "@mattrax/ui";
-import { authClient } from "~/lib/auth";
-import { installHeroProgress } from "~/lib/landing-motion";
-import { publicPrimaryCta } from "~/lib/public-auth-cta";
-import { Eyebrow, NoJsStartFree } from "./section-primitives";
+import { createSignal } from "solid-js";
+import { Code, Icon, PrimaryCta, useTicker } from "./marketing";
+import type { CodeLine } from "./marketing";
 
-type Platform = "apple" | "windows" | "android";
+const words = [
+  { label: "Macs", icon: "laptop" },
+  { label: "iPhones", icon: "phone" },
+  { label: "Windows", icon: "monitor" },
+  { label: "Android", icon: "android" },
+  { label: "iPads", icon: "tablet" },
+] as const;
 
-type SampleDevice = {
-  readonly name: string;
-  readonly detail: string;
-  readonly state: string;
-  readonly tone: "ok" | "warn";
-  readonly platform: Platform;
-};
-
-const devices: readonly SampleDevice[] = [
-  {
-    name: "Reception Mac",
-    detail: "macOS 15.2 · Mac14,2",
-    state: "Healthy",
-    tone: "ok",
-    platform: "apple",
-  },
-  {
-    name: "Finance Laptop",
-    detail: "Windows 11 · 23H2",
-    state: "Healthy",
-    tone: "ok",
-    platform: "windows",
-  },
-  {
-    name: "Field Tablet",
-    detail: "iPadOS 18.1 · iPad13,4",
-    state: "Attention",
-    tone: "warn",
-    platform: "apple",
-  },
-  {
-    name: "Warehouse Handheld",
-    detail: "Android 14 · Fully managed",
-    state: "Enrolled",
-    tone: "ok",
-    platform: "android",
-  },
+const policy: readonly CodeLine[] = [
+  [["tok-com", "# sample policy"]],
+  [
+    ["tok-fn", "name"],
+    ["", ": "],
+    ["tok-str", '"Finance baseline"'],
+  ],
+  [
+    ["tok-fn", "targets"],
+    ["", ": ["],
+    ["tok-str", '"group:finance"'],
+    ["", "]"],
+  ],
+  [],
+  [
+    ["tok-fn", "filevault"],
+    ["", ": "],
+    ["tok-kw", "required"],
+  ],
+  [
+    ["tok-fn", "passcode"],
+    ["", ":"],
+  ],
+  [
+    ["", "  "],
+    ["tok-fn", "min_length"],
+    ["", ": "],
+    ["tok-num", "8"],
+  ],
+  [
+    ["tok-fn", "os_updates"],
+    ["", ": "],
+    ["tok-str", '"latest"'],
+  ],
 ];
 
-const platformGlyphs: Record<Platform, string> = {
-  apple: "Mac",
-  windows: "Win",
-  android: "And",
-};
+type LogRow = { readonly left: string; readonly right: string; readonly tone?: "ok" | "warn" };
 
-const stateClasses = {
-  ok: "lx-state lx-state--ok",
-  warn: "lx-state lx-state--warn",
-} as const;
-
-const proofPoints = [
-  "APNs",
-  "ABM/ADE",
-  "Apps & Books",
-  "DDM",
-  "Autopilot",
-  "Entra ID",
-  "Android Enterprise",
+const commands: ReadonlyArray<{
+  readonly label: string;
+  readonly command: string;
+  readonly rows: readonly LogRow[];
+}> = [
+  {
+    label: "Deploy the policy",
+    command: "deploy baseline",
+    rows: [
+      { left: "Reception Mac", right: "applied · DDM", tone: "ok" },
+      { left: "Finance Laptop", right: "applied · SyncML", tone: "ok" },
+      { left: "Warehouse Handheld", right: "applied · AMAPI", tone: "ok" },
+      { left: "Field Tablet", right: "waiting for check-in", tone: "warn" },
+    ],
+  },
+  {
+    label: "Ask a device why",
+    command: "explain field-tablet",
+    rows: [
+      { left: "passcode.min_length", right: "8 ← Finance baseline" },
+      { left: "filevault", right: "n/a on iPadOS" },
+      { left: "last change", right: "Alex · 09:42" },
+      { left: "last check-in", right: "2 min ago · APNs sent", tone: "warn" },
+    ],
+  },
 ];
 
 export default function Hero() {
-  installHeroProgress();
-  const session = authClient.useSession();
-  const signedIn = () => Boolean(session().data?.user);
-  const cta = () => publicPrimaryCta(session().isPending, signedIn());
+  const [word, setWord] = createSignal(0);
+  const [selected, setSelected] = createSignal(0);
+
+  const ticker = useTicker(2600, () => setWord((index) => (index + 1) % words.length));
+
+  const wordState = (index: number) => {
+    const current = word();
+
+    if (index === current) return "current";
+
+    return index === (current - 1 + words.length) % words.length ? "prev" : "next";
+  };
+
+  const log = () => {
+    const entry = commands[selected()]!;
+
+    return (
+      <>
+        <div class="lp-log-line lp-log-prompt">
+          ~/fleet <b>›</b> {entry.command}
+        </div>
+        {entry.rows.map((row) => (
+          <div class="lp-log-line lp-log-row" data-tone={row.tone}>
+            <span>{row.left}</span>
+            <span>{row.right}</span>
+          </div>
+        ))}
+      </>
+    );
+  };
 
   return (
-    <section class="lx-hero" aria-labelledby="hero-title">
-      <div class="lx-shell">
-        <div>
-          <div class="lx-hero__pin">
-            <div class="lx-hero__copy">
-              <Eyebrow>MDM for Apple, Windows and Android</Eyebrow>
+    <section ref={ticker} class="lp-wrap lp-hero" aria-labelledby="hero-title">
+      <div>
+        <h1 id="hero-title">
+          <span class="sr-only">
+            Manage Macs, iPhones, iPads, Windows and Android devices from one place.
+          </span>
+          <span aria-hidden="true">
+            Manage{" "}
+            <span class="lp-roller">
+              {words.map((entry, index) => (
+                <span class="lp-roller-word" data-state={wordState(index)}>
+                  <Icon name={entry.icon} class="lp-roller-icon" size={24} />
+                  {entry.label}
+                </span>
+              ))}
+            </span>
+            <br />
+            from one place.
+          </span>
+        </h1>
 
-              <h1 id="hero-title">
-                Device management
-                <br />
-                <span class="lx-muted">without the {"black\u00a0box."}</span>
-              </h1>
+        <p class="lp-hero-copy">
+          Device management without the black box. See why a policy applied, what changed on a
+          device, and who changed it, on our cloud or yours.
+        </p>
 
-              <p class="lx-hero__sub">
-                Run every Apple, Windows and Android device from one control plane. See why a policy
-                applied, what changed on a device, and who changed it — on our cloud or yours.
-              </p>
+        <div class="lp-actions">
+          <PrimaryCta />
+          <a href="/docs/" target="_self" class="lp-btn lp-btn-ghost">
+            Read the docs
+          </a>
+        </div>
 
-              <div class="lx-hero__actions">
-                <Show
-                  when={cta()}
-                  fallback={
-                    <div
-                      data-js-pending
-                      class="h-10 w-32 animate-pulse rounded-lg bg-secondary"
-                      aria-hidden="true"
-                    />
-                  }
-                >
-                  {(action) => (
-                    <Button as="a" href={action().href} size="lg" class="h-10">
-                      {action().label}
-                      <ArrowRight class="size-3.5" />
-                    </Button>
-                  )}
-                </Show>
-                <NoJsStartFree />
-                <Button
-                  as="a"
-                  href="mailto:hello@mattrax.app?subject=Mattrax%20for%20our%20fleet"
-                  variant="outline"
-                  size="lg"
-                  class="h-10"
-                >
-                  Talk to us
-                </Button>
-                <a href="/docs/" target="_self" class="lx-link">
-                  Read the docs
-                </a>
-              </div>
+        <p class="lp-hero-note">
+          Free during alpha. Open source under AGPL-3.0.{" "}
+          <a href="/docs/getting-started/alpha" target="_self">
+            What alpha means
+          </a>
+        </p>
+      </div>
 
-              <p class="lx-hero__note">
-                Free during alpha. Apple, Windows and Android included.{" "}
-                <a
-                  href="/docs/getting-started/alpha"
-                  target="_self"
-                  class="underline underline-offset-2"
-                >
-                  What alpha means
-                </a>
-                .
-              </p>
+      <div class="lp-demo">
+        <section class="lp-pane" aria-label="Sample policy">
+          <header class="lp-pane-head">
+            finance-baseline.yaml <span class="lp-tag">sample</span>
+          </header>
+          <Code lines={policy} />
+        </section>
 
-              <p class="lx-proof">
-                <For each={proofPoints}>
-                  {(point) => <span class="lx-proof__item">{point}</span>}
-                </For>
-              </p>
-            </div>
+        <section class="lp-pane" aria-label="Sample fleet log" aria-live="polite">
+          <div class="lp-log">{log()}</div>
+        </section>
 
-            <div
-              class="lx-hero__surface"
-              role="img"
-              aria-label="Mattrax fleet overview showing a mixed Apple, Windows and Android estate, device health badges and policy sync status across the fleet."
+        <div class="lp-demo-cmds">
+          {commands.map((entry, index) => (
+            <Button
+              type="button"
+              variant="ghost"
+              class="lp-demo-cmd"
+              aria-pressed={selected() === index ? "true" : "false"}
+              onClick={() => setSelected(index)}
             >
-              <div class="lx-console">
-                <div class="lx-console__bar">
-                  <div class="lx-console__dots" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </div>
-                  <span class="label-caps">Sample data</span>
-                </div>
-
-                <div class="lx-console__body">
-                  <div class="lx-console__head">
-                    <div>
-                      <p class="label-caps">Fleet overview</p>
-                      <p class="lx-console__title">Sample devices</p>
-                    </div>
-                    <span class="lx-state">Preview</span>
-                  </div>
-
-                  <div class="lx-devices">
-                    <For each={devices}>
-                      {(device) => (
-                        <div class="lx-device">
-                          <span class="lx-device__glyph">{platformGlyphs[device.platform]}</span>
-                          <div>
-                            <p class="lx-device__name">{device.name}</p>
-                            <p class="lx-device__meta">{device.detail}</p>
-                          </div>
-                          <span class={stateClasses[device.tone]}>{device.state}</span>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-
-                  <div class="lx-console__foot">
-                    <span>Policy sync</span>
-                    <span class="lx-state lx-state--ok">Up to date</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+              <small>{entry.label}</small>
+              <code>{entry.command}</code>
+            </Button>
+          ))}
         </div>
       </div>
     </section>

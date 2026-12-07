@@ -12,15 +12,15 @@ import { publicPrimaryCta } from "~/lib/public-auth-cta";
 
 export default function Layout(props: ParentProps) {
   const location = useLocation();
+  const designer = () => location.pathname === "/designer";
 
   return (
     <div
-      style="--lx-max: 1200px; --lx-gutter: clamp(20px, 4vw, 32px); --lx-header: 56px; --lx-fast: 180ms; --lx-base: 320ms; --lx-slow: 560ms; --lx-stagger: 26ms;"
-      class={`public-safe-area flex min-h-screen flex-col bg-background font-sans text-foreground ${
-        location.pathname === "/designer" ? "h-svh min-h-0 overflow-hidden" : ""
+      class={`public-safe-area flex min-h-screen flex-col font-sans ${
+        designer() ? "h-svh min-h-0 overflow-hidden bg-background text-foreground" : "lp-theme"
       }`}
     >
-      {/* Keyboard users land here first; the landing header repeats five links
+      {/* Keyboard users land here first; the landing header repeats its links
           before the content starts. Other (landing) routes need their own
           `#main-content` target before this can apply to them. */}
       <Show when={location.pathname === "/"}>
@@ -36,7 +36,7 @@ export default function Layout(props: ParentProps) {
       </Errored>
       {/* The designer is a full-height tenant; a footer would create a
           second page-level scrollbar around it. */}
-      <Show when={location.pathname !== "/designer"}>
+      <Show when={!designer()}>
         <Footer />
       </Show>
     </div>
@@ -68,34 +68,9 @@ function SkipLink() {
   );
 }
 
-function NavigationLink(props: { href: string; label: string; target?: string; active: boolean }) {
-  return (
-    <a
-      href={props.href}
-      class={`rounded-sm transition-colors duration-(--duration-hover) ease-swift focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background ${props.active ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-      target={props.target}
-    >
-      {props.label}
-    </a>
-  );
-}
-
-function FooterLink(props: { href: string; label: string; target?: string }) {
-  return (
-    <a
-      href={props.href}
-      class="touch-target rounded-sm transition-colors duration-(--duration-hover) ease-swift hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-      target={props.target}
-    >
-      {props.label}
-    </a>
-  );
-}
-
 const navigation = [
-  { href: "/#platforms", label: "Platforms" },
   { href: "/#product", label: "Product" },
-  { href: "/#security", label: "Security" },
+  { href: "/#platforms", label: "Platforms" },
   { href: "/#pricing", label: "Pricing" },
   { href: "/docs/", label: "Docs", target: "_self" },
 ];
@@ -103,10 +78,6 @@ const navigation = [
 function TopNavigation() {
   const session = authClient.useSession();
   const cta = () => publicPrimaryCta(session().isPending, Boolean(session().data?.user));
-  const location = useLocation();
-
-  const isActive = (href: string) =>
-    href.startsWith("/") && !href.startsWith("/#") && location.pathname === href;
 
   const handleLogout = async () => {
     try {
@@ -127,41 +98,21 @@ function TopNavigation() {
   };
 
   return (
-    <header class="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/90">
-      <div class="mx-auto flex h-14 w-full max-w-(--lx-max) items-center justify-between gap-6 px-(--lx-gutter)">
-        <div class="flex min-w-0 items-center gap-9">
-          <a
-            href="/"
-            class="touch-target flex min-h-11 shrink-0 items-center gap-2.5 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-            aria-label="Mattrax home"
-          >
-            <BrandLogo class="h-3.5" />
-          </a>
+    <header class="lp-header">
+      <div class="lp-pill">
+        <a href="/" class="lp-pill-brand touch-target min-h-11" aria-label="Mattrax home">
+          <BrandLogo class="h-3.5" />
+        </a>
 
-          <nav aria-label="Primary" class="hidden items-center gap-6 text-xs md:flex">
-            {navigation.map((item) => (
-              <NavigationLink
-                href={item.href}
-                label={item.label}
-                target={item.target}
-                active={isActive(item.href)}
-              />
-            ))}
-          </nav>
-        </div>
+        <nav aria-label="Primary" class="lp-pill-nav">
+          {navigation.map((item) => (
+            <a href={item.href} target={item.target}>
+              {item.label}
+            </a>
+          ))}
+        </nav>
 
-        <div class="flex shrink-0 items-center gap-2">
-          <Show when={!session().isPending && session().data?.user}>
-            <Button
-              as="a"
-              href="/dashboard"
-              variant="default"
-              size="sm"
-              class="hidden sm:inline-flex"
-            >
-              Open dashboard
-            </Button>
-          </Show>
+        <div class="lp-pill-actions">
           <UserDropdown
             user={session().data?.user}
             pending={session().isPending}
@@ -169,6 +120,16 @@ function TopNavigation() {
             showDashboardLink
             onSignOut={handleLogout}
           />
+          <Show when={cta()}>
+            {(action) => (
+              <a href={action().href} class="lp-pill-cta">
+                {action().label}
+              </a>
+            )}
+          </Show>
+          <a href="/register" data-no-js-only class="lp-pill-cta">
+            Start free
+          </a>
 
           {/* Native popover: light-dismiss (outside click) and Escape come from
               the platform, with no JS listener to keep in sync. */}
@@ -178,7 +139,7 @@ function TopNavigation() {
             size="icon-sm"
             popovertarget="landing-site-menu"
             aria-label="Open navigation menu"
-            class="touch-target cursor-pointer md:hidden"
+            class="touch-target cursor-pointer rounded-full md:hidden"
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -194,123 +155,88 @@ function TopNavigation() {
               <path d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </Button>
-          <div
-            id="landing-site-menu"
-            popover="auto"
-            class="fixed inset-auto top-15 right-4 m-0 w-56 max-w-full overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover page-enter md:hidden"
+        </div>
+      </div>
+
+      <div
+        id="landing-site-menu"
+        popover="auto"
+        class="fixed inset-auto top-20 right-4 m-0 w-56 max-w-full overflow-hidden rounded-2xl border border-border bg-popover p-1 text-popover-foreground shadow-popover page-enter md:hidden"
+      >
+        <nav aria-label="Site">
+          {navigation.map((item) => (
+            <a
+              href={item.href}
+              target={item.target}
+              class="flex min-h-11 items-center rounded-xl px-3 text-sm text-muted-foreground transition-colors duration-(--duration-hover) ease-swift hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+        <div class="mt-1 border-t border-border p-1">
+          <Show
+            when={cta()}
+            fallback={
+              <span
+                data-js-pending
+                class="block h-11 w-full animate-pulse rounded-full bg-hover"
+                aria-hidden="true"
+              />
+            }
           >
-            <nav aria-label="Site">
-              {navigation.map((item) => (
-                <a
-                  href={item.href}
-                  target={item.target}
-                  class="flex min-h-11 items-center rounded-md px-3 text-xs text-muted-foreground transition-colors duration-(--duration-hover) ease-swift hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-                >
-                  {item.label}
-                </a>
-              ))}
-            </nav>
-            <div class="mt-1 border-t border-border p-1">
-              <Show
-                when={cta()}
-                fallback={
-                  <span
-                    data-js-pending
-                    class="block h-9 w-full animate-pulse rounded-md bg-hover"
-                    aria-hidden="true"
-                  />
-                }
+            {(action) => (
+              <a
+                href={action().href}
+                class="flex min-h-11 items-center justify-center rounded-full bg-primary px-3 text-sm font-medium text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
               >
-                {(action) => (
-                  <a
-                    href={action().href}
-                    class="flex min-h-11 items-center justify-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors duration-(--duration-hover) ease-swift hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
-                  >
-                    {action().label}
-                  </a>
-                )}
-              </Show>
-            </div>
-          </div>
+                {action().label}
+              </a>
+            )}
+          </Show>
         </div>
       </div>
     </header>
   );
 }
 
+const footerLinks = [
+  { href: "/docs/", label: "Docs", target: "_self" },
+  { href: "/docs/api/", label: "REST API", target: "_self" },
+  { href: "/designer", label: "Policy designer" },
+  { href: "/privacy", label: "Privacy" },
+  { href: "/terms", label: "Terms" },
+  { href: "mailto:hello@mattrax.app", label: "Support" },
+  { href: "https://github.com/oscartbeaumont/mattraxe", label: "GitHub", target: "_blank" },
+];
+
 function Footer() {
   return (
-    <footer class="border-t border-border bg-background">
-      <div class="mx-auto w-full max-w-(--lx-max) px-(--lx-gutter) py-14">
-        <div class="grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
+    <footer class="lp-footer mt-auto">
+      <div class="lp-wrap lp-footer-inner">
+        <a
+          href="/"
+          class="touch-target inline-flex min-h-11 items-center"
+          aria-label="Mattrax home"
+        >
+          <BrandLogo class="h-3" />
+        </a>
+        <nav aria-label="Footer">
+          {footerLinks.map((link) => (
             <a
-              href="/"
-              class="touch-target flex min-h-11 items-center gap-2.5 rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              aria-label="Mattrax home"
+              href={link.href}
+              target={link.target}
+              class="touch-target max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
-              <BrandLogo class="h-3.5" />
+              {link.label}
             </a>
-            <p class="mt-4 max-w-60 text-xs leading-5 text-muted-foreground">
-              Device management infrastructure for Apple, Windows and Android fleets.
-            </p>
-          </div>
-
-          <FooterColumn
-            title="Product"
-            links={[
-              { href: "/#platforms", label: "Platforms" },
-              { href: "/#product", label: "Product" },
-              { href: "/#security", label: "Security" },
-              { href: "/#pricing", label: "Pricing" },
-              { href: "/designer", label: "Policy designer" },
-            ]}
-          />
-          <FooterColumn
-            title="Developers"
-            links={[
-              { href: "/docs/", label: "Documentation", target: "_self" },
-              { href: "/docs/api/", label: "REST API", target: "_self" },
-            ]}
-          />
-          <FooterColumn
-            title="Company"
-            links={[
-              { href: "/privacy", label: "Privacy" },
-              { href: "/terms", label: "Terms" },
-              { href: "mailto:hello@mattrax.app", label: "Support" },
-              {
-                href: "https://github.com/oscartbeaumont/mattraxe",
-                label: "GitHub",
-                target: "_blank",
-              },
-            ]}
-          />
-        </div>
-
-        <div class="mt-12 flex flex-col gap-3 border-t border-border pt-5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-          <p>© {new Date().getFullYear()} Mattrax Technologies Inc.</p>
-          <p>AGPL-3.0 source · free during alpha</p>
-        </div>
+          ))}
+        </nav>
+        <p class="lp-footer-legal">
+          © {new Date().getFullYear()} Mattrax Technologies Inc. · AGPL-3.0 source · free during
+          alpha
+        </p>
       </div>
     </footer>
-  );
-}
-
-function FooterColumn(props: {
-  title: string;
-  links: Array<{ href: string; label: string; target?: string }>;
-}) {
-  return (
-    <div>
-      <p class="label-caps">{props.title}</p>
-      <ul class="mt-3.5 space-y-2 text-xs text-muted-foreground">
-        {props.links.map((link) => (
-          <li>
-            <FooterLink href={link.href} label={link.label} target={link.target} />
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
