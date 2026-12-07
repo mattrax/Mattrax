@@ -1,10 +1,11 @@
 import { settledQueryData } from "~/lib/settled-query-data";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
 import type { TenantOnboardingState } from "@mattrax/enterprise-domain/client";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { authClient } from "~/lib/auth";
 import { Badge } from "@mattrax/ui";
-import { BookOpen, Check, ChevronRight, Sparkles, X } from "~/components/ui/app-icons";
+import OnboardingDeck from "~/components/onboarding-deck";
+import { BookOpen, Sparkles, X } from "~/components/ui/app-icons";
 import { enterprise } from "~/lib/enterprise/clients";
 import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { enterpriseQueries } from "~/lib/enterprise/queries";
@@ -25,7 +26,6 @@ import {
 import { useTenantPermissions } from "~/lib/permissions";
 import type { TenantPermissionsApi } from "~/lib/permissions";
 import { supportUrl } from "~/lib/support-config-store";
-import { cn } from "~/lib/utils";
 import { resolveTenantId } from "~/lib/tenant";
 import { Button } from "@mattrax/ui";
 
@@ -247,7 +247,8 @@ export default function OnboardingChecklist(props: {
               </span>
             </div>
             <p class="mt-0.5 text-xs leading-5 text-muted-foreground">
-              The short path from an empty tenant to a managed fleet.
+              {steps().length === 1 ? "One step" : `${steps().length} steps`} from an empty tenant
+              to a managed fleet. Start with the card on top.
             </p>
           </div>
           <Button
@@ -262,51 +263,9 @@ export default function OnboardingChecklist(props: {
           </Button>
         </div>
 
-        <ol class="mt-3 grid gap-1.5 sm:grid-cols-2">
-          <For each={steps()}>
-            {(step, index) => (
-              <li>
-                <a
-                  href={step.href}
-                  class={cn(
-                    "group flex items-start gap-2.5 rounded-lg border px-2.5 py-2 transition-colors duration-150 ease-swift",
-                    step.done
-                      ? "border-transparent bg-surface hover:bg-hover"
-                      : "border-border hover:border-border-strong hover:bg-hover",
-                  )}
-                >
-                  <span
-                    class={cn(
-                      "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums",
-                      step.done
-                        ? "bg-foreground text-background"
-                        : "border border-border-strong text-muted-foreground",
-                    )}
-                    aria-hidden="true"
-                  >
-                    <Show when={step.done} fallback={index() + 1}>
-                      <Check class="size-2.5" />
-                    </Show>
-                  </span>
-                  <span class="min-w-0 flex-1">
-                    <span
-                      class={cn(
-                        "block truncate text-xs font-medium",
-                        step.done ? "text-muted-foreground line-through" : "text-foreground",
-                      )}
-                    >
-                      {step.title}
-                    </span>
-                    <span class="mt-0.5 block text-xs leading-4 text-muted-foreground">
-                      {step.description}
-                    </span>
-                  </span>
-                  <ChevronRight class="mt-1 size-3 shrink-0 group-hover:translate-x-0.5" />
-                </a>
-              </li>
-            )}
-          </For>
-        </ol>
+        <div class="mt-3">
+          <OnboardingDeck steps={steps()} />
+        </div>
 
         <p class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border pt-2.5 text-xs text-muted-foreground">
           <span>Stuck, or want a walkthrough?</span>
