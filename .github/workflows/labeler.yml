@@ -1,10 +1,12 @@
 name: Label pull requests
 
-# Runs on the base repository with the base branch's labeler.yml, so a fork
-# cannot change how its own PR is labelled. The action only reads the changed
-# file list; it never checks out or executes pull request code.
+# GitHub restricts `pull_request_target` on public repositories by default
+# (https://gh.io/securely-using-pull_request_target), so this runs on
+# `pull_request`. Fork PRs only get a read-only token there and can't be
+# labelled, so the job skips them. The action only reads the changed file
+# list; it never checks out or executes pull request code.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
@@ -18,6 +20,7 @@ permissions:
 jobs:
   label:
     name: Apply area labels
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
