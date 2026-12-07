@@ -516,12 +516,24 @@ body {
 /* Dashboard column charts: a quiet gradient keeps the accent readable at the
    top of a bar without turning every column into a separate colour. */
 .dashboard-chart-bar {
-  background-color: var(--chart-1);
+  background-color: var(--bar-tone, var(--chart-1));
   background-image: linear-gradient(
     to top,
-    color-mix(in oklab, var(--chart-1) 45%, transparent),
-    var(--chart-1)
+    color-mix(in oklab, var(--bar-tone, var(--chart-1)) 45%, transparent),
+    var(--bar-tone, var(--chart-1))
   );
+}
+
+/* A compact share chip that can borrow a chart tone without inventing a
+   solid fill; semantic chips read as status, neutral chips stay brand ink. */
+.dashboard-tone-chip {
+  color: var(--chip-tone);
+}
+
+@supports (color: color-mix(in oklab, red 12%, transparent)) {
+  .dashboard-tone-chip {
+    background-color: color-mix(in oklab, var(--chip-tone) 12%, transparent);
+  }
 }
 
 @media (max-width: 900px) {

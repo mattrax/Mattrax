@@ -646,7 +646,7 @@ describe("dashboard pie widget", () => {
     });
 
     expect(html).toContain('stroke="var(--chart-1)"');
-    expect(html).toContain('stroke="var(--chart-3)"');
+    expect(html).toContain('stroke="var(--chart-6)"');
     expect(html).toContain("devices by category");
     expect(html).not.toContain("No data to chart.");
     expect(text).toContain("macOS");
@@ -654,6 +654,20 @@ describe("dashboard pie widget", () => {
     expect(text).toContain("10");
     expect(text).toContain("60%");
     expect(text).toContain("40%");
+  });
+
+  it("uses status tones only for labels that carry status meaning", () => {
+    const { html } = renderPie({
+      total: 10,
+      rows: [],
+      buckets: [
+        { label: "Healthy", value: 6 },
+        { label: "Critical", value: 4 },
+      ],
+    });
+
+    expect(html).toContain('stroke="var(--chart-positive)"');
+    expect(html).toContain('stroke="var(--chart-negative)"');
   });
 });
 
@@ -695,6 +709,20 @@ describe("dashboard bar widget", () => {
     const { text } = renderBar({ total: 0, rows: [], buckets: [{ label: "macOS", value: 0 }] });
 
     expect(text).toContain("No data to chart.");
+  });
+
+  it("tones status bars semantically", () => {
+    const { html } = renderBar({
+      total: 10,
+      rows: [],
+      buckets: [
+        { label: "Healthy", value: 6 },
+        { label: "Critical", value: 4 },
+      ],
+    });
+
+    expect(html).toContain("var(--chart-positive)");
+    expect(html).toContain("var(--chart-negative)");
   });
 });
 

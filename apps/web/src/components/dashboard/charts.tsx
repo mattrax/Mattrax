@@ -2,23 +2,53 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { cn } from "~/lib/utils";
 
 /**
- * The categorical ramp shared by every dashboard chart. The overview overrides
- * these slots with a monochrome ramp, so the same components follow whichever
- * page they are rendered on.
+ * The violet family used for neutral categories. The overview overrides these
+ * slots with its monochrome ramp, so the same components follow whichever page
+ * they render on. Status tones are deliberately not part of this ramp: a chart
+ * only leaves the brand family when the label itself carries meaning.
  */
 export const CHART_COLORS = [
   "var(--chart-1)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-2)",
-  "var(--violet-9)",
-  "var(--blue-11)",
-  "var(--green-11)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+  "var(--chart-8)",
+  "var(--chart-9)",
+  "var(--chart-muted)",
 ] as const;
 
-export const chartColor = (index: number): string =>
-  CHART_COLORS[index % CHART_COLORS.length] ?? CHART_COLORS[0];
+const STATUS_TONES: ReadonlyArray<{ readonly pattern: RegExp; readonly tone: string }> = [
+  {
+    pattern: /(critical|over[- ]allocated|failed|error|blocked|expired)/i,
+    tone: "var(--chart-negative)",
+  },
+  {
+    pattern: /(attention|warning|unused|expiring|below minimum|at risk|outdated|unmanaged|disabled)/i,
+    tone: "var(--chart-caution)",
+  },
+  {
+    pattern: /(missing|unknown|inactive|never seen|not reported|pending|other)/i,
+    tone: "var(--chart-muted)",
+  },
+  {
+    pattern: /(healthy|active|compliant|managed|up to date|enabled|on target|secure)/i,
+    tone: "var(--chart-positive)",
+  },
+];
+
+const semanticTone = (label: string | undefined): string | undefined =>
+  STATUS_TONES.find((tone) => tone.pattern.test(label ?? ""))?.tone;
+
+/** The colour for a category in a neutral chart. */
+export const chartColor = (index: number, label?: string): string =>
+  semanticTone(label) ?? CHART_COLORS[index % CHART_COLORS.length] ?? CHART_COLORS[0];
+
+/** A text-safe accent for chips; neutral categories stay on the brand ink. */
+export const chartAccent = (label: string | undefined): string =>
+  semanticTone(label) ?? "var(--brand)";
+
+/** The fill for a bar: neutral bars keep one accent, status bars take a tone. */
+export const chartTone = (label: string | undefined): string =>
+  semanticTone(label) ?? "var(--chart-1)";
 
 /** Deterministic thousands separators; avoids locale drift under SSR. */
 export const formatCount = (value: number): string => {
@@ -112,7 +142,7 @@ export function DonutChart(props: {
       const length = share * DONUT_CIRCUMFERENCE;
       const slice = {
         ...bucket,
-        color: chartColor(index),
+        color: chartColor(index, bucket.label),
         percent: share * 100,
         start: cursor,
         length,
@@ -312,7 +342,10 @@ export function BucketColumns(props: {
           </div>
           <Show when={selected() ?? top()}>
             {(bucket) => (
-              <span class="inline-flex max-w-3/5 shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand">
+              <span
+                class="dashboard-tone-chip inline-flex max-w-3/5 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+                style={{ "--chip-tone": chartAccent(bucket().label) }}
+              >
                 <span class="tabular-nums">{formatPercent(percentOf(bucket().value))}</span>
                 <span class="truncate">{bucket().label}</span>
               </span>
@@ -346,6 +379,7 @@ export function BucketColumns(props: {
                     class="dashboard-chart-bar h-(--bar-height) w-full max-w-9 rounded-t-xs opacity-(--bar-opacity) transition-all duration-150 ease-swift"
                     style={{
                       "--bar-height": `${Math.max((bucket.value / max()) * 100, 1.5)}%`,
+                      "--bar-tone": chartTone(bucket.label),
                       "--bar-opacity":
                         active() === null ? 0.82 : (active() === index() ? 1 : 0.3),
                     }}
@@ -384,7 +418,7 @@ export function DistributionStrip(props: { buckets: ReadonlyArray<Bucket>; total
 
     return positive.map((bucket, index) => ({
       ...bucket,
-      color: chartColor(index),
+      color: chartColor(index, bucket.label),
       percent: total > 0 ? (bucket.value / total) * 100 : 0,
     }));
   });

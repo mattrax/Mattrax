@@ -33,7 +33,14 @@ import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { cn } from "~/lib/utils";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { Button } from "@mattrax/ui";
-import { BucketColumns, DistributionStrip, DonutChart, formatCount, formatPercent } from "./charts";
+import {
+  BucketColumns,
+  DistributionStrip,
+  DonutChart,
+  chartAccent,
+  formatCount,
+  formatPercent,
+} from "./charts";
 
 /**
  * Widget config is decoded with the domain schema, so the fields the browser
@@ -964,7 +971,10 @@ function StatWidget(props: {
         </div>
         <Show when={top()}>
           {(bucket) => (
-            <span class="inline-flex max-w-1/2 shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand">
+            <span
+              class="dashboard-tone-chip inline-flex max-w-1/2 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+              style={{ "--chip-tone": chartAccent(bucket().label) }}
+            >
               <span class="tabular-nums">{formatPercent(share())}</span>
               <span class="truncate">{bucket().label}</span>
             </span>

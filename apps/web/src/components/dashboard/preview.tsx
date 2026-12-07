@@ -4,14 +4,7 @@ import { useDashboardWidgetBatch } from "~/components/dashboard/widget";
 import { LayoutDashboard } from "~/components/ui/app-icons";
 import type { DashboardQueryResponse, DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { cn } from "~/lib/utils";
-
-/** The accent ramp used only in gallery previews; detail widgets keep the app's quieter chart ramp. */
-const PREVIEW_COLORS = [
-  "var(--brand-solid)",
-  "var(--success)",
-  "var(--warning)",
-  "var(--info)",
-] as const;
+import { chartColor } from "./charts";
 
 const STAT_SPARKS = [
   {
@@ -19,11 +12,11 @@ const STAT_SPARKS = [
     points: "1,19 10,15 19,17 28,10 37,13 46,6 55,8 63,4",
   },
   {
-    color: "text-success",
+    color: "text-brand/70",
     points: "1,20 10,12 19,16 28,8 37,12 46,6 55,10 63,4",
   },
   {
-    color: "text-info",
+    color: "text-brand/45",
     points: "1,8 10,12 19,7 28,14 37,10 46,16 55,9 63,12",
   },
 ] as const;
@@ -192,7 +185,7 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
       const start = cursor;
       cursor += (bucket.value / total()) * 360;
 
-      return `${PREVIEW_COLORS[index % PREVIEW_COLORS.length]} ${start}deg ${cursor}deg`;
+      return `${chartColor(index, bucket.label)} ${start}deg ${cursor}deg`;
     });
 
     return `conic-gradient(${stops.join(", ")})`;
@@ -219,7 +212,7 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
                 <div class="flex min-w-0 items-center gap-1.5 text-xs leading-none">
                   <span
                     class="size-1.5 shrink-0 rounded-full bg-(--preview-bg)"
-                    style={{ "--preview-bg": PREVIEW_COLORS[index() % PREVIEW_COLORS.length] }}
+                    style={{ "--preview-bg": chartColor(index(), bucket.label) }}
                   />
                   <span class="min-w-0 flex-1 truncate text-muted-foreground">{bucket.label}</span>
                   <span class="shrink-0 tabular-nums text-foreground">{bucket.value}</span>

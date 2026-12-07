@@ -107,6 +107,14 @@ const chartRamp = {
   "--chart-3": "var(--subtle-foreground)",
   "--chart-4": "var(--border-strong)",
   "--chart-5": "var(--border)",
+  "--chart-6": "var(--muted-foreground)",
+  "--chart-7": "var(--subtle-foreground)",
+  "--chart-8": "var(--border-strong)",
+  "--chart-9": "var(--border)",
+  "--chart-positive": "var(--foreground)",
+  "--chart-caution": "var(--muted-foreground)",
+  "--chart-negative": "var(--border-strong)",
+  "--chart-muted": "var(--border)",
 };
 
 function WidgetGrid(props: {
