@@ -140,15 +140,17 @@
    * Default chart palette for custom dashboards; the overview declares its
    * own monochrome ramp inline.
    *
-   * Neutral categories use a violet family derived from the brand so a
-   * dashboard reads as one product. Status labels opt into the semantic
-   * tones below, because there colour carries meaning.
+   * Neutral categories use a cobalt family, while the product brand stays
+   * violet. Status labels opt into the semantic tones below, because there
+   * colour carries meaning.
    */
-  --chart-1: var(--brand-solid);
-  --chart-6: #3f3273;
-  --chart-7: #a294e8;
-  --chart-8: #2a2350;
-  --chart-9: #cbc2f0;
+  --chart-accent: #3557c7;
+  --chart-accent-ink: color-mix(in oklab, var(--chart-accent) 85%, var(--foreground));
+  --chart-1: var(--chart-accent);
+  --chart-6: color-mix(in oklab, var(--chart-accent) 72%, var(--foreground));
+  --chart-7: color-mix(in oklab, var(--chart-accent) 52%, var(--background));
+  --chart-8: color-mix(in oklab, var(--chart-accent) 42%, var(--foreground));
+  --chart-9: color-mix(in oklab, var(--chart-accent) 30%, var(--background));
   --chart-positive: var(--success);
   --chart-caution: var(--warning);
   --chart-negative: var(--destructive);
@@ -215,11 +217,13 @@
   --brand-foreground: #ffffff;
   --brand-muted: #241f3a;
 
-  --chart-1: var(--brand-solid);
-  --chart-6: #b6a8f7;
-  --chart-7: #5846a8;
-  --chart-8: #d8cffa;
-  --chart-9: #342a68;
+  --chart-accent: #7f9bf0;
+  --chart-accent-ink: color-mix(in oklab, var(--chart-accent) 85%, var(--foreground));
+  --chart-1: var(--chart-accent);
+  --chart-6: color-mix(in oklab, var(--chart-accent) 72%, var(--foreground));
+  --chart-7: color-mix(in oklab, var(--chart-accent) 52%, var(--background));
+  --chart-8: color-mix(in oklab, var(--chart-accent) 42%, var(--foreground));
+  --chart-9: color-mix(in oklab, var(--chart-accent) 30%, var(--background));
 
   --shadow-card-value: 0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.02);
   --shadow-popover-value: 0 16px 40px -16px rgb(0 0 0 / 0.6), 0 2px 8px -2px rgb(0 0 0 / 0.4);

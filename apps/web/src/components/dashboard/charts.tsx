@@ -42,9 +42,9 @@ const semanticTone = (label: string | undefined): string | undefined =>
 export const chartColor = (index: number, label?: string): string =>
   semanticTone(label) ?? CHART_COLORS[index % CHART_COLORS.length] ?? CHART_COLORS[0];
 
-/** A text-safe accent for chips; neutral categories stay on the brand ink. */
+/** A text-safe accent for chips; neutral categories use the chart accent ink. */
 export const chartAccent = (label: string | undefined): string =>
-  semanticTone(label) ?? "var(--brand)";
+  semanticTone(label) ?? "var(--chart-accent-ink)";
 
 /** The fill for a bar: neutral bars keep one accent, status bars take a tone. */
 export const chartTone = (label: string | undefined): string =>

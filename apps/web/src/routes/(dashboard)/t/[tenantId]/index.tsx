@@ -102,6 +102,8 @@ const previewWidgets = (): DashboardWidget[] => {
 /** A quiet monochrome ramp for widget charts, scoped to the overview. The
  * design system intentionally leaves the chart slots to the page. */
 const chartRamp = {
+  "--chart-accent": "var(--foreground)",
+  "--chart-accent-ink": "var(--foreground)",
   "--chart-1": "var(--foreground)",
   "--chart-2": "var(--muted-foreground)",
   "--chart-3": "var(--subtle-foreground)",

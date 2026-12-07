@@ -8,15 +8,15 @@ import { chartColor } from "./charts";
 
 const STAT_SPARKS = [
   {
-    color: "text-brand",
+    color: "text-(--chart-1)",
     points: "1,19 10,15 19,17 28,10 37,13 46,6 55,8 63,4",
   },
   {
-    color: "text-brand/70",
+    color: "text-(--chart-7)",
     points: "1,20 10,12 19,16 28,8 37,12 46,6 55,10 63,4",
   },
   {
-    color: "text-brand/45",
+    color: "text-(--chart-9)",
     points: "1,8 10,12 19,7 28,14 37,10 46,16 55,9 63,12",
   },
 ] as const;
@@ -249,7 +249,7 @@ function BarPreview(props: { title: string; data: DashboardQueryResponse }) {
             {(bucket) => (
               <div class="flex h-full min-w-0 flex-1 items-end">
                 <span
-                  class="h-(--bar-height) w-full rounded-t-xs bg-brand opacity-(--bar-opacity)"
+                  class="h-(--bar-height) w-full rounded-t-xs bg-(--chart-1) opacity-(--bar-opacity)"
                   style={{
                     "--bar-height": `${Math.max(bucket.height, 4)}%`,
                     "--bar-opacity": Math.min(0.55 + bucket.height / 220, 1),
