@@ -1,4 +1,4 @@
-export const TABLE_ROW_HEIGHT = 36;
+export const TABLE_ROW_HEIGHT = 40;
 export const TABLE_HEADER_HEIGHT = 32;
 export const TABLE_VIRTUALIZATION_THRESHOLD = 60;
 export const TABLE_OVERSCAN = 6;

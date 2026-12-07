@@ -192,6 +192,9 @@ describe("MdmTable cleanup ownership", () => {
     expect(checkbox.checked).toBe(true);
     expect(container.textContent).toContain("1 selected");
     expect(document.activeElement).toBe(firstRow);
+    // The merged selection fill is drawn behind the rows, separate from them.
+    expect(container.querySelectorAll(".table-row-selection")).toHaveLength(1);
+    expect(container.querySelector(".table-row-highlight")).not.toBeNull();
 
     setIsFetching(true);
     setCaption("Updated devices");

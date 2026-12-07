@@ -115,6 +115,15 @@
   --active: #e8e8e2;
   --surface: #f1f1ed;
   --surface-raised: #ffffff;
+  /* The floating row highlight on data tables. It is one step above the card
+     and carries a hairline top light, so a hovered row reads as a raised
+     surface rather than a painted band. */
+  --row-hover: #f2f2ee;
+  --row-hover-shadow:
+    0 1px 2px rgb(24 24 22 / 0.06), 0 12px 28px -18px rgb(24 24 22 / 0.32),
+    inset 0 1px 0 rgb(255 255 255 / 0.8);
+  --row-selected: #ecece6;
+  --row-selected-shadow: inset 0 0 0 1px rgb(24 24 22 / 0.04);
   /** The app-frame chrome: sidebar and top bar. */
   --shell: #f7f7f4;
   /** The content canvas inside the frame, one tone for every dashboard page. */
@@ -185,6 +194,12 @@
   --active: #2c2c29;
   --surface: #1b1b19;
   --surface-raised: #242421;
+  --row-hover: #232321;
+  --row-hover-shadow:
+    0 1px 2px rgb(0 0 0 / 0.32), 0 12px 28px -18px rgb(0 0 0 / 0.8),
+    inset 0 1px 0 rgb(255 255 255 / 0.045);
+  --row-selected: #20201e;
+  --row-selected-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.035);
   --shell: #151514;
   --page: #131312;
   --globe-ocean: #0b1a2b;
@@ -327,6 +342,107 @@
   letter-spacing: 0.085em;
   text-transform: uppercase;
   color: var(--muted-foreground);
+}
+
+/*
+ * Data-table row fills.
+ *
+ * The hover fill is one surface for the whole table, not a background per
+ * cell: it is drawn behind the rows and glides between them, so a rounded
+ * corner never has to be faked on four neighbouring cells. A faint radial
+ * follows the pointer (set by the table as --table-hover-x) so the row under
+ * the cursor feels lit rather than merely coloured.
+ */
+.table-row-highlight {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--row-highlight-height, 0px);
+  transform: translateY(var(--row-highlight-top, 0px));
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(
+      240px circle at var(--table-hover-x, 50%) 50%,
+      color-mix(in oklab, var(--foreground) 3.5%, transparent),
+      transparent 74%
+    ),
+    var(--row-hover);
+  box-shadow: var(--row-hover-shadow);
+  opacity: 0;
+  transition:
+    transform var(--duration-hover) var(--ease-swift),
+    height var(--duration-hover) var(--ease-swift),
+    opacity 90ms ease-out;
+  will-change: transform, height, opacity;
+}
+
+.table-row-highlight[data-visible] {
+  opacity: 1;
+}
+
+/* A fresh entry lands in place and fades in; it does not slide over from the
+   row the pointer last left. */
+.table-row-highlight[data-snap] {
+  transition-property: opacity;
+}
+
+.table-row-selection {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--row-selection-height, 0px);
+  transform: translateY(var(--row-selection-top, 0px));
+  border-radius: var(--radius-md);
+  background: var(--row-selected);
+  box-shadow: var(--row-selected-shadow);
+  transition:
+    transform 160ms var(--ease-swift),
+    height 160ms var(--ease-swift);
+}
+
+.table-row-selection[data-square-top] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.table-row-selection[data-square-bottom] {
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* A lit row lifts its inherited text from muted to foreground, on the same
+   beat as the fill and the borders. Explicitly coloured content keeps its
+   own colour. */
+tr.is-active > td {
+  color: var(--foreground);
+}
+
+/* A selection box is part of the hover affordance: it appears with the fill,
+   stays for a selected row, and is visible on touch screens where there is no
+   hover to reveal it. */
+.table-row-checkbox {
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+tr.is-active .table-row-checkbox,
+tr:focus-within .table-row-checkbox,
+tr[data-selected] .table-row-checkbox {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .table-row-checkbox {
+    opacity: 1;
+  }
+}
+
+/* The header's rule is the table's top edge; it steps aside when the first
+   body row is lit or selected, so the merged fill has no line above it. */
+table[data-first-row-highlighted] > thead th {
+  border-bottom-color: transparent;
 }
 
 @utility hairline-grid {

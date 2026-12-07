@@ -41,6 +41,8 @@ import {
   tableColumnVisibilityKey,
 } from "~/lib/table-column-visibility";
 import { planRowMoveAnimation } from "./row-move-animation";
+import { getTableSelectionBlocks, pickHoveredRow } from "./table-hover";
+import type { TableRowBox } from "./table-hover";
 import {
   TABLE_COLUMN_OVERSCAN,
   TABLE_COLUMN_WIDTH,
@@ -276,8 +278,23 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
   let searchRef: HTMLDivElement | undefined;
   let tableRef: HTMLTableElement | undefined;
   let viewportRef: HTMLDivElement | undefined;
+  let rowHoverLayerRef: HTMLDivElement | undefined;
   const rowRefs = new Map<string, HTMLTableRowElement>();
   const captionId = createUniqueId();
+  // One fill glides between body rows. The pointer's last position is kept so
+  // a scroll (rows sliding under a still cursor) can re-pick the row now under
+  // it, the way the browser's own :hover behaves.
+  const [hoveredRow, setHoveredRow] = createSignal<{
+    index: number;
+    top: number;
+    height: number;
+  } | null>(null);
+  const [hoverVisible, setHoverVisible] = createSignal(false);
+  const [hoverSnap, setHoverSnap] = createSignal(true);
+  const hoverIndex = () => (hoverVisible() ? (hoveredRow()?.index ?? null) : null);
+  let pointerPosition: { x: number; y: number } | null = null;
+  let hoverFrame: number | undefined;
+  let hoverSnapFrame: number | undefined;
   const [viewportHeight, setViewportHeight] = createSignal(TABLE_INITIAL_VIEWPORT_HEIGHT);
   const [viewportWidth, setViewportWidth] = createSignal(TABLE_INITIAL_VIEWPORT_WIDTH);
   const [scrollTop, setScrollTop] = createSignal(0);
@@ -470,6 +487,143 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
   );
 
   const renderedRows = createMemo(() => rows().slice(renderWindow().start, renderWindow().end));
+
+  /**
+   * Contiguous selected rows share one rounded fill, drawn under the hover
+   * highlight. Only the visible slice is rendered, but rounding follows the
+   * real ends of the run so a virtualised scroll never rounds mid-selection.
+   */
+  const selectionBlocks = createMemo(() =>
+    getTableSelectionBlocks({
+      rowCount: rows().length,
+      isSelected: (index) => {
+        const row = rows()[index];
+        return row ? isSelected(row.id) : false;
+      },
+      offsets: rowOffsets(),
+      start: renderWindow().start,
+      end: renderWindow().end,
+    }),
+  );
+
+  const firstRowHighlighted = () => {
+    const first = rows()[0];
+    return Boolean(first && (hoverIndex() === 0 || isSelected(first.id)));
+  };
+
+  const measureRowBoxes = () => {
+    const table = tableRef;
+    if (!table) return [] as TableRowBox[];
+
+    const tableTop = table.getBoundingClientRect().top;
+
+    return [...table.querySelectorAll<HTMLTableRowElement>("tbody tr[data-row-id]")].map((row) => {
+      const index = Number(row.dataset.rowIndex);
+      const rect = row.getBoundingClientRect();
+
+      return { index, top: rect.top - tableTop, bottom: rect.bottom - tableTop };
+    });
+  };
+
+  /** Move the fill, snapping a fresh entry into place and gliding afterwards. */
+  const showRowHover = (next: { index: number; top: number; height: number } | null) => {
+    if (!next) {
+      setHoverVisible(false);
+      return;
+    }
+
+    const current = hoveredRow();
+    if (
+      hoverVisible() &&
+      current &&
+      current.index === next.index &&
+      Math.abs(current.top - next.top) < 0.5 &&
+      Math.abs(current.height - next.height) < 0.5
+    )
+      return;
+
+    if (!hoverVisible()) {
+      // A row entered from empty space fades in where it is; it must not glide
+      // over from whatever row the pointer last left.
+      setHoverSnap(true);
+      setHoveredRow(next);
+      setHoverVisible(true);
+      if (hoverSnapFrame !== undefined) cancelAnimationFrame(hoverSnapFrame);
+      hoverSnapFrame = requestAnimationFrame(() => {
+        hoverSnapFrame = undefined;
+        setHoverSnap(false);
+      });
+      return;
+    }
+
+    setHoveredRow(next);
+  };
+
+  const showRowHoverForElement = (row: HTMLTableRowElement) => {
+    const table = tableRef;
+    if (!table) return;
+
+    const index = Number(row.dataset.rowIndex);
+    if (!Number.isInteger(index)) return;
+
+    const tableTop = table.getBoundingClientRect().top;
+    const rect = row.getBoundingClientRect();
+
+    showRowHover({ index, top: rect.top - tableTop, height: rect.height });
+  };
+
+  const updateRowHover = () => {
+    const table = tableRef;
+    const pointer = pointerPosition;
+    if (!table || !pointer) return;
+
+    const tableRect = table.getBoundingClientRect();
+    const tops = measureRowBoxes();
+    const picked = pickHoveredRow(tops, pointer.y - tableRect.top);
+
+    // The radial highlight follows the pointer inside the row.
+    rowHoverLayerRef?.style.setProperty("--table-hover-x", `${pointer.x - tableRect.left}px`);
+
+    if (!picked) {
+      showRowHover(null);
+      return;
+    }
+
+    const row = table.querySelector<HTMLTableRowElement>(
+      `tbody tr[data-row-index="${picked.index}"]`,
+    );
+    if (!row) {
+      showRowHover(null);
+      return;
+    }
+
+    showRowHover({
+      index: picked.index,
+      top: picked.top,
+      height: picked.bottom - picked.top,
+    });
+  };
+
+  const queueRowHover = () => {
+    if (hoverFrame !== undefined) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = undefined;
+      updateRowHover();
+    });
+  };
+
+  // Rows moving without the pointer are a different set: the fill leaves
+  // rather than staying on an index that now names another record.
+  createEffect(
+    () => rows(),
+    () => showRowHover(null),
+  );
+
+  onCleanup(() => {
+    if (hoverFrame !== undefined) cancelAnimationFrame(hoverFrame);
+    if (hoverSnapFrame !== undefined) cancelAnimationFrame(hoverSnapFrame);
+  });
+
   const tabRowIndex = createMemo(() => {
     const active = activeRow();
     const window = renderWindow();
@@ -1076,7 +1230,10 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
         : null;
     const index = Number(target?.dataset.rowIndex);
 
-    if (Number.isInteger(index) && index >= 0 && index < rows().length) setActiveRow(index);
+    if (Number.isInteger(index) && index >= 0 && index < rows().length) {
+      setActiveRow(index);
+      if (target) showRowHoverForElement(target);
+    }
   };
 
   /**
@@ -1547,7 +1704,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
       <Show when={!props.error && props.loading}>
         <div class="overflow-hidden rounded-xl border border-border bg-card">
           <div class="space-y-px p-0">
-            <For each={[0, 1, 2, 3, 4, 5]}>{() => <Skeleton class="h-9" />}</For>
+            <For each={[0, 1, 2, 3, 4, 5]}>{() => <Skeleton class="h-10" />}</For>
           </div>
         </div>
       </Show>
@@ -1573,7 +1730,7 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
         }
       >
         <div class="relative" aria-busy={props.loading || props.isFetching ? "true" : undefined}>
-          <div class="page-enter overflow-hidden rounded-xl border border-border bg-card shadow-card">
+          <div class="page-enter overflow-hidden rounded-2xl border border-border/80 bg-card shadow-card">
             <p class="border-b border-border px-3 py-1.5 text-xs text-muted-foreground sm:hidden">
               Swipe the table sideways to see more columns.
             </p>
@@ -1617,9 +1774,21 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
                 virtualized() && "overflow-y-auto",
               )}
               onKeyDown={onViewportKeyDown}
+              onPointerMove={(event) => {
+                if (event.pointerType === "touch") return;
+                pointerPosition = { x: event.clientX, y: event.clientY };
+                queueRowHover();
+              }}
+              onPointerLeave={() => {
+                pointerPosition = null;
+                showRowHover(null);
+              }}
               onScroll={(event) => {
                 latestScrollTop = event.currentTarget.scrollTop;
                 latestScrollLeft = event.currentTarget.scrollLeft;
+                // Rows moving under a still pointer: re-pick the row now there,
+                // like the browser's own :hover after a scroll.
+                queueRowHover();
 
                 if (scrollFrame !== undefined || typeof requestAnimationFrame === "undefined")
                   return;
@@ -1637,330 +1806,387 @@ export function MdmTable<T extends { id: string; name?: string }>(props: MdmTabl
                   instead. Stretching it back to the pane would make the
                   measured column widths depend on the table width, and the
                   spacer/model feedback never settles. */}
-              <table
-                ref={(element) => {
-                  tableRef = element;
-                }}
-                class={cn(
-                  "caption-bottom border-separate border-spacing-0 text-xs",
-                  columnsVirtualized() ? "w-max table-fixed" : "w-full",
-                )}
-                aria-rowcount={(props.total ?? rows().length) + 1}
-                aria-colcount={columnCount()}
-                onKeyDown={onTableKeyDown}
-                onFocusIn={onTableFocusIn}
-                onFocusOut={(event) => {
-                  if (
-                    !tableRef?.contains(
-                      event.relatedTarget instanceof Node ? event.relatedTarget : null,
-                    )
-                  )
-                    setTableFocused(false);
-                }}
-              >
-                <caption id={captionId} class="sr-only">
-                  {props.caption ?? "Data table"}
-                </caption>
-                <thead class="sticky top-0 z-20 bg-surface text-left">
-                  <tr>
-                    <Show when={selectable()}>
-                      <th
-                        scope="col"
-                        aria-colindex={1}
-                        class="h-8 w-10 border-b border-border pl-4 pr-0"
-                      >
-                        <Checkbox
-                          class="size-3.5"
-                          checked={
-                            allSelected()
-                              ? true
-                              : selectedRows().length > 0
-                                ? "indeterminate"
-                                : false
-                          }
-                          onCheckedChange={toggleAll}
-                          aria-label={
-                            allMatching()
-                              ? `Deselect all ${props.total ?? 0} matching rows`
-                              : `Select all ${rows().length} rows on this page`
-                          }
-                        />
-                      </th>
-                    </Show>
-                    <Show when={rowNumberColumn()}>
-                      <th
-                        scope="col"
-                        aria-colindex={selectable() ? 2 : 1}
-                        class="label-caps h-8 w-8 border-b border-border pl-2 pr-1 text-right align-middle"
-                      >
-                        <span class="sr-only">Row</span>
-                        <span aria-hidden="true">#</span>
-                      </th>
-                    </Show>
-                    <Show when={columnWindow().top > 0}>
-                      <th
-                        aria-hidden="true"
-                        data-column-spacer="left"
-                        style={{ "--col-width": `${columnWindow().top}px` }}
-                        class="w-(--col-width) border-0 p-0"
+              <div class={cn("relative", columnsVirtualized() ? "w-max" : "w-full")}>
+                {/* Merged selection blocks and the one row highlight, behind
+                    the table. Body rows ride above them so their text stays
+                    crisp and the fills can slide under it. */}
+                <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 z-0">
+                  <For each={selectionBlocks()}>
+                    {(block) => (
+                      <div
+                        class="table-row-selection"
+                        data-square-top={!block.roundTop ? "" : undefined}
+                        data-square-bottom={!block.roundBottom ? "" : undefined}
+                        style={{
+                          "--row-selection-top": `${TABLE_HEADER_HEIGHT + block.top}px`,
+                          "--row-selection-height": `${block.height}px`,
+                        }}
                       />
+                    )}
+                  </For>
+                  <div
+                    ref={rowHoverLayerRef}
+                    class="table-row-highlight"
+                    data-visible={hoverVisible() ? "" : undefined}
+                    data-snap={hoverSnap() ? "" : undefined}
+                    style={{
+                      "--row-highlight-top": `${hoveredRow()?.top ?? 0}px`,
+                      "--row-highlight-height": `${hoveredRow()?.height ?? 0}px`,
+                    }}
+                  />
+                </div>
+                <table
+                  ref={(element) => {
+                    tableRef = element;
+                  }}
+                  class={cn(
+                    "relative z-10 caption-bottom border-separate border-spacing-0 text-xs",
+                    columnsVirtualized() ? "w-max table-fixed" : "w-full",
+                  )}
+                  data-first-row-highlighted={firstRowHighlighted() ? "" : undefined}
+                  aria-rowcount={(props.total ?? rows().length) + 1}
+                  aria-colcount={columnCount()}
+                  onKeyDown={onTableKeyDown}
+                  onFocusIn={onTableFocusIn}
+                  onFocusOut={(event) => {
+                    if (
+                      !tableRef?.contains(
+                        event.relatedTarget instanceof Node ? event.relatedTarget : null,
+                      )
+                    ) {
+                      setTableFocused(false);
+                      if (!pointerPosition) showRowHover(null);
+                    }
+                  }}
+                >
+                  <caption id={captionId} class="sr-only">
+                    {props.caption ?? "Data table"}
+                  </caption>
+                  <thead class="sticky top-0 z-20 bg-card text-left">
+                    <tr>
+                      <Show when={selectable()}>
+                        <th
+                          scope="col"
+                          aria-colindex={1}
+                          class="h-8 w-10 border-b border-border pl-4 pr-0 transition-colors duration-100"
+                        >
+                          <Checkbox
+                            class="size-3.5"
+                            checked={
+                              allSelected()
+                                ? true
+                                : selectedRows().length > 0
+                                  ? "indeterminate"
+                                  : false
+                            }
+                            onCheckedChange={toggleAll}
+                            aria-label={
+                              allMatching()
+                                ? `Deselect all ${props.total ?? 0} matching rows`
+                                : `Select all ${rows().length} rows on this page`
+                            }
+                          />
+                        </th>
+                      </Show>
+                      <Show when={rowNumberColumn()}>
+                        <th
+                          scope="col"
+                          aria-colindex={selectable() ? 2 : 1}
+                          class="h-8 w-8 border-b border-border pl-2 pr-1 text-right align-middle text-xs font-medium text-subtle-foreground transition-colors duration-100"
+                        >
+                          <span class="sr-only">Row</span>
+                          <span aria-hidden="true">#</span>
+                        </th>
+                      </Show>
+                      <Show when={columnWindow().top > 0}>
+                        <th
+                          aria-hidden="true"
+                          data-column-spacer="left"
+                          style={{ "--col-width": `${columnWindow().top}px` }}
+                          class="w-(--col-width) border-0 p-0"
+                        />
+                      </Show>
+                      <For each={renderedColumns()}>
+                        {(col, index) => {
+                          const columnIndex = () => columnWindow().start + index();
+                          const label = () => (
+                            <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <Show when={col.icon}>
+                                {(icon) => icon()({ class: "size-3 text-subtle-foreground" })}
+                              </Show>
+                              {col.header}
+                            </span>
+                          );
+
+                          return (
+                            <th
+                              data-column-id={col.id}
+                              scope="col"
+                              aria-colindex={leadingColumnCount() + columnIndex() + 1}
+                              aria-sort={
+                                sort()?.id === sortColumnId(col)
+                                  ? sort()!.dir === "asc"
+                                    ? "ascending"
+                                    : "descending"
+                                  : undefined
+                              }
+                              style={
+                                columnsVirtualized()
+                                  ? { "--col-width": `${TABLE_COLUMN_WIDTH}px` }
+                                  : undefined
+                              }
+                              class={cn(
+                                "h-8 whitespace-nowrap border-b border-border px-3 text-left align-middle text-xs font-medium text-muted-foreground transition-colors duration-100",
+                                columnsVirtualized() &&
+                                  "w-(--col-width) overflow-hidden text-ellipsis",
+                                col.class,
+                              )}
+                            >
+                              <Show when={col.sort} fallback={label()}>
+                                {(() => {
+                                  const sorted = () => sort()?.id === sortColumnId(col);
+                                  const ascending = () => sort()?.dir === "asc";
+
+                                  return (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      class={cn(
+                                        "-ml-1.5 h-6 gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground",
+                                        sorted() && "text-foreground",
+                                      )}
+                                      onClick={() => toggleSort(sortColumnId(col))}
+                                    >
+                                      {label()}
+                                      <Show
+                                        when={sorted()}
+                                        fallback={
+                                          <ChevronsUpDown class="size-3" aria-hidden="true" />
+                                        }
+                                      >
+                                        <ChevronDown
+                                          class={cn("size-3", ascending() && "rotate-180")}
+                                          aria-hidden="true"
+                                        />
+                                      </Show>
+                                    </Button>
+                                  );
+                                })()}
+                              </Show>
+                            </th>
+                          );
+                        }}
+                      </For>
+                      <Show when={columnWindow().bottom > 0}>
+                        <th
+                          aria-hidden="true"
+                          data-column-spacer="right"
+                          style={{ "--col-width": `${columnWindow().bottom}px` }}
+                          class="w-(--col-width) border-0 p-0"
+                        />
+                      </Show>
+                    </tr>
+                  </thead>
+                  <tbody
+                    class={cn(
+                      "transition-opacity duration-150 ease-swift",
+                      props.isFetching && "opacity-60",
+                    )}
+                  >
+                    <Show when={renderWindow().top > 0}>
+                      <tr
+                        aria-hidden="true"
+                        data-table-spacer="top"
+                        style={{ "--row-height": `${renderWindow().top}px` }}
+                        class="h-(--row-height) border-0 p-0"
+                      >
+                        <td colspan={renderedColumnCount()} class="border-0 p-0" />
+                      </tr>
                     </Show>
-                    <For each={renderedColumns()}>
-                      {(col, index) => {
-                        const columnIndex = () => columnWindow().start + index();
-                        const label = () => (
-                          <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-                            <Show when={col.icon}>
-                              {(icon) => icon()({ class: "size-3 text-subtle-foreground" })}
-                            </Show>
-                            {col.header}
-                          </span>
-                        );
+                    <For each={renderedRows()}>
+                      {(row, index) => {
+                        const rowIndex = () => renderWindow().start + index();
+                        const rowActive = () => hoverIndex() === rowIndex();
+                        const rowSeparator = () => {
+                          if (rowIndex() === 0) return "";
+
+                          const previous = rows()[rowIndex() - 1];
+                          const coveredByHover =
+                            hoverIndex() !== null &&
+                            (hoverIndex() === rowIndex() || hoverIndex() === rowIndex() - 1);
+                          const coveredBySelection =
+                            isSelected(row.id) || Boolean(previous && isSelected(previous.id));
+
+                          return cn(
+                            "border-t transition-colors duration-100 ease-swift",
+                            coveredByHover || coveredBySelection
+                              ? "border-transparent"
+                              : "border-border",
+                          );
+                        };
 
                         return (
-                          <th
-                            data-column-id={col.id}
-                            scope="col"
-                            aria-colindex={leadingColumnCount() + columnIndex() + 1}
-                            aria-sort={
-                              sort()?.id === sortColumnId(col)
-                                ? sort()!.dir === "asc"
-                                  ? "ascending"
-                                  : "descending"
-                                : undefined
+                          <tr
+                            ref={createRowRef(row.id)}
+                            data-row-id={row.id}
+                            data-row-index={rowIndex()}
+                            data-selected={isSelected(row.id) ? "" : undefined}
+                            aria-rowindex={rowIndex() + 2}
+                            tabindex={
+                              props.rowHref ? (tabRowIndex() === rowIndex() ? 0 : -1) : undefined
                             }
-                            style={
-                              columnsVirtualized()
-                                ? { "--col-width": `${TABLE_COLUMN_WIDTH}px` }
-                                : undefined
-                            }
+                            onFocus={() => setActiveRow(rowIndex())}
+                            onKeyDown={(event) => moveRow(event, rowIndex(), row)}
                             class={cn(
-                              "label-caps h-8 whitespace-nowrap border-b border-border px-3 text-left align-middle",
-                              columnsVirtualized() &&
-                                "w-(--col-width) overflow-hidden text-ellipsis",
-                              col.class,
+                              "relative h-10 text-muted-foreground outline-none transition-colors duration-100 ease-swift focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                              props.rowHref && "cursor-pointer",
+                              rowActive() && "is-active",
                             )}
                           >
-                            <Show when={col.sort} fallback={label()}>
-                              {(() => {
-                                const sorted = () => sort()?.id === sortColumnId(col);
-                                const ascending = () => sort()?.dir === "asc";
-
-                                return (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    onClick={() => toggleSort(sortColumnId(col))}
-                                  >
-                                    {label()}
-                                    <Show
-                                      when={sorted()}
-                                      fallback={
-                                        <ChevronsUpDown class="size-3" aria-hidden="true" />
-                                      }
-                                    >
-                                      <ChevronDown
-                                        class={cn("size-3", ascending() && "rotate-180")}
-                                        aria-hidden="true"
-                                      />
-                                    </Show>
-                                  </Button>
-                                );
-                              })()}
+                            <Show when={selectable()}>
+                              <td
+                                aria-colindex={1}
+                                class={cn(
+                                  "relative z-10 size-10 pl-4 pr-0 align-middle",
+                                  rowSeparator(),
+                                )}
+                              >
+                                <span class="table-row-checkbox inline-flex">
+                                  <Checkbox
+                                    class="size-3.5"
+                                    checked={isSelected(row.id)}
+                                    // The click/keydown capture the modifier because a
+                                    // `change` event carries no shiftKey. Click fires
+                                    // before change, and a Shift+Space activation produces
+                                    // the same click.
+                                    onClick={(event) => {
+                                      rangeGesture = event.shiftKey;
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key === " " || event.key === "Enter")
+                                        rangeGesture = event.shiftKey;
+                                    }}
+                                    onCheckedChange={(checked) => toggleRow(row, checked === true)}
+                                    aria-label={`Select ${row.name ?? row.id} (Shift-click to select a range)`}
+                                  />
+                                </span>
+                              </td>
                             </Show>
-                          </th>
+                            <Show when={rowNumberColumn()}>
+                              <td
+                                aria-colindex={selectable() ? 2 : 1}
+                                class={cn(
+                                  "h-10 w-8 select-none pl-2 pr-1 text-right align-middle text-xs tabular-nums text-subtle-foreground",
+                                  rowSeparator(),
+                                )}
+                              >
+                                {(props.rowNumberStart ?? 0) + rowIndex() + 1}
+                              </td>
+                            </Show>
+                            <Show when={columnWindow().top > 0}>
+                              <td
+                                aria-hidden="true"
+                                data-column-spacer="left"
+                                style={{ "--col-width": `${columnWindow().top}px` }}
+                                class="w-(--col-width) border-0 p-0"
+                              />
+                            </Show>
+                            <For each={renderedColumns()}>
+                              {(col, index) => (
+                                <td
+                                  aria-colindex={
+                                    leadingColumnCount() + columnWindow().start + index() + 1
+                                  }
+                                  style={
+                                    columnsVirtualized()
+                                      ? { "--col-width": `${TABLE_COLUMN_WIDTH}px` }
+                                      : undefined
+                                  }
+                                  class={cn(
+                                    "h-10 whitespace-nowrap px-3 align-middle",
+                                    columnsVirtualized() &&
+                                      "w-(--col-width) overflow-hidden text-ellipsis",
+                                    rowSeparator(),
+                                    col.class,
+                                  )}
+                                >
+                                  {col.cell(row)}
+                                </td>
+                              )}
+                            </For>
+                            <Show when={columnWindow().bottom > 0}>
+                              <td
+                                aria-hidden="true"
+                                data-column-spacer="right"
+                                style={{ "--col-width": `${columnWindow().bottom}px` }}
+                                class="w-(--col-width) border-0 p-0"
+                              />
+                            </Show>
+                          </tr>
                         );
                       }}
                     </For>
-                    <Show when={columnWindow().bottom > 0}>
-                      <th
+                    <Show when={renderWindow().bottom > 0}>
+                      <tr
                         aria-hidden="true"
-                        data-column-spacer="right"
-                        style={{ "--col-width": `${columnWindow().bottom}px` }}
-                        class="w-(--col-width) border-0 p-0"
-                      />
+                        data-table-spacer="bottom"
+                        style={{ "--row-height": `${renderWindow().bottom}px` }}
+                        class="h-(--row-height) border-0 p-0"
+                      >
+                        <td colspan={renderedColumnCount()} class="border-0 p-0" />
+                      </tr>
                     </Show>
-                  </tr>
-                </thead>
-                <tbody
-                  class={cn(
-                    "transition-opacity duration-150 ease-swift",
-                    props.isFetching && "opacity-60",
-                  )}
-                >
-                  <Show when={renderWindow().top > 0}>
-                    <tr
-                      aria-hidden="true"
-                      data-table-spacer="top"
-                      style={{ "--row-height": `${renderWindow().top}px` }}
-                      class="h-(--row-height) border-0 p-0"
-                    >
-                      <td colspan={renderedColumnCount()} class="border-0 p-0" />
-                    </tr>
-                  </Show>
-                  <For each={renderedRows()}>
-                    {(row, index) => {
-                      const rowIndex = () => renderWindow().start + index();
-                      const rowSeparator = () => (rowIndex() > 0 ? "border-t border-border" : "");
-
-                      return (
-                        <tr
-                          ref={createRowRef(row.id)}
-                          data-row-id={row.id}
-                          data-row-index={rowIndex()}
-                          aria-rowindex={rowIndex() + 2}
-                          tabindex={
-                            props.rowHref ? (tabRowIndex() === rowIndex() ? 0 : -1) : undefined
-                          }
-                          onFocus={() => setActiveRow(rowIndex())}
-                          onKeyDown={(event) => moveRow(event, rowIndex(), row)}
-                          class={cn(
-                            "relative h-9 outline-none transition-colors duration-100 ease-swift hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                            props.rowHref && "cursor-pointer active:bg-active",
-                            isSelected(row.id) && "bg-surface",
-                          )}
-                        >
-                          <Show when={selectable()}>
-                            <td
-                              aria-colindex={1}
-                              class={cn(
-                                "relative z-10 h-9 w-10 pl-4 pr-0 align-middle",
-                                rowSeparator(),
-                              )}
-                            >
-                              <Checkbox
-                                class="size-3.5"
-                                checked={isSelected(row.id)}
-                                // The click/keydown capture the modifier because a
-                                // `change` event carries no shiftKey. Click fires
-                                // before change, and a Shift+Space activation produces
-                                // the same click.
-                                onClick={(event) => {
-                                  rangeGesture = event.shiftKey;
-                                }}
-                                onKeyDown={(event) => {
-                                  if (event.key === " " || event.key === "Enter")
-                                    rangeGesture = event.shiftKey;
-                                }}
-                                onCheckedChange={(checked) => toggleRow(row, checked === true)}
-                                aria-label={`Select ${row.name ?? row.id} (Shift-click to select a range)`}
-                              />
-                            </td>
-                          </Show>
-                          <Show when={rowNumberColumn()}>
-                            <td
-                              aria-colindex={selectable() ? 2 : 1}
-                              class={cn(
-                                "h-9 w-8 select-none pl-2 pr-1 text-right align-middle text-xs tabular-nums text-subtle-foreground",
-                                rowSeparator(),
-                              )}
-                            >
-                              {(props.rowNumberStart ?? 0) + rowIndex() + 1}
-                            </td>
-                          </Show>
-                          <Show when={columnWindow().top > 0}>
-                            <td
-                              aria-hidden="true"
-                              data-column-spacer="left"
-                              style={{ "--col-width": `${columnWindow().top}px` }}
-                              class="w-(--col-width) border-0 p-0"
-                            />
-                          </Show>
-                          <For each={renderedColumns()}>
-                            {(col, index) => (
-                              <td
-                                aria-colindex={
-                                  leadingColumnCount() + columnWindow().start + index() + 1
-                                }
-                                style={
-                                  columnsVirtualized()
-                                    ? { "--col-width": `${TABLE_COLUMN_WIDTH}px` }
-                                    : undefined
-                                }
-                                class={cn(
-                                  "h-9 whitespace-nowrap px-3 align-middle",
-                                  columnsVirtualized() &&
-                                    "w-(--col-width) overflow-hidden text-ellipsis",
-                                  rowSeparator(),
-                                  col.class,
-                                )}
-                              >
-                                {col.cell(row)}
-                              </td>
-                            )}
-                          </For>
-                          <Show when={columnWindow().bottom > 0}>
-                            <td
-                              aria-hidden="true"
-                              data-column-spacer="right"
-                              style={{ "--col-width": `${columnWindow().bottom}px` }}
-                              class="w-(--col-width) border-0 p-0"
-                            />
-                          </Show>
-                        </tr>
-                      );
-                    }}
-                  </For>
-                  <Show when={renderWindow().bottom > 0}>
-                    <tr
-                      aria-hidden="true"
-                      data-table-spacer="bottom"
-                      style={{ "--row-height": `${renderWindow().bottom}px` }}
-                      class="h-(--row-height) border-0 p-0"
-                    >
-                      <td colspan={renderedColumnCount()} class="border-0 p-0" />
-                    </tr>
-                  </Show>
-                  <Show when={Boolean(props.onLoadMore) && props.hasMore !== false}>
-                    <tr data-table-load-more>
-                      <td colspan={renderedColumnCount()} class="border-t border-border p-0">
-                        <div
-                          ref={(element) => setLoadMoreSentinel(element)}
-                          class="flex min-h-9 items-center justify-center px-3 py-1.5"
-                        >
-                          <Show
-                            when={props.isLoadingMore}
-                            fallback={
-                              <Show
-                                when={props.loadMoreError}
-                                fallback={
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    disabled={props.isFetching}
-                                    onClick={() => props.onLoadMore?.()}
-                                  >
-                                    Load more
-                                  </Button>
-                                }
-                              >
-                                <span class="flex items-center gap-2 text-xs text-muted-foreground">
-                                  Couldn’t load more rows.
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    onClick={() => props.onLoadMore?.()}
-                                  >
-                                    Retry
-                                  </Button>
-                                </span>
-                              </Show>
-                            }
+                    <Show when={Boolean(props.onLoadMore) && props.hasMore !== false}>
+                      <tr data-table-load-more>
+                        <td colspan={renderedColumnCount()} class="border-t border-border p-0">
+                          <div
+                            ref={(element) => setLoadMoreSentinel(element)}
+                            class="flex min-h-10 items-center justify-center px-3 py-1.5"
                           >
-                            <LoadingState label="Loading more rows…" size={12} />
-                          </Show>
-                        </div>
-                      </td>
-                    </tr>
-                  </Show>
-                </tbody>
-              </table>
+                            <Show
+                              when={props.isLoadingMore}
+                              fallback={
+                                <Show
+                                  when={props.loadMoreError}
+                                  fallback={
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      disabled={props.isFetching}
+                                      onClick={() => props.onLoadMore?.()}
+                                    >
+                                      Load more
+                                    </Button>
+                                  }
+                                >
+                                  <span class="flex items-center gap-2 text-xs text-muted-foreground">
+                                    Couldn’t load more rows.
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => props.onLoadMore?.()}
+                                    >
+                                      Retry
+                                    </Button>
+                                  </span>
+                                </Show>
+                              }
+                            >
+                              <LoadingState label="Loading more rows…" size={12} />
+                            </Show>
+                          </div>
+                        </td>
+                      </tr>
+                    </Show>
+                  </tbody>
+                </table>
+              </div>
             </div>
             {/* oxlint-enable jsx-a11y/no-noninteractive-tabindex */}
             {/* oxlint-enable jsx-a11y/no-noninteractive-element-interactions */}
           </div>
           <span
-            class="pointer-events-none absolute inset-y-0 right-0 w-10 rounded-r-xl bg-gradient-to-l from-card to-transparent sm:hidden"
+            class="pointer-events-none absolute inset-y-0 right-0 w-10 rounded-r-2xl bg-gradient-to-l from-card to-transparent sm:hidden"
             aria-hidden="true"
           />
         </div>
