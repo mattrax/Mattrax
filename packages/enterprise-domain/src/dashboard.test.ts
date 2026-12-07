@@ -7,13 +7,17 @@ import {
   DashboardStatConfig,
   DashboardTableConfig,
   DashboardWidget,
+  DashboardWidgetConfig,
   WidgetLayout,
   DASHBOARD_ICON_MAX_LENGTH,
   dashboardIconProblem,
   dashboardQueryForWidget,
 } from "./dashboard.ts";
 
-const widget = (config: unknown, type: "table" | "pie" | "stat" | "markdown" = "table") => ({
+const widget = (
+  config: unknown,
+  type: "table" | "pie" | "bar" | "stat" | "markdown" = "table",
+) => ({
   id: WidgetId.fromParam("wg_widget-1"),
   type,
   title: "Managed devices",
@@ -55,6 +59,14 @@ describe("dashboard widget config", () => {
       Schema.decodeUnknownSync(DashboardStatConfig)({ dataset: "devices", query: { all: [] } })
         .dataset,
     ).toBe("devices");
+
+    expect(
+      Schema.decodeUnknownSync(DashboardWidgetConfig)({
+        dataset: "devices",
+        query: { all: [] },
+        dimension: "platform",
+      }).dimension,
+    ).toBe("platform");
 
     expect(
       Schema.decodeUnknownSync(DashboardTableConfig)({
@@ -160,12 +172,32 @@ describe("dashboardQueryForWidget", () => {
     ).toBe(false);
   });
 
-  it("passes the pie dimension as the bucket group", () => {
+  it("passes the chart dimension as the bucket group", () => {
     expect(
       dashboardQueryForWidget({
         type: "pie",
         config: { dataset: "devices", query: { all: [] }, dimension: "platform" },
       }).groupBy,
     ).toBe("platform");
+
+    expect(
+      dashboardQueryForWidget({
+        type: "bar",
+        config: { dataset: "devices", query: { all: [] }, dimension: "platform" },
+      }).groupBy,
+    ).toBe("platform");
+  });
+
+  it("asks for buckets without projecting rows when a count has a breakdown", () => {
+    expect(
+      dashboardQueryForWidget({
+        type: "stat",
+        config: { dataset: "devices", query: { all: [] }, dimension: "platform" },
+      }),
+    ).toMatchObject({
+      groupBy: "platform",
+      limit: 1,
+      countOnly: false,
+    });
   });
 });

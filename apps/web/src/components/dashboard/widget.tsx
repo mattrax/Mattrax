@@ -33,17 +33,14 @@ import { enterpriseKeys } from "~/lib/enterprise/keys";
 import { cn } from "~/lib/utils";
 import { errorPresentation, raisedFailure } from "~/lib/errors";
 import { Button } from "@mattrax/ui";
-
-const CHART_COLORS = [
-  "var(--chart-1)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-2)",
-  "var(--violet-9)",
-  "var(--blue-11)",
-  "var(--green-11)",
-];
+import {
+  BucketColumns,
+  DistributionStrip,
+  DonutChart,
+  chartAccent,
+  formatCount,
+  formatPercent,
+} from "./charts";
 
 /**
  * Widget config is decoded with the domain schema, so the fields the browser
@@ -92,15 +89,31 @@ const resolveQueryConfig = createDashboardWidgetConfigResolver(decodeQueryConfig
 const queryRequestForConfig = (
   widget: Pick<DashboardWidget, "type">,
   config: DashboardWidgetConfig,
-): DashboardQueryRequest => ({
-  dataset: config.dataset ?? "devices",
-  query: config.query ?? { all: [] },
-  userFilter: config.userFilter,
-  ...(config.licenceStatus ? { licenceStatus: config.licenceStatus } : {}),
-  groupBy: config.dimension,
-  limit: config.limit,
-  countOnly: widget.type === "stat",
-});
+): DashboardQueryRequest => {
+  // A count with a breakdown still needs the buckets, but only one projected
+  // row. Without a dimension the backend can answer from COUNT(*) alone.
+  const countWithBreakdown = widget.type === "stat" && config.dimension !== undefined;
+
+  return {
+    dataset: config.dataset ?? "devices",
+    query: config.query ?? { all: [] },
+    userFilter: config.userFilter,
+    ...(config.licenceStatus ? { licenceStatus: config.licenceStatus } : {}),
+    groupBy: config.dimension,
+    limit: countWithBreakdown ? 1 : config.limit,
+    countOnly: widget.type === "stat" && !config.dimension,
+  };
+};
+
+/** The name a widget type shows in a card header. */
+export const dashboardWidgetTypeLabel = (type: DashboardWidget["type"]): string =>
+  Match.value(type).pipe(
+    Match.when("pie", () => "Donut"),
+    Match.when("bar", () => "Bar"),
+    Match.when("stat", () => "Count"),
+    Match.when("markdown", () => "Markdown"),
+    Match.orElse(() => "Table"),
+  );
 
 const markdownOf = (widget: DashboardWidget): string =>
   Option.getOrUndefined(decodeMarkdownConfig(widget.config))?.markdown ?? "";
@@ -665,20 +678,34 @@ export function DashboardWidgetView(props: {
               <Show
                 when={props.widget.type !== "stat"}
                 fallback={
-                  <div class="flex h-full flex-col justify-center">
-                    <p class="text-3xl font-semibold leading-none tracking-tighter tabular-nums text-foreground">
-                      {data().total}
-                    </p>
-                    <p class="mt-1.5 text-xs text-muted-foreground">
-                      {config().label ?? datasetNoun(dataset())}
-                    </p>
-                    <p class="mt-0.5 text-xs text-muted-foreground">{datasetCaption(dataset())}</p>
-                  </div>
+                  <StatWidget
+                    total={data().total}
+                    buckets={data().buckets}
+                    noun={config().label ?? datasetNoun(dataset())}
+                    caption={datasetCaption(dataset())}
+                  />
                 }
               >
                 <Show
-                  when={props.widget.type !== "pie"}
-                  fallback={<PieBuckets buckets={data().buckets} total={data().total} />}
+                  when={props.widget.type === "table"}
+                  fallback={
+                    <Show
+                      when={props.widget.type === "pie"}
+                      fallback={
+                        <BucketColumns
+                          buckets={data().buckets}
+                          total={data().total}
+                          noun={datasetNoun(dataset())}
+                        />
+                      }
+                    >
+                      <DonutChart
+                        buckets={data().buckets}
+                        total={data().total}
+                        noun={datasetNoun(dataset())}
+                      />
+                    </Show>
+                  }
                 >
                   <Show
                     when={data().rows.length > 0}
@@ -909,71 +936,52 @@ function WidgetTable(props: {
   );
 }
 
-function PieBuckets(props: {
-  buckets: ReadonlyArray<{ label: string; value: number }>;
+/** A count card, optionally with a one-line composition strip. */
+function StatWidget(props: {
   total: number;
+  buckets: ReadonlyArray<{ label: string; value: number }>;
+  noun: string;
+  caption: string;
 }) {
-  const slices = createMemo(() => {
-    const total = props.buckets.reduce((sum, bucket) => sum + bucket.value, 0);
+  const top = createMemo(() => {
+    const ranked = [...props.buckets]
+      .filter((bucket) => bucket.value > 0)
+      .sort((left, right) => right.value - left.value);
 
-    if (total <= 0) return [];
-    let offset = 0;
-
-    return props.buckets.map((bucket, index) => {
-      const start = (offset / total) * 100;
-      offset += bucket.value;
-      const end = (offset / total) * 100;
-
-      return { ...bucket, start, end, color: CHART_COLORS[index % CHART_COLORS.length] };
-    });
+    return ranked[0];
   });
 
-  const gradient = () =>
-    slices()
-      .map((slice) => `${slice.color} ${slice.start}% ${slice.end}%`)
-      .join(", ");
+  const share = createMemo(() => {
+    const bucket = top();
+
+    return bucket && props.total > 0 ? (bucket.value / props.total) * 100 : 0;
+  });
 
   return (
-    <Show
-      // A zero total yields no slices, and `conic-gradient()` with no stops is
-      // invalid CSS, so the empty case has to fall back rather than paint.
-      when={slices().length > 0}
-      fallback={
-        <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
-          No data to chart.
+    <div class="flex h-full min-h-0 flex-col justify-center gap-2">
+      <div class="flex min-w-0 items-end justify-between gap-2">
+        <div class="min-w-0">
+          <p class="flex items-baseline gap-1.5 tabular-nums">
+            <span class="text-3xl font-semibold leading-none tracking-tighter text-foreground">
+              {formatCount(props.total)}
+            </span>
+            <span class="truncate text-xs font-normal text-muted-foreground">{props.noun}</span>
+          </p>
+          <p class="mt-1.5 truncate text-xs text-muted-foreground">{props.caption}</p>
         </div>
-      }
-    >
-      <div class="flex h-full flex-wrap items-center gap-4">
-        <div
-          class="relative size-28 shrink-0 rounded-full bg-(--chart-bg)"
-          style={{
-            "--chart-bg": `conic-gradient(${gradient()})`,
-          }}
-          role="img"
-          aria-label={props.buckets.map((bucket) => `${bucket.label}: ${bucket.value}`).join(", ")}
-        >
-          <div class="absolute inset-1/4 flex flex-col items-center justify-center rounded-full bg-card">
-            <span class="text-lg font-semibold leading-none tabular-nums">{props.total}</span>
-            <span class="mt-0.5 text-xs uppercase tracking-wide text-muted-foreground">total</span>
-          </div>
-        </div>
-        <div class="min-w-0 flex-1 space-y-1.5">
-          <For each={slices()}>
-            {(slice) => (
-              <div class="flex items-center gap-2 text-xs">
-                <span
-                  class="size-2 shrink-0 rounded-full bg-(--chart-color)"
-                  style={{ "--chart-color": slice.color }}
-                  aria-hidden="true"
-                />
-                <span class="min-w-0 flex-1 truncate text-muted-foreground">{slice.label}</span>
-                <span class="tabular-nums text-foreground">{slice.value}</span>
-              </div>
-            )}
-          </For>
-        </div>
+        <Show when={top()}>
+          {(bucket) => (
+            <span
+              class="dashboard-tone-chip inline-flex max-w-1/2 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+              style={{ "--chip-tone": chartAccent(bucket().label) }}
+            >
+              <span class="tabular-nums">{formatPercent(share())}</span>
+              <span class="truncate">{bucket().label}</span>
+            </span>
+          )}
+        </Show>
       </div>
-    </Show>
+      <DistributionStrip buckets={props.buckets} total={props.total} />
+    </div>
   );
 }

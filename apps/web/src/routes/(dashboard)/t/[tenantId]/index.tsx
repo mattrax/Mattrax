@@ -30,6 +30,7 @@ import OsComplianceSummary from "~/components/os-compliance-summary";
 import {
   DashboardWidgetBatchProvider,
   DashboardWidgetView,
+  dashboardWidgetTypeLabel,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
 import { OverviewHealthProvider } from "~/components/dashboard/overview-health";
@@ -51,7 +52,7 @@ import { queryClient } from "~/lib/query-client";
 function previewHeight(type: string): number | undefined {
   if (type === "stat") return 2;
 
-  if (type === "pie" || type === "table") return 4;
+  if (type === "pie" || type === "bar" || type === "table") return 4;
 
   if (type === "markdown") return 2;
 
@@ -101,11 +102,21 @@ const previewWidgets = (): DashboardWidget[] => {
 /** A quiet monochrome ramp for widget charts, scoped to the overview. The
  * design system intentionally leaves the chart slots to the page. */
 const chartRamp = {
+  "--chart-accent": "var(--foreground)",
+  "--chart-accent-ink": "var(--foreground)",
   "--chart-1": "var(--foreground)",
   "--chart-2": "var(--muted-foreground)",
   "--chart-3": "var(--subtle-foreground)",
   "--chart-4": "var(--border-strong)",
   "--chart-5": "var(--border)",
+  "--chart-6": "var(--muted-foreground)",
+  "--chart-7": "var(--subtle-foreground)",
+  "--chart-8": "var(--border-strong)",
+  "--chart-9": "var(--border)",
+  "--chart-positive": "var(--foreground)",
+  "--chart-caution": "var(--muted-foreground)",
+  "--chart-negative": "var(--border-strong)",
+  "--chart-muted": "var(--border)",
 };
 
 function WidgetGrid(props: {
@@ -150,7 +161,7 @@ function WidgetGrid(props: {
                     <p class="truncate text-xs capitalize text-subtle-foreground">
                       {widget.type === "markdown"
                         ? "Markdown"
-                        : `${widget.type} · ${String(
+                        : `${dashboardWidgetTypeLabel(widget.type)} · ${String(
                             Option.getOrUndefined(
                               Schema.decodeUnknownOption(
                                 Schema.Struct({ dataset: Schema.optional(Schema.Json) }),

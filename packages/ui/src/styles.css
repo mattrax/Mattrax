@@ -145,9 +145,27 @@
   --brand-foreground: #ffffff;
   --brand-muted: #efecfb;
 
-  /* Default chart ramp for custom dashboards; the overview declares its own
-     monochrome ramp inline. */
-  --chart-1: var(--brand-solid);
+  /*
+   * Default chart palette for custom dashboards; the overview declares its
+   * own monochrome ramp inline.
+   *
+   * Neutral categories use a cobalt family, while the product brand stays
+   * violet. Status labels opt into the semantic tones below, because there
+   * colour carries meaning.
+   */
+  --chart-accent: #3557c7;
+  --chart-accent-ink: color-mix(in oklab, var(--chart-accent) 85%, var(--foreground));
+  --chart-1: var(--chart-accent);
+  --chart-6: color-mix(in oklab, var(--chart-accent) 72%, var(--foreground));
+  --chart-7: color-mix(in oklab, var(--chart-accent) 52%, var(--background));
+  --chart-8: color-mix(in oklab, var(--chart-accent) 42%, var(--foreground));
+  --chart-9: color-mix(in oklab, var(--chart-accent) 30%, var(--background));
+  --chart-positive: var(--success);
+  --chart-caution: var(--warning);
+  --chart-negative: var(--destructive);
+  --chart-muted: var(--muted-foreground);
+
+  /* Kept for older consumers of the original five-slot ramp. */
   --chart-2: var(--success);
   --chart-3: var(--warning);
   --chart-4: var(--info);
@@ -213,6 +231,14 @@
   --brand-solid: #7c63e0;
   --brand-foreground: #ffffff;
   --brand-muted: #241f3a;
+
+  --chart-accent: #7f9bf0;
+  --chart-accent-ink: color-mix(in oklab, var(--chart-accent) 85%, var(--foreground));
+  --chart-1: var(--chart-accent);
+  --chart-6: color-mix(in oklab, var(--chart-accent) 72%, var(--foreground));
+  --chart-7: color-mix(in oklab, var(--chart-accent) 52%, var(--background));
+  --chart-8: color-mix(in oklab, var(--chart-accent) 42%, var(--foreground));
+  --chart-9: color-mix(in oklab, var(--chart-accent) 30%, var(--background));
 
   --shadow-card-value: 0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.02);
   --shadow-popover-value: 0 16px 40px -16px rgb(0 0 0 / 0.6), 0 2px 8px -2px rgb(0 0 0 / 0.4);

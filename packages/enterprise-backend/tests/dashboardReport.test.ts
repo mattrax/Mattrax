@@ -81,6 +81,67 @@ const document = (
     ],
   });
 
+describe("chart report sections", () => {
+  it("keeps a count's breakdown and bar charts as bucket sections", () => {
+    const report = buildReportDocument({
+      title: "Fleet digest",
+      tenantName: "Acme",
+      generatedAt: new Date("2026-11-20T08:00:00.000Z"),
+      widgets: [
+        {
+          type: "stat",
+          title: "Fleet health",
+          config: { dataset: "devices", label: "devices", dimension: "health" },
+        },
+        {
+          type: "bar",
+          title: "OS versions",
+          config: { dataset: "devices", dimension: "osVersion" },
+        },
+      ],
+      results: [
+        {
+          total: 12,
+          rows: [],
+          buckets: [
+            { label: "Healthy", value: 9 },
+            { label: "Attention", value: 3 },
+          ],
+        },
+        {
+          total: 12,
+          rows: [],
+          buckets: [
+            { label: "macOS 15.4", value: 8 },
+            { label: "Windows 11", value: 4 },
+          ],
+        },
+      ],
+    });
+
+    expect(report.sections).toEqual([
+      {
+        kind: "buckets",
+        title: "Fleet health",
+        total: 12,
+        buckets: [
+          { label: "Healthy", value: 9 },
+          { label: "Attention", value: 3 },
+        ],
+      },
+      {
+        kind: "buckets",
+        title: "OS versions",
+        total: 12,
+        buckets: [
+          { label: "macOS 15.4", value: 8 },
+          { label: "Windows 11", value: 4 },
+        ],
+      },
+    ]);
+  });
+});
+
 describe("report schedule slots", () => {
   it("uses the previous daily slot before the scheduled hour", () => {
     const slot = scheduledReportSlot("daily", 7, new Date("2026-11-20T06:59:00.000Z"));

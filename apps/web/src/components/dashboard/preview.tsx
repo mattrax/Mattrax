@@ -4,26 +4,19 @@ import { useDashboardWidgetBatch } from "~/components/dashboard/widget";
 import { LayoutDashboard } from "~/components/ui/app-icons";
 import type { DashboardQueryResponse, DashboardWidget } from "@mattrax/enterprise-domain/client";
 import { cn } from "~/lib/utils";
-
-/** The accent ramp used only in gallery previews; detail widgets keep the app's quieter chart ramp. */
-const PREVIEW_COLORS = [
-  "var(--brand-solid)",
-  "var(--success)",
-  "var(--warning)",
-  "var(--info)",
-] as const;
+import { chartColor } from "./charts";
 
 const STAT_SPARKS = [
   {
-    color: "text-brand",
+    color: "text-(--chart-1)",
     points: "1,19 10,15 19,17 28,10 37,13 46,6 55,8 63,4",
   },
   {
-    color: "text-success",
+    color: "text-(--chart-7)",
     points: "1,20 10,12 19,16 28,8 37,12 46,6 55,10 63,4",
   },
   {
-    color: "text-info",
+    color: "text-(--chart-9)",
     points: "1,8 10,12 19,7 28,14 37,10 46,16 55,9 63,12",
   },
 ] as const;
@@ -135,7 +128,12 @@ function PreviewWidget(props: {
                   when={props.widget.type !== "pie"}
                   fallback={<PiePreview title={props.widget.title} data={data()} />}
                 >
-                  <TablePreview title={props.widget.title} data={data()} />
+                  <Show
+                    when={props.widget.type !== "bar"}
+                    fallback={<BarPreview title={props.widget.title} data={data()} />}
+                  >
+                    <TablePreview title={props.widget.title} data={data()} />
+                  </Show>
                 </Show>
               </Show>
             )}
@@ -187,7 +185,7 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
       const start = cursor;
       cursor += (bucket.value / total()) * 360;
 
-      return `${PREVIEW_COLORS[index % PREVIEW_COLORS.length]} ${start}deg ${cursor}deg`;
+      return `${chartColor(index, bucket.label)} ${start}deg ${cursor}deg`;
     });
 
     return `conic-gradient(${stops.join(", ")})`;
@@ -214,7 +212,7 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
                 <div class="flex min-w-0 items-center gap-1.5 text-xs leading-none">
                   <span
                     class="size-1.5 shrink-0 rounded-full bg-(--preview-bg)"
-                    style={{ "--preview-bg": PREVIEW_COLORS[index() % PREVIEW_COLORS.length] }}
+                    style={{ "--preview-bg": chartColor(index(), bucket.label) }}
                   />
                   <span class="min-w-0 flex-1 truncate text-muted-foreground">{bucket.label}</span>
                   <span class="shrink-0 tabular-nums text-foreground">{bucket.value}</span>
@@ -224,6 +222,44 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
           </Show>
         </div>
       </div>
+    </div>
+  );
+}
+
+function BarPreview(props: { title: string; data: DashboardQueryResponse }) {
+  const buckets = () => {
+    const positive = props.data.buckets.filter((bucket) => bucket.value > 0).slice(0, 5);
+    const max = Math.max(1, ...positive.map((bucket) => bucket.value));
+
+    return positive.map((bucket) => ({ ...bucket, height: (bucket.value / max) * 100 }));
+  };
+
+  return (
+    <div class="flex h-full min-h-0 flex-col gap-1">
+      <div class="flex items-baseline justify-between gap-2">
+        <span class="label-caps min-w-0 truncate text-xs">{props.title}</span>
+        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{props.data.total}</span>
+      </div>
+      <Show
+        when={buckets().length > 0}
+        fallback={<span class="text-xs text-muted-foreground">No data</span>}
+      >
+        <div class="flex min-h-0 flex-1 items-end gap-1 pt-1">
+          <For each={buckets()}>
+            {(bucket) => (
+              <div class="flex h-full min-w-0 flex-1 items-end">
+                <span
+                  class="h-(--bar-height) w-full rounded-t-xs bg-(--chart-1) opacity-(--bar-opacity)"
+                  style={{
+                    "--bar-height": `${Math.max(bucket.height, 4)}%`,
+                    "--bar-opacity": Math.min(0.55 + bucket.height / 220, 1),
+                  }}
+                />
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }

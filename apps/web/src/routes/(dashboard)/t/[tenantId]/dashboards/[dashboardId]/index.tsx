@@ -15,6 +15,7 @@ import TimeHoverCard from "~/components/time-hover-card";
 import {
   DashboardWidgetBatchProvider,
   DashboardWidgetView,
+  dashboardWidgetTypeLabel,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
 import { DeviceQueryBuilder } from "~/components/dashboard/query-builder";
@@ -69,20 +70,17 @@ export const route = {
   },
 };
 
-/** Static grid placement utilities for dashboard widgets (12 columns, 24 rows). */
-const columnStartClasses = [
-  "",
-  ...Array.from({ length: 12 }, (_, index) => "col-start-" + (index + 1)),
-];
-const columnSpanClasses = [
-  "",
-  ...Array.from({ length: 12 }, (_, index) => "col-span-" + (index + 1)),
-];
-const rowStartClasses = [
-  "",
-  ...Array.from({ length: 24 }, (_, index) => "row-start-" + (index + 1)),
-];
-const rowSpanClasses = ["", ...Array.from({ length: 24 }, (_, index) => "row-span-" + (index + 1))];
+/**
+ * Grid placement as inline custom properties.
+ *
+ * The class names are literals so Tailwind emits them in a production build;
+ * a computed "col-span-7" never reached the scanner and collapsed every widget
+ * to one cell outside the dev server.
+ */
+const gridPlacementClass =
+  "col-start-(--widget-col-start) col-end-(--widget-col-end) row-start-(--widget-row-start) row-end-(--widget-row-end)";
+
+
 
 type MutableJsonObject = { [key: string]: Schema.Json };
 
@@ -158,7 +156,7 @@ const defaultConfig = (type: DashboardWidgetType) => {
   config.dataset = "devices";
   config.query = { all: [] };
 
-  if (type === "pie") {
+  if (type === "pie" || type === "bar") {
     config.dimension = "platform";
 
     return config;
@@ -279,7 +277,7 @@ const tableColumnsFor = (dataset: DashboardDataset) =>
     Match.orElse(() => ["name", "platform", "osVersion", "status", "health", "lastSeenAt"]),
   );
 
-const pieDimensionFor = (dataset: DashboardDataset) =>
+const chartDimensionFor = (dataset: DashboardDataset) =>
   Match.value(dataset).pipe(
     Match.when("software", () => "managed"),
     Match.when("users", () => "status"),
@@ -598,7 +596,8 @@ export default function DashboardPage() {
       if (value.type === "table" && columns.length === 0)
         throw new Error("Choose at least one column");
 
-      if (value.type === "pie" && !config.dimension) throw new Error("Choose a pie dimension");
+      if ((value.type === "pie" || value.type === "bar") && !config.dimension)
+        throw new Error("Choose a chart dimension");
 
       // The editor edits the config as JSON; decode it once so the request
       // carries the wire shape rather than an unchecked cast.
@@ -719,7 +718,8 @@ export default function DashboardPage() {
 
   const defaultTitles: Record<DashboardWidgetType, string> = {
     table: "New table",
-    pie: "New pie chart",
+    pie: "New donut chart",
+    bar: "New bar chart",
     stat: "New count",
     markdown: "New note",
   };
@@ -1061,13 +1061,16 @@ export default function DashboardPage() {
                   <article
                     class={cn(
                       "dashboard-widget group relative flex min-h-0 flex-col rounded-lg border border-border bg-card p-3 shadow-card transition duration-150 ease-swift",
+                      gridPlacementClass,
                       `dashboard-widget-${widget.type}`,
-                      columnStartClasses[position().x],
-                      columnSpanClasses[position().w],
-                      rowStartClasses[position().y],
-                      rowSpanClasses[position().h],
                       editing() && "hover:border-border-strong",
                     )}
+                    style={{
+                      "--widget-col-start": position().x + 1,
+                      "--widget-col-end": position().x + position().w + 1,
+                      "--widget-row-start": position().y + 1,
+                      "--widget-row-end": position().y + position().h + 1,
+                    }}
                   >
                     <header class="flex min-w-0 items-start gap-1.5 px-0.5 pb-2">
                       <Show when={editing()}>
@@ -1091,7 +1094,7 @@ export default function DashboardPage() {
                         <p class="truncate text-xs capitalize text-muted-foreground">
                           {widget.type === "markdown"
                             ? "Markdown"
-                            : `${widget.type} · ${String(widgetConfig(widget).dataset ?? "devices")}`}
+                            : `${dashboardWidgetTypeLabel(widget.type)} · ${String(widgetConfig(widget).dataset ?? "devices")}`}
                         </p>
                       </div>
                       <Show when={editing()}>
@@ -1168,7 +1171,8 @@ export default function DashboardPage() {
                   }}
                 >
                   <option value="table">Table</option>
-                  <option value="pie">Pie chart</option>
+                  <option value="pie">Donut chart</option>
+                  <option value="bar">Bar chart</option>
                   <option value="stat">Count</option>
                   <option value="markdown">Markdown</option>
                 </select>
@@ -1223,7 +1227,11 @@ export default function DashboardPage() {
                         if (value.type === "table")
                           config.columns = [...tableColumnsFor(nextDataset)];
 
-                        if (value.type === "pie") config.dimension = pieDimensionFor(nextDataset);
+                        if (value.type === "pie" || value.type === "bar")
+                          config.dimension = chartDimensionFor(nextDataset);
+
+                        if (value.type === "stat" && config.dimension)
+                          config.dimension = chartDimensionFor(nextDataset);
 
                         config.dataset = nextDataset;
 
@@ -1253,7 +1261,7 @@ export default function DashboardPage() {
                     </Show>
                   </select>
                 </label>
-                <Show when={draft().type === "pie"}>
+                <Show when={draft().type === "pie" || draft().type === "bar"}>
                   <label>
                     <span class="mb-1 block text-xs font-medium text-muted-foreground">
                       Group by
@@ -1290,6 +1298,32 @@ export default function DashboardPage() {
                         }))
                       }
                     />
+                  </label>
+                  <label>
+                    <span class="mb-1 block text-xs font-medium text-muted-foreground">
+                      Breakdown
+                    </span>
+                    <select
+                      class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                      value={configString(draft().config, "dimension") ?? ""}
+                      onChange={(event) => {
+                        const dimension = event.currentTarget.value;
+
+                        setDraft((value) => {
+                          const config = { ...value.config };
+
+                          if (dimension) config.dimension = dimension;
+                          else delete config.dimension;
+
+                          return { ...value, config };
+                        });
+                      }}
+                    >
+                      <option value="">None</option>
+                      <For each={dimensionOptions()}>
+                        {([id, label]) => <option value={id}>{label}</option>}
+                      </For>
+                    </select>
                   </label>
                 </Show>
               </div>

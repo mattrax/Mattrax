@@ -421,15 +421,26 @@ export const buildReportDocument = (input: {
     if (widget.type === "markdown")
       return { kind: "markdown", title: widget.title, markdown: config.markdown ?? "" };
 
-    if (widget.type === "stat")
+    if (widget.type === "stat") {
+      // A count with a breakdown asked for buckets, so the report keeps the
+      // same composition instead of dropping back to a bare total.
+      if (result.buckets.length > 0)
+        return {
+          kind: "buckets",
+          title: widget.title,
+          total: result.total,
+          buckets: result.buckets,
+        };
+
       return {
         kind: "stat",
         title: widget.title,
         total: result.total,
         caption: config.label ?? datasetLabel,
       };
+    }
 
-    if (widget.type === "pie")
+    if (widget.type === "pie" || widget.type === "bar")
       return {
         kind: "buckets",
         title: widget.title,
