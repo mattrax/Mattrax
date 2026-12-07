@@ -46,7 +46,7 @@ function TableRow(props: ComponentProps<"tr">) {
   return (
     <tr
       class={cn(
-        "border-b border-border transition-colors duration-150 hover:bg-surface data-selected:bg-surface",
+        "border-b border-border transition-colors duration-100 hover:bg-hover data-selected:bg-hover",
         local.class,
       )}
       {...others}
@@ -82,9 +82,7 @@ function TableCell(props: ComponentProps<"td">) {
 function TableCaption(props: ComponentProps<"caption">) {
   const [local, others] = splitProps(props, ["class"]);
 
-  return (
-    <caption class={cn("mt-3 text-xs text-muted-foreground", local.class)} {...others} />
-  );
+  return <caption class={cn("mt-3 text-xs text-muted-foreground", local.class)} {...others} />;
 }
 
 export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow };
