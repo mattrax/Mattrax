@@ -30,6 +30,7 @@ import OsComplianceSummary from "~/components/os-compliance-summary";
 import {
   DashboardWidgetBatchProvider,
   DashboardWidgetView,
+  dashboardWidgetTypeLabel,
   useDashboardWidgetBatch,
 } from "~/components/dashboard/widget";
 import { OverviewHealthProvider } from "~/components/dashboard/overview-health";
@@ -51,7 +52,7 @@ import { queryClient } from "~/lib/query-client";
 function previewHeight(type: string): number | undefined {
   if (type === "stat") return 2;
 
-  if (type === "pie" || type === "table") return 4;
+  if (type === "pie" || type === "bar" || type === "table") return 4;
 
   if (type === "markdown") return 2;
 
@@ -150,7 +151,7 @@ function WidgetGrid(props: {
                     <p class="truncate text-xs capitalize text-subtle-foreground">
                       {widget.type === "markdown"
                         ? "Markdown"
-                        : `${widget.type} · ${String(
+                        : `${dashboardWidgetTypeLabel(widget.type)} · ${String(
                             Option.getOrUndefined(
                               Schema.decodeUnknownOption(
                                 Schema.Struct({ dataset: Schema.optional(Schema.Json) }),

@@ -84,6 +84,10 @@ const userFilterValue = (value: Schema.Json | undefined) =>
 const licenceStatusValue = (value: Schema.Json | undefined) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(LicenceComplianceStatus)(value));
 
+/** An optional dimension; empty strings mean "no breakdown". */
+const optionalDimensionValue = (value: Schema.Json | undefined) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(value))?.trim() || undefined;
+
 const columnsValue = (value: Schema.Json | undefined) => {
   if (value === undefined) return undefined;
 
@@ -121,18 +125,24 @@ export const normalizeWidgetConfig = (
       )?.trim();
       const userFilter = userFilterValue(config.userFilter);
       const licenceStatus = licenceStatusValue(config.licenceStatus);
+      const dimension = optionalDimensionValue(config.dimension);
 
-      const stat: DashboardStatConfig = {
+      // A count may carry an optional breakdown. It is normalised here but
+      // stays out of the domain struct so the API contract's declaration type
+      // does not grow (it already carries the field on the wire config).
+      const stat: DashboardStatConfig & { readonly dimension?: string } = {
         dataset: datasetValue(config.dataset),
         query: queryValue(config.query),
         ...(userFilter ? { userFilter } : {}),
         ...(licenceStatus ? { licenceStatus } : {}),
+        ...(dimension ? { dimension: dimension.slice(0, 80) } : {}),
       };
 
       return label ? { ...stat, label: label.slice(0, 80) } : stat;
     }
 
-    case "pie": {
+    case "pie":
+    case "bar": {
       const userFilter = userFilterValue(config.userFilter);
       const licenceStatus = licenceStatusValue(config.licenceStatus);
 

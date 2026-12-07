@@ -12,7 +12,7 @@ export default function DashboardEmptyState(props: { writable: boolean; onAdd: (
     <div class="flex min-h-48 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-surface px-6 text-center">
       <p class="text-xs font-medium">This dashboard is empty</p>
       <p class="mt-1 text-xs text-muted-foreground">
-        Add a table, pie chart, count or markdown note.
+        Add a table, donut, bar chart, count or markdown note.
       </p>
       <Show
         when={props.writable}

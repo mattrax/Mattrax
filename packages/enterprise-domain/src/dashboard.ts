@@ -4,8 +4,13 @@ import { TENANT_LOGO_MAX_LENGTH, isLogoUrl } from "./branding.js";
 import { DeviceQuery } from "./deviceQuery.js";
 import { LicenceComplianceStatus } from "./softwareCompliance.js";
 
-/** Widgets supported by the dashboard grid. */
-export const DashboardWidgetType = Schema.Literals(["table", "pie", "stat", "markdown"]);
+/**
+ * Widgets supported by the dashboard grid.
+ *
+ * `pie` renders a donut and `bar` a ranked column chart; both read the same
+ * bucketed query, so a dashboard can pick the shape that reads best.
+ */
+export const DashboardWidgetType = Schema.Literals(["table", "pie", "bar", "stat", "markdown"]);
 
 export type DashboardWidgetType = typeof DashboardWidgetType.Type;
 
@@ -641,13 +646,16 @@ export const dashboardQueryForWidget = (widget: {
     () => ({}),
   );
 
+  const countWithBreakdown = widget.type === "stat" && config.dimension !== undefined;
+
   return {
     dataset: config.dataset ?? "devices",
     query: config.query ?? { all: [] },
     userFilter: config.userFilter,
     ...(config.licenceStatus ? { licenceStatus: config.licenceStatus } : {}),
     groupBy: config.dimension,
-    limit: config.limit,
-    countOnly: widget.type === "stat",
+    // A count with a breakdown still needs buckets, but only one projected row.
+    limit: countWithBreakdown ? 1 : config.limit,
+    countOnly: widget.type === "stat" && !config.dimension,
   };
 };

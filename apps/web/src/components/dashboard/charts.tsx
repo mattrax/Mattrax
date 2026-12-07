@@ -1,0 +1,412 @@
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { cn } from "~/lib/utils";
+
+/**
+ * The categorical ramp shared by every dashboard chart. The overview overrides
+ * these slots with a monochrome ramp, so the same components follow whichever
+ * page they are rendered on.
+ */
+export const CHART_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-2)",
+  "var(--violet-9)",
+  "var(--blue-11)",
+  "var(--green-11)",
+] as const;
+
+export const chartColor = (index: number): string =>
+  CHART_COLORS[index % CHART_COLORS.length] ?? CHART_COLORS[0];
+
+/** Deterministic thousands separators; avoids locale drift under SSR. */
+export const formatCount = (value: number): string => {
+  if (!Number.isFinite(value)) return "0";
+
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+};
+
+export const formatPercent = (value: number): string => {
+  if (!Number.isFinite(value) || value <= 0) return "0%";
+  if (value < 10) return `${value.toFixed(1)}%`;
+
+  return `${Math.round(value)}%`;
+};
+
+type Bucket = { readonly label: string; readonly value: number };
+
+type Slice = Bucket & {
+  readonly color: string;
+  readonly percent: number;
+  readonly start: number;
+  readonly length: number;
+};
+
+const DONUT_RADIUS = 37;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
+/** Enough segments to compare, few enough to stay legible in a small card. */
+const MAX_SEGMENTS = 7;
+
+const rankedBuckets = (buckets: ReadonlyArray<Bucket>, limit: number): Bucket[] => {
+  const positive = buckets
+    .filter((bucket) => bucket.value > 0)
+    .sort((left, right) => right.value - left.value);
+
+  if (positive.length <= limit) return positive;
+
+  const head = positive.slice(0, limit - 1);
+  const other = positive.slice(limit - 1).reduce((sum, bucket) => sum + bucket.value, 0);
+
+  return [...head, { label: "Other", value: other }];
+};
+
+/** A compact axis label: the platform prefix is already obvious from the chart. */
+const axisLabel = (label: string) => label.replace(/^(macOS|Windows|Android|iOS)\s+/i, "");
+
+const totalOf = (buckets: ReadonlyArray<Bucket>, fallback: number): number => {
+  // The server's total covers every matching row, while the bucket list may be
+  // capped. Percentages and headlines must agree with the query total.
+  if (fallback > 0) return fallback;
+
+  return buckets.reduce((total, bucket) => total + bucket.value, 0);
+};
+
+const chartSummary = (buckets: ReadonlyArray<Slice>, total: number): string =>
+  buckets
+    .map(
+      (bucket) =>
+        `${bucket.label}: ${formatCount(bucket.value)} (${formatPercent((bucket.value / Math.max(total, 1)) * 100)})`,
+    )
+    .join(", ");
+
+/**
+ * A ring chart with a hover/focus readout in the middle.
+ *
+ * The card stays useful at a glance (total, colour-coded legend) and reveals
+ * one category at a time on demand, which is how compact dashboard charts earn
+ * their space. Segments are strokes on one SVG circle, so gaps stay crisp at
+ * every card width.
+ */
+export function DonutChart(props: {
+  buckets: ReadonlyArray<Bucket>;
+  total: number;
+  /** What the total counts, e.g. "devices". */
+  noun: string;
+  class?: string;
+}) {
+  const [active, setActive] = createSignal<number | null>(null);
+
+  const series = createMemo(() => rankedBuckets(props.buckets, MAX_SEGMENTS));
+
+  const total = createMemo(() => totalOf(series(), props.total));
+
+  const slices = createMemo<Slice[]>(() => {
+    const buckets = series();
+    const sum = total();
+    let cursor = 0;
+
+    return buckets.map((bucket, index) => {
+      const share = sum > 0 ? bucket.value / sum : 0;
+      const length = share * DONUT_CIRCUMFERENCE;
+      const slice = {
+        ...bucket,
+        color: chartColor(index),
+        percent: share * 100,
+        start: cursor,
+        length,
+      };
+
+      cursor += length;
+
+      return slice;
+    });
+  });
+
+  const selected = createMemo(() => {
+    const index = active();
+
+    return index === null ? undefined : slices()[index];
+  });
+
+  const segmentGap = createMemo(() => (slices().length > 1 ? DONUT_CIRCUMFERENCE * 0.018 : 0));
+
+  return (
+    <Show
+      when={slices().length > 0}
+      fallback={
+        <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
+          No data to chart.
+        </div>
+      }
+    >
+      <div class={cn("flex h-full min-h-0 items-center gap-4", props.class)}>
+        <figure
+          class="relative size-28 shrink-0"
+          role="img"
+          aria-label={`${props.noun} by category. ${chartSummary(slices(), total())}`}
+          onPointerLeave={() => setActive(null)}
+        >
+          <svg viewBox="0 0 100 100" class="size-full -rotate-90" aria-hidden="true">
+            <circle
+              cx="50"
+              cy="50"
+              r={DONUT_RADIUS}
+              fill="none"
+              stroke="var(--border)"
+              stroke-width="9"
+              opacity="0.45"
+            />
+            <circle
+              cx="50"
+              cy="50"
+              r="46"
+              fill="none"
+              stroke="var(--border)"
+              stroke-width="0.5"
+              stroke-dasharray="0.5 3.5"
+              opacity="0.9"
+            />
+            <For each={slices()}>
+              {(slice, index) => (
+                <g
+                  class="cursor-default transition-opacity duration-150"
+                  style={{ opacity: active() === null || active() === index() ? 1 : 0.28 }}
+                >
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r={DONUT_RADIUS}
+                    fill="none"
+                    stroke={slice.color}
+                    stroke-width={active() === index() ? 11 : 9}
+                    stroke-linecap="round"
+                    stroke-dasharray={`${Math.max(slice.length - segmentGap(), 0.4)} ${DONUT_CIRCUMFERENCE}`}
+                    stroke-dashoffset={-slice.start}
+                    class="transition-[stroke-width] duration-150"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r={DONUT_RADIUS}
+                    fill="none"
+                    stroke="transparent"
+                    stroke-width="20"
+                    stroke-dasharray={`${Math.max(slice.length - segmentGap(), 0.4)} ${DONUT_CIRCUMFERENCE}`}
+                    stroke-dashoffset={-slice.start}
+                    pointer-events="stroke"
+                    onPointerEnter={() => setActive(index())}
+                  />
+                </g>
+              )}
+            </For>
+          </svg>
+          <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
+            <span class="w-full truncate text-[9px] font-medium uppercase tracking-widest text-muted-foreground">
+              {selected()?.label ?? "total"}
+            </span>
+            <span class="mt-0.5 text-xl font-semibold leading-none tracking-tighter tabular-nums text-foreground">
+              {formatCount(selected()?.value ?? total())}
+            </span>
+            <span class="mt-0.5 w-full truncate text-[10px] text-muted-foreground">
+              {selected() ? formatPercent(selected()!.percent) : props.noun}
+            </span>
+          </div>
+        </figure>
+        <ul class="min-w-0 flex-1 space-y-1 overflow-auto pr-0.5">
+          <For each={slices()}>
+            {(slice, index) => (
+              <li
+                class={cn(
+                  "flex items-center gap-2 rounded px-1 py-0.5 text-xs transition-colors duration-150",
+                  active() === index() ? "bg-hover" : "bg-transparent",
+                )}
+                onPointerEnter={() => setActive(index())}
+              >
+                <span
+                  class="h-1.5 w-3 shrink-0 rounded-full"
+                  style={{ "background-color": slice.color }}
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 truncate text-muted-foreground" title={slice.label}>
+                  {slice.label}
+                </span>
+                <span class="shrink-0 tabular-nums text-foreground">
+                  {formatCount(slice.value)}
+                </span>
+                <span class="w-9 shrink-0 text-right tabular-nums text-muted-foreground">
+                  {formatPercent(slice.percent)}
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Show>
+  );
+}
+
+/**
+ * A compact column chart for categorical distributions.
+ *
+ * It leads with the same large metric the rest of a dashboard card does, then
+ * ranks categories in a fixed axis so the shape is comparable at a glance.
+ * Hovering a column swaps the headline for that category; the values stay
+ * printed above each column so nothing is hover-only.
+ */
+export function BucketColumns(props: {
+  buckets: ReadonlyArray<Bucket>;
+  total: number;
+  noun: string;
+  class?: string;
+}) {
+  const [active, setActive] = createSignal<number | null>(null);
+
+  const series = createMemo(() => rankedBuckets(props.buckets, 6));
+
+  const total = createMemo(() => totalOf(series(), props.total));
+
+  const max = createMemo(() => Math.max(1, ...series().map((bucket) => bucket.value)));
+
+  const top = createMemo(() => series()[0]);
+
+  const selected = createMemo(() => {
+    const index = active();
+
+    return index === null ? undefined : series()[index];
+  });
+
+  const percentOf = (value: number) => (total() > 0 ? (value / total()) * 100 : 0);
+
+  return (
+    <Show
+      when={series().length > 0}
+      fallback={
+        <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
+          No data to chart.
+        </div>
+      }
+    >
+      <figure
+        class={cn("flex h-full min-h-0 flex-col", props.class)}
+        role="img"
+        aria-label={`${props.noun} by category. ${series()
+          .map(
+            (bucket) =>
+              `${bucket.label}: ${formatCount(bucket.value)} (${formatPercent(percentOf(bucket.value))})`,
+          )
+          .join(", ")}`}
+        onPointerLeave={() => setActive(null)}
+      >
+        <div class="flex items-baseline justify-between gap-2 pb-2">
+          <div class="flex min-w-0 items-baseline gap-1.5">
+            <span class="text-2xl font-semibold leading-none tracking-tighter tabular-nums text-foreground">
+              {formatCount(selected()?.value ?? total())}
+            </span>
+            <span class="truncate text-xs text-muted-foreground">
+              {selected()?.label ?? props.noun}
+            </span>
+          </div>
+          <Show when={selected() ?? top()}>
+            {(bucket) => (
+              <span class="inline-flex max-w-[55%] shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-[10px] font-medium text-brand">
+                <span class="tabular-nums">{formatPercent(percentOf(bucket().value))}</span>
+                <span class="truncate">{bucket().label}</span>
+              </span>
+            )}
+          </Show>
+        </div>
+        <div class="relative min-h-0 flex-1 pt-4">
+          <div class="pointer-events-none absolute inset-x-0 bottom-0 top-4" aria-hidden="true">
+            <For each={[25, 50, 75]}>
+              {(position) => (
+                <span
+                  class="absolute inset-x-0 border-t border-dashed border-border/70"
+                  style={{ bottom: `${position}%` }}
+                />
+              )}
+            </For>
+            <span class="absolute inset-x-0 bottom-0 border-t border-border" />
+          </div>
+          <div class="relative flex h-full items-end gap-1.5">
+            <For each={series()}>
+              {(bucket, index) => (
+                <div
+                  class="group relative flex h-full min-w-0 flex-1 items-end justify-center"
+                  onPointerEnter={() => setActive(index())}
+                  title={`${bucket.label}: ${formatCount(bucket.value)} (${formatPercent(percentOf(bucket.value))})`}
+                >
+                  <span class="absolute inset-x-0 -top-4 text-center text-[10px] tabular-nums text-muted-foreground">
+                    {formatCount(bucket.value)}
+                  </span>
+                  <div
+                    class="dashboard-chart-bar w-full max-w-9 rounded-t-[3px] transition-all duration-150 ease-swift"
+                    style={{
+                      height: `${Math.max((bucket.value / max()) * 100, 1.5)}%`,
+                      opacity: active() === null ? 0.82 : active() === index() ? 1 : 0.3,
+                    }}
+                  />
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+        <div class="mt-1 flex gap-1.5">
+          <For each={series()}>
+            {(bucket) => (
+              <span
+                class="min-w-0 flex-1 truncate text-center text-[10px] text-muted-foreground"
+                title={bucket.label}
+              >
+                {axisLabel(bucket.label)}
+              </span>
+            )}
+          </For>
+        </div>
+      </figure>
+    </Show>
+  );
+}
+
+/**
+ * A one-line distribution used under a count so a KPI can show composition
+ * without the height cost of a full chart. Segments are decorative; the
+ * headline pill names the largest slice.
+ */
+export function DistributionStrip(props: { buckets: ReadonlyArray<Bucket>; total: number }) {
+  const series = createMemo(() => {
+    const positive = rankedBuckets(props.buckets, 5);
+    const total = totalOf(positive, props.total);
+
+    return positive.map((bucket, index) => ({
+      ...bucket,
+      color: chartColor(index),
+      percent: total > 0 ? (bucket.value / total) * 100 : 0,
+    }));
+  });
+
+  return (
+    <Show when={series().length > 0}>
+      <div
+        class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full"
+        role="img"
+        aria-label={series()
+          .map((bucket) => `${bucket.label}: ${formatPercent(bucket.percent)}`)
+          .join(", ")}
+      >
+        <For each={series()}>
+          {(bucket) => (
+            <span
+              class="h-full rounded-full"
+              style={{
+                width: `${Math.max(bucket.percent, 1.5)}%`,
+                "background-color": bucket.color,
+              }}
+            />
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}

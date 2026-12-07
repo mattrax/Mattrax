@@ -734,8 +734,9 @@ A dashboard is the report definition. Widgets run live queries against the tenan
 scheduled report takes a snapshot of the same widgets, renders it, and emails it to the
 chosen recipients.
 
-The dashboard page itself is centred on the widgets the team added; report controls are not
-part of it. **Reports** is a subpage at
+Widgets are tables, donut and ranked bar charts, counts (optionally with a one-line
+breakdown), or markdown notes. The dashboard page itself is centred on the widgets the team
+added; report controls are not part of it. **Reports** is a subpage at
 `/t/:tenantId/dashboards/:dashboardId/reports`, reached from the compact **Reports**
 button in the dashboard header. It holds the schedules, run history and CSV/PDF downloads
 for that dashboard, so report controls do not push the live view down the page. In edit

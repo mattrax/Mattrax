@@ -135,7 +135,12 @@ function PreviewWidget(props: {
                   when={props.widget.type !== "pie"}
                   fallback={<PiePreview title={props.widget.title} data={data()} />}
                 >
-                  <TablePreview title={props.widget.title} data={data()} />
+                  <Show
+                    when={props.widget.type !== "bar"}
+                    fallback={<BarPreview title={props.widget.title} data={data()} />}
+                  >
+                    <TablePreview title={props.widget.title} data={data()} />
+                  </Show>
                 </Show>
               </Show>
             )}
@@ -224,6 +229,44 @@ function PiePreview(props: { title: string; data: DashboardQueryResponse }) {
           </Show>
         </div>
       </div>
+    </div>
+  );
+}
+
+function BarPreview(props: { title: string; data: DashboardQueryResponse }) {
+  const buckets = () => {
+    const positive = props.data.buckets.filter((bucket) => bucket.value > 0).slice(0, 5);
+    const max = Math.max(1, ...positive.map((bucket) => bucket.value));
+
+    return positive.map((bucket) => ({ ...bucket, height: (bucket.value / max) * 100 }));
+  };
+
+  return (
+    <div class="flex h-full min-h-0 flex-col gap-1">
+      <div class="flex items-baseline justify-between gap-2">
+        <span class="label-caps min-w-0 truncate text-xs">{props.title}</span>
+        <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{props.data.total}</span>
+      </div>
+      <Show
+        when={buckets().length > 0}
+        fallback={<span class="text-xs text-muted-foreground">No data</span>}
+      >
+        <div class="flex min-h-0 flex-1 items-end gap-1 pt-1">
+          <For each={buckets()}>
+            {(bucket) => (
+              <div class="flex h-full min-w-0 flex-1 items-end">
+                <span
+                  class="w-full rounded-t-[2px] bg-brand"
+                  style={{
+                    height: `${Math.max(bucket.height, 4)}%`,
+                    opacity: Math.min(0.55 + bucket.height / 220, 1),
+                  }}
+                />
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }

@@ -480,6 +480,17 @@ describe("dashboard widget query requests", () => {
     },
   );
 
+  it("requests buckets for a count with a breakdown but keeps one projected row", () => {
+    const device = widget({
+      type: "stat",
+      config: { dataset: "devices", dimension: "platform" },
+    });
+    const request = dashboardWidgetQueryRequest(device);
+
+    expect(request).toEqual(dashboardQueryForWidget(device));
+    expect(request).toMatchObject({ groupBy: "platform", limit: 1, countOnly: false });
+  });
+
   it("clamps preview rows without mutating the full request or dropping count-only stats", () => {
     const request: DashboardQueryRequest = {
       dataset: "devices",
@@ -624,7 +635,7 @@ describe("dashboard pie widget", () => {
     expect(html).not.toContain("macOS");
   });
 
-  it("paints slices and lists the legend when buckets have values", () => {
+  it("paints ring segments and lists the legend when buckets have values", () => {
     const { html, text } = renderPie({
       total: 10,
       rows: [],
@@ -634,11 +645,86 @@ describe("dashboard pie widget", () => {
       ],
     });
 
-    expect(html).toContain("conic-gradient(var(--chart-1) 0% 60%");
+    expect(html).toContain('stroke="var(--chart-1)"');
+    expect(html).toContain('stroke="var(--chart-3)"');
+    expect(html).toContain("devices by category");
     expect(html).not.toContain("No data to chart.");
     expect(text).toContain("macOS");
     expect(text).toContain("Windows");
     expect(text).toContain("10");
+    expect(text).toContain("60%");
+    expect(text).toContain("40%");
+  });
+});
+
+describe("dashboard bar widget", () => {
+  const renderBar = (data: DashboardQueryResponse) =>
+    renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: widget({
+            type: "bar",
+            title: "Platforms",
+            config: { dataset: "devices", dimension: "platform" },
+          }),
+          tenantId: "tenant-1",
+          batch: batchOf(data),
+        }),
+      ),
+    );
+
+  it("renders ranked columns with the leading share in the headline", () => {
+    const { html, text } = renderBar({
+      total: 10,
+      rows: [],
+      buckets: [
+        { label: "macOS", value: 6 },
+        { label: "Windows", value: 4 },
+      ],
+    });
+
+    expect(html).toContain("dashboard-chart-bar");
+    expect(html).toContain("devices by category");
+    expect(text).toContain("macOS");
+    expect(text).toContain("Windows");
+    expect(text).toContain("60%");
+    expect(text).toContain("10");
+  });
+
+  it("keeps the empty state when no bucket has a value", () => {
+    const { text } = renderBar({ total: 0, rows: [], buckets: [{ label: "macOS", value: 0 }] });
+
+    expect(text).toContain("No data to chart.");
+  });
+});
+
+describe("dashboard count widget", () => {
+  it("renders the leading bucket when a count has a breakdown", () => {
+    const { html, text } = renderHtml(() =>
+      withServices(() =>
+        createComponent(DashboardWidgetView, {
+          widget: widget({
+            type: "stat",
+            title: "Fleet",
+            config: { dataset: "devices", label: "devices", dimension: "platform" },
+          }),
+          tenantId: "tenant-1",
+          batch: batchOf({
+            total: 10,
+            rows: [],
+            buckets: [
+              { label: "macOS", value: 6 },
+              { label: "Windows", value: 4 },
+            ],
+          }),
+        }),
+      ),
+    );
+
+    expect(text).toContain("10");
+    expect(text).toContain("60%");
+    expect(text).toContain("macOS");
+    expect(html).toContain('role="img"');
   });
 });
 

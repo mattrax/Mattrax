@@ -513,6 +513,17 @@ body {
   min-height: 0;
 }
 
+/* Dashboard column charts: a quiet gradient keeps the accent readable at the
+   top of a bar without turning every column into a separate colour. */
+.dashboard-chart-bar {
+  background-color: var(--chart-1);
+  background-image: linear-gradient(
+    to top,
+    color-mix(in oklab, var(--chart-1) 45%, transparent),
+    var(--chart-1)
+  );
+}
+
 @media (max-width: 900px) {
   .dashboard-grid {
     grid-template-columns: minmax(0, 1fr);

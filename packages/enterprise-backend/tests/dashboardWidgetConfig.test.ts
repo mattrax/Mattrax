@@ -48,6 +48,40 @@ describe("normalizeWidgetConfig", () => {
     });
   });
 
+  it("keeps an optional breakdown on a count", () => {
+    expect(
+      normalizeWidgetConfig("stat", {
+        dataset: "devices",
+        query: { all: [] },
+        label: "Devices",
+        dimension: "platform",
+      }),
+    ).toEqual({
+      dataset: "devices",
+      query: { all: [] },
+      label: "Devices",
+      dimension: "platform",
+    });
+  });
+
+  it("normalises a bar chart like every other bucketed chart", () => {
+    expect(
+      normalizeWidgetConfig("bar", {
+        dataset: "devices",
+        query: { all: [] },
+        dimension: "platform",
+      }),
+    ).toEqual({
+      dataset: "devices",
+      query: { all: [] },
+      dimension: "platform",
+    });
+
+    expect(() => normalizeWidgetConfig("bar", { dataset: "devices", query: { all: [] } })).toThrow(
+      /Dimension is required/,
+    );
+  });
+
   it("drops fields the widget type does not read", () => {
     expect(
       normalizeWidgetConfig("stat", {
