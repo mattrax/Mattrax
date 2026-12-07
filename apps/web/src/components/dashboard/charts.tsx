@@ -24,7 +24,7 @@ export const chartColor = (index: number): string =>
 export const formatCount = (value: number): string => {
   if (!Number.isFinite(value)) return "0";
 
-  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return String(Math.round(value)).replaceAll(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
 export const formatPercent = (value: number): string => {
@@ -63,7 +63,7 @@ const rankedBuckets = (buckets: ReadonlyArray<Bucket>, limit: number): Bucket[] 
 };
 
 /** A compact axis label: the platform prefix is already obvious from the chart. */
-const axisLabel = (label: string) => label.replace(/^(macOS|Windows|Android|iOS)\s+/i, "");
+const axisLabel = (label: string) => label.replaceAll(/^(macOS|Windows|Android|iOS)\s+/gi, "");
 
 const totalOf = (buckets: ReadonlyArray<Bucket>, fallback: number): number => {
   // The server's total covers every matching row, while the bucket list may be
@@ -171,8 +171,10 @@ export function DonutChart(props: {
             <For each={slices()}>
               {(slice, index) => (
                 <g
-                  class="cursor-default transition-opacity duration-150"
-                  style={{ opacity: active() === null || active() === index() ? 1 : 0.28 }}
+                  class={cn(
+                    "cursor-default transition-opacity duration-150",
+                    active() !== null && active() !== index() && "opacity-30",
+                  )}
                 >
                   <circle
                     cx="50"
@@ -184,7 +186,7 @@ export function DonutChart(props: {
                     stroke-linecap="round"
                     stroke-dasharray={`${Math.max(slice.length - segmentGap(), 0.4)} ${DONUT_CIRCUMFERENCE}`}
                     stroke-dashoffset={-slice.start}
-                    class="transition-[stroke-width] duration-150"
+                    class="transition-all duration-150"
                   />
                   <circle
                     cx="50"
@@ -203,13 +205,13 @@ export function DonutChart(props: {
             </For>
           </svg>
           <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
-            <span class="w-full truncate text-[9px] font-medium uppercase tracking-widest text-muted-foreground">
+            <span class="label-caps w-full truncate">
               {selected()?.label ?? "total"}
             </span>
             <span class="mt-0.5 text-xl font-semibold leading-none tracking-tighter tabular-nums text-foreground">
               {formatCount(selected()?.value ?? total())}
             </span>
-            <span class="mt-0.5 w-full truncate text-[10px] text-muted-foreground">
+            <span class="mt-0.5 w-full truncate text-xs text-muted-foreground">
               {selected() ? formatPercent(selected()!.percent) : props.noun}
             </span>
           </div>
@@ -225,8 +227,8 @@ export function DonutChart(props: {
                 onPointerEnter={() => setActive(index())}
               >
                 <span
-                  class="h-1.5 w-3 shrink-0 rounded-full"
-                  style={{ "background-color": slice.color }}
+                  class="h-1.5 w-3 shrink-0 rounded-full bg-(--chart-color)"
+                  style={{ "--chart-color": slice.color }}
                   aria-hidden="true"
                 />
                 <span class="min-w-0 flex-1 truncate text-muted-foreground" title={slice.label}>
@@ -310,7 +312,7 @@ export function BucketColumns(props: {
           </div>
           <Show when={selected() ?? top()}>
             {(bucket) => (
-              <span class="inline-flex max-w-[55%] shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-[10px] font-medium text-brand">
+              <span class="inline-flex max-w-3/5 shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand">
                 <span class="tabular-nums">{formatPercent(percentOf(bucket().value))}</span>
                 <span class="truncate">{bucket().label}</span>
               </span>
@@ -322,8 +324,8 @@ export function BucketColumns(props: {
             <For each={[25, 50, 75]}>
               {(position) => (
                 <span
-                  class="absolute inset-x-0 border-t border-dashed border-border/70"
-                  style={{ bottom: `${position}%` }}
+                  class="absolute inset-x-0 bottom-(--guide-position) border-t border-dashed border-border/70"
+                  style={{ "--guide-position": `${position}%` }}
                 />
               )}
             </For>
@@ -337,14 +339,15 @@ export function BucketColumns(props: {
                   onPointerEnter={() => setActive(index())}
                   title={`${bucket.label}: ${formatCount(bucket.value)} (${formatPercent(percentOf(bucket.value))})`}
                 >
-                  <span class="absolute inset-x-0 -top-4 text-center text-[10px] tabular-nums text-muted-foreground">
+                  <span class="label-caps absolute inset-x-0 -top-4 text-center tabular-nums">
                     {formatCount(bucket.value)}
                   </span>
                   <div
-                    class="dashboard-chart-bar w-full max-w-9 rounded-t-[3px] transition-all duration-150 ease-swift"
+                    class="dashboard-chart-bar h-(--bar-height) w-full max-w-9 rounded-t-xs opacity-(--bar-opacity) transition-all duration-150 ease-swift"
                     style={{
-                      height: `${Math.max((bucket.value / max()) * 100, 1.5)}%`,
-                      opacity: active() === null ? 0.82 : active() === index() ? 1 : 0.3,
+                      "--bar-height": `${Math.max((bucket.value / max()) * 100, 1.5)}%`,
+                      "--bar-opacity":
+                        active() === null ? 0.82 : (active() === index() ? 1 : 0.3),
                     }}
                   />
                 </div>
@@ -356,7 +359,7 @@ export function BucketColumns(props: {
           <For each={series()}>
             {(bucket) => (
               <span
-                class="min-w-0 flex-1 truncate text-center text-[10px] text-muted-foreground"
+                class="min-w-0 flex-1 truncate text-center text-xs text-muted-foreground"
                 title={bucket.label}
               >
                 {axisLabel(bucket.label)}
@@ -398,10 +401,10 @@ export function DistributionStrip(props: { buckets: ReadonlyArray<Bucket>; total
         <For each={series()}>
           {(bucket) => (
             <span
-              class="h-full rounded-full"
+              class="h-full w-(--segment-width) rounded-full bg-(--chart-color)"
               style={{
-                width: `${Math.max(bucket.percent, 1.5)}%`,
-                "background-color": bucket.color,
+                "--segment-width": `${Math.max(bucket.percent, 1.5)}%`,
+                "--chart-color": bucket.color,
               }}
             />
           )}

@@ -964,7 +964,7 @@ function StatWidget(props: {
         </div>
         <Show when={top()}>
           {(bucket) => (
-            <span class="inline-flex max-w-[50%] shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-[10px] font-medium text-brand">
+            <span class="inline-flex max-w-1/2 shrink-0 items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-xs font-medium text-brand">
               <span class="tabular-nums">{formatPercent(share())}</span>
               <span class="truncate">{bucket().label}</span>
             </span>

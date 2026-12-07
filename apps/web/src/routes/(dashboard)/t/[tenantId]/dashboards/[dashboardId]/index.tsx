@@ -80,12 +80,7 @@ export const route = {
 const gridPlacementClass =
   "col-start-(--widget-col-start) col-end-(--widget-col-end) row-start-(--widget-row-start) row-end-(--widget-row-end)";
 
-const gridPlacement = (position: DashboardLayout) => ({
-  "--widget-col-start": position.x + 1,
-  "--widget-col-end": position.x + position.w + 1,
-  "--widget-row-start": position.y + 1,
-  "--widget-row-end": position.y + position.h + 1,
-});
+
 
 type MutableJsonObject = { [key: string]: Schema.Json };
 
@@ -1070,7 +1065,12 @@ export default function DashboardPage() {
                       `dashboard-widget-${widget.type}`,
                       editing() && "hover:border-border-strong",
                     )}
-                    style={gridPlacement(position())}
+                    style={{
+                      "--widget-col-start": position().x + 1,
+                      "--widget-col-end": position().x + position().w + 1,
+                      "--widget-row-start": position().y + 1,
+                      "--widget-row-end": position().y + position().h + 1,
+                    }}
                   >
                     <header class="flex min-w-0 items-start gap-1.5 px-0.5 pb-2">
                       <Show when={editing()}>

@@ -256,10 +256,10 @@ function BarPreview(props: { title: string; data: DashboardQueryResponse }) {
             {(bucket) => (
               <div class="flex h-full min-w-0 flex-1 items-end">
                 <span
-                  class="w-full rounded-t-[2px] bg-brand"
+                  class="h-(--bar-height) w-full rounded-t-xs bg-brand opacity-(--bar-opacity)"
                   style={{
-                    height: `${Math.max(bucket.height, 4)}%`,
-                    opacity: Math.min(0.55 + bucket.height / 220, 1),
+                    "--bar-height": `${Math.max(bucket.height, 4)}%`,
+                    "--bar-opacity": Math.min(0.55 + bucket.height / 220, 1),
                   }}
                 />
               </div>
