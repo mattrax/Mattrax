@@ -82,4 +82,35 @@ describe("AppShell", () => {
 
     expect(host.querySelector('[data-slot="app-shell"]')).not.toBeNull();
   });
+
+  it("renders the reference links in the sidebar footer", () => {
+    const host = mountShell();
+    const resources = host.querySelector('nav[aria-label="Resources"]');
+
+    expect(resources).not.toBeNull();
+    expect(
+      [...resources!.querySelectorAll("a")].map((link) => ({
+        label: link.textContent,
+        href: link.getAttribute("href"),
+        target: link.getAttribute("target"),
+      })),
+    ).toEqual([
+      { label: "Docs", href: "/docs/", target: "_self" },
+      {
+        label: "Feedback",
+        href: "mailto:hello@mattrax.app?subject=Mattrax%20feedback",
+        target: null,
+      },
+      {
+        label: "Star on GitHub",
+        href: "https://github.com/mattrax/Mattrax",
+        target: "_blank",
+      },
+      {
+        label: "Get support",
+        href: "mailto:hello@mattrax.app?subject=Mattrax%20support",
+        target: null,
+      },
+    ]);
+  });
 });
