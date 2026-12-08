@@ -48,6 +48,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   MonitorSmartphone,
   GripVertical,
   Package,
@@ -64,6 +65,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   User,
   UsersRound,
 } from "~/components/ui/app-icons";
@@ -967,6 +969,68 @@ function SidebarUpdate(props: { collapsed?: boolean }) {
   );
 }
 
+type SidebarResource = {
+  readonly label: string;
+  readonly href: string;
+  readonly icon: (props: { class?: string }) => JSX.Element;
+  readonly target?: "_self" | "_blank";
+};
+
+/**
+ * The reference destinations that sit below the navigation: documentation,
+ * feedback, the public repository and deployment support. They are fixed
+ * chrome, so they never take part in sidebar editing or a saved layout.
+ */
+function SidebarResources(props: { collapsed?: boolean; onNavigate?: () => void }) {
+  const support = () => supportUrl();
+
+  const resources = (): SidebarResource[] => [
+    { label: "Docs", href: "/docs/", icon: BookOpen, target: "_self" },
+    {
+      label: "Feedback",
+      href: "mailto:hello@mattrax.app?subject=Mattrax%20feedback",
+      icon: MessageSquare,
+    },
+    {
+      label: "Star on GitHub",
+      href: "https://github.com/mattrax/Mattrax",
+      icon: Star,
+      target: "_blank",
+    },
+    {
+      label: "Get support",
+      href: support(),
+      icon: HelpCircle,
+      target: support().startsWith("http") ? "_blank" : undefined,
+    },
+  ];
+
+  return (
+    <nav aria-label="Resources" class="flex flex-col">
+      <For each={resources()}>
+        {(resource) => (
+          <a
+            href={resource.href}
+            target={resource.target}
+            rel={resource.target === "_blank" ? "noopener" : undefined}
+            onClick={() => props.onNavigate?.()}
+            title={props.collapsed ? resource.label : undefined}
+            class={cn(
+              "group flex items-center rounded-md text-xs leading-none text-muted-foreground outline-none transition-colors duration-150 ease-swift hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40",
+              props.collapsed ? "mx-auto h-8 w-10 justify-center" : "h-7 gap-2 px-2",
+            )}
+          >
+            <resource.icon class="size-3.5 shrink-0" />
+            <Show when={!props.collapsed}>
+              <span>{resource.label}</span>
+            </Show>
+          </a>
+        )}
+      </For>
+    </nav>
+  );
+}
+
 function SidebarPanel(props: {
   user: ShellUser | undefined;
   onSignOut: () => void | Promise<void>;
@@ -1085,19 +1149,22 @@ function SidebarPanel(props: {
 
       <Separator />
       <div class="shrink-0 px-2.5 py-2">
-        <SidebarUpdate collapsed={props.collapsed} />
-        <Show when={props.settings}>
-          {(item) => (
-            <nav aria-label="Tenant settings" class="mb-1">
-              <SidebarLink
-                item={item()}
-                active={props.settingsActive === true}
-                collapsed={props.collapsed}
-                onNavigate={props.onNavigate}
-              />
-            </nav>
-          )}
-        </Show>
+        <SidebarResources collapsed={props.collapsed} onNavigate={props.onNavigate} />
+        <div class="mt-2 border-t border-border/60 pt-2">
+          <SidebarUpdate collapsed={props.collapsed} />
+          <Show when={props.settings}>
+            {(item) => (
+              <nav aria-label="Tenant settings" class="mb-1">
+                <SidebarLink
+                  item={item()}
+                  active={props.settingsActive === true}
+                  collapsed={props.collapsed}
+                  onNavigate={props.onNavigate}
+                />
+              </nav>
+            )}
+          </Show>
+        </div>
         <UserMenu user={props.user} onSignOut={props.onSignOut} collapsed={props.collapsed} />
       </div>
     </div>
