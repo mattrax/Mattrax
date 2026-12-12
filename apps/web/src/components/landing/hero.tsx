@@ -59,6 +59,8 @@ const stateClasses = {
 } as const;
 
 const proofPoints = [
+  "AGPL-3.0",
+  "Self-hosted",
   "APNs",
   "ABM/ADE",
   "Apps & Books",
@@ -80,7 +82,7 @@ export default function Hero() {
         <div>
           <div class="lx-hero__pin">
             <div class="lx-hero__copy">
-              <Eyebrow>MDM for Apple, Windows and Android</Eyebrow>
+              <Eyebrow>Open-source MDM for Apple, Windows and Android</Eyebrow>
 
               <h1 id="hero-title">
                 Device management
@@ -89,8 +91,9 @@ export default function Hero() {
               </h1>
 
               <p class="lx-hero__sub">
-                Run every Apple, Windows and Android device from one control plane. See why a policy
-                applied, what changed on a device, and who changed it — on our cloud or yours.
+                Every device can tell you which policy won, what changed and who changed it. Run it
+                on your own hardware as one container, with every feature included, or let us host
+                it.
               </p>
 
               <div class="lx-hero__actions">
@@ -127,7 +130,7 @@ export default function Hero() {
               </div>
 
               <p class="lx-hero__note">
-                Free during alpha. Apple, Windows and Android included.{" "}
+                Free in our cloud during alpha. Free to self-host, with every feature.{" "}
                 <a
                   href="/docs/getting-started/alpha"
                   target="_self"
