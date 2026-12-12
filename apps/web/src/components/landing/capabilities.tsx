@@ -23,7 +23,7 @@ const capabilities = [
   },
   {
     title: "Remote actions with a brake",
-    body: "Sync, lock, wipe, restart, passcode clear, security info and app inventory; step-up for destructive commands.",
+    body: "Sync, lock, wipe, restart, passcode clear, security info and app inventory; step-up for destructive commands and optional four-eyes approval that no API token or agent can grant.",
   },
   {
     title: "Apps from one catalogue",
@@ -35,7 +35,7 @@ const capabilities = [
   },
   {
     title: "Automation and evidence",
-    body: "Typed REST API, OpenAPI, CLI, scoped tokens, HMAC webhooks and CSV/JSON audit export.",
+    body: "Typed REST API, OpenAPI, CLI, an MCP server for AI agents, scoped tokens, HMAC webhooks and CSV/JSON audit export.",
   },
 ];
 
