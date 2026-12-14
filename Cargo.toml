@@ -6,6 +6,7 @@ members = [
     "apps/mttx",
     "crates/api",
     "crates/config",
+    "crates/s3",
     "crates/server",
 ]
 
@@ -16,6 +17,7 @@ edition = "2024"
 [workspace.dependencies]
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
+mttx-s3 = { path = "crates/s3" }
 mttx-server = { path = "crates/server" }
 
 # Ruse is developed alongside this repository and is not published yet, so it

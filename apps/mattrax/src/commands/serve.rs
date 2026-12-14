@@ -85,7 +85,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
         .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
 
-    let bucket = mttx_server::Bucket::from_url(&bucket_url)?;
+    let bucket = mttx_s3::Bucket::from_url(&bucket_url)?;
     let telemetry = crate::telemetry::init()?;
 
     let router = Router::new()

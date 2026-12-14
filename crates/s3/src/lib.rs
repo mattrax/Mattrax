@@ -1,8 +1,8 @@
-//! A small S3-compatible client, used for health checks.
+//! A small S3-compatible client.
 //!
 //! Requests are built and signed with [`rusty_s3`], which is Sans-IO and pulls
-//! no proc macros, and sent with `reqwest`. Only the operations the server
-//! needs are implemented, so the dependency tree stays small.
+//! no proc macros, and sent with `reqwest`. Only the operations Mattrax needs
+//! are implemented, so the dependency tree stays small.
 
 use std::env;
 use std::error::Error as StdError;

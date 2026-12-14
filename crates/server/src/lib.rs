@@ -1,12 +1,9 @@
 //! Implementations of the Mattrax HTTP API.
 
-pub mod s3;
-
 use mttx_api::{GET_HEALTH, Health, System, Unhealthy};
+use mttx_s3::Bucket;
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
-
-pub use s3::Bucket;
 
 /// The `System` tag and everything mounted under it.
 pub fn system(bucket: Bucket) -> Group<System> {

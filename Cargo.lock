@@ -758,6 +758,7 @@ version = "0.1.0"
 dependencies = [
  "dotenvy",
  "lexopt",
+ "mttx-s3",
  "mttx-server",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -828,15 +829,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-s3"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rusty-s3",
+ "url",
+]
+
+[[package]]
 name = "mttx-server"
 version = "0.1.0"
 dependencies = [
  "mttx-api",
- "reqwest",
+ "mttx-s3",
  "ruse",
  "ruse-openapi",
- "rusty-s3",
- "url",
 ]
 
 [[package]]
