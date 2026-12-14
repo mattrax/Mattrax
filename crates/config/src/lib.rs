@@ -16,40 +16,6 @@
 //! The schema is plain `#[derive(Deserialize)]` structs with
 //! `#[serde(deny_unknown_fields)]`, so a typo such as `org.support.mail` fails
 //! instead of being ignored and YAML errors carry the field path and position.
-//!
-//! # Example
-//!
-//! ```no_run
-//! use mattrax_config::{Config, Error};
-//!
-//! fn load() -> Result<(), Error> {
-//!     let config = Config::load("infra/mattrax.yaml")?;
-//!     let resolved = config.resolve()?;
-//!
-//!     println!("org: {}", resolved.org.name);
-//!     if let Some(logo) = &resolved.org.logo {
-//!         println!("logo: {} ({} bytes)", logo.path().display(), logo.len());
-//!     }
-//!
-//!     Ok(())
-//! }
-//! ```
-//!
-//! Loading a secret is separate because it is async:
-//!
-//! ```no_run
-//! use std::path::Path;
-//!
-//! use mattrax_config::{Environment, Error, SecretRef};
-//!
-//! async fn load_token() -> Result<(), Error> {
-//!     let reference = SecretRef::environment("MATTRAX_TOKEN");
-//!     let secret = reference.load("token", Path::new("."), &Environment).await?;
-//!
-//!     let _token: &str = secret.expose();
-//!     Ok(())
-//! }
-//! ```
 
 mod config;
 mod error;

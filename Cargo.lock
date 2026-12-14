@@ -44,16 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mattrax-config"
-version = "0.1.0"
-dependencies = [
- "pollster",
- "serde",
- "serde_norway",
- "zeroize",
-]
-
-[[package]]
 name = "mattraxd"
 version = "0.1.0"
 dependencies = [
@@ -68,10 +58,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "pollster"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
+name = "mttx-api"
+version = "0.1.0"
+
+[[package]]
+name = "mttx-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_norway",
+ "zeroize",
+]
 
 [[package]]
 name = "proc-macro2"

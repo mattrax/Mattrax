@@ -1,0 +1,11 @@
+[package]
+name = "mttx-api"
+description = "Definitions for the Mattrax OpenAPI"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

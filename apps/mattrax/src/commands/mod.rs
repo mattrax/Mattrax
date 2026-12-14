@@ -11,9 +11,10 @@
 
 use crate::error::Error;
 
-mod demo;
+mod doctor;
+mod serve;
 
-/// A top-level command, e.g. `mattrax demo`.
+/// A top-level command, e.g. `mattrax serve`.
 pub struct Command {
     pub name: &'static str,
     pub about: &'static str,
@@ -25,7 +26,7 @@ pub struct Command {
 pub type RunFn = fn(&mut lexopt::Parser) -> Result<(), Error>;
 
 /// Every top-level command, in help order.
-const COMMANDS: &[Command] = &[demo::COMMAND];
+const COMMANDS: &[Command] = &[serve::COMMAND, doctor::COMMAND];
 
 pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)

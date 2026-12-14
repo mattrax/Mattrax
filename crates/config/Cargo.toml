@@ -1,5 +1,5 @@
 [package]
-name = "mattrax-config"
+name = "mttx-config"
 description = "Schema and resolution for the Mattrax deployment config file"
 version.workspace = true
 edition.workspace = true
@@ -12,6 +12,3 @@ workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 zeroize = { version = "1", features = ["alloc"] }
-
-[dev-dependencies]
-pollster = "1"

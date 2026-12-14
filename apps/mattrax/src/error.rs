@@ -47,6 +47,11 @@ impl fmt::Display for Usage {
 
 impl StdError for Usage {}
 
+/// A placeholder for commands that are wired into the CLI but not built yet.
+pub fn not_implemented(command: &str) -> Error {
+    format!("'{command}' is not implemented yet").into()
+}
+
 /// Whether an error is the caller's fault rather than a runtime failure.
 pub fn is_usage(error: &Error) -> bool {
     error.is::<Usage>() || error.is::<lexopt::Error>()
