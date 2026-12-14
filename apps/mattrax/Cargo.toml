@@ -1,0 +1,13 @@
+[package]
+name = "mattrax"
+description = "Mattrax CLI for managing your system"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Zero-dependency argument parser: no macros, no derive, negligible build cost.
+lexopt = "0.3"

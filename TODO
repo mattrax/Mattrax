@@ -1,3 +1,8 @@
+Docker-based OpenAPI server (w/ S3 backend)
+    - How do we do multi-tenant for cloud???
+CLI publishing and autoupdater + versioning
+
+
  - Fix labeler + CI workflows + setup publishing
  - Bring back linting setup
  - Bring back tests

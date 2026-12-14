@@ -90,3 +90,6 @@ apps/mattraxd/build/
 # CDP (Chrome DevTools Protocol) artifacts
 .cdp/
 .cdp-report/
+
+# Rust build output
+/target/
