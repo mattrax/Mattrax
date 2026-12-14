@@ -9,53 +9,26 @@ use ruse_openapi::{ExternalDocs, OpenAPI};
 use super::{Command, print_command_help, print_version};
 use crate::error::{Error, Usage};
 
-/// Environment variables that fill in what the command line leaves out.
-const BUCKET_ENV: &str = "MATTRAX_BUCKET_URL";
-const LISTEN_ENV: &str = "MATTRAX_LISTEN_ADDR";
-
-/// Used when neither `--listen` nor [`LISTEN_ENV`] is set.
-const DEFAULT_LISTEN: &str = "0.0.0.0:9005";
-
-/// Fills `info.summary` in the generated OpenAPI document.
-const SUMMARY: &str =
-    "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.";
-
-/// Fills the document's `externalDocs`.
-const EXTERNAL_DOCS: ExternalDocs = ExternalDocs {
-    url: "https://mattrax.app",
-    description: Some("Mattrax website"),
-};
-
-/// Every API route is mounted under this versioned prefix.
-const API_PREFIX: &str = "/api/v1";
-
-/// The generated `OpenAPI` document.
-const OPENAPI_JSON: &str = "/api/openapi.json";
-
-/// The Scalar API reference.
-const DOCS: &str = "/api/docs";
-
-/// `GET /`: send visitors to the API reference until there is a landing page.
-///
-/// Registered after the document is generated, so the redirect is not part of
-/// the API contract.
-const GET_ROOT: Endpoint<(), Response<status::Code<302>, ()>> = Endpoint::get("getRoot", "/")
-    .responses(
-        Response::<status::Code<302>, ()>::new()
-            .header("location", DOCS)
-            .no_content(),
-    );
-
-fn root() -> ErasedEndpoint {
-    GET_ROOT.handle(|_request| async { Ok(Responses::new(())) })
-}
-
 pub const COMMAND: Command = Command {
     name: "serve",
     about: "Serve the HTTP API backed by an S3-compatible bucket",
     usage: "mattrax serve [--listen <addr>] [<bucket-url>]",
     run,
 };
+
+/// `GET /`: send visitors to the API reference until there is a landing page.
+///
+/// Registered after the document is generated, so the redirect is not part of
+/// the API contract.
+fn root() -> ErasedEndpoint {
+    Endpoint::<(), Response<status::Code<302>, ()>>::get("getRoot", "/")
+        .responses(
+            Response::<status::Code<302>, ()>::new()
+                .header("location", "/api/docs")
+                .no_content(),
+        )
+        .handle(|_request| async { Ok(Responses::new(())) })
+}
 
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut bucket = None;
@@ -66,9 +39,9 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             Short('h') | Long("help") => {
                 print_command_help(&COMMAND);
                 println!();
-                println!("The bucket URL can also be set with {BUCKET_ENV}.");
+                println!("The bucket URL can also be set with MATTRAX_BUCKET_URL.");
                 println!(
-                    "The listen address can also be set with {LISTEN_ENV} (default {DEFAULT_LISTEN})."
+                    "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
                 );
                 return Ok(());
             }
@@ -100,22 +73,37 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
 
-    let bucket = bucket.or_else(|| env_value(BUCKET_ENV)).ok_or_else(|| {
-        Usage::new(format!(
-            "no S3 bucket configured; pass it as an argument (`mattrax serve <bucket-url>`) or set {BUCKET_ENV}"
-        ))
-    })?;
+    let bucket_url = bucket
+        .or_else(|| env_value("MATTRAX_BUCKET_URL"))
+        .ok_or_else(|| {
+            Usage::new(
+                "no S3 bucket configured; pass it as an argument (`mattrax serve <bucket-url>`) or set MATTRAX_BUCKET_URL",
+            )
+        })?;
 
     let listen = listen
-        .or_else(|| env_value(LISTEN_ENV))
-        .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
+        .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
+        .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
 
+    let bucket = mttx_server::Bucket::from_url(&bucket_url)?;
     let telemetry = crate::telemetry::init()?;
 
     let router = Router::new()
-        .nest(API_PREFIX, Router::new().group(mttx_server::system()))
-        .annotate(OpenAPI::Summary(SUMMARY))
-        .annotate(OpenAPI::ExternalDocs(&EXTERNAL_DOCS))
+        .nest(
+            "/api/v1",
+            Router::new().group(mttx_server::system(bucket.clone())),
+        )
+        .annotate(OpenAPI::Summary(
+            "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
+        ))
+        .annotate(OpenAPI::Description(
+            "The HTTP API for managing a Mattrax deployment: organisation settings, devices, policies and enrollment.\n\n\
+             See https://mattrax.app for documentation.",
+        ))
+        .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
+            url: "https://mattrax.app",
+            description: Some("Mattrax website"),
+        }))
         // One span per request, with OpenTelemetry's HTTP attributes.
         .layer(ruse_tracing::Tracing::new());
 
@@ -126,8 +114,8 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
 
     let router = router
-        .with(ruse_openapi::json_endpoint(OPENAPI_JSON, spec))
-        .merge(ruse_openapi::scalar::docs(DOCS, OPENAPI_JSON))
+        .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
+        .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(root());
 
     tokio::runtime::Builder::new_multi_thread()
@@ -135,16 +123,22 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .build()
         .map_err(|error| format!("could not start the async runtime: {error}"))?
         .block_on(async {
+            // Fail before opening a socket if the bucket is unreachable.
+            bucket
+                .check()
+                .await
+                .map_err(|error| format!("S3 health check failed: {error}"))?;
+
             // Bind first so a bad address fails before the startup banner.
             let listener = tokio::net::TcpListener::bind(&listen)
                 .await
                 .map_err(|error| format!("could not listen on '{listen}': {error}"))?;
 
             print_version();
-            println!("bucket: {bucket}");
+            println!("bucket: {bucket_url}");
             println!("listening on http://{listen}");
-            println!("openapi: http://{listen}{OPENAPI_JSON}");
-            println!("docs: http://{listen}{DOCS}");
+            println!("openapi: http://{listen}/api/openapi.json");
+            println!("docs: http://{listen}/api/docs");
 
             tokio::select! {
                 result = ruse_hyper::serve(listener, router) => result?,

@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+dotenvy = "0.15"
 lexopt.workspace = true
 mttx-server.workspace = true
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
