@@ -40,7 +40,7 @@ const plans: readonly PricePlan[] = [
       "Security review support",
       "Migration planning",
       "Priority support",
-      "Self-hosted licensing",
+      "Self-hosted support and SLA",
     ],
     cta: "Contact us",
     href: "mailto:hello@mattrax.app?subject=Mattrax%20Enterprise",
@@ -124,7 +124,8 @@ export function Pricing() {
         </div>
 
         <p class="lx-price__micro">
-          Self-hosted deployments are licensed per enrolled device. Migration guides live in the{" "}
+          Self-hosting is free, with every feature included; support is what you pay for. Migration
+          guides live in the{" "}
           <a href="/docs/migration/" target="_self">
             docs
           </a>
@@ -160,7 +161,11 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     question: "Does Mattrax replace Intune compliance or Conditional Access?",
     answer:
-      "No. Mattrax derives device health from enrollment state, declaration failures, disk pressure, FileVault and battery condition. It is not a compliance policy engine and does not integrate with Conditional Access. If access depends on Intune compliance, keep Intune for that decision.",
+      "Partly. Mattrax evaluates ordered compliance rules and can write Windows compliance to Entra ID, so Conditional Access can require a compliant Windows device once Microsoft approves your Azure app as a Windows MDM app. Apple and Android Conditional Access needs Microsoft partner onboarding, which is in progress; until then their compliance state is exported over signed webhooks. If Apple or Android access depends on Intune compliance today, keep Intune for that decision.",
+    link: {
+      href: "/docs/platforms/windows/entra-id#device-compliance-reporting",
+      label: "Entra compliance docs",
+    },
   },
   {
     question: "Is Android ready for production?",
@@ -171,7 +176,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     question: "Can we self-host it?",
     answer:
-      "Yes. One Node container, MySQL 8.4 and an HTTPS reverse proxy. Object storage is a local volume, so back up the database and that volume. Cloud and self-hosted run the same product; the source is AGPL-3.0.",
+      "Yes. One Node container, MySQL 8.4 and an HTTPS reverse proxy. Object storage is a local volume, so back up the database and that volume. Cloud and self-hosted run the same product, the source is AGPL-3.0, and self-hosting is free with every feature. No Mattrax service is required: APNs pushes go straight from your container to Apple.",
     link: { href: "/docs/operations/self-hosting", label: "Self-hosting guide" },
   },
   {
@@ -214,7 +219,9 @@ export function Faq() {
                 <details>
                   <summary>
                     {item.question}
-                    <span class="disclosure-chevron"><ChevronDown class="size-3.5" aria-hidden="true" /></span>
+                    <span class="disclosure-chevron">
+                      <ChevronDown class="size-3.5" aria-hidden="true" />
+                    </span>
                   </summary>
                   <div class="lx-faq__answer">
                     <p>{item.answer}</p>
