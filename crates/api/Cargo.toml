@@ -9,3 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+ruse.workspace = true
+ruse-openapi.workspace = true
+serde = { version = "1", features = ["derive"] }
+specta = { version = "2.0.0-rc.29", features = ["derive"] }

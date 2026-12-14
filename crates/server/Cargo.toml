@@ -1,0 +1,14 @@
+[package]
+name = "mttx-server"
+description = "Server implementations of the Mattrax API"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mttx-api.workspace = true
+ruse.workspace = true
+ruse-openapi.workspace = true

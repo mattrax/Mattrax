@@ -7,6 +7,7 @@
 mod cli;
 mod commands;
 mod error;
+mod telemetry;
 
 use std::process::ExitCode;
 

@@ -10,3 +10,23 @@ workspace = true
 
 [dependencies]
 lexopt.workspace = true
+mttx-server.workspace = true
+opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = [
+    "http-proto",
+    "internal-logs",
+    "reqwest-blocking-client",
+    "reqwest-rustls-webpki-roots",
+    "trace",
+] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = [
+    "internal-logs",
+    "trace",
+] }
+ruse.workspace = true
+ruse-hyper.workspace = true
+ruse-openapi.workspace = true
+ruse-tracing.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tracing-opentelemetry = "0.32"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

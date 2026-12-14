@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["apps/mattrax", "apps/mattraxd", "apps/mttx", "crates/api", "crates/config"]
+members = [
+    "apps/mattrax",
+    "apps/mattraxd",
+    "apps/mttx",
+    "crates/api",
+    "crates/config",
+    "crates/server",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +15,15 @@ edition = "2024"
 
 [workspace.dependencies]
 lexopt = "0.3"
+mttx-api = { path = "crates/api" }
+mttx-server = { path = "crates/server" }
+
+# Ruse is developed alongside this repository and is not published yet, so it
+# is consumed from the local checkout.
+ruse = { path = "../../specta-rs/ruse/crates/ruse" }
+ruse-hyper = { path = "../../specta-rs/ruse/crates/ruse-hyper" }
+ruse-openapi = { path = "../../specta-rs/ruse/crates/ruse-openapi", features = ["scalar-bundled"] }
+ruse-tracing = { path = "../../specta-rs/ruse/crates/ruse-tracing" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
