@@ -1,4 +1,4 @@
-//! `mattrax auth ...`: store, remove or inspect credentials.
+//! `mttx auth ...`: store, remove or inspect credentials.
 
 use lexopt::prelude::*;
 
@@ -15,21 +15,21 @@ pub const COMMAND: Command = Command {
 const LOGIN: Action = Action {
     name: "login",
     about: "Store a token and origin in the config file",
-    usage: "mattrax auth login [--url <url>] [--token <token>]",
+    usage: "mttx auth login [--url <url>] [--token <token>]",
     run: login,
 };
 
 const LOGOUT: Action = Action {
     name: "logout",
     about: "Remove the stored token and origin",
-    usage: "mattrax auth logout",
+    usage: "mttx auth logout",
     run: logout,
 };
 
 const STATUS: Action = Action {
     name: "status",
     about: "Show the current origin and whether a token is stored",
-    usage: "mattrax auth status",
+    usage: "mttx auth status",
     run: status,
 };
 

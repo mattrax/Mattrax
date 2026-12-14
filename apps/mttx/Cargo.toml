@@ -1,0 +1,12 @@
+[package]
+name = "mttx"
+description = "Mattrax CLI for managing your deployment"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lexopt.workspace = true

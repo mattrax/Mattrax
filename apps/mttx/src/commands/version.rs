@@ -1,4 +1,4 @@
-//! `mattrax version`, also behind `--version`.
+//! `mttx version`, also behind `--version`.
 
 use lexopt::prelude::*;
 
@@ -27,5 +27,5 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 }
 
 pub fn print_version() {
-    println!("mattrax {}", env!("CARGO_PKG_VERSION"));
+    println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 }

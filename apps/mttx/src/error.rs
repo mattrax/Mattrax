@@ -66,7 +66,7 @@ pub fn report(error: &Error) -> ExitCode {
 
     if is_usage(error) {
         eprintln!();
-        eprintln!("Run 'mattrax --help' for usage.");
+        eprintln!("Run '{} --help' for usage.", env!("CARGO_PKG_NAME"));
         ExitCode::from(2)
     } else {
         ExitCode::FAILURE

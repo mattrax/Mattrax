@@ -22,7 +22,7 @@ mod version;
 
 pub use version::print_version;
 
-/// A nested action, e.g. `mattrax auth login`.
+/// A nested action, e.g. `mttx auth login`.
 pub struct Action {
     pub name: &'static str,
     pub about: &'static str,
@@ -118,7 +118,7 @@ pub fn stub(
 }
 
 pub fn print_root_help() {
-    println!("Usage: mattrax <command> [options]");
+    println!("Usage: mttx <command> [options]");
     println!();
     println!("Manage Mattrax Cloud or a self-hosted Mattrax deployment from the terminal.");
     println!();
@@ -131,14 +131,14 @@ pub fn print_root_help() {
         ("-V, --version", "Print the CLI version"),
     ]);
     println!();
-    println!("Run 'mattrax <command> --help' for more information on a command.");
+    println!("Run 'mttx <command> --help' for more information on a command.");
 }
 
 pub fn print_command_help(command: &'static Command) {
     if command.actions.is_empty() {
-        println!("Usage: mattrax {}", command.name);
+        println!("Usage: mttx {}", command.name);
     } else {
-        println!("Usage: mattrax {} <action>", command.name);
+        println!("Usage: mttx {} <action>", command.name);
     }
     println!();
     println!("{}", command.about);
@@ -154,7 +154,7 @@ pub fn print_command_help(command: &'static Command) {
         );
         println!();
         println!(
-            "Run 'mattrax {} <action> --help' for more information on an action.",
+            "Run 'mttx {} <action> --help' for more information on an action.",
             command.name
         );
     }

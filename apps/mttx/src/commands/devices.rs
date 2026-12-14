@@ -1,4 +1,4 @@
-//! `mattrax devices ...`: search, inspect and act on devices.
+//! `mttx devices ...`: search, inspect and act on devices.
 
 use super::{Action, Command, stub};
 use crate::error::Error;
@@ -13,28 +13,28 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List devices",
-    usage: "mattrax devices list",
+    usage: "mttx devices list",
     run: list,
 };
 
 const GET: Action = Action {
     name: "get",
     about: "Show one device",
-    usage: "mattrax devices get <id>",
+    usage: "mttx devices get <id>",
     run: get,
 };
 
 const ACTION: Action = Action {
     name: "action",
     about: "Queue an action for a device",
-    usage: "mattrax devices action <id> <action>",
+    usage: "mttx devices action <id> <action>",
     run: action,
 };
 
 const UNENROLL: Action = Action {
     name: "unenroll",
     about: "Unenroll a device",
-    usage: "mattrax devices unenroll <id>",
+    usage: "mttx devices unenroll <id>",
     run: unenroll,
 };
 

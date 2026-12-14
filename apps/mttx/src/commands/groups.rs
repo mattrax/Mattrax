@@ -1,4 +1,4 @@
-//! `mattrax groups ...`: group metadata and membership.
+//! `mttx groups ...`: group metadata and membership.
 
 use super::{Action, Command, stub};
 use crate::error::Error;
@@ -13,28 +13,28 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List groups",
-    usage: "mattrax groups list",
+    usage: "mttx groups list",
     run: list,
 };
 
 const GET: Action = Action {
     name: "get",
     about: "Show one group",
-    usage: "mattrax groups get <id>",
+    usage: "mttx groups get <id>",
     run: get,
 };
 
 const CREATE: Action = Action {
     name: "create",
     about: "Create a group",
-    usage: "mattrax groups create <name>",
+    usage: "mttx groups create <name>",
     run: create,
 };
 
 const APPLY: Action = Action {
     name: "apply",
     about: "Apply group metadata and membership",
-    usage: "mattrax groups apply [--dry-run] <file>",
+    usage: "mttx groups apply [--dry-run] <file>",
     run: apply,
 };
 

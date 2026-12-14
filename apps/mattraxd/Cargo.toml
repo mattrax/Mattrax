@@ -1,0 +1,12 @@
+[package]
+name = "mattraxd"
+description = "Daemon that runs on managed devices."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lexopt.workspace = true

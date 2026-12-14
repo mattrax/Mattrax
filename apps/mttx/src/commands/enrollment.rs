@@ -1,4 +1,4 @@
-//! `mattrax enrollment ...`: enrollment links and platform status.
+//! `mttx enrollment ...`: enrollment links and platform status.
 
 use super::{Action, Command, stub};
 use crate::error::Error;
@@ -13,7 +13,7 @@ pub const COMMAND: Command = Command {
 const SHOW: Action = Action {
     name: "show",
     about: "Show the enrollment link and platform status",
-    usage: "mattrax enrollment show",
+    usage: "mttx enrollment show",
     run: show,
 };
 
