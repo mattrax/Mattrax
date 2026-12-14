@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/mttx", "apps/mattraxd"]
+members = ["apps/mattrax", "apps/mattraxd", "apps/mttx", "crates/config"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,12 @@
+[package]
+name = "mattrax"
+description = "Mattrax HTTP server."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lexopt.workspace = true
