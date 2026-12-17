@@ -46,69 +46,97 @@ pub struct TenantConfig {
     /// Continuous integration settings.
     #[serde(default)]
     pub ci: Option<Ci>,
+    /// Identity providers that can sign in the tenant's users.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
 }
 
+/// The `tenant.sso:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SsoConfig {
+    /// The identity providers.
     #[serde(default)]
     pub providers: Vec<SsoProvider>,
 }
 
+/// One identity provider in `tenant.sso.providers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SsoProvider {
+    /// Identifier for the provider, unique within the tenant.
     pub id: String,
+    /// Name shown on the sign-in screen. Defaults to `id`.
     #[serde(default)]
     pub name: Option<Text>,
+    /// The protocol the provider speaks.
     pub protocol: SsoProtocol,
+    /// Email domains the provider may sign in. Any domain when empty.
     #[serde(default)]
     pub allowed_domains: Vec<String>,
+    /// SAML settings. Required when `protocol` is `saml`.
     #[serde(default)]
     pub saml: Option<SamlConfig>,
+    /// OpenID Connect settings. Required when `protocol` is `oidc`.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
 }
 
+/// A single sign-on protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum SsoProtocol {
+    /// SAML 2.0.
     Saml,
+    /// OpenID Connect.
     Oidc,
 }
 
+/// SAML settings for an identity provider. Give either the provider's metadata or its issuer, sign-in URL and certificate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SamlConfig {
+    /// The provider's SAML metadata XML.
     #[serde(default)]
     pub metadata: Option<Text>,
+    /// URL to fetch the provider's SAML metadata from.
     #[serde(default)]
     pub metadata_url: Option<Text>,
+    /// The provider's entity ID.
     #[serde(default)]
     pub issuer: Option<Text>,
+    /// The provider's single sign-on URL.
     #[serde(default)]
     pub sso_url: Option<Text>,
+    /// The provider's signing certificate, in PEM format.
     #[serde(default)]
     pub certificate: Option<Text>,
+    /// Attribute holding the person's email address. Defaults to `email`.
     #[serde(default)]
     pub email_attribute: Option<String>,
+    /// Attribute holding the person's display name.
     #[serde(default)]
     pub name_attribute: Option<String>,
 }
 
+/// OpenID Connect settings for an identity provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
+    /// The provider's issuer URL, used for discovery.
     pub issuer: Text,
+    /// Client ID registered with the provider.
     pub client_id: Text,
+    /// Client secret registered with the provider. Usually a secret reference.
     #[serde(default)]
     pub client_secret: Option<Text>,
+    /// Scopes to request. Defaults to `openid`, `email` and `profile`.
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// Claim holding the person's email address. Defaults to `email`.
     #[serde(default)]
     pub email_claim: Option<String>,
+    /// Claim holding the person's display name.
     #[serde(default)]
     pub name_claim: Option<String>,
 }

@@ -35,7 +35,7 @@ const MAX_PARTS: u64 = 10_000;
 pub fn files(state: Arc<ApiState>) -> Group<Files> {
     Group::<Files>::new()
         .annotate(OpenAPI::Description(
-            "File uploads, downloads and signed blob routes.",
+            "Upload and download files referenced by configuration, such as installers and certificates.",
         ))
         .with(create_file_uploads(Arc::clone(&state)))
         .with(create_file_upload_parts(Arc::clone(&state)))

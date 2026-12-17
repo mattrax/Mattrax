@@ -374,7 +374,7 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
 pub fn sso(state: Arc<ApiState>) -> Group<Sso> {
     Group::<Sso>::new()
         .annotate(OpenAPI::Description(
-            "Tenant SSO discovery and protocol endpoints.",
+            "Sign in through a SAML or OpenID Connect identity provider.",
         ))
         .with(providers(Arc::clone(&state)))
         .with(start(Arc::clone(&state)))

@@ -12,7 +12,8 @@ use mttx_domain::{
     TokenInfo, UploadTarget,
 };
 use ruse::{
-    Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, StatusCode, With, response,
+    Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With,
+    response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -27,35 +28,35 @@ pub use access::*;
 // Errors and issues
 // ---------------------------------------------------------------------------
 
-/// One validation issue in a 422 response.
+/// One problem with a request, returned in a `422` response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Issue {
-    /// Stable machine-readable issue code, e.g. `missing-secret`.
+    /// Stable machine-readable code, such as `missing-secret`.
     pub code: String,
-    /// JSON pointer into the request body or resolved configuration.
+    /// JSON pointer to the offending value in the request body or resolved configuration.
     pub pointer: String,
-    /// Human-readable explanation.
+    /// Human-readable explanation of the problem.
     pub message: String,
 }
 
-/// An RFC 9457 problem response.
+/// An error response in the RFC 9457 problem details format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Problem {
-    /// URI identifying the problem type.
+    /// URI that identifies the problem type.
     #[serde(rename = "type")]
     pub problem_type: String,
-    /// Short human-readable summary.
+    /// Short human-readable summary of the HTTP status.
     pub title: String,
     /// HTTP status code.
     pub status: u16,
-    /// Detailed explanation.
+    /// Human-readable explanation of this occurrence.
     pub detail: String,
-    /// Stable per-endpoint error code for clients to match on.
+    /// Stable machine-readable error code for clients to match on.
     pub code: String,
-    /// Field-level issues, present on 422 responses.
+    /// Problems with individual fields. Present on `422` responses.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
-    /// Remaining login attempts for a wrong sign-in code.
+    /// Attempts left after a wrong sign-in code.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub attempts_left: Option<u8>,
 }
@@ -124,35 +125,35 @@ public_group!(Secrets, "Secrets", V1);
 // System types and endpoint
 // ---------------------------------------------------------------------------
 
-/// Health status of a server dependency.
+/// The state of one server dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
-    /// The dependency is healthy.
+    /// The dependency is reachable.
     Ok,
-    /// The dependency is unhealthy.
+    /// The dependency could not be reached.
     Unavailable,
 }
 
-/// Who may create a tenant.
+/// Who may create tenants on this server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Registration {
-    /// Nobody may create a tenant.
+    /// Nobody may create tenants.
     Disabled,
-    /// Only callers with the server admin token.
+    /// Only callers with the server admin token may create tenants.
     Admin,
-    /// Any signed-in account.
+    /// Any signed-in account may create tenants.
     Open,
 }
 
-/// How people can sign in.
+/// Whether accounts can sign in with an emailed code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoginMode {
-    /// Email code sign-in is available.
+    /// Accounts can sign in with a code sent by email.
     Email,
-    /// Only personal tokens can be used.
+    /// The server cannot send email, so emailed sign-in codes are unavailable.
     TokenOnly,
 }
 
@@ -212,29 +213,35 @@ impl Type for Version {
     }
 }
 
-/// The body of a healthy `GET /health`.
+/// The server's version and the state of its dependencies.
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub struct Health {
     /// Version of the running server.
     pub version: Version,
-    /// The file storage's state.
+    /// State of the file storage.
     pub storage: HealthStatus,
-    /// The storage depot's state.
+    /// State of the metadata database.
     pub depot: HealthStatus,
     /// Who may create tenants.
     pub registration: Registration,
-    /// How people can sign in.
+    /// Whether emailed sign-in codes are available.
     pub login: LoginMode,
 }
 
-/// The body of an unhealthy `GET /health`.
+/// The server's state when a dependency is unavailable.
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub struct Unhealthy {
+    /// Version of the running server.
     pub version: Version,
+    /// State of the file storage.
     pub storage: HealthStatus,
+    /// State of the metadata database.
     pub depot: HealthStatus,
+    /// Who may create tenants.
     pub registration: Registration,
+    /// Whether emailed sign-in codes are available.
     pub login: LoginMode,
+    /// Why the server is unhealthy.
     pub error: String,
 }
 
@@ -249,62 +256,90 @@ pub const GET_HEALTH: Endpoint<
     response::Of<Unhealthy>,
     With<System, (Public,)>,
 > = Endpoint::get("getHealth", "/health")
-    .annotate(OpenAPI::Summary("Health"))
-    .annotate(OpenAPI::Description("Check that the server is alive"));
+    .annotate(OpenAPI::Summary("Check server health"))
+    .annotate(OpenAPI::Description(
+        "Reports the server version, whether file storage and the metadata database are reachable, and how tenants are created and accounts sign in. Does not require authentication.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description(
+        "The server and its dependencies are healthy.",
+    )))
+    .errors(Response::new().annotate(OpenAPI::Description(
+        "A dependency is unavailable.",
+    )));
 
 // ---------------------------------------------------------------------------
 // Auth DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Request a sign-in code for an email address.
+/// Request for a sign-in code.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartLoginRequest {
+    /// Email address to send the code to.
     pub email: Email,
 }
 
-/// Response to a sign-in request. The same for every email address.
+/// A started sign-in. The response is the same whether or not the email address has an account.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartLoginResponse {
+    /// Identifier to send back with the code.
     pub login_id: LoginId,
+    /// When the code stops working.
     pub expires_at: Timestamp,
 }
 
-/// Path for verifying a login.
+/// Path addressing one sign-in attempt.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct LoginPath {
+    /// The sign-in attempt.
     pub login_id: LoginId,
 }
 
-/// Submit the sign-in code.
+/// A sign-in code to verify.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct VerifyLoginRequest {
+    /// The code from the email.
     pub code: String,
 }
 
-/// Refresh a session using a refresh token.
+/// Request to refresh a session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct RefreshRequest {
+    /// The session's refresh token.
     pub refresh_token: String,
 }
 
-/// Log out using a refresh token.
+/// Request to end a session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct LogoutRequest {
+    /// The session's refresh token.
     pub refresh_token: String,
 }
 
-public_group!(Me, "Me", V1);
+public_group!(Me, "Account", V1);
 
+/// The signed-in account and the token used for the request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct MeInfo {
+    /// The signed-in account.
     pub account: Account,
+    /// The access token used for this request.
     pub token: TokenInfo,
+    /// OAuth scopes granted to the token.
     pub scopes: Vec<String>,
+    /// OAuth client the token was issued to, if any.
     pub client_id: Option<String>,
 }
 
+/// `GET /me`.
 pub const GET_ME: Endpoint<(), response::Ok<MeInfo>, (), With<Me, (AccountScope<AccountRead>,)>> =
-    Endpoint::get("getMe", "/me").annotate(OpenAPI::Summary("Get the current account and token"));
+    Endpoint::get("getMe", "/me")
+        .annotate(OpenAPI::Summary("Get the current account"))
+        .annotate(OpenAPI::Description(
+            "Returns the signed-in account, the access token used for the request and the scopes it grants.",
+        ))
+        .responses(Response::new().annotate(OpenAPI::Description(
+            "The signed-in account and token.",
+        )));
 
 // ---------------------------------------------------------------------------
 // Tenant DTOs and endpoints
@@ -313,41 +348,54 @@ pub const GET_ME: Endpoint<(), response::Ok<MeInfo>, (), With<Me, (AccountScope<
 /// Path addressing one tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantPath {
+    /// The tenant's identifier.
     pub tenant: TenantId,
 }
 
-/// Query for listing tenants.
+/// Filters for listing tenants.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListTenantsQuery {
+    /// Include deleted tenants that can still be restored. Defaults to `false`.
     pub include_deleted: Option<bool>,
 }
 
-/// A list of tenants.
+/// The tenants the caller can access.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantList {
+    /// The tenants.
     pub items: Vec<Tenant>,
 }
 
 /// Request to create a tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateTenantRequest {
+    /// Display name for the tenant.
     pub name: String,
+    /// Email of the tenant's first account. Required when using the server admin token. Otherwise the caller becomes the owner.
     pub owner_email: Option<Email>,
 }
 
+/// OAuth tokens issued to a tenant's owner.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct OAuthTokenGrant {
+    /// Short-lived access token for the API.
     pub access_token: String,
+    /// Always `Bearer`.
     pub token_type: String,
+    /// Seconds until the access token expires.
     pub expires_in: u64,
+    /// Token for getting a new access token when this one expires.
     pub refresh_token: Option<String>,
+    /// Space-separated OAuth scopes granted to the access token.
     pub scope: String,
 }
 
-/// Response to creating a tenant.
+/// A newly created tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateTenantResponse {
+    /// The new tenant.
     pub tenant: Tenant,
+    /// Tokens for the owner. Only returned when the tenant was created with the server admin token.
     pub owner_grant: Option<OAuthTokenGrant>,
 }
 
@@ -357,7 +405,11 @@ pub const LIST_TENANTS: Endpoint<
     response::Ok<TenantList>,
     (),
     With<Tenants, (AccountScope<TenantsRead>,)>,
-> = Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List accessible tenants"));
+> = Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List tenants"))
+    .annotate(OpenAPI::Description(
+        "Lists the tenants the signed-in account can administer. Deleted tenants are left out unless `include_deleted` is set.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The tenants.")));
 
 /// `POST /tenants`.
 pub const CREATE_TENANT: Endpoint<
@@ -365,7 +417,11 @@ pub const CREATE_TENANT: Endpoint<
     response::Created<CreateTenantResponse>,
     (),
     With<Tenants, (AdminOrScope<TenantsWrite>,)>,
-> = Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"));
+> = Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"))
+    .annotate(OpenAPI::Description(
+        "Creates an empty tenant. With the server admin token, `owner_email` is required and the response includes OAuth tokens for the owner. With an account token, the caller becomes the owner. Which callers may create tenants depends on the server's registration setting.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The new tenant.")));
 
 /// `GET /tenants/{tenant}`.
 pub const GET_TENANT: Endpoint<
@@ -373,7 +429,10 @@ pub const GET_TENANT: Endpoint<
     response::Ok<Tenant>,
     (),
     With<Tenants, (TenantScope<TenantsRead>,)>,
-> = Endpoint::get("getTenant", "/tenants/:tenant").annotate(OpenAPI::Summary("Get a tenant"));
+> = Endpoint::get("getTenant", "/tenants/:tenant")
+    .annotate(OpenAPI::Summary("Get a tenant"))
+    .annotate(OpenAPI::Description("Returns one tenant."))
+    .responses(Response::new().annotate(OpenAPI::Description("The tenant.")));
 
 /// `DELETE /tenants/{tenant}`.
 pub const DELETE_TENANT: Endpoint<
@@ -382,7 +441,11 @@ pub const DELETE_TENANT: Endpoint<
     (),
     With<Tenants, (TenantScope<TenantsWrite>,)>,
 > = Endpoint::delete("deleteTenant", "/tenants/:tenant")
-    .annotate(OpenAPI::Summary("Delete a tenant"));
+    .annotate(OpenAPI::Summary("Delete a tenant"))
+    .annotate(OpenAPI::Description(
+        "Marks a tenant as deleted. It can be restored until `restore_by`, after which it is removed permanently.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The deleted tenant.")));
 
 /// `POST /tenants/{tenant}/restore`.
 pub const RESTORE_TENANT: Endpoint<
@@ -391,78 +454,96 @@ pub const RESTORE_TENANT: Endpoint<
     (),
     With<Tenants, (AccountScope<TenantsWrite>,)>,
 > = Endpoint::post("restoreTenant", "/tenants/:tenant/restore")
-    .annotate(OpenAPI::Summary("Restore a deleted tenant"));
+    .annotate(OpenAPI::Summary("Restore a tenant"))
+    .annotate(OpenAPI::Description(
+        "Restores a deleted tenant before its `restore_by` time.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The restored tenant.")));
 
 // ---------------------------------------------------------------------------
 // File DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// One file the client wants to upload.
+/// A file the client wants to upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct FileUploadSpec {
+    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
+    /// Size of the file in bytes.
     pub size: u64,
 }
 
-/// Request upload targets for files the server may not have.
+/// Files the client wants to upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadsRequest {
+    /// The files, identified by content hash.
     pub files: Vec<FileUploadSpec>,
 }
 
-/// Upload targets for the missing files.
+/// Where to upload the files the server does not have yet.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadsResponse {
+    /// One target per missing file. Files the server already has are left out.
     pub uploads: Vec<UploadTarget>,
 }
 
-/// Path for multipart upload operations.
+/// Path addressing one multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct UploadPath {
+    /// The tenant's identifier.
     pub tenant: TenantId,
+    /// The multipart upload's identifier.
     pub upload_id: String,
 }
 
-/// Request fresh part upload URLs.
+/// Parts of a multipart upload that need upload URLs.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadPartsRequest {
+    /// Part numbers, starting at 1.
     pub parts: Vec<u32>,
 }
 
-/// Presigned part upload requests.
+/// Upload URLs for parts of a multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileUploadPartsResponse {
+    /// One presigned request per part.
     pub parts: Vec<PartUpload>,
 }
 
-/// One uploaded part's ETag.
+/// A part that finished uploading.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct UploadedPartInput {
+    /// The part number, starting at 1.
     pub part_number: u32,
+    /// The `ETag` header returned when the part was uploaded.
     pub etag: String,
 }
 
-/// Complete a multipart upload.
+/// The uploaded parts of a multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CompleteFileUploadRequest {
+    /// Every part, in any order.
     pub parts: Vec<UploadedPartInput>,
 }
 
-/// Request download targets for files.
+/// Files the client wants to download.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileDownloadsRequest {
+    /// SHA-256 hashes of the files.
     pub sha256: Vec<Sha256>,
 }
 
-/// Download targets.
+/// Where to download the requested files.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateFileDownloadsResponse {
+    /// One presigned URL per file.
     pub downloads: Vec<DownloadTarget>,
 }
 
-/// Path for signed blob routes.
+/// Path addressing a signed blob URL.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct BlobPath {
+    /// Signed token from an upload or download target.
     pub token: String,
 }
 
@@ -473,7 +554,11 @@ pub const CREATE_FILE_UPLOADS: Endpoint<
     (),
     With<Files, (TenantScope<FilesWrite>,)>,
 > = Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads")
-    .annotate(OpenAPI::Summary("Create file upload targets"));
+    .annotate(OpenAPI::Summary("Start file uploads"))
+    .annotate(OpenAPI::Description(
+        "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("Upload targets for the missing files.")));
 
 /// `POST /tenants/{tenant}/files/uploads/{upload_id}/parts`.
 pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
@@ -485,7 +570,11 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
     "createFileUploadParts",
     "/tenants/:tenant/files/uploads/:upload_id/parts",
 )
-.annotate(OpenAPI::Summary("Create multipart upload part URLs"));
+.annotate(OpenAPI::Summary("Get multipart upload URLs"))
+.annotate(OpenAPI::Description(
+    "Returns presigned URLs for parts of a multipart upload. Call again to replace URLs that have expired.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("Upload URLs for the parts.")));
 
 /// `POST /tenants/{tenant}/files/uploads/{upload_id}/complete`.
 pub const COMPLETE_FILE_UPLOAD: Endpoint<
@@ -497,7 +586,11 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
     "completeFileUpload",
     "/tenants/:tenant/files/uploads/:upload_id/complete",
 )
-.annotate(OpenAPI::Summary("Complete a multipart upload"));
+.annotate(OpenAPI::Summary("Complete a multipart upload"))
+.annotate(OpenAPI::Description(
+    "Assembles the uploaded parts into the file and checks its hash and size.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The stored file.")));
 
 /// `DELETE /tenants/{tenant}/files/uploads/{upload_id}`.
 pub const ABORT_FILE_UPLOAD: Endpoint<
@@ -509,7 +602,11 @@ pub const ABORT_FILE_UPLOAD: Endpoint<
     "abortFileUpload",
     "/tenants/:tenant/files/uploads/:upload_id",
 )
-.annotate(OpenAPI::Summary("Abort a multipart upload"));
+.annotate(OpenAPI::Summary("Abort a multipart upload"))
+.annotate(OpenAPI::Description(
+    "Cancels a multipart upload and discards any parts already uploaded.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The upload was aborted.")));
 
 /// `POST /tenants/{tenant}/files/downloads`.
 pub const CREATE_FILE_DOWNLOADS: Endpoint<
@@ -518,66 +615,90 @@ pub const CREATE_FILE_DOWNLOADS: Endpoint<
     (),
     With<Files, (TenantScope<FilesRead>,)>,
 > = Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads")
-    .annotate(OpenAPI::Summary("Create file download targets"));
+    .annotate(OpenAPI::Summary("Get file download URLs"))
+    .annotate(OpenAPI::Description(
+        "Returns a presigned download URL for each requested file.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("Download URLs for the files.")));
 
-/// `PUT /blobs/{token}` (filesystem storage only).
+/// `PUT /blobs/{token}`. Only used with filesystem storage.
 pub const UPLOAD_BLOB: Endpoint<
     (Path<BlobPath>, Body),
     response::NoContent<()>,
     (),
     With<Files, (Public,)>,
-> = Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Summary("Upload a signed blob"));
+> = Endpoint::put("uploadBlob", "/blobs/:token")
+    .annotate(OpenAPI::Summary("Upload a file to a signed URL"))
+    .annotate(OpenAPI::Description(
+        "Receives a file or part uploaded to a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The file was stored.")));
 
-/// `GET /blobs/{token}` (filesystem storage only).
+/// `GET /blobs/{token}`. Only used with filesystem storage.
 pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
     Endpoint::get("downloadBlob", "/blobs/:token")
-        .annotate(OpenAPI::Summary("Download a signed blob"));
+        .annotate(OpenAPI::Summary("Download a file from a signed URL"))
+        .annotate(OpenAPI::Description(
+            "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+        ))
+        .responses(Response::new().annotate(OpenAPI::Description("The file's contents.")));
 
-/// Helper to build an ordinary HTTP header map for presigned requests.
+/// HTTP headers to send with a presigned request.
 pub type Headers = BTreeMap<String, String>;
 
 // ---------------------------------------------------------------------------
 // Deployment DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Request to stage a new deployment.
+/// Request to create a deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateDeploymentRequest {
+    /// The tenant's resolved configuration. Every file it references must already be uploaded.
     pub config: ResolvedConfig,
+    /// Note describing the change, such as a commit message.
     pub message: Option<String>,
 }
 
 /// Path addressing one deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeploymentPath {
+    /// The tenant's identifier.
     pub tenant: TenantId,
+    /// The deployment's version number.
     pub version: DeploymentVersion,
 }
 
-/// Query for listing deployments.
+/// Paging for listing deployments.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListDeploymentsQuery {
+    /// Maximum number of deployments to return, from 1 to 100. Defaults to 20.
     pub limit: Option<u32>,
+    /// The `next_cursor` from the previous page.
     pub cursor: Option<DeploymentVersion>,
 }
 
-/// A page of deployments.
+/// A page of deployments, newest first.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeploymentList {
+    /// The deployments on this page.
     pub items: Vec<Deployment>,
+    /// Version of the deployment currently rolled out to devices.
     pub active: Option<DeploymentVersion>,
+    /// Cursor for the next page. Absent on the last page.
     pub next_cursor: Option<DeploymentVersion>,
 }
 
 /// Request to approve a deployment.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ApproveDeploymentRequest {
+    /// Approve even if the active deployment changed since this one was created. Defaults to `false`.
     pub force: Option<bool>,
 }
 
-/// Request to redeploy an existing deployment's configuration.
+/// Request to create a deployment from an earlier one.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct RedeployDeploymentRequest {
+    /// Note describing why the deployment is being redeployed.
     pub message: Option<String>,
 }
 
@@ -588,7 +709,11 @@ pub const CREATE_DEPLOYMENT: Endpoint<
     (),
     With<Deployments, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post("createDeployment", "/tenants/:tenant/deployments")
-    .annotate(OpenAPI::Summary("Create a deployment"));
+    .annotate(OpenAPI::Summary("Create a deployment"))
+    .annotate(OpenAPI::Description(
+        "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. The deployment must be approved and promoted before it reaches devices.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The new pending deployment.")));
 
 /// `GET /tenants/{tenant}/deployments`.
 pub const LIST_DEPLOYMENTS: Endpoint<
@@ -597,7 +722,11 @@ pub const LIST_DEPLOYMENTS: Endpoint<
     (),
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::get("listDeployments", "/tenants/:tenant/deployments")
-    .annotate(OpenAPI::Summary("List deployments"));
+    .annotate(OpenAPI::Summary("List deployments"))
+    .annotate(OpenAPI::Description(
+        "Lists the tenant's deployments, newest first.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("A page of deployments.")));
 
 /// `GET /tenants/{tenant}/deployments/{version}`.
 pub const GET_DEPLOYMENT: Endpoint<
@@ -606,7 +735,11 @@ pub const GET_DEPLOYMENT: Endpoint<
     (),
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version")
-    .annotate(OpenAPI::Summary("Get a deployment"));
+    .annotate(OpenAPI::Summary("Get a deployment"))
+    .annotate(OpenAPI::Description(
+        "Returns one deployment, including the names of its secrets and the files it references.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The deployment.")));
 
 /// `GET /tenants/{tenant}/deployments/{version}/config`.
 pub const GET_DEPLOYMENT_CONFIG: Endpoint<
@@ -618,9 +751,11 @@ pub const GET_DEPLOYMENT_CONFIG: Endpoint<
     "getDeploymentConfig",
     "/tenants/:tenant/deployments/:version/config",
 )
-.annotate(OpenAPI::Summary(
-    "Get a deployment's resolved configuration",
-));
+.annotate(OpenAPI::Summary("Get a deployment's configuration"))
+.annotate(OpenAPI::Description(
+    "Returns the resolved configuration stored in a deployment.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The resolved configuration.")));
 
 /// `POST /tenants/{tenant}/deployments/{version}/approve`.
 pub const APPROVE_DEPLOYMENT: Endpoint<
@@ -632,7 +767,11 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
     "approveDeployment",
     "/tenants/:tenant/deployments/:version/approve",
 )
-.annotate(OpenAPI::Summary("Approve a pending deployment"));
+.annotate(OpenAPI::Summary("Approve a deployment"))
+.annotate(OpenAPI::Description(
+    "Approves a pending deployment so it can be promoted. Fails if the active deployment changed since this one was created, unless `force` is set.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The approved deployment.")));
 
 /// `POST /tenants/{tenant}/deployments/{version}/promote`.
 pub const PROMOTE_DEPLOYMENT: Endpoint<
@@ -644,7 +783,11 @@ pub const PROMOTE_DEPLOYMENT: Endpoint<
     "promoteDeployment",
     "/tenants/:tenant/deployments/:version/promote",
 )
-.annotate(OpenAPI::Summary("Promote an approved deployment"));
+.annotate(OpenAPI::Summary("Promote a deployment"))
+.annotate(OpenAPI::Description(
+    "Makes an approved deployment the active one, so it rolls out to devices. Promoting an earlier deployment rolls back to it.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The promoted deployment.")));
 
 /// `POST /tenants/{tenant}/deployments/{version}/redeploy`.
 pub const REDEPLOY_DEPLOYMENT: Endpoint<
@@ -656,9 +799,11 @@ pub const REDEPLOY_DEPLOYMENT: Endpoint<
     "redeployDeployment",
     "/tenants/:tenant/deployments/:version/redeploy",
 )
-.annotate(OpenAPI::Summary(
-    "Create a new deployment from an existing one",
-));
+.annotate(OpenAPI::Summary("Redeploy a deployment"))
+.annotate(OpenAPI::Description(
+    "Creates a new pending deployment with the same configuration and files as an existing one, using the tenant's current secrets.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The new pending deployment.")));
 
 // ---------------------------------------------------------------------------
 // Secret DTOs and endpoints
@@ -667,19 +812,23 @@ pub const REDEPLOY_DEPLOYMENT: Endpoint<
 /// Path addressing one secret.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SecretPath {
+    /// The tenant's identifier.
     pub tenant: TenantId,
+    /// The secret's name.
     pub name: SecretName,
 }
 
-/// A list of secrets (metadata only).
+/// The tenant's secrets. Values are never returned.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SecretList {
+    /// The secrets.
     pub items: Vec<SecretInfo>,
 }
 
-/// Request to create or replace a secret.
+/// The value to store in a secret.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PutSecretRequest {
+    /// The secret value. It is encrypted at rest and cannot be read back.
     pub value: String,
 }
 
@@ -690,7 +839,11 @@ pub const LIST_SECRETS: Endpoint<
     (),
     With<Secrets, (TenantScope<SecretsRead>,)>,
 > = Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
-    .annotate(OpenAPI::Summary("List secrets"));
+    .annotate(OpenAPI::Summary("List secrets"))
+    .annotate(OpenAPI::Description(
+        "Lists the names of the tenant's secrets and when they were last changed. Values are never returned.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The secrets.")));
 
 /// `PUT /tenants/{tenant}/secrets/{name}`.
 pub const PUT_SECRET: Endpoint<
@@ -699,7 +852,11 @@ pub const PUT_SECRET: Endpoint<
     (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name")
-    .annotate(OpenAPI::Summary("Create or replace a secret"));
+    .annotate(OpenAPI::Summary("Set a secret"))
+    .annotate(OpenAPI::Description(
+        "Creates a secret or replaces its value. New deployments use the new value. Existing deployments keep the value they were created with.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The secret's metadata.")));
 
 /// `DELETE /tenants/{tenant}/secrets/{name}`.
 pub const DELETE_SECRET: Endpoint<
@@ -708,11 +865,15 @@ pub const DELETE_SECRET: Endpoint<
     (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
-    .annotate(OpenAPI::Summary("Delete a secret"));
+    .annotate(OpenAPI::Summary("Delete a secret"))
+    .annotate(OpenAPI::Description(
+        "Deletes a secret. Existing deployments keep the value they were created with.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The secret was deleted.")));
 
-/// Re-export domain types used by the CLI.
+/// Domain types used in requests and responses.
 pub use mttx_domain as domain;
-/// Convenience alias for a path/query-free request body type.
+/// Input for endpoints without a request body.
 pub use ruse::NoPayload;
 /// Keep imports used by downstream crates explicit.
 #[allow(unused_imports)]
@@ -726,152 +887,205 @@ public_group!(Devices, "Devices", V1);
 
 public_group!(Enrollment, "Enrollment", V1);
 
-/// The device management mode.
+/// How an Android device is managed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceMode {
+    /// Mattrax manages the whole device.
     DeviceOwner,
+    /// Mattrax manages a work profile on a personal device.
     WorkProfile,
 }
 
-/// The lifecycle state of a device.
+/// Where a device is in its management lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceStatus {
+    /// The device is managed.
     Enrolled,
+    /// An unenroll has been requested and the device has not finished it.
     Unenrolling,
+    /// The device confirmed it is no longer managed.
     Unenrolled,
+    /// The device stopped being managed, but never confirmed the unenroll.
     UnenrollUnconfirmed,
+    /// The device's access was revoked.
     Revoked,
 }
 
-/// A declaration's reported state.
+/// The state of one declaration on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeclarationReport {
+    /// The declaration's identifier.
     pub id: String,
+    /// Hash of the declaration's content that the device reported against.
     pub token: String,
+    /// The declaration's state on the device: `inactive`, `active`, `applied`, `failed`, `unsupported` or `released`.
     pub state: String,
+    /// Why the declaration failed or is unsupported.
     #[serde(default)]
     pub error: Option<String>,
 }
 
-/// A device summary in a listing.
+/// A device's management state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceSummary {
+    /// The device's identifier.
     pub id: String,
+    /// How the device is managed.
     pub mode: DeviceMode,
+    /// Where the device is in its management lifecycle.
     pub state: DeviceStatus,
+    /// When the device enrolled.
     pub enrolled_at: Timestamp,
+    /// When the device last contacted the server.
     pub last_check_in_at: Option<Timestamp>,
-    /// The manifest token the device reported on its last sync.
+    /// Manifest token the device reported on its last sync.
     pub manifest_token: Option<Sha256>,
-    /// The manifest token of the active deployment, if it has Android policies.
+    /// Manifest token of the active deployment. Absent when it has no Android policies.
     pub desired_manifest_token: Option<Sha256>,
-    /// True when the reported manifest matches the desired manifest and no
-    /// declaration is failed or unsupported.
+    /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
     pub converged: bool,
+    /// Whether the device's user may unenroll it.
     pub user_unenroll_allowed: bool,
+    /// Identifiers of commands waiting to be delivered to the device.
     pub pending_commands: Vec<String>,
+    /// When an unenroll was requested.
     pub unenroll_requested_at: Option<Timestamp>,
+    /// Whether the requested unenroll also factory resets the device.
     pub unenroll_factory_reset: bool,
+    /// When the unenroll command was delivered to the device.
     pub unenroll_delivered_at: Option<Timestamp>,
+    /// When the device acknowledged the unenroll command.
     pub unenroll_acknowledged_at: Option<Timestamp>,
+    /// When the device finished unenrolling.
     pub unenroll_completed_at: Option<Timestamp>,
+    /// The most recent error the device reported.
     pub last_error: Option<String>,
 }
 
-/// Certificate metadata for a device.
+/// The certificate a device uses to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceCertificateInfo {
+    /// The certificate's identifier.
     pub certificate_id: String,
+    /// The certificate's serial number.
     pub serial: String,
+    /// When the certificate was issued.
     pub issued_at: Timestamp,
+    /// When the certificate expires.
     pub expires_at: Timestamp,
+    /// When the certificate was revoked.
     pub revoked_at: Option<Timestamp>,
+    /// When the certificate was replaced by a renewed one.
     pub retired_at: Option<Timestamp>,
+    /// Identifier of a renewed certificate the device has not started using yet.
     pub pending_certificate_id: Option<String>,
 }
 
-/// Detailed state of one device.
+/// Everything about one device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceDetail {
     #[serde(flatten)]
     pub summary: DeviceSummary,
+    /// Facts the device reported about itself.
     pub facts: DeviceFactsReport,
+    /// The state of each declaration on the device.
     pub declarations: Vec<DeclarationReport>,
+    /// The device's current certificate.
     pub certificate: Option<DeviceCertificateInfo>,
+    /// Account that approved the enrollment.
     pub approved_by: Option<Email>,
 }
 
-/// Device facts reported by the device for previews. Never trusted for
-/// authorisation.
+/// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceFactsReport {
+    /// The Android version, such as `15`.
     pub os_version: Option<String>,
+    /// The Android API level.
     pub sdk_int: Option<u32>,
+    /// The management mode the device reported.
     pub management_mode: Option<String>,
+    /// Management features the device supports.
     pub capabilities: Vec<String>,
 }
 
-/// Query for listing devices.
+/// Filters and paging for listing devices.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListDevicesQuery {
+    /// Only return devices managed in this mode.
     pub mode: Option<DeviceMode>,
+    /// Only return devices in this state.
     pub state: Option<DeviceStatus>,
+    /// Only return devices whose identifier or reported facts contain this text, ignoring case.
     pub search: Option<String>,
+    /// Maximum number of devices to return, from 1 to 100. Defaults to 20.
     pub limit: Option<u32>,
+    /// The `next_cursor` from the previous page.
     pub cursor: Option<String>,
 }
 
 /// A page of devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceList {
+    /// The devices on this page.
     pub items: Vec<DeviceSummary>,
+    /// Cursor for the next page. Absent on the last page.
     pub next_cursor: Option<String>,
 }
 
 /// Path addressing one device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DevicePath {
+    /// The tenant's identifier.
     pub tenant: TenantId,
+    /// The device's identifier.
     pub device: String,
 }
 
-/// Request to queue device unenroll.
+/// Request to unenroll a device.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct QueueUnenrollRequest {
+    /// Also factory reset the device. Defaults to `false`.
     #[serde(default)]
     pub factory_reset: Option<bool>,
 }
 
-/// Request to change the per-device user-unenroll permission.
+/// Whether a device's user may unenroll it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SetUserUnenrollRequest {
+    /// Allow the device's user to unenroll it.
     pub allowed: bool,
 }
 
 /// Request to create an Android enrollment token.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct CreateEnrollmentRequest {
+    /// The mode to enroll devices in. Defaults to `device_owner`.
     pub mode: Option<DeviceMode>,
+    /// How long the token is valid, rounded down to whole minutes and limited to 1 minute to 24 hours. Defaults to the server's setting.
     pub expires_in_seconds: Option<u32>,
 }
 
-/// An enrollment token and the ways to deliver it.
+/// A new enrollment token and the ways to give it to a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct EnrollmentTokenCreated {
-    /// The one-time token. Shown once; only its hash is stored.
+    /// The enrollment token. It is only returned once.
     pub token: String,
+    /// When the token stops working.
     pub expires_at: Timestamp,
+    /// The mode the token enrolls devices in.
     pub mode: Option<DeviceMode>,
+    /// URL of the server the device enrolls with.
     pub server_url: String,
+    /// SPKI pin of the server's root CA, which the device checks before trusting the server.
     pub ca_pin: String,
-    /// A `mattrax://enroll` link carrying the server, CA pin, token and mode.
+    /// A `mattrax://enroll` link with the server URL, CA pin, token and mode.
     pub enroll_uri: String,
-    /// The same provisioning data for QR codes, zero-touch and managed Google
-    /// Play extras.
+    /// Data to encode in a QR code. Currently the same as `enroll_uri`.
     pub qr_payload: String,
-    /// Human-readable provisioning extras.
+    /// The server URL, CA pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
     pub provisioning_extras: BTreeMap<String, String>,
 }
 
@@ -882,7 +1096,11 @@ pub const LIST_DEVICES: Endpoint<
     (),
     With<Devices, (TenantScope<DevicesRead>,)>,
 > = Endpoint::get("listDevices", "/tenants/:tenant/devices")
-    .annotate(OpenAPI::Summary("List managed devices"));
+    .annotate(OpenAPI::Summary("List devices"))
+    .annotate(OpenAPI::Description(
+        "Lists the tenant's managed devices, optionally filtered by mode, state or search text.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("A page of devices.")));
 
 /// `GET /tenants/{tenant}/devices/{device}`.
 pub const GET_DEVICE: Endpoint<
@@ -891,7 +1109,11 @@ pub const GET_DEVICE: Endpoint<
     (),
     With<Devices, (TenantScope<DevicesRead>,)>,
 > = Endpoint::get("getDevice", "/tenants/:tenant/devices/:device")
-    .annotate(OpenAPI::Summary("Get one device"));
+    .annotate(OpenAPI::Summary("Get a device"))
+    .annotate(OpenAPI::Description(
+        "Returns a device's management state, reported facts, declaration states and certificate.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The device.")));
 
 /// `POST /tenants/{tenant}/devices/{device}/unenroll`.
 pub const QUEUE_DEVICE_UNENROLL: Endpoint<
@@ -903,7 +1125,11 @@ pub const QUEUE_DEVICE_UNENROLL: Endpoint<
     "queueDeviceUnenroll",
     "/tenants/:tenant/devices/:device/unenroll",
 )
-.annotate(OpenAPI::Summary("Queue a server-initiated unenroll"));
+.annotate(OpenAPI::Summary("Unenroll a device"))
+.annotate(OpenAPI::Description(
+    "Queues an unenroll command for the device's next check-in. Set `factory_reset` to also wipe the device.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The device with the unenroll queued.")));
 
 /// `POST /tenants/{tenant}/devices/{device}/unenroll/cancel`.
 pub const CANCEL_DEVICE_UNENROLL: Endpoint<
@@ -915,9 +1141,13 @@ pub const CANCEL_DEVICE_UNENROLL: Endpoint<
     "cancelDeviceUnenroll",
     "/tenants/:tenant/devices/:device/unenroll/cancel",
 )
-.annotate(OpenAPI::Summary(
-    "Cancel a pending unenroll before delivery",
-));
+.annotate(OpenAPI::Summary("Cancel an unenroll"))
+.annotate(OpenAPI::Description(
+    "Cancels a queued unenroll. Only possible before the command is delivered to the device.",
+))
+.responses(Response::new().annotate(OpenAPI::Description(
+    "The device with the unenroll cancelled.",
+)));
 
 /// `PUT /tenants/{tenant}/devices/{device}/user-unenroll`.
 pub const SET_DEVICE_USER_UNENROLL: Endpoint<
@@ -929,9 +1159,11 @@ pub const SET_DEVICE_USER_UNENROLL: Endpoint<
     "setDeviceUserUnenroll",
     "/tenants/:tenant/devices/:device/user-unenroll",
 )
-.annotate(OpenAPI::Summary(
-    "Set whether the user may unenroll this device",
-));
+.annotate(OpenAPI::Summary("Set whether the user can unenroll"))
+.annotate(OpenAPI::Description(
+    "Allows or prevents the device's user from unenrolling it from the device.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The updated device.")));
 
 /// `POST /tenants/{tenant}/enrollments/android`.
 pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
@@ -943,7 +1175,11 @@ pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
     "createAndroidEnrollment",
     "/tenants/:tenant/enrollments/android",
 )
-.annotate(OpenAPI::Summary("Create an Android enrollment token"));
+.annotate(OpenAPI::Summary("Create an Android enrollment token"))
+.annotate(OpenAPI::Description(
+    "Creates a single-use token that enrolls an Android device into the tenant. The response includes a link, QR code payload and provisioning extras that carry the token to the device. The token is only returned once.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The enrollment token and ways to deliver it.")));
 
 pub use android_dm_policy::{DeviceFacts, ManagementMode};
 
@@ -953,16 +1189,26 @@ pub use android_dm_policy::{DeviceFacts, ManagementMode};
 
 public_group!(OAuth, "OAuth", ());
 
+/// Parameters of an OAuth authorization request.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct OAuthAuthorizeQuery {
+    /// Must be `code`.
     pub response_type: Option<String>,
+    /// The client's identifier.
     pub client_id: Option<String>,
+    /// Where to send the browser after the request is approved or denied. Must match one of the client's registered redirect URIs.
     pub redirect_uri: Option<String>,
+    /// Space-separated scopes the client is asking for.
     pub scope: Option<String>,
+    /// Opaque value returned unchanged to the redirect URI.
     pub state: Option<String>,
+    /// PKCE code challenge.
     pub code_challenge: Option<String>,
+    /// Must be `S256`.
     pub code_challenge_method: Option<String>,
+    /// Email address to suggest on the sign-in screen.
     pub login_hint: Option<String>,
+    /// OpenID Connect `prompt` value: `none`, `login`, `consent` or `select_account`.
     pub prompt: Option<String>,
 }
 
@@ -975,7 +1221,11 @@ pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
     "getOAuthAuthorizationServerMetadata",
     "/.well-known/oauth-authorization-server",
 )
-.annotate(OpenAPI::Summary("OAuth authorization server metadata"));
+.annotate(OpenAPI::Summary("Get authorization server metadata"))
+.annotate(OpenAPI::Description(
+    "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The authorization server metadata.")));
 
 pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
     (),
@@ -986,7 +1236,9 @@ pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
     "getOAuthProtectedResourceMetadata",
     "/.well-known/oauth-protected-resource",
 )
-.annotate(OpenAPI::Summary("OAuth protected resource metadata"));
+.annotate(OpenAPI::Summary("Get protected resource metadata"))
+.annotate(OpenAPI::Description("Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server."))
+.responses(Response::new().annotate(OpenAPI::Description("The protected resource metadata.")));
 
 pub const GET_OAUTH_AUTHORIZE: Endpoint<
     Query<OAuthAuthorizeQuery>,
@@ -994,115 +1246,176 @@ pub const GET_OAUTH_AUTHORIZE: Endpoint<
     (),
     With<OAuth, (Public,)>,
 > = Endpoint::get("oauthAuthorize", "/oauth/authorize")
-    .annotate(OpenAPI::Summary("Start an OAuth authorization request"));
+    .annotate(OpenAPI::Summary("Start authorization"))
+.annotate(OpenAPI::Description("Starts an OAuth authorization code request with PKCE. The browser is sent to the sign-in and consent screens, then back to the client's redirect URI."))
+.responses(Response::new().annotate(OpenAPI::Description("The sign-in or consent screen, or a redirect.")));
 
 pub const POST_OAUTH_TOKEN: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
     Endpoint::post("oauthToken", "/oauth/token")
-        .annotate(OpenAPI::Summary("Exchange an OAuth grant for tokens"));
+        .annotate(OpenAPI::Summary("Get tokens"))
+.annotate(OpenAPI::Description("Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749."))
+.responses(Response::new().annotate(OpenAPI::Description("The issued tokens.")));
 
 pub const POST_OAUTH_REVOKE: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
     Endpoint::post("oauthRevoke", "/oauth/revoke")
-        .annotate(OpenAPI::Summary("Revoke an OAuth token"));
+        .annotate(OpenAPI::Summary("Revoke a token"))
+        .annotate(OpenAPI::Description(
+            "Revokes an access or refresh token, as defined by RFC 7009.",
+        ))
+        .responses(Response::new().annotate(OpenAPI::Description(
+            "The token was revoked, or was not valid.",
+        )));
 
 pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
     Body,
     response::Ok<Body>,
     (),
     With<OAuth, (Public,)>,
-> = Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization").annotate(
-    OpenAPI::Summary("Start the OAuth device authorization grant"),
-);
+> = Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization").annotate(OpenAPI::Summary("Start device authorization"))
+.annotate(OpenAPI::Description(
+    "Starts the OAuth device authorization grant defined by RFC 8628, for clients such as the CLI that cannot open a browser themselves. Returns a code for the person to enter in a browser.",
+))
+.responses(Response::new().annotate(OpenAPI::Description(
+    "The device code, user code and verification URL.",
+)));
 
 pub const POST_OAUTH_REGISTER: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
     Endpoint::post("oauthRegister", "/oauth/register")
-        .annotate(OpenAPI::Summary("Register a public OAuth client"));
+        .annotate(OpenAPI::Summary("Register a client"))
+.annotate(OpenAPI::Description("Registers a public OAuth client using dynamic client registration, as defined by RFC 7591."))
+.responses(Response::new().annotate(OpenAPI::Description("The registered client.")));
 
 // ---------------------------------------------------------------------------
 // Authorization-server UI API (cookie session)
 // ---------------------------------------------------------------------------
 
-public_group!(AuthUi, "AuthUi", ());
+public_group!(AuthUi, "Sign-in", ());
 
+/// The browser's sign-in session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct BrowserSessionInfo {
+    /// The signed-in account. Absent when signed out.
     pub account: Option<Account>,
+    /// When the session expires. Absent when signed out.
     pub expires_at: Option<Timestamp>,
+    /// Token to send in the `X-CSRF-Token` header on requests that change state.
     pub csrf_token: String,
 }
 
+/// A sign-in code to verify.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EmailVerifyRequest {
+    /// The `login_id` returned when the code was sent.
     pub login_id: LoginId,
+    /// The code from the email.
     pub code: String,
 }
 
+/// What a passkey ceremony is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum PasskeyMode {
+    /// Sign in with an existing passkey.
     Login,
+    /// Add a passkey to the signed-in account.
     Register,
 }
 
+/// Request to start a passkey ceremony.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct PasskeyOptionsRequest {
+    /// Whether to sign in or add a passkey.
     pub mode: PasskeyMode,
+    /// Email address to sign in as. Lets the browser offer that account's passkeys.
     pub email: Option<Email>,
 }
 
+/// Path addressing one authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AuthRequestPath {
+    /// The authorization request's identifier.
     pub id: String,
 }
 
+/// Whether to approve or deny a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthDecision {
+    /// Approve the request.
     Approve,
+    /// Deny the request.
     Deny,
 }
 
+/// A decision on an authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AuthRequestDecision {
+    /// Whether to approve or deny the request.
     pub decision: AuthDecision,
 }
 
+/// An OAuth scope and what it allows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ScopeInfo {
+    /// The scope's name, such as `tenants:read`.
     pub name: String,
+    /// What the scope allows, for showing on the consent screen.
     pub description: String,
 }
 
+/// What the consent screen shows for a pending authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AuthRequestContext {
+    /// The authorization request's identifier.
     pub id: String,
+    /// `consent` for a browser authorization request, or `device` for a device authorization request.
     pub kind: String,
+    /// The requesting client's identifier.
     pub client_id: String,
+    /// The requesting client's display name.
     pub client_name: String,
+    /// URL of the client's logo.
     pub logo_uri: Option<String>,
+    /// How the client is known to the server: `built-in`, `cimd` for a client ID metadata document, or `dcr` for dynamic client registration.
     pub client_source: String,
+    /// Whether the client is an official Mattrax client.
     pub is_builtin: bool,
+    /// Where the browser is sent after the decision.
     pub redirect_uri: Option<String>,
+    /// Origin of `redirect_uri`, for showing on the consent screen.
     pub redirect_origin: Option<String>,
+    /// The scopes the client is asking for.
     pub scopes: Vec<ScopeInfo>,
+    /// The client's `state` parameter.
     pub state: Option<String>,
+    /// The code shown by the device, for device authorization requests.
     pub user_code: Option<String>,
+    /// When the request expires.
     pub expires_at: Timestamp,
+    /// The account signed in to this browser. Absent when signed out.
     pub signed_in: Option<Account>,
 }
 
+/// The result of deciding an authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AuthRequestDecisionResponse {
+    /// Where to send the browser next. Absent for device authorization requests.
     pub redirect_to: Option<String>,
+    /// `approved` or `denied`.
     pub status: String,
 }
 
 pub const GET_AUTH_UI_SESSION: Endpoint<(), response::Ok<BrowserSessionInfo>, (), AuthUi> =
     Endpoint::get("getAuthUiSession", "/auth/session")
-        .annotate(OpenAPI::Summary("Get the current browser session"));
+        .annotate(OpenAPI::Summary("Get the browser session"))
+.annotate(OpenAPI::Description("Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens."))
+.responses(Response::new().annotate(OpenAPI::Description("The browser session.")));
 
 pub const DELETE_AUTH_UI_SESSION: Endpoint<(), response::NoContent<()>, (), AuthUi> =
     Endpoint::delete("deleteAuthUiSession", "/auth/session")
-        .annotate(OpenAPI::Summary("Log out of the browser session"));
+        .annotate(OpenAPI::Summary("Sign out"))
+        .annotate(OpenAPI::Description("Ends the browser's sign-in session."))
+        .responses(Response::new().annotate(OpenAPI::Description("The session has ended.")));
 
 pub const START_AUTH_UI_EMAIL: Endpoint<
     Json<StartLoginRequest>,
@@ -1110,7 +1423,9 @@ pub const START_AUTH_UI_EMAIL: Endpoint<
     (),
     AuthUi,
 > = Endpoint::post("startAuthUiEmail", "/auth/email/start")
-    .annotate(OpenAPI::Summary("Send a sign-in code"));
+    .annotate(OpenAPI::Summary("Send a sign-in code"))
+.annotate(OpenAPI::Description("Emails a sign-in code to the address. The response is the same whether or not the address has an account."))
+.responses(Response::new().annotate(OpenAPI::Description("The code was sent if the address has an account.")));
 
 pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
     Json<EmailVerifyRequest>,
@@ -1118,7 +1433,9 @@ pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
     (),
     AuthUi,
 > = Endpoint::post("verifyAuthUiEmail", "/auth/email/verify")
-    .annotate(OpenAPI::Summary("Verify a sign-in code"));
+    .annotate(OpenAPI::Summary("Verify a sign-in code"))
+.annotate(OpenAPI::Description("Checks the emailed code and starts a browser session. A wrong code returns the number of attempts left."))
+.responses(Response::new().annotate(OpenAPI::Description("The new browser session.")));
 
 pub const PASSKEY_UI_OPTIONS: Endpoint<
     Json<PasskeyOptionsRequest>,
@@ -1126,11 +1443,17 @@ pub const PASSKEY_UI_OPTIONS: Endpoint<
     (),
     AuthUi,
 > = Endpoint::post("passkeyUiOptions", "/auth/passkey/options")
-    .annotate(OpenAPI::Summary("Start a passkey ceremony"));
+    .annotate(OpenAPI::Summary("Start passkey sign-in or registration"))
+.annotate(OpenAPI::Description("Returns WebAuthn options for signing in with a passkey or adding one to the signed-in account."))
+.responses(Response::new().annotate(OpenAPI::Description("WebAuthn options to pass to the browser.")));
 
 pub const PASSKEY_UI_VERIFY: Endpoint<Body, response::Ok<Body>, (), AuthUi> =
     Endpoint::post("passkeyUiVerify", "/auth/passkey/verify")
-        .annotate(OpenAPI::Summary("Finish a passkey ceremony"));
+        .annotate(OpenAPI::Summary("Finish passkey sign-in or registration"))
+        .annotate(OpenAPI::Description(
+            "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
+        ))
+        .responses(Response::new().annotate(OpenAPI::Description("The result of the ceremony.")));
 
 pub const GET_AUTH_UI_REQUEST: Endpoint<
     Path<AuthRequestPath>,
@@ -1138,55 +1461,81 @@ pub const GET_AUTH_UI_REQUEST: Endpoint<
     (),
     AuthUi,
 > = Endpoint::get("getAuthUiRequest", "/auth/requests/:id")
-    .annotate(OpenAPI::Summary("Get a pending authorization request"));
+    .annotate(OpenAPI::Summary("Get an authorization request"))
+.annotate(OpenAPI::Description("Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account."))
+.responses(Response::new().annotate(OpenAPI::Description("The authorization request.")));
 
 pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
     (Path<AuthRequestPath>, Json<AuthRequestDecision>),
     response::Ok<AuthRequestDecisionResponse>,
     (),
     AuthUi,
-> = Endpoint::post("decideAuthUiRequest", "/auth/requests/:id").annotate(OpenAPI::Summary(
-    "Approve or deny a pending authorization request",
-));
+> = Endpoint::post("decideAuthUiRequest", "/auth/requests/:id")
+    .annotate(OpenAPI::Summary("Decide an authorization request"))
+    .annotate(OpenAPI::Description(
+        "Approves or denies a pending OAuth authorization request as the signed-in account.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("Where to send the browser next.")));
 
 // ---------------------------------------------------------------------------
 // Enrollment authorization screen API
 // ---------------------------------------------------------------------------
 
-public_group!(Enroll, "Enroll", ());
+// Shares the `Enrollment` tag with the tenant enrollment endpoints, but has no
+// API access policy because the screen authenticates with a browser session.
+public_group!(Enroll, "Enrollment", ());
 
+/// Path addressing one enrollment session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentSessionPath {
+    /// The enrollment session's identifier.
     pub session: String,
 }
 
+/// What the enrollment approval screen shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentContext {
+    /// The tenant the device is enrolling into.
     pub tenant_id: TenantId,
+    /// The tenant's display name.
     pub tenant_name: String,
+    /// The device's platform, such as `android`.
     pub platform: String,
+    /// How the device will be managed, such as `device_owner`.
     pub mode: String,
+    /// SHA-256 fingerprint of the device's key, for comparing with the one shown on the device.
     pub key_fingerprint: String,
+    /// When the enrollment session expires.
     pub expires_at: Timestamp,
+    /// The account approving the enrollment.
     pub signed_in: Account,
+    /// The user already assigned to the device, if any.
     pub assigned_user_email: Option<Email>,
 }
 
+/// The user to assign a device to.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AssignedUserInput {
+    /// The user's email address.
     pub email: Email,
 }
 
+/// A decision on a device enrollment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentDecision {
+    /// Whether to approve or deny the enrollment.
     pub decision: AuthDecision,
+    /// The user to assign the device to.
     #[serde(default)]
     pub assigned_user: Option<AssignedUserInput>,
 }
 
+/// The result of deciding a device enrollment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct EnrollmentDecisionResponse {
+    /// Where to send the browser next.
     pub redirect_to: String,
+    /// `approved` or `denied`.
     pub status: String,
 }
 
@@ -1195,9 +1544,11 @@ pub const GET_ENROLL_CONTEXT: Endpoint<
     response::Ok<EnrollmentContext>,
     (),
     Enroll,
-> = Endpoint::get("getEnrollContext", "/enroll/:session/context").annotate(OpenAPI::Summary(
-    "Get the enrollment approval screen context",
-));
+> = Endpoint::get("getEnrollContext", "/enroll/:session/context").annotate(OpenAPI::Summary("Get an enrollment session"))
+.annotate(OpenAPI::Description(
+    "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The enrollment session.")));
 
 pub const DECIDE_ENROLL: Endpoint<
     (Path<EnrollmentSessionPath>, Json<EnrollmentDecision>),
@@ -1205,50 +1556,73 @@ pub const DECIDE_ENROLL: Endpoint<
     (),
     Enroll,
 > = Endpoint::post("decideEnroll", "/enroll/:session")
-    .annotate(OpenAPI::Summary("Approve or deny a device enrollment"));
+    .annotate(OpenAPI::Summary("Decide an enrollment"))
+.annotate(OpenAPI::Description("Approves or denies a device enrollment as the signed-in account, optionally assigning the device to a user."))
+.responses(Response::new().annotate(OpenAPI::Description("Where to send the browser next.")));
 
 // ---------------------------------------------------------------------------
 // SSO discovery and protocol endpoints
 // ---------------------------------------------------------------------------
 
-public_group!(Sso, "Sso", ());
+public_group!(Sso, "SSO", ());
 
+/// Filter for finding SSO providers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoProvidersQuery {
+    /// Only return providers that accept this email address.
     pub email: Option<String>,
 }
 
+/// An identity provider that can sign people in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoProviderInfo {
+    /// Server-wide key for the provider, used in SSO URLs.
     pub key: String,
+    /// The provider's identifier within its tenant's configuration.
     pub id: String,
+    /// The provider's display name.
     pub name: String,
+    /// `saml` or `oidc`.
     pub protocol: String,
+    /// The tenant that configured the provider. Absent for providers configured on the server.
     pub tenant_id: Option<TenantId>,
+    /// The display name of that tenant.
     pub tenant_name: Option<String>,
 }
 
+/// SSO providers that can sign people in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoProvidersResponse {
+    /// The providers.
     pub providers: Vec<SsoProviderInfo>,
 }
 
+/// Path addressing one SSO provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoProviderPath {
+    /// The provider's `key`.
     pub provider: String,
 }
 
+/// Where to go after SSO sign-in.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoStartQuery {
+    /// Path on this server to return to after signing in. Defaults to `/`.
     pub next: Option<String>,
+    /// Enrollment session to continue after signing in.
     pub enrollment: Option<String>,
 }
 
+/// The OpenID Connect authorization response.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoCallbackQuery {
+    /// Authorization code from the identity provider.
     pub code: Option<String>,
+    /// The `state` value sent with the authorization request.
     pub state: Option<String>,
+    /// Error code from the identity provider.
     pub error: Option<String>,
+    /// Human-readable error from the identity provider.
     pub error_description: Option<String>,
 }
 
@@ -1258,7 +1632,9 @@ pub const GET_SSO_PROVIDERS: Endpoint<
     (),
     Sso,
 > = Endpoint::get("getSsoProviders", "/auth/sso/providers")
-    .annotate(OpenAPI::Summary("Discover SSO providers for an email"));
+    .annotate(OpenAPI::Summary("List SSO providers"))
+.annotate(OpenAPI::Description("Lists the identity providers that can sign in the given email address, based on each provider's allowed domains."))
+.responses(Response::new().annotate(OpenAPI::Description("The matching providers.")));
 
 pub const GET_SSO_START: Endpoint<
     (Path<SsoProviderPath>, Query<SsoStartQuery>),
@@ -1266,11 +1642,19 @@ pub const GET_SSO_START: Endpoint<
     (),
     Sso,
 > = Endpoint::get("getSsoStart", "/auth/sso/:provider/start")
-    .annotate(OpenAPI::Summary("Start SSO sign-in"));
+    .annotate(OpenAPI::Summary("Start SSO sign-in"))
+    .annotate(OpenAPI::Description(
+        "Redirects the browser to the identity provider to sign in.",
+    ))
+    .responses(
+        Response::new().annotate(OpenAPI::Description("A redirect to the identity provider.")),
+    );
 
 pub const POST_SSO_ACS: Endpoint<(Path<SsoProviderPath>, Body), response::Ok<Body>, (), Sso> =
     Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs")
-        .annotate(OpenAPI::Summary("SAML assertion consumer service"));
+        .annotate(OpenAPI::Summary("Receive a SAML response"))
+.annotate(OpenAPI::Description("SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards."))
+.responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
 
 pub const GET_SSO_CALLBACK: Endpoint<
     (Path<SsoProviderPath>, Query<SsoCallbackQuery>),
@@ -1278,4 +1662,6 @@ pub const GET_SSO_CALLBACK: Endpoint<
     (),
     Sso,
 > = Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback")
-    .annotate(OpenAPI::Summary("OIDC authorization callback"));
+    .annotate(OpenAPI::Summary("Receive an OpenID Connect response"))
+.annotate(OpenAPI::Description("OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards."))
+.responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));

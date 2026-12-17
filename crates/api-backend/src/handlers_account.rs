@@ -13,7 +13,7 @@ use crate::state::ApiState;
 
 pub fn me(state: Arc<ApiState>) -> Group<Me> {
     Group::<Me>::new()
-        .annotate(OpenAPI::Description("The signed-in account and token."))
+        .annotate(OpenAPI::Description("The signed-in account."))
         .with(get_me(state))
 }
 

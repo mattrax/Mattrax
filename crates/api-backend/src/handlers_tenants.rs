@@ -20,7 +20,9 @@ use crate::state::ApiState;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
     Group::<Tenants>::new()
-        .annotate(OpenAPI::Description("Tenant records and lifecycle."))
+        .annotate(OpenAPI::Description(
+            "Create, list, delete and restore tenants.",
+        ))
         .with(list_tenants(Arc::clone(&state)))
         .with(create_tenant(Arc::clone(&state)))
         .with(get_tenant(Arc::clone(&state)))

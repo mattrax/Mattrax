@@ -26,7 +26,7 @@ use crate::state::{ApiState, config_key, file_key};
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
         .annotate(OpenAPI::Description(
-            "Deployment creation, approval and promotion.",
+            "Create, approve and promote deployments: immutable snapshots of a tenant's configuration, files and secrets.",
         ))
         .with(create_deployment(Arc::clone(&state)))
         .with(list_deployments(Arc::clone(&state)))

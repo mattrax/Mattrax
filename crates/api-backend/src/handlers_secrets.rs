@@ -17,7 +17,9 @@ const MAX_SECRET_BYTES: usize = 64 * 1024;
 
 pub fn secrets(state: Arc<ApiState>) -> Group<Secrets> {
     Group::<Secrets>::new()
-        .annotate(OpenAPI::Description("Encrypted tenant secrets."))
+        .annotate(OpenAPI::Description(
+            "Manage the encrypted secrets that configuration refers to by name.",
+        ))
         .with(list_secrets(Arc::clone(&state)))
         .with(put_secret(Arc::clone(&state)))
         .with(delete_secret(state))

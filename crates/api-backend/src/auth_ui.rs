@@ -41,7 +41,7 @@ const PASSKEY_TTL_SECONDS: u64 = 300;
 pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
     Group::<AuthUi>::new()
         .annotate(OpenAPI::Description(
-            "Cookie-authenticated browser endpoints for the auth UI.",
+            "Endpoints used by the sign-in and consent screens. They authenticate with a browser session cookie.",
         ))
         .with(get_session(Arc::clone(&state)))
         .with(delete_session(Arc::clone(&state)))

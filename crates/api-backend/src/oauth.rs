@@ -747,7 +747,7 @@ pub(crate) async fn create_oauth_session(
 pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
     Group::<OAuth>::new()
         .annotate(OpenAPI::Description(
-            "OAuth 2.1 authorization server endpoints.",
+            "OAuth 2.1 authorization server. Clients use it to get access tokens for the API.",
         ))
         .with(authorization_server_metadata(Arc::clone(&state)))
         .with(protected_resource_metadata(Arc::clone(&state)))

@@ -565,39 +565,56 @@ pub fn now() -> Timestamp {
     Timestamp::now()
 }
 
-/// A record describing a tenant.
+/// An organisation managed by Mattrax.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Tenant {
+    /// The tenant's identifier.
     pub id: TenantId,
+    /// Display name for the tenant.
     pub name: String,
+    /// When the tenant was created.
     pub created_at: Timestamp,
+    /// Version of the deployment rolled out to devices.
     pub active_deployment: Option<DeploymentVersion>,
+    /// When the tenant was deleted.
     pub deleted_at: Option<Timestamp>,
+    /// Last moment a deleted tenant can be restored.
     pub restore_by: Option<Timestamp>,
 }
 
-/// A deployment's place in the approval flow.
+/// Where a deployment is in the approval flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeploymentStatus {
+    /// Waiting for approval.
     Pending,
+    /// Approved and ready to promote.
     Approved,
 }
 
-/// Who performed a deployment action.
+/// Who performed an action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind")]
 pub enum Actor {
+    /// An account.
     Account {
+        /// The account's email address.
         email: Email,
     },
+    /// A GitHub Actions workflow.
     Github {
+        /// Repository in `owner/name` form.
         repository: String,
+        /// Git ref the workflow ran on.
         #[serde(rename = "ref")]
         git_ref: String,
+        /// GitHub environment the job ran in.
         environment: Option<String>,
+        /// Workflow that ran.
         workflow: Option<String>,
+        /// Workflow run identifier.
         run_id: Option<String>,
+        /// Commit the workflow ran on.
         sha: Option<String>,
     },
 }
@@ -633,47 +650,64 @@ impl fmt::Display for Actor {
     }
 }
 
-/// A deployment record.
+/// A snapshot of a tenant's configuration, files and secrets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Deployment {
+    /// The deployment's version number, unique within the tenant.
     pub version: DeploymentVersion,
+    /// Where the deployment is in the approval flow.
     pub status: DeploymentStatus,
+    /// Whether this deployment is rolled out to devices.
     pub active: bool,
+    /// Version that was active when this deployment was created.
     pub base: Option<DeploymentVersion>,
+    /// Note describing the change.
     pub message: Option<String>,
+    /// When the deployment was created.
     pub created_at: Timestamp,
+    /// Who created the deployment.
     pub created_by: Actor,
+    /// When the deployment was approved.
     pub approved_at: Option<Timestamp>,
+    /// Who approved the deployment.
     pub approved_by: Option<Actor>,
 }
 
-/// Everything about one deployment, including its snapshot.
+/// A deployment with the secrets and files it contains.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeploymentDetail {
     #[serde(flatten)]
     pub deployment: Deployment,
+    /// Names of the secrets in the deployment.
     pub secrets: Vec<SecretName>,
+    /// Files the configuration references.
     pub files: Vec<FileInfo>,
 }
 
-/// Metadata about a stored secret. Values are never returned.
+/// A stored secret. Values are never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretInfo {
+    /// The secret's name.
     pub name: SecretName,
+    /// When the secret was created.
     pub created_at: Timestamp,
+    /// When the secret's value last changed.
     pub updated_at: Timestamp,
 }
 
-/// Metadata about a stored file.
+/// A stored file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FileInfo {
+    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
+    /// Size of the file in bytes.
     pub size: u64,
 }
 
-/// The signed-in account.
+/// A person who administers tenants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Account {
+    /// The account's email address.
     pub email: Email,
 }
 
@@ -681,17 +715,24 @@ pub struct Account {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum TokenKind {
+    /// A short-lived OAuth access token.
     Access,
+    /// A personal token.
     Personal,
 }
 
-/// Metadata about an API token.
+/// An API token. The token itself is never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TokenInfo {
+    /// The token's identifier.
     pub id: TokenId,
+    /// The kind of token.
     pub kind: TokenKind,
+    /// Name given to the token.
     pub name: Option<String>,
+    /// When the token expires.
     pub expires_at: Timestamp,
+    /// When the token was last used.
     pub last_used_at: Option<Timestamp>,
 }
 
@@ -728,31 +769,44 @@ pub struct Envelope {
     pub ciphertext: String,
 }
 
-/// A presigned download target for one file.
+/// A presigned URL for downloading one file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DownloadTarget {
+    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
+    /// URL to `GET` the file from.
     pub url: String,
+    /// When the URL stops working.
     pub expires_at: Timestamp,
 }
 
-/// One presigned PUT upload target.
+/// A presigned URL for uploading a file in one request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SingleUpload {
+    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
+    /// URL to `PUT` the file to.
     pub url: String,
+    /// Headers to send with the request.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// When the URL stops working.
     pub expires_at: Timestamp,
 }
 
-/// A multipart upload target.
+/// A multipart upload for a large file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MultipartUpload {
+    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
+    /// Size of the file in bytes.
     pub size: u64,
+    /// The multipart upload's identifier.
     pub upload_id: String,
+    /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
+    /// Number of parts to upload.
     pub part_count: u32,
+    /// When the upload expires.
     pub expires_at: Timestamp,
 }
 
@@ -760,7 +814,9 @@ pub struct MultipartUpload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum UploadTarget {
+    /// Upload the whole file with one request.
     Single(SingleUpload),
+    /// Upload the file in parts.
     Multipart(MultipartUpload),
 }
 
@@ -773,11 +829,15 @@ impl UploadTarget {
     }
 }
 
-/// A presigned request for one multipart part.
+/// A presigned URL for uploading one part of a multipart upload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PartUpload {
+    /// The part number, starting at 1.
     pub part_number: u32,
+    /// URL to `PUT` the part to.
     pub url: String,
+    /// Headers to send with the request.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// When the URL stops working.
     pub expires_at: Timestamp,
 }

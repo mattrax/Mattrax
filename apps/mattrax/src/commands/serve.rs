@@ -343,10 +343,10 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
         .group(oauth::oauth(Arc::clone(&state)))
         .nest("/api/v1", api)
         .annotate(OpenAPI::Summary(
-            "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
+            "Open-source device management for Windows, Apple and Android.",
         ))
         .annotate(OpenAPI::Description(
-            "The HTTP API for managing a Mattrax deployment: organisation settings, devices, policies and enrollment."
+            "Manage Mattrax tenants, deployments, secrets, files, devices and enrollment. Clients get access tokens through the OAuth 2.1 endpoints."
         ))
         .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
             url: "https://mattrax.app",

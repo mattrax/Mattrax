@@ -21,9 +21,7 @@ use crate::state::ApiState;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
     Group::<Enroll>::new()
-        .annotate(OpenAPI::Description(
-            "Browser approval of enrollment sessions.",
-        ))
+        .annotate(OpenAPI::Description("Enroll devices into a tenant."))
         .with(get_context(Arc::clone(&state)))
         .with(decide(state))
 }

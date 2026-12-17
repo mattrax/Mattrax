@@ -26,7 +26,7 @@ use crate::state::ApiState;
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
     Group::<Devices>::new()
         .annotate(OpenAPI::Description(
-            "Managed Android devices and device actions.",
+            "View managed devices and unenroll them.",
         ))
         .with(list_devices(Arc::clone(&state)))
         .with(get_device(Arc::clone(&state)))
@@ -39,7 +39,7 @@ use mttx_api::Devices;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
     Group::<Enrollment>::new()
-        .annotate(OpenAPI::Description("Android enrollment tokens and links."))
+        .annotate(OpenAPI::Description("Enroll devices into a tenant."))
         .with(create_enrollment(state))
 }
 
