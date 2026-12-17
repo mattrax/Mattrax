@@ -1,0 +1,395 @@
+name: Build and release
+
+# Builds every commit and publishes releases:
+#
+# - pull requests: archives + checksums as run artifacts (no registry access);
+# - pushes to main: archives + ghcr.io/mattrax/mattrax:main and :sha-<short>;
+# - tags v*: GitHub Release (archives + SHA256SUMS) and the versioned image
+#   (version, major.minor, latest for stable tags, sha-<short>).
+#
+# The five Rust targets are cross-compiled concurrently on one ubuntu-latest
+# runner using GitHub Actions parallel steps:
+#   Linux x86_64/aarch64   cargo-zigbuild (glibc 2.17 baseline)
+#   macOS x86_64/aarch64   cargo-zigbuild (zig's libSystem stubs, no Apple SDK)
+#   Windows x86_64 (MSVC)  cargo-xwin
+#
+# Required repository setup: make the ghcr.io/mattrax/mattrax package public
+# once after its first publish.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer commit cancels in-flight PR/main builds. Tag runs are release runs
+# and are never cancelled.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('build-pr-{0}', github.event.pull_request.number) || format('build-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Five target builds run concurrently on a 4-core runner.
+  CARGO_BUILD_JOBS: "2"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  build:
+    name: Build binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag_version: ${{ steps.version.outputs.tag_version }}
+      short: ${{ steps.version.outputs.short }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      # Runs before checkout so git gets parallel checkout; apt-update also
+      # primes the package index for the cross-compilation tool install below.
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt-update: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          workspace_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$workspace_version" ]; then
+            echo "::error::Could not read [workspace.package] version from Cargo.toml"
+            exit 1
+          fi
+
+          short="$(printf '%s' "$SHA" | cut -c1-7)"
+          tag_version="$workspace_version"
+          prerelease=false
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            case "$REF_NAME" in
+              v*) ;;
+              *)
+                echo "::error::Release tags must start with 'v' (got '$REF_NAME')"
+                exit 1
+                ;;
+            esac
+            tag_version="${REF_NAME#v}"
+            if [ "$tag_version" != "$workspace_version" ]; then
+              echo "::error::Tag '$REF_NAME' does not match [workspace.package] version '$workspace_version' in Cargo.toml"
+              exit 1
+            fi
+            version="$tag_version"
+            case "$version" in
+              *-*) prerelease=true ;;
+            esac
+          else
+            version="${workspace_version}+sha.${short}"
+          fi
+
+          {
+            echo "version=$version"
+            echo "tag_version=$tag_version"
+            echo "short=$short"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "MATTRAX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building version $version (tag version: $tag_version, prerelease: $prerelease)"
+
+      - name: Install Rust targets and cross-compilation tools
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --components rustfmt,clippy,llvm-tools
+          rustup default stable
+          rustup target add \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            x86_64-apple-darwin \
+            aarch64-apple-darwin \
+            x86_64-pc-windows-msvc
+
+          sudo apt-get install -y --no-install-recommends clang lld zip python3-venv
+
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet ziglang
+          echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-zigbuild,cargo-xwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Each target gets its own CARGO_TARGET_DIR: Cargo's build-directory lock
+      # is per target directory, so sharing one would serialize the builds.
+      - parallel:
+          - name: Build Linux x86_64
+            env:
+              TARGET: x86_64-unknown-linux-gnu
+              CARGO_TARGET_DIR: target/ci/x86_64-unknown-linux-gnu
+            run: cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.17 -p mttx -p mattraxd -p mattrax
+
+          - name: Build Linux aarch64
+            env:
+              TARGET: aarch64-unknown-linux-gnu
+              CARGO_TARGET_DIR: target/ci/aarch64-unknown-linux-gnu
+            run: cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.17 -p mttx -p mattraxd -p mattrax
+
+          - name: Build macOS x86_64
+            env:
+              TARGET: x86_64-apple-darwin
+              CARGO_TARGET_DIR: target/ci/x86_64-apple-darwin
+              MACOSX_DEPLOYMENT_TARGET: "13.0"
+            run: cargo zigbuild --release --locked --target x86_64-apple-darwin -p mttx -p mattraxd
+
+          - name: Build macOS aarch64
+            env:
+              TARGET: aarch64-apple-darwin
+              CARGO_TARGET_DIR: target/ci/aarch64-apple-darwin
+              MACOSX_DEPLOYMENT_TARGET: "13.0"
+            run: cargo zigbuild --release --locked --target aarch64-apple-darwin -p mttx -p mattraxd
+
+          - name: Build Windows x86_64
+            env:
+              TARGET: x86_64-pc-windows-msvc
+              CARGO_TARGET_DIR: target/ci/x86_64-pc-windows-msvc
+            run: cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p mttx -p mattraxd
+
+      - name: Package artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          dist="$PWD/dist"
+          mkdir -p "$dist/docker/linux-amd64" "$dist/docker/linux-arm64" "$dist/docker/data"
+          touch "$dist/docker/data/.keep"
+
+          linux_x64="$PWD/target/ci/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/release"
+          linux_arm="$PWD/target/ci/aarch64-unknown-linux-gnu/aarch64-unknown-linux-gnu/release"
+          mac_x64="$PWD/target/ci/x86_64-apple-darwin/x86_64-apple-darwin/release"
+          mac_arm="$PWD/target/ci/aarch64-apple-darwin/aarch64-apple-darwin/release"
+          win_x64="$PWD/target/ci/x86_64-pc-windows-msvc/x86_64-pc-windows-msvc/release"
+
+          package_tar() {
+            local target="$1" bin_dir="$2"
+            shift 2
+            for bin in "$@"; do
+              tar -czf "$dist/${bin}-${VERSION}-${target}.tar.gz" -C "$bin_dir" "$bin"
+            done
+          }
+
+          package_tar x86_64-unknown-linux-gnu "$linux_x64" mttx mattraxd mattrax
+          package_tar aarch64-unknown-linux-gnu "$linux_arm" mttx mattraxd mattrax
+          package_tar x86_64-apple-darwin "$mac_x64" mttx mattraxd
+          package_tar aarch64-apple-darwin "$mac_arm" mttx mattraxd
+
+          for bin in mttx mattraxd; do
+            (cd "$win_x64" && zip -q -j "$dist/${bin}-${VERSION}-x86_64-pc-windows-msvc.zip" "${bin}.exe")
+          done
+
+          cp "$linux_x64/mattrax" "$dist/docker/linux-amd64/mattrax"
+          cp "$linux_arm/mattrax" "$dist/docker/linux-arm64/mattrax"
+
+          (cd "$dist" && sha256sum ./*.tar.gz ./*.zip > SHA256SUMS)
+          cat "$dist/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: dist
+          retention-days: 14
+
+  image:
+    name: Docker image
+    needs: [check, build]
+    if: >-
+      github.repository == 'mattrax/Mattrax' &&
+      (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Smoke test the image
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          docker buildx build \
+            --file apps/mattrax/Dockerfile \
+            --platform linux/amd64 \
+            --build-arg MATTRAX_VERSION="$VERSION" \
+            --build-arg MATTRAX_REVISION="$GITHUB_SHA" \
+            --build-arg MATTRAX_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --tag mattrax:smoke \
+            --load \
+            dist/docker
+
+          tested_version="$(docker run --rm mattrax:smoke --version)"
+          echo "$tested_version"
+          test "$tested_version" = "mattrax $VERSION"
+
+          container="mattrax-smoke-$$"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker run --detach --name "$container" -p 19005:9005 mattrax:smoke
+
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" /usr/local/bin/mattrax healthcheck; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::Image did not become healthy"
+              docker logs "$container" || true
+              exit 1
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:19005/api/v1/health
+          echo
+          docker logs "$container" || true
+
+      - name: Build and push multi-arch image
+        env:
+          IMAGE: ghcr.io/mattrax/mattrax
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG_VERSION: ${{ needs.build.outputs.tag_version }}
+          SHORT: ${{ needs.build.outputs.short }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+
+          tags=()
+          if [ "$REF_TYPE" = "tag" ]; then
+            tags+=(--tag "$IMAGE:$TAG_VERSION")
+            tags+=(--tag "$IMAGE:sha-$SHORT")
+            if [ "$PRERELEASE" != "true" ]; then
+              tags+=(--tag "$IMAGE:${TAG_VERSION%.*}")
+              tags+=(--tag "$IMAGE:latest")
+            fi
+          else
+            tags+=(--tag "$IMAGE:main")
+            tags+=(--tag "$IMAGE:sha-$SHORT")
+          fi
+
+          docker buildx build \
+            --file apps/mattrax/Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg MATTRAX_VERSION="$VERSION" \
+            --build-arg MATTRAX_REVISION="$GITHUB_SHA" \
+            --build-arg MATTRAX_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "${tags[@]}" \
+            --provenance=mode=max \
+            --sbom=true \
+            --push \
+            dist/docker
+
+  release:
+    name: GitHub Release
+    needs: [check, build]
+    if: >-
+      github.repository == 'mattrax/Mattrax' &&
+      github.ref_type == 'tag' &&
+      startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+
+          args=(--repo "$GITHUB_REPOSITORY" --title "$REF_NAME" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$REF_NAME" ./*.tar.gz ./*.zip SHA256SUMS "${args[@]}"

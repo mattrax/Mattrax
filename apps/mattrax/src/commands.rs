@@ -11,6 +11,7 @@
 
 use crate::error::Error;
 
+mod healthcheck;
 mod serve;
 
 /// A top-level command, e.g. `mattrax serve`.
@@ -25,7 +26,7 @@ pub struct Command {
 pub type RunFn = fn(&mut lexopt::Parser) -> Result<(), Error>;
 
 /// Every top-level command, in help order.
-const COMMANDS: &[Command] = &[serve::COMMAND];
+const COMMANDS: &[Command] = &[serve::COMMAND, healthcheck::COMMAND];
 
 pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
