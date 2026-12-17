@@ -915,7 +915,13 @@ async fn handle_checkin(
         CheckinRequest::CheckOut(_) => {
             if let Some(device) = verified.device {
                 match state.depot.apple_device_checkout(&tenant, &device.id, now).await {
-                    Ok(_) => ok(),
+                    Ok(_) => {
+                        let _ = state
+                            .depot
+                            .apple_certificate_revoke_for_device(&tenant, &device.id, now)
+                            .await;
+                        ok()
+                    }
                     Err(error) => problem(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "internal-error",

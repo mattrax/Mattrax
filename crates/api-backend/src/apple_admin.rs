@@ -227,6 +227,10 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .apple_apns_request_list(&tenant)
                 .await
                 .map_err(internal)?;
+            let previous_topic = requests
+                .iter()
+                .find(|record| record.state == "imported")
+                .and_then(|record| record.topic.clone());
             let Some(request) = requests
                 .into_iter()
                 .find(|record| matches!(record.state.as_str(), "pending" | "signed"))
@@ -275,8 +279,12 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     error.to_string(),
                 )
             })?;
-            if let Ok(Some(current)) = crate::apple_push::active_credentials(&state, &tenant).await
-                && current.topic != info.topic
+            let current_topic = match crate::apple_push::active_credentials(&state, &tenant).await {
+                Ok(Some(current)) => Some(current.topic),
+                _ => previous_topic,
+            };
+            if let Some(current_topic) = current_topic
+                && current_topic != info.topic
                 && !req.payload.allow_topic_change.unwrap_or(false)
             {
                 return Err(problem(
@@ -284,7 +292,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     "topic-change",
                     format!(
                         "the certificate topic '{}' differs from the tenant's current topic '{}'; pass --allow-topic-change to replace it",
-                        info.topic, current.topic
+                        info.topic, current_topic
                     ),
                 ));
             }
