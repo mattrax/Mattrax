@@ -400,7 +400,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                             apple_certs::PrivateKey::from_pem(&key_pem),
                         ) {
                             (Ok(cert), Ok(key)) => {
-                                let now = mttx_domain::Timestamp::now();
+                                let now = state.now();
                                 match apple_certs::validate_apns_certificate(
                                     cert.to_der(),
                                     &key,

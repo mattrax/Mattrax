@@ -66,7 +66,7 @@ pub async fn credentials_from_config(
             "APNs certificate topic '{topic}' is not a com.apple.mgmt topic"
         ));
     }
-    let now = Timestamp::now().unix_timestamp();
+    let now = state.now().unix_timestamp();
     if cert.not_before() > now || cert.not_after() <= now {
         return Err("APNs certificate is outside its validity period".to_owned());
     }

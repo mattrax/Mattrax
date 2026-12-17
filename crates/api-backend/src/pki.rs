@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use mttx_depot::{Depot, NewIssuedCertificate, PkiStateRecord};
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::{Clock, TenantId, Timestamp};
 use mttx_storage::Storage;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
@@ -55,10 +55,6 @@ fn to_dt(ts: Timestamp) -> OffsetDateTime {
 
 fn from_dt(dt: OffsetDateTime) -> Timestamp {
     Timestamp::from_unix_timestamp(dt.unix_timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
-fn now_dt() -> OffsetDateTime {
-    to_dt(Timestamp::now())
 }
 
 fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
@@ -188,6 +184,7 @@ pub struct Pki {
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
     hostnames: Vec<String>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Pki {
@@ -196,6 +193,7 @@ impl Pki {
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
         hostnames: Vec<String>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         let hostnames = if hostnames.is_empty() {
             vec!["localhost".to_owned()]
@@ -207,6 +205,7 @@ impl Pki {
             depot,
             crypto,
             hostnames,
+            clock,
         }
     }
 
@@ -216,6 +215,7 @@ impl Pki {
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         let mut hostnames = Vec::new();
         if let Ok(host) = std::env::var("MATTRAX_MDM_HOSTNAME")
@@ -234,7 +234,7 @@ impl Pki {
         if hostnames.is_empty() {
             hostnames.push("localhost".to_owned());
         }
-        Self::new(storage, depot, crypto, hostnames)
+        Self::new(storage, depot, crypto, hostnames, clock)
     }
 
     async fn state_get(&self, key: &str) -> PkiResult<Option<String>> {
@@ -248,14 +248,14 @@ impl Pki {
 
     async fn state_put(&self, key: &str, value: &str) -> PkiResult<()> {
         self.depot
-            .pki_state_put(key, value, Timestamp::now())
+            .pki_state_put(key, value, self.clock.now())
             .await
             .map_err(|error| PkiError::new(error.to_string()))
     }
 
     async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
         let holder = format!("srv-{}", ulid::Ulid::new());
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let expires_at = now.add_seconds(duration_seconds);
         let acquired = self
             .depot
@@ -320,7 +320,7 @@ impl Pki {
         let key_id = format!("root-{}", ulid::Ulid::new());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate root key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "Mattrax Root CA 1");
@@ -387,7 +387,7 @@ impl Pki {
         if let Some(state) = &state {
             let current = &state.current;
             let renew_at = current.created_at.add_days(ISSUER_RENEW_FRACTION_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current.clone());
             }
         }
@@ -405,7 +405,7 @@ impl Pki {
         if let Some(state) = &existing {
             let current = &state.current;
             let renew_at = current.created_at.add_days(ISSUER_RENEW_FRACTION_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current.clone());
             }
         }
@@ -419,7 +419,7 @@ impl Pki {
         let issuer_id = format!("iss_{}", ulid::Ulid::new());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate issuer key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, &issuer_id);
@@ -500,7 +500,7 @@ impl Pki {
     pub async fn ensure_server_certificate(&self) -> PkiResult<ServerCertificateState> {
         if let Some(state) = self.server_certificate_state().await? {
             let renew_at = state.issued_at.add_days(SERVER_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < state.expires_at {
+            if self.clock.now() < renew_at && self.clock.now() < state.expires_at {
                 return Ok(state);
             }
         }
@@ -514,14 +514,14 @@ impl Pki {
         };
         if let Some(state) = self.server_certificate_state().await? {
             let renew_at = state.issued_at.add_days(SERVER_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < state.expires_at {
+            if self.clock.now() < renew_at && self.clock.now() < state.expires_at {
                 return Ok(state);
             }
         }
         let (_, root_issuer) = self.root_issuer().await?;
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate server key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(
@@ -600,7 +600,7 @@ impl Pki {
             |error| PkiError::new(format!("invalid certificate signing request: {error}")),
         )?;
         let csr_pin = csr_spki_pin(csr_der)?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let serial_bytes = random_bytes::<16>();
         let mut params = csr.params;
         let mut dn = DistinguishedName::new();

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use mttx_api::{LoginMode, Registration};
 use mttx_depot::Depot;
-use mttx_domain::{Sha256, TenantId};
+use mttx_domain::{Clock, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
 
 use crate::apple_pki::ApplePki;
@@ -20,6 +20,7 @@ use crate::pki::Pki;
 pub struct ApiState {
     pub storage: Arc<dyn Storage>,
     pub depot: Arc<dyn Depot>,
+    pub clock: Arc<dyn Clock>,
     pub crypto: SecretCrypto,
     pub mailer: Option<Arc<dyn Mailer>>,
     pub public_url: Option<String>,
@@ -127,8 +128,19 @@ impl ApiState {
             }
         };
 
-        let pki = Pki::from_env(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
-        let apple_pki = ApplePki::new(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
+        let clock: Arc<dyn Clock> = Arc::new(mttx_domain::SystemClock);
+        let pki = Pki::from_env(
+            Arc::clone(&storage),
+            Arc::clone(&depot),
+            crypto.clone(),
+            Arc::clone(&clock),
+        );
+        let apple_pki = ApplePki::new(
+            Arc::clone(&storage),
+            Arc::clone(&depot),
+            crypto.clone(),
+            Arc::clone(&clock),
+        );
         let services_url = env_trimmed("MATTRAX_SERVICES_URL")
             .unwrap_or_else(|| "https://services.mattrax.app".to_owned())
             .trim_end_matches('/')
@@ -140,6 +152,7 @@ impl ApiState {
         Ok(Arc::new(Self {
             storage,
             depot,
+            clock,
             crypto,
             mailer,
             public_url,
@@ -192,16 +205,51 @@ impl ApiState {
         services_url: String,
         apns_url: String,
     ) -> Arc<Self> {
+        Self::new_with_clock(
+            storage,
+            depot,
+            crypto,
+            mailer,
+            public_url,
+            admin_token,
+            registration,
+            services_url,
+            apns_url,
+            Arc::new(mttx_domain::SystemClock),
+        )
+    }
+
+    /// Build state with an explicit clock and service URLs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_clock(
+        storage: Arc<dyn Storage>,
+        depot: Arc<dyn Depot>,
+        crypto: SecretCrypto,
+        mailer: Option<Arc<dyn Mailer>>,
+        public_url: Option<String>,
+        admin_token: Option<String>,
+        registration: Registration,
+        services_url: String,
+        apns_url: String,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
         let pki = Pki::new(
             Arc::clone(&storage),
             Arc::clone(&depot),
             crypto.clone(),
             vec!["localhost".to_owned()],
+            Arc::clone(&clock),
         );
-        let apple_pki = ApplePki::new(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
+        let apple_pki = ApplePki::new(
+            Arc::clone(&storage),
+            Arc::clone(&depot),
+            crypto.clone(),
+            Arc::clone(&clock),
+        );
         Arc::new(Self {
             storage,
             depot,
+            clock,
             crypto,
             mailer,
             public_url,
@@ -216,6 +264,11 @@ impl ApiState {
             apns_url: apns_url.trim_end_matches('/').to_owned(),
             mdm: MdmConfig::default_for_tests(),
         })
+    }
+
+    /// The current time from the injected clock.
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
     }
 
     /// Whether email sign-in is available.

@@ -92,12 +92,16 @@ pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> String {
 }
 
 /// Verify and decode a blob URL token.
-pub fn verify_blob(crypto: &SecretCrypto, token: &str) -> Result<BlobPayload, TokenError> {
+pub fn verify_blob(
+    crypto: &SecretCrypto,
+    token: &str,
+    now: Timestamp,
+) -> Result<BlobPayload, TokenError> {
     let payload: BlobPayload = verify_json(crypto, token)?;
     if payload.kind != "blob" {
         return Err(TokenError::Invalid);
     }
-    if Timestamp::now().unix_timestamp() > payload.exp {
+    if now.unix_timestamp() > payload.exp {
         return Err(TokenError::Expired);
     }
     Ok(payload)
@@ -109,12 +113,16 @@ pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> String {
 }
 
 /// Verify and decode a multipart upload token.
-pub fn verify_upload(crypto: &SecretCrypto, token: &str) -> Result<UploadPayload, TokenError> {
+pub fn verify_upload(
+    crypto: &SecretCrypto,
+    token: &str,
+    now: Timestamp,
+) -> Result<UploadPayload, TokenError> {
     let payload: UploadPayload = verify_json(crypto, token)?;
     if payload.kind != "upload" {
         return Err(TokenError::Invalid);
     }
-    if Timestamp::now().unix_timestamp() > payload.exp {
+    if now.unix_timestamp() > payload.exp {
         return Err(TokenError::Expired);
     }
     Ok(payload)

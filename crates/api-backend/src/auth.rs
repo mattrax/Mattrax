@@ -229,7 +229,7 @@ impl ApiState {
                 id: id.clone(),
                 kind: mttx_domain::TokenKind::Personal,
                 name: None,
-                expires_at: mttx_domain::Timestamp::now(),
+                expires_at: self.now(),
                 last_used_at: None,
             })
     }

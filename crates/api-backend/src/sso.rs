@@ -13,7 +13,7 @@ use mttx_api::{
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
 use mttx_config_schema::{SsoProtocol, Text};
-use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
+use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
@@ -97,7 +97,7 @@ fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
         return None;
     }
     let value: SsoState = serde_json::from_slice(&payload).ok()?;
-    if Timestamp::now().unix_timestamp() > value.exp {
+    if state.now().unix_timestamp() > value.exp {
         return None;
     }
     Some(value)
@@ -563,7 +563,7 @@ async fn start_inner(
         pkce: (provider.protocol == SsoProtocol::Oidc).then(|| pkce_verifier.clone()),
         next,
         enrollment,
-        exp: Timestamp::now().unix_timestamp() + STATE_TTL_SECONDS,
+        exp: state.now().unix_timestamp() + STATE_TTL_SECONDS,
     };
     let signed = sign_state(state, &sso_state);
     match provider.protocol {

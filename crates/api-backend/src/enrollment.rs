@@ -7,7 +7,7 @@ use mttx_api::{
     AuthDecision, DECIDE_ENROLL, Enroll, EnrollmentContext, EnrollmentDecisionResponse,
     GET_ENROLL_CONTEXT,
 };
-use mttx_domain::{Account, Timestamp};
+use mttx_domain::Account;
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -108,7 +108,7 @@ async fn load_session(
             "this enrollment session has already been completed",
         ));
     }
-    if Timestamp::now() > session.expires_at {
+    if state.now() > session.expires_at {
         return Err(gone(
             "session-expired",
             "this enrollment session has expired",
@@ -173,7 +173,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                     status: "denied".to_owned(),
                 }));
             }
-            let now = Timestamp::now();
+            let now = state.now();
             let code = enrollment_code(&state, &enrollment.id);
             let hash = enrollment_code_hash(&code);
             let Some(_) = state

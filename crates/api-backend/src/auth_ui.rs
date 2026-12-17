@@ -14,7 +14,7 @@ use mttx_api::{
 use mttx_depot::{LoginVerify, NewLogin, NewSession, SessionRecord};
 use mttx_domain::{
     Email, LoginId, NewPasskey, OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus,
-    SessionId, SessionKind, SessionPrincipal, Timestamp,
+    SessionId, SessionKind, SessionPrincipal,
 };
 use passkey_auth::{
     AuthenticationResponse, CosePublicKey, CredentialId, PasskeyCredential, RegistrationResponse,
@@ -140,7 +140,7 @@ async fn load_browser_session(
     };
     if session.kind != SessionKind::Browser
         || session.revoked_at.is_some()
-        || session.expires_at <= Timestamp::now()
+        || session.expires_at <= state.now()
         || (account_only && session.principal != SessionPrincipal::Account)
     {
         return Ok(None);
@@ -168,7 +168,7 @@ pub(crate) async fn create_browser_session_with(
     principal: SessionPrincipal,
     idp: Option<String>,
 ) -> Result<SessionRecord, Errors<()>> {
-    let now = Timestamp::now();
+    let now = state.now();
     let session_id = SessionId::generate();
     let expires_at = now.add_days(SESSION_DAYS);
     state
@@ -249,7 +249,7 @@ fn delete_session(state: Arc<ApiState>) -> Handled<AuthUi> {
             if let Ok(Some(session)) = current_browser_session(&state, &headers).await {
                 let _ = state
                     .depot
-                    .session_revoke_by_id(&session.id, Timestamp::now())
+                    .session_revoke_by_id(&session.id, state.now())
                     .await;
             }
             let response = http::Response::builder()
@@ -299,7 +299,7 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
             }
             let login_id = LoginId::generate();
             let code = crypto::generate_login_code();
-            let now = Timestamp::now();
+            let now = state.now();
             let expires_at = now.add_minutes(10);
             let code_hmac = state.crypto.login_code_hmac(&login_id, &code);
             state
@@ -612,7 +612,7 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                             transports,
                             aaguid: Some(aaguid),
                             name: "Passkey".to_owned(),
-                            created_at: Timestamp::now(),
+                            created_at: state.now(),
                         })
                         .await
                         .map_err(internal)?;
@@ -665,7 +665,7 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                         .passkey_update_use(
                             &record.credential_id,
                             u64::from(outcome.new_counter),
-                            Timestamp::now(),
+                            state.now(),
                         )
                         .await;
                     let session = create_browser_session_with(
@@ -721,7 +721,7 @@ async fn load_pending_request(
             "authorization request not found",
         ));
     };
-    if request.status != OAuthRequestStatus::Pending || request.expires_at <= Timestamp::now() {
+    if request.status != OAuthRequestStatus::Pending || request.expires_at <= state.now() {
         return Err(gone(
             "request-expired",
             "this authorization request has expired or was already handled",
@@ -802,7 +802,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
             verify_csrf::<()>(&headers)?;
             let session = require_session::<()>(&state, &headers).await?;
             let request = load_pending_request(&state, &req.path.id).await?;
-            let now = Timestamp::now();
+            let now = state.now();
             let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
             let decision = req.payload.decision;
             let is_device = request.device_code_hash.is_some();

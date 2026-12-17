@@ -3,8 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mttx_domain::Timestamp;
-
 use crate::state::ApiState;
 
 const PURGE_AFTER_DAYS: i64 = 30;
@@ -21,7 +19,7 @@ pub async fn run(state: Arc<ApiState>) {
 
 /// Claim and purge due tenants once.
 pub async fn purge_once(state: &ApiState) {
-    let cutoff = Timestamp::now().add_days(-PURGE_AFTER_DAYS);
+    let cutoff = state.now().add_days(-PURGE_AFTER_DAYS);
     let tenants = match state.depot.tenant_claim_purge(cutoff, CLAIM_LIMIT).await {
         Ok(tenants) => tenants,
         Err(error) => {

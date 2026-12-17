@@ -101,7 +101,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                         format!("could not start APNs signing request: {error}"),
                     )
                 })?;
-            let now = Timestamp::now();
+            let now = state.now();
             state
                 .depot
                 .apple_apns_request_create(NewAppleApnsRequest {
@@ -147,7 +147,7 @@ fn get_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     "APNs signing request not found",
                 ));
             };
-            let now = Timestamp::now();
+            let now = state.now();
             if record.state == "pending" && record.plist.is_none() {
                 let client = services_client::ServicesClient::new(&state.services_url);
                 let status: LinkStatusResponse = client
@@ -266,7 +266,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     "certificate PEM contains no certificate",
                 )
             })?;
-            let now = Timestamp::now();
+            let now = state.now();
             let info = apple_certs::validate_apns_certificate(
                 certificate.to_der(),
                 &key,
@@ -364,7 +364,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
         async move {
             let tenant = req.path.tenant.clone();
             let _caller: &mttx_api::TenantCaller<mttx_api::DevicesRead> = req.provided.get();
-            let now = Timestamp::now();
+            let now = state.now();
             let mut warnings = Vec::new();
             let active = match crate::apple_push::active_credentials(&state, &tenant).await {
                 Ok(Some(credentials)) => {
@@ -492,7 +492,7 @@ pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enroll
                 .expires_in_seconds
                 .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
                 .unwrap_or(60);
-            let now = Timestamp::now();
+            let now = state.now();
             let expires_at = now.add_minutes(ttl_minutes);
             let token = format!("aple_{}", crate::crypto::generate_secret());
             let hash = crate::crypto::hash_secret(&token);

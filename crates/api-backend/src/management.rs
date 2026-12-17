@@ -28,7 +28,6 @@ use mttx_depot::{
     DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
     IssuedCertificateRecord, NewEnrollmentSession,
 };
-use mttx_domain::Timestamp;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -277,7 +276,7 @@ async fn authenticate_device(
         ));
     }
 
-    let now = Timestamp::now();
+    let now = state.now();
     let expired = now > record.expires_at;
     let pending_match = record.kind == mttx_depot::CertificateKind::PendingDevice
         && device.pending_certificate_id.as_ref() == Some(&record.id);
@@ -600,7 +599,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                     "the enrollment token is invalid",
                 ));
             };
-            let now = Timestamp::now();
+            let now = state.now();
             if token_record.consumed_at.is_some() || now > token_record.expires_at {
                 return Err(problem(
                     StatusCode::GONE,
@@ -676,7 +675,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                     "no tenant is configured for this email domain",
                 ));
             };
-            let now = Timestamp::now();
+            let now = state.now();
             let session_id = EnrollmentSessionId::generate();
             let expires_at = now.add_minutes(state.mdm.enrollment_ttl_minutes.clamp(1, 60));
             store_csr(state, &tenant.id, &session_id, &csr_der).await?;
@@ -823,7 +822,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
         };
         return Err(problem(status, "invalid-grant", reason));
     }
-    let now = Timestamp::now();
+    let now = state.now();
     if session.consumed_at.is_some() {
         let Some(device_id) = session.device_id.clone() else {
             return Err(problem(
@@ -985,7 +984,7 @@ async fn sync_device(state: &ApiState, peer_certs: Option<&[Vec<u8>]>, body: &[u
         .statuses
         .as_ref()
         .map(|statuses| StatusReport::new(statuses.clone()).token);
-    let now = Timestamp::now();
+    let now = state.now();
     let update = DeviceSyncUpdate {
         tenant_id: tenant.clone(),
         device_id: auth.device.id.clone(),
@@ -1069,7 +1068,7 @@ async fn renew_certificate(
             "the CSR public key does not match the declared hash",
         ));
     }
-    let now = Timestamp::now();
+    let now = state.now();
     let certificate = state
         .pki
         .issue_device_certificate(&auth.device.tenant_id, &auth.device.id, &csr_der, true)
@@ -1114,7 +1113,7 @@ async fn confirm_certificate(
             "the confirmed certificate does not match the presented certificate",
         ));
     }
-    let now = Timestamp::now();
+    let now = state.now();
     let outcome = state
         .depot
         .certificate_activate(
@@ -1167,7 +1166,7 @@ async fn user_unenroll_request(
     } else {
         decode_json(body)?
     };
-    let now = Timestamp::now();
+    let now = state.now();
     let Some(device) = state
         .depot
         .device_user_unenroll(
@@ -1201,7 +1200,7 @@ async fn unenroll_report(
     } else {
         decode_json(body)?
     };
-    let now = Timestamp::now();
+    let now = state.now();
     let Some(device) = state
         .depot
         .device_report_unenrolled(

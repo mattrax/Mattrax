@@ -11,6 +11,7 @@ use std::sync::Arc;
 use mttx_depot::{
     AppleCaRecord, AppleIssuedCertificateRecord, Depot, NewAppleCa, NewAppleIssuedCertificate,
 };
+use mttx_domain::Clock;
 use mttx_domain::{TenantId, Timestamp};
 use mttx_storage::Storage;
 
@@ -44,20 +45,27 @@ pub struct ApplePki {
     storage: Arc<dyn Storage>,
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
+    clock: Arc<dyn Clock>,
 }
 
 impl ApplePki {
-    pub fn new(storage: Arc<dyn Storage>, depot: Arc<dyn Depot>, crypto: SecretCrypto) -> Self {
+    pub fn new(
+        storage: Arc<dyn Storage>,
+        depot: Arc<dyn Depot>,
+        crypto: SecretCrypto,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             storage,
             depot,
             crypto,
+            clock,
         }
     }
 
     async fn try_lease(&self, name: &str, seconds: i64) -> Result<bool> {
         let holder = format!("apple-{}", ulid::Ulid::new());
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let expires_at = now.add_seconds(seconds);
         self.depot
             .lease_acquire(name, &holder, now, expires_at)
@@ -131,7 +139,7 @@ impl ApplePki {
             .map_err(|error| ApplePkiError::new(error.to_string()))?
         {
             let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current);
             }
         }
@@ -156,7 +164,7 @@ impl ApplePki {
             .map_err(|error| ApplePkiError::new(error.to_string()))?
         {
             let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current);
             }
         }
@@ -174,7 +182,7 @@ impl ApplePki {
         let issuer_id = format!("aiss_{}", ulid::Ulid::new());
         let key = apple_certs::PrivateKey::generate_rsa_2048()
             .map_err(|error| ApplePkiError::new(format!("generate Apple CA key: {error}")))?;
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let not_before = now.add_seconds(-300).unix_timestamp();
         let not_after = now.add_days(CA_LIFETIME_DAYS);
         let cert = apple_certs::Certificate::self_signed_ca(
@@ -226,7 +234,7 @@ impl ApplePki {
         apple_certs::validate_rsa_csr(csr_der, 2048)
             .map_err(|error| ApplePkiError::new(format!("invalid CSR: {error}")))?;
         let (ca_record, ca_cert, ca_key) = self.current_ca(tenant).await?;
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let not_before = now.add_seconds(-300).unix_timestamp();
         let not_after = now.add_days(ISSUED_CERT_LIFETIME_DAYS);
         let cert = apple_certs::Certificate::sign_csr(

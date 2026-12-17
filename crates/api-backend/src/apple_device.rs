@@ -117,7 +117,7 @@ async fn verify_mdm(
             error.to_string(),
         )
     })?;
-    let now = Timestamp::now();
+    let now = state.now();
     let issuance = state
         .depot
         .apple_certificate_find_by_serial(&certificate.serial())
@@ -331,7 +331,7 @@ async fn enrollment_for_token(
             "enrollment link not found",
         ));
     };
-    if enrollment.expires_at <= Timestamp::now() {
+    if enrollment.expires_at <= state.now() {
         return Err(problem(
             StatusCode::GONE,
             "enrollment-expired",
@@ -652,7 +652,7 @@ async fn enroll_profile_response(
     };
     let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>());
     let challenge_hash = crypto::hash_secret(&challenge);
-    let now = Timestamp::now();
+    let now = state.now();
     if let Err(error) = state
         .depot
         .apple_scep_challenge_create(NewAppleScepChallenge {
@@ -758,7 +758,7 @@ async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) 
                     return problem(StatusCode::BAD_REQUEST, "invalid-scep", error.to_string());
                 }
             };
-            let now = Timestamp::now();
+            let now = state.now();
             let authorized = match request.message_type {
                 scep::MessageType::PKCSReq => {
                     if let Some(challenge) = scep::csr_challenge_password(&csr) {
@@ -896,7 +896,7 @@ async fn handle_checkin(
     request: CheckinRequest,
 ) -> Response<Body> {
     let tenant = verified.tenant.clone();
-    let now = Timestamp::now();
+    let now = state.now();
     match request {
         CheckinRequest::Authenticate(message) => {
             let Some(udid) = message.udid.clone() else {
@@ -1340,7 +1340,7 @@ async fn handle_command_results(
             "device is not enrolled",
         );
     };
-    let now = Timestamp::now();
+    let now = state.now();
     if let Some(command_uuid) = report.command_uuid.clone() {
         let result = serde_json::to_string(&report.error_chain).unwrap_or_default();
         let _ = state

@@ -701,7 +701,7 @@ pub(crate) async fn create_oauth_session(
     scopes: &[String],
     idp: Option<String>,
 ) -> Result<IssuedTokens, String> {
-    let now = Timestamp::now();
+    let now = state.now();
     let session_id = SessionId::generate();
     let (access_id, access_token, access_hash) = new_token(TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
@@ -888,7 +888,7 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                     "unsupported prompt value",
                 )));
             }
-            let now = Timestamp::now();
+            let now = state.now();
             let request_id = format!("oar_{}", ulid::Ulid::new());
             if let Err(error) = state
                 .depot
@@ -995,7 +995,7 @@ async fn exchange_authorization_code(
         if let Some(session_id) = request.issued_session_id.clone() {
             let _ = state
                 .depot
-                .session_revoke_by_id(&session_id, Timestamp::now())
+                .session_revoke_by_id(&session_id, state.now())
                 .await;
         }
         return bad("invalid_grant", "authorization code was already used");
@@ -1003,7 +1003,7 @@ async fn exchange_authorization_code(
     if request.status != OAuthRequestStatus::CodeIssued {
         return bad("invalid_grant", "authorization code is not valid");
     }
-    let now = Timestamp::now();
+    let now = state.now();
     if request.code_expires_at.is_none_or(|expires| expires <= now) || request.expires_at <= now {
         return bad("invalid_grant", "authorization code has expired");
     }
@@ -1094,7 +1094,7 @@ async fn exchange_refresh_token(
             "refresh token does not belong to this client",
         );
     }
-    let now = Timestamp::now();
+    let now = state.now();
     let (next_refresh_id, next_refresh_token, next_refresh_hash) = new_token(TokenPrefix::Refresh);
     let (next_access_id, next_access_token, next_access_hash) = new_token(TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
@@ -1150,7 +1150,7 @@ async fn exchange_device_code(
     else {
         return bad("invalid_grant", "invalid device code");
     };
-    let now = Timestamp::now();
+    let now = state.now();
     if request.expires_at <= now {
         return bad("expired_token", "the device code has expired");
     }
@@ -1227,7 +1227,7 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
     }
     let _ = state
         .depot
-        .session_revoke_by_id(&session.id, Timestamp::now())
+        .session_revoke_by_id(&session.id, state.now())
         .await;
     empty_no_store()
 }
@@ -1266,7 +1266,7 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                     return Ok(Responses::raw(bad("invalid_scope", &message)));
                 }
             };
-            let now = Timestamp::now();
+            let now = state.now();
             let device_code = crypto::generate_secret();
             let device_hash = crypto::hash_secret(&device_code);
             let user_code = issue_user_code();
@@ -1431,7 +1431,7 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
     }
     let metadata_string = Value::Object(metadata).to_string();
     let uris_string = serde_json::to_string(&uris).unwrap_or_else(|_| "[]".to_owned());
-    let now = Timestamp::now();
+    let now = state.now();
     if let Err(error) = state
         .depot
         .oauth_client_create(NewOAuthClient {

@@ -14,7 +14,7 @@ use mttx_api::{
 };
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
-    SingleUpload, Timestamp, UploadTarget,
+    SingleUpload, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Body, Group, Handled, Responses, StatusCode};
@@ -110,7 +110,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                 .map_err(internal)?;
             let missing_set: std::collections::BTreeSet<Sha256> = missing.into_iter().collect();
 
-            let now = Timestamp::now();
+            let now = state.now();
             let expires_at = now.add_minutes(15);
             let mut uploads = Vec::new();
             let mut upload_checks = Vec::new();
@@ -236,8 +236,9 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
-                .map_err(upload_signature)?;
+            let payload =
+                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
+                    .map_err(upload_signature)?;
             if payload.tenant != tenant {
                 return Err(upload_signature(blob_token::TokenError::Invalid));
             }
@@ -258,7 +259,7 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
                     sha256: payload.sha256.as_hex().to_owned(),
                 },
             };
-            let expires_at = Timestamp::now().add_minutes(15);
+            let expires_at = state.now().add_minutes(15);
             let mut parts = Vec::new();
             for part_number in request.parts {
                 if part_number == 0 || u64::from(part_number) > part_count {
@@ -302,8 +303,9 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
-                .map_err(upload_signature)?;
+            let payload =
+                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
+                    .map_err(upload_signature)?;
             if payload.tenant != tenant {
                 return Err(upload_signature(blob_token::TokenError::Invalid));
             }
@@ -357,8 +359,9 @@ fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
-                .map_err(upload_signature)?;
+            let payload =
+                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
+                    .map_err(upload_signature)?;
             if payload.tenant != tenant {
                 return Err(upload_signature(blob_token::TokenError::Invalid));
             }
@@ -396,7 +399,7 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
                     format!("file {first} is not stored"),
                 ));
             }
-            let expires_at = Timestamp::now().add_minutes(15);
+            let expires_at = state.now().add_minutes(15);
             let mut downloads = Vec::new();
             for sha256 in request.sha256 {
                 let key = file_key(&tenant, &sha256);
@@ -444,8 +447,8 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                     "this server does not accept blob uploads directly",
                 ));
             }
-            let payload =
-                blob_token::verify_blob(&state.crypto, &req.path.token).map_err(blob_signature)?;
+            let payload = blob_token::verify_blob(&state.crypto, &req.path.token, state.now())
+                .map_err(blob_signature)?;
             if payload.op != BlobOp::Put {
                 return Err(blob_signature(blob_token::TokenError::Invalid));
             }
@@ -510,8 +513,8 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
                     "this server does not serve blob downloads directly",
                 ));
             }
-            let payload =
-                blob_token::verify_blob(&state.crypto, &req.path.token).map_err(blob_signature)?;
+            let payload = blob_token::verify_blob(&state.crypto, &req.path.token, state.now())
+                .map_err(blob_signature)?;
             if payload.op != BlobOp::Get {
                 return Err(blob_signature(blob_token::TokenError::Invalid));
             }

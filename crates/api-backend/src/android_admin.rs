@@ -16,7 +16,6 @@ use mttx_depot::{
     AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
     DeviceState, NewAppleCommand, NewEnrollmentToken, UnenrollCancelOutcome, UnenrollQueueOutcome,
 };
-use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -441,7 +440,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             let factory_reset = req.payload.factory_reset.unwrap_or(false);
-            let now = Timestamp::now();
+            let now = state.now();
             match state
                 .depot
                 .device_queue_unenroll(&tenant, &id, factory_reset, now)
@@ -552,7 +551,7 @@ fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             let id = DeviceId::new(&req.path.device);
             match state
                 .depot
-                .device_cancel_unenroll(&tenant, &id, Timestamp::now())
+                .device_cancel_unenroll(&tenant, &id, state.now())
                 .await
                 .map_err(internal)?
             {
@@ -594,7 +593,7 @@ fn set_user_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             let allowed = req.payload.allowed;
             let Some(device) = state
                 .depot
-                .device_set_user_unenroll(&tenant, &id, allowed, Timestamp::now())
+                .device_set_user_unenroll(&tenant, &id, allowed, state.now())
                 .await
                 .map_err(internal)?
             else {
@@ -634,7 +633,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                 .expires_in_seconds
                 .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
                 .unwrap_or(state.mdm.enrollment_ttl_minutes.clamp(1, 1440));
-            let now = Timestamp::now();
+            let now = state.now();
             let expires_at = now.add_minutes(ttl_minutes);
             let token = format!("mtenr_{}", crate::crypto::generate_secret());
             let hash = crate::crypto::hash_secret(&token);
