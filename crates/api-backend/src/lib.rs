@@ -25,10 +25,10 @@ pub use state::ApiState;
 /// Build the API router containing every resource group.
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
-        .group(system::system(Arc::clone(&state)))
         .group(handlers_auth::auth(Arc::clone(&state)))
         .group(handlers_tenants::tenants(Arc::clone(&state)))
         .group(handlers_secrets::secrets(Arc::clone(&state)))
         .group(handlers_files::files(Arc::clone(&state)))
-        .group(handlers_deployments::deployments(state))
+        .group(handlers_deployments::deployments(Arc::clone(&state)))
+        .group(system::system(state))
 }
