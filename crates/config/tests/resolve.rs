@@ -482,3 +482,173 @@ fn not_a_file_and_non_utf8_are_reported() {
     let diagnostics = resolve(&config_path).expect_err("binary text must fail");
     assert!(first_code(&diagnostics, "non-utf8"));
 }
+
+#[test]
+fn apple_policies_conditions_and_warnings() {
+    let dir = TempDir::new();
+    dir.write(
+        "policies/hello_android.yaml",
+        "type: android\npayload:\n  cameraDisabled: true\n",
+    );
+    dir.write(
+        "policies/apple/wifi.mobileconfig",
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.wifi.managed</string>
+      <key>SSID_STR</key>
+      <string>Acme</string>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>Wi-Fi</string>
+  <key>PayloadIdentifier</key>
+  <string>com.acme.wifi</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>12345678-1234-1234-1234-123456789ABC</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+"#,
+    );
+    dir.write(
+        "policies/apple/restrictions.mobileconfig",
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.restrictions</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABD</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.applicationaccess</string>
+  </dict></array>
+</dict></plist>
+"#,
+    );
+    dir.write(
+        "policies/apple/decl.json",
+        r#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#,
+    );
+    dir.write(
+        "policies/apple/root.pem",
+        "-----BEGIN CERTIFICATE-----\nMIIEGDCCAwCgAwIBAgIIBLn7ZZFKmGkwDQYJKoZIhvcNAQELBQAwYjELMAkGA1UE\nBhMCVVMxEzARBgNVBAoTCkFwcGxlIEluYy4xJjAkBgNVBAsTHUFwcGxlIENlcnRp\nZmljYXRpb24gQXV0aG9yaXR5MRYwFAYDVQQDEw1BcHBsZSBSb290IENBMB4XDTEz\nMDUyNDE3NDMzN1oXDTI4MDUyNDE3NDMzN1owgYwxQDA+BgNVBAMMN0FwcGxlIEFw\ncGxpY2F0aW9uIEludGVncmF0aW9uIDIgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkx\nJjAkBgNVBAsMHUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRMwEQYDVQQK\nDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzCCASIwDQYJKoZIhvcNAQEBBQADggEP\nADCCAQoCggEBALhIoWdsVgid5XDFRvSvheO9Ot6h59moNjwZYqV8FaBHs2uBGxCs\n/th05g41sFhPdNij/u0t7qRzJVnUltwmz50ni1Sc3JKx4DMSGGKZyLmvNhikaoGR\npxVt3d0PLcwFgR19EMwpiaPJDJmqouzZAWdpBwI8F79EKCSxxCw11rECAAgl71Cn\nB9slxsNPb1uHvirxk6fUbF6yOS4EqeFtHDuuOXE/BPO59FedIwBPmYNen/AMAVi+\ntdHs17J+wmXi8ew8pvxu21az7goGsgtLyaLw8TH2rt41bMOAXlBjkLa6bVzA458m\ng0od3pupsFpv+5trgezd3zLe/C5Cosp4WtcCAwEAAaOBpjCBozAdBgNVHQ4EFgQU\n9758IWCR2z0be9g6MoFp355sf5swDwYDVR0TAQH/BAUwAwEB/zAfBgNVHSMEGDAW\ngBQr0GlHlHYJ/vRrjS5ApvdHTX8IXjAuBgNVHR8EJzAlMCOgIaAfhh1odHRwOi8v\nY3JsLmFwcGxlLmNvbS9yb290LmNybDAOBgNVHQ8BAf8EBAMCAQYwEAYKKoZIhvdj\nZAYCAwQCBQAwDQYJKoZIhvcNAQELBQADggEBAJXNjf2kXfXxwIdJh92zM5OthBLQ\nIZPj2dbarwkigmANPFlC8S0Bk7Y///Qq9O4VanjBLvs7TBCuZUPLz6gO6z03kEUv\nCEqNqIhrGRcR4prb72e4B/Hk2IYLcXfT84ngr6TqKAWkPzR5ZTaDVBJBcdcdEiHc\nUFVFzo6899xV0LPKKFGsc1EHrHl/i26SoDcJYTEvodG66+FcN8DY0RsM5+AQUkKk\nlH+L9mAiYHygwD/BlYXVwidjsGJWme0l9MyImZncVBwXBQG3eeiBhThAwrkI7U1i\n1Cv2KQbxZ6HhHQWNcgx3DvaglCtRiBKEU/LzkgkIhPPov6ETJs/8F5I3u0A=\n-----END CERTIFICATE-----\n",
+    );
+    let config_path = dir.write(
+        "mattrax.yaml",
+        r#"tenant:
+  name: Acme
+  apple:
+    apns:
+      apple_id: it@acme.example
+      certificate: !Secret apple-apns-cert@1
+      private_key: !Secret apple-apns-key@1
+policies:
+  - policies/hello_android.yaml
+  - path: policies/apple/wifi.mobileconfig
+    conditions:
+      os: ios
+      os_version: ">= 17"
+  - path: policies/apple/restrictions.mobileconfig
+    raw: true
+  - path: policies/apple/decl.json
+    kind: declaration
+  - path: policies/apple/root.pem
+    kind: certificate
+"#,
+    );
+
+    let resolved = resolve(&config_path).expect("config should resolve");
+    assert_eq!(resolved.config.policies.len(), 5);
+    match &resolved.config.policies[0] {
+        mttx_config::PolicyEntry::Android(policy) => {
+            assert_eq!(policy.source, "policies/hello_android.yaml")
+        }
+        other => panic!("expected Android policy, got {other:?}"),
+    }
+    let apple: Vec<_> = resolved
+        .config
+        .policies
+        .iter()
+        .filter_map(|entry| match entry {
+            mttx_config::PolicyEntry::Apple(policy) => Some(policy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(apple.len(), 4);
+    assert_eq!(apple[0].source, "policies/apple/wifi.mobileconfig");
+    assert_eq!(apple[0].kind, apple_dm_policy::ApplePolicyKind::Profile);
+    assert!(!apple[0].raw);
+    let conditions = apple[0].conditions.as_ref().expect("conditions");
+    assert_eq!(conditions.os, Some(apple_dm_policy::Os::Ios));
+    assert_eq!(conditions.os_version.as_deref(), Some(">= 17"));
+    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
+    assert_eq!(
+        apple[0].content.sha256,
+        mttx_domain::Sha256::from_bytes(&apple[0].content.bytes)
+    );
+    assert!(apple[1].raw);
+    assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
+    assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
+
+    // The unsigned non-raw profile produces a non-blocking warning.
+    assert_eq!(resolved.warnings.len(), 1);
+    assert_eq!(resolved.warnings[0].code, "unverified-profile");
+
+    let bad_condition = dir.write(
+        "bad-condition.yaml",
+        r#"tenant:
+  name: Acme
+policies:
+  - path: policies/apple/wifi.mobileconfig
+    conditions:
+      os: plan9
+      version: "1"
+"#,
+    );
+    let diagnostics = resolve(&bad_condition).expect_err("bad conditions must fail");
+    assert!(first_code(&diagnostics, "policy-invalid-condition"));
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|d| d.code == "policy-invalid-condition")
+            .count(),
+        2
+    );
+
+    dir.write(
+        "policies/apple/mdm.mobileconfig",
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadIdentifier</key><string>com.acme.mdm</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.mdm</string>
+  </dict></array>
+</dict></plist>
+"#,
+    );
+    let mdm_path = dir.write(
+        "mdm.yaml",
+        "tenant:\n  name: Acme\npolicies:\n  - path: policies/apple/mdm.mobileconfig\n    raw: true\n",
+    );
+    let diagnostics = resolve(&mdm_path).expect_err("com.apple.mdm must be rejected even with raw");
+    assert!(first_code(&diagnostics, "profile-mdm-payload"));
+
+    let unclassified = dir.write(
+        "unclassified.yaml",
+        "tenant:\n  name: Acme\npolicies:\n  - policies/apple/thing.bin\n",
+    );
+    let diagnostics = resolve(&unclassified).expect_err("unknown extension must fail");
+    assert!(first_code(&diagnostics, "policy-unclassified"));
+}
+

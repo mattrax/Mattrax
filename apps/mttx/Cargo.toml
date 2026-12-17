@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 android-dm-policy = { path = "../../crates/android-dm-policy" }
+apple-dm-policy = { path = "../../crates/apple-dm-policy" }
 base64 = "0.22"
 lexopt.workspace = true
 mttx-api.workspace = true

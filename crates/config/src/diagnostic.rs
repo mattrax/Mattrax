@@ -108,9 +108,18 @@ impl SecondarySpan {
     }
 }
 
+/// Whether a diagnostic blocks the configuration or is advisory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
 /// One issue found while resolving or validating configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// Whether the issue is an error or a warning.
+    pub severity: Severity,
     /// A stable machine-readable code such as `missing-secret`.
     pub code: &'static str,
     /// Human-readable explanation of the issue.
@@ -124,9 +133,22 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// Construct a diagnostic with only a primary span.
+    /// Construct an error diagnostic with only a primary span.
     pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
         Self {
+            severity: Severity::Error,
+            code,
+            message: message.into(),
+            primary,
+            secondary: Vec::new(),
+            help: None,
+        }
+    }
+
+    /// Construct a warning diagnostic with only a primary span.
+    pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self {
+            severity: Severity::Warning,
             code,
             message: message.into(),
             primary,
@@ -224,7 +246,11 @@ impl Diagnostics {
     }
 
     fn render_one(&self, renderer: &Renderer, diagnostic: &Diagnostic) -> String {
-        let title = Level::ERROR
+        let level = match diagnostic.severity {
+            Severity::Error => Level::ERROR,
+            Severity::Warning => Level::WARNING,
+        };
+        let title = level
             .primary_title(diagnostic.message.clone())
             .id(diagnostic.code);
 

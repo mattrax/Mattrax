@@ -10,9 +10,12 @@ mod node;
 mod resolve;
 mod schema;
 
-pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
+pub use diagnostic::{
+    Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
+};
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};
 pub use schema::{
-    AndroidPolicy, Asset, AssetFile, Ci, ConfigAccount, GithubRule, OidcConfig, ResolvedConfig,
-    SamlConfig, SsoConfig, SsoProtocol, SsoProvider, Support, TenantConfig, Text,
+    AndroidPolicy, AppleApns, AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset,
+    AssetFile, Ci, ConfigAccount, ConfigSecretRef, GithubRule, OidcConfig, PolicyEntry,
+    ResolvedConfig, SamlConfig, SsoConfig, SsoProtocol, SsoProvider, Support, TenantConfig, Text,
 };

@@ -4,7 +4,7 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use mttx_domain::{SecretName, SecretRef, Sha256, TenantId};
+use mttx_domain::{SecretName, SecretRef as DomainSecretRef, Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -17,9 +17,142 @@ pub struct ResolvedConfig {
     /// People who can administer the tenant.
     #[serde(default)]
     pub accounts: Vec<ConfigAccount>,
-    /// Android device management policies referenced by the configuration.
+    /// Device management policies referenced by the configuration.
     #[serde(default)]
-    pub policies: Vec<AndroidPolicy>,
+    pub policies: Vec<PolicyEntry>,
+}
+
+/// The `tenant.apple:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AppleConfig {
+    /// Apple enrollment settings. Enrollment is off when absent.
+    #[serde(default)]
+    pub enrollment: Option<AppleEnrollment>,
+    /// Apple Push Notification service settings.
+    #[serde(default)]
+    pub apns: Option<AppleApns>,
+}
+
+/// The `tenant.apple.enrollment:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AppleEnrollment {
+    /// Optional code a person must enter before downloading the enrollment profile.
+    #[serde(default)]
+    pub code: Option<Text>,
+    /// Maximum number of enrolled devices. Unlimited when absent.
+    #[serde(default)]
+    pub max_devices: Option<u32>,
+    /// Whether to ask for an asset tag during enrollment.
+    #[serde(default)]
+    pub asset_tag: Option<bool>,
+}
+
+/// The `tenant.apple.apns:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AppleApns {
+    /// The Apple ID used to create the push certificate. Informational only.
+    pub apple_id: String,
+    /// The push certificate secret version.
+    pub certificate: ConfigSecretRef,
+    /// The push private key secret version.
+    pub private_key: ConfigSecretRef,
+}
+
+/// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSecretRef {
+    #[serde(rename = "$secret")]
+    pub name: SecretName,
+    pub version: u32,
+}
+
+impl ConfigSecretRef {
+    /// Convert to the domain reference type.
+    pub fn to_domain(&self) -> DomainSecretRef {
+        DomainSecretRef {
+            name: self.name.clone(),
+            version: self.version,
+        }
+    }
+}
+
+/// One entry in `policies:`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PolicyEntry {
+    Android(AndroidPolicy),
+    Apple(ApplePolicy),
+}
+
+impl Type for PolicyEntry {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
+/// One Apple policy loaded from a file and embedded in the resolved
+/// configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApplePolicy {
+    /// Path relative to the config root; stable identity.
+    pub source: String,
+    /// How the policy is compiled into a declaration.
+    pub kind: apple_dm_policy::ApplePolicyKind,
+    /// When true, skip signing profiles and send bytes exactly as written.
+    #[serde(default)]
+    pub raw: bool,
+    /// Conditions that decide whether the policy applies to a device.
+    #[serde(default)]
+    pub conditions: Option<apple_dm_policy::PolicyConditions>,
+    /// Validated content bytes and their hash.
+    pub content: ApplePolicyContent,
+}
+
+/// Validated Apple policy bytes and their SHA-256 hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplePolicyContent {
+    /// The policy bytes, encoded as base64 in JSON.
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
+    /// SHA-256 of the bytes.
+    pub sha256: Sha256,
+}
+
+impl ApplePolicyContent {
+    /// Build content metadata from bytes.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        let sha256 = Sha256::from_bytes(&bytes);
+        Self { bytes, sha256 }
+    }
+}
+
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD
+            .decode(text)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Type for ApplePolicy {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
 }
 
 /// The `tenant:` block.
@@ -49,6 +182,9 @@ pub struct TenantConfig {
     /// Identity providers that can sign in the tenant's users.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
+    /// Apple device management settings.
+    #[serde(default)]
+    pub apple: Option<AppleConfig>,
 }
 
 /// The `tenant.sso:` block.
@@ -219,10 +355,10 @@ impl Text {
     }
 
     /// The referenced secret version, if this value is a secret reference.
-    pub fn secret_ref(&self) -> Option<SecretRef> {
+    pub fn secret_ref(&self) -> Option<DomainSecretRef> {
         match self {
             Self::Plain(_) => None,
-            Self::Secret { name, version } => Some(SecretRef {
+            Self::Secret { name, version } => Some(DomainSecretRef {
                 name: name.clone(),
                 version: *version,
             }),

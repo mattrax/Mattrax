@@ -1,0 +1,27 @@
+[package]
+name = "apple-certs"
+description = "Apple certificate, CSR, APNs and CMS helpers"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+der = { version = "0.8", features = ["alloc", "pem", "std"] }
+getrandom = { version = "0.4", features = ["std", "sys_rng", "wasm_js"] }
+pkcs1 = { version = "0.8", features = ["alloc", "pem"] }
+pkcs8 = { version = "0.11", features = ["alloc", "pem"] }
+plist = "1"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+serde = { version = "1", features = ["derive"] }
+sha1 = "0.11"
+sha2 = "0.11"
+spki = { version = "0.8", features = ["alloc", "pem"] }
+thiserror = "2"
+x509-cert = "0.3.2"
+x509-parser = { version = "0.18", default-features = false }

@@ -20,6 +20,10 @@ members = [
     "crates/android-dm-protocol",
     "crates/android-dm-engine",
     "crates/android-dm-jni",
+    "crates/apple-certs",
+    "crates/apple-dm-policy",
+    "crates/apple-dm-protocol",
+    "crates/scep",
 ]
 
 [workspace.package]

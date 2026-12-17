@@ -1,6 +1,8 @@
 //! Following `extends`, resolving tags and validating the schema.
 
 use std::collections::HashMap;
+
+use base64::Engine as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +55,8 @@ pub struct Resolved {
     pub asset_paths: Vec<AssetPath>,
     /// All files consulted during resolution, for rendering diagnostics later.
     pub sources: Vec<SourceFile>,
+    /// Non-blocking warnings discovered while resolving.
+    pub warnings: Vec<Diagnostic>,
 }
 
 impl Resolved {
@@ -105,6 +109,7 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
     let path = path.as_ref();
     let mut resolver = Resolver {
         diagnostics: Vec::new(),
+        warnings: Vec::new(),
         sources: Vec::new(),
         cache: HashMap::new(),
         loading: Vec::new(),
@@ -119,14 +124,45 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
 
     if let Some(root) = merged {
         let mut path_stack = Vec::new();
-        let resolved_node = resolver.resolve_tags(root, &mut path_stack);
+        let mut resolved_node = resolver.resolve_tags(root, &mut path_stack);
+        resolver.expand_policies(&mut resolved_node);
 
         let mut conversion_diagnostics = Vec::new();
-        if let Some(mut value) = resolved_node.to_json(&mut conversion_diagnostics) {
+        if let Some(value) = resolved_node.to_json(&mut conversion_diagnostics) {
             resolver.diagnostics.extend(conversion_diagnostics);
-            resolver.expand_policies(&mut value);
             match deserialize_config(value) {
-                Ok(parsed) => config = Some(parsed),
+                Ok(parsed) => {
+                    let has_apple_policy = parsed
+                        .policies
+                        .iter()
+                        .any(|entry| matches!(entry, crate::schema::PolicyEntry::Apple(_)));
+                    let has_apple_enrollment = parsed
+                        .tenant
+                        .apple
+                        .as_ref()
+                        .and_then(|apple| apple.enrollment.as_ref())
+                        .is_some();
+                    if (has_apple_policy || has_apple_enrollment)
+                        && parsed
+                            .tenant
+                            .apple
+                            .as_ref()
+                            .and_then(|apple| apple.apns.as_ref())
+                            .is_none()
+                    {
+                        resolver.diagnostics.push(
+                            Diagnostic::new(
+                                "missing-apns",
+                                "Apple policies and enrollment require tenant.apple.apns",
+                                resolved_node.span.clone(),
+                            )
+                            .with_help(
+                                "run `mttx apple apns setup` to create and import an APNs certificate",
+                            ),
+                        );
+                    }
+                    config = Some(parsed);
+                }
                 Err(error) => {
                     let path = error.path().clone();
                     let inner_message = error.inner().to_string();
@@ -151,6 +187,7 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
                 assets: resolver.assets,
                 asset_paths: resolver.asset_paths,
                 sources: resolver.sources,
+                warnings: resolver.warnings,
             });
         }
     }
@@ -243,6 +280,7 @@ fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
 
 struct Resolver {
     diagnostics: Vec<Diagnostic>,
+    warnings: Vec<Diagnostic>,
     sources: Vec<SourceFile>,
     cache: HashMap<PathBuf, Option<Node>>,
     loading: Vec<(PathBuf, PathBuf)>,
@@ -253,14 +291,23 @@ struct Resolver {
 }
 
 impl Resolver {
-    /// Load every file listed in the root `policies:` array and replace the
-    /// string entries with `{ source, document }` objects for the schema.
-    fn expand_policies(&mut self, value: &mut Value) {
-        let Some(policies) = value
-            .as_object_mut()
-            .and_then(|root| root.get_mut("policies"))
-            .and_then(Value::as_array_mut)
-        else {
+    /// Load every file listed in the root `policies:` array and replace each
+    /// entry with the schema shape for Android or Apple policies.
+    fn expand_policies(&mut self, root: &mut Node) {
+        let NodeKind::Map(entries) = &mut root.kind else {
+            return;
+        };
+        let Some(index) = entries.iter().position(|entry| entry.key == "policies") else {
+            return;
+        };
+        let policies_span = entries[index].value.span.clone();
+        let policies_node = std::mem::replace(
+            &mut entries[index].value,
+            Node::new(NodeKind::Null, policies_span.clone()),
+        );
+        let NodeKind::Seq(items) = policies_node.kind else {
+            // Let schema deserialization report a type error if it is not a list.
+            entries[index].value = Node::new(NodeKind::Null, policies_span);
             return;
         };
         let base = self
@@ -268,85 +315,348 @@ impl Resolver {
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
-        for entry in policies.iter_mut() {
-            let Some(raw) = entry.as_str().map(str::to_owned) else {
-                self.diagnostics.push(Diagnostic::new(
-                    "schema",
-                    "policy entries must be file paths",
-                    Span::at_file_start(self.root_path.clone()),
-                ));
-                continue;
-            };
-            let joined = if Path::new(&raw).is_absolute() || base.as_os_str().is_empty() {
-                PathBuf::from(&raw)
-            } else {
-                base.join(&raw)
-            };
-            let span = Span::at_file_start(joined.clone());
-            let source = match String::from_utf8(fs::read(&joined).unwrap_or_default()) {
-                Ok(contents) => {
-                    if !self.sources.iter().any(|existing| existing.path == joined) {
-                        self.sources
-                            .push(SourceFile::new(joined.clone(), contents.clone()));
-                    }
-                    let json = joined
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-                    match android_dm_policy::PolicyDocument::parse(&contents, json) {
-                        Ok(document) => {
-                            let mut failed = false;
-                            if let Err(issues) = document.validate() {
-                                for issue in issues {
+        let mut expanded = Vec::new();
+        for item in items {
+            if let Some(node) = self.expand_policy_item(item, &base) {
+                expanded.push(node);
+            }
+        }
+        entries[index].value = Node::new(NodeKind::Seq(expanded), policies_span);
+    }
+
+    fn expand_policy_item(&mut self, item: Node, base: &Path) -> Option<Node> {
+        let entry_span = item.span.clone();
+        let mut raw_path: Option<(String, Span)> = None;
+        let mut explicit_kind: Option<apple_dm_policy::ApplePolicyKind> = None;
+        let mut send_raw = false;
+        let mut conditions: Option<apple_dm_policy::PolicyConditions> = None;
+        let mut is_android = false;
+
+        match item.kind {
+            NodeKind::String(path) => {
+                raw_path = Some((path, entry_span.clone()));
+            }
+            NodeKind::Map(entries) => {
+                let mut conditions_node: Option<Node> = None;
+                for entry in entries {
+                    match entry.key.as_str() {
+                        "path" => match entry.value.as_string() {
+                            Some(path) => raw_path = Some((path.to_owned(), entry.value.span.clone())),
+                            None => {
+                                self.diagnostics.push(Diagnostic::new(
+                                    "schema",
+                                    "`path` must be a file path string",
+                                    entry.value.span.clone(),
+                                ));
+                            }
+                        },
+                        "kind" => match entry.value.as_string() {
+                            Some(value) => match value.parse::<apple_dm_policy::ApplePolicyKind>() {
+                                Ok(kind) => explicit_kind = Some(kind),
+                                Err(error) => {
                                     self.diagnostics.push(Diagnostic::new(
-                                        policy_code(&issue.code),
-                                        format!("{}: {}", raw, issue.message),
-                                        span.clone(),
+                                        "policy-invalid-kind",
+                                        error,
+                                        entry.value.span.clone(),
                                     ));
                                 }
-                                failed = true;
+                            },
+                            None => {
+                                self.diagnostics.push(Diagnostic::new(
+                                    "schema",
+                                    "`kind` must be profile, declaration or certificate",
+                                    entry.value.span.clone(),
+                                ));
                             }
-                            if failed {
-                                continue;
+                        },
+                        "raw" => match entry.value.kind {
+                            NodeKind::Bool(value) => send_raw = value,
+                            _ => {
+                                self.diagnostics.push(Diagnostic::new(
+                                    "schema",
+                                    "`raw` must be true or false",
+                                    entry.value.span.clone(),
+                                ));
                             }
-                            document
-                                .id
-                                .clone()
-                                .unwrap_or_else(|| raw.trim_start_matches("./").replace('\\', "/"))
-                        }
-                        Err(issue) => {
+                        },
+                        "conditions" => conditions_node = Some(entry.value),
+                        key => {
                             self.diagnostics.push(Diagnostic::new(
-                                policy_code(&issue.code),
-                                format!("{}: {}", raw, issue.message),
-                                span,
+                                "schema",
+                                format!("unknown policy field `{key}`"),
+                                entry.key_span,
                             ));
-                            continue;
                         }
                     }
                 }
-                Err(error) => {
-                    self.diagnostics.push(Diagnostic::new(
+                if let Some(node) = conditions_node {
+                    conditions = self.parse_policy_conditions(node);
+                }
+            }
+            _ => {
+                self.diagnostics.push(Diagnostic::new(
+                    "schema",
+                    "policy entries must be file paths or objects with a `path`",
+                    entry_span,
+                ));
+                return None;
+            }
+        }
+
+        let Some((raw, _path_span)) = raw_path else {
+            self.diagnostics.push(Diagnostic::new(
+                "schema",
+                "policy entry is missing `path`",
+                entry_span,
+            ));
+            return None;
+        };
+        let joined = if Path::new(&raw).is_absolute() || base.as_os_str().is_empty() {
+            PathBuf::from(&raw)
+        } else {
+            base.join(&raw)
+        };
+        let source = raw.trim_start_matches("./").replace('\\', "/");
+
+        let kind = match explicit_kind {
+            Some(kind) => Some(kind),
+            None => match joined
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("yaml" | "yml" | "json") => {
+                    is_android = true;
+                    None
+                }
+                Some("mobileconfig" | "plist") => {
+                    Some(apple_dm_policy::ApplePolicyKind::Profile)
+                }
+                _ => {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "policy-unclassified",
+                            format!("cannot classify policy `{raw}` from its file extension"),
+                            entry_span.clone(),
+                        )
+                        .with_help(
+                            "add `kind: declaration` or `kind: certificate` to the policy entry",
+                        ),
+                    );
+                    return None;
+                }
+            },
+        };
+
+        let bytes = match fs::read(&joined) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.diagnostics.push(
+                    Diagnostic::new(
                         "io",
                         format!("could not read policy `{raw}`: {error}"),
-                        span,
+                        entry_span,
+                    )
+                    .with_help(format!("resolved path: {}", joined.display())),
+                );
+                return None;
+            }
+        };
+
+        if is_android {
+            let contents = match String::from_utf8(bytes) {
+                Ok(contents) => contents,
+                Err(_) => {
+                    self.diagnostics.push(Diagnostic::new(
+                        "non-utf8",
+                        format!("policy `{raw}` is not valid UTF-8"),
+                        entry_span,
                     ));
-                    continue;
+                    return None;
                 }
             };
-            // Re-read the parsed document; this is a tiny file and keeps the
-            // resolver's error paths simple.
-            let contents = fs::read_to_string(&joined).unwrap_or_default();
+            if !self.sources.iter().any(|existing| existing.path == joined) {
+                self.sources
+                    .push(SourceFile::new(joined.clone(), contents.clone()));
+            }
             let json = joined
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-            if let Ok(document) = android_dm_policy::PolicyDocument::parse(&contents, json) {
-                if let Ok(document_value) = serde_json::to_value(&document) {
-                    *entry = serde_json::json!({
-                        "source": source,
-                        "document": document_value,
-                    });
+            let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
+                Ok(document) => {
+                    if let Err(issues) = document.validate() {
+                        for issue in issues {
+                            self.diagnostics.push(Diagnostic::new(
+                                policy_code(&issue.code),
+                                format!("{}: {}", raw, issue.message),
+                                entry_span.clone(),
+                            ));
+                        }
+                        return None;
+                    }
+                    document
                 }
+                Err(issue) => {
+                    self.diagnostics.push(Diagnostic::new(
+                        policy_code(&issue.code),
+                        format!("{}: {}", raw, issue.message),
+                        entry_span,
+                    ));
+                    return None;
+                }
+            };
+            let source_key = document
+                .id
+                .clone()
+                .unwrap_or_else(|| source.clone());
+            let value = serde_json::json!({
+                "source": source_key,
+                "document": serde_json::to_value(&document).ok()?,
+            });
+            return Some(json_to_node(&value, &entry_span));
+        }
+
+        let kind = kind?;
+        match kind {
+            apple_dm_policy::ApplePolicyKind::Profile => {
+                match apple_dm_policy::validate_profile(&bytes) {
+                    Ok(info) => {
+                        if !send_raw && !info.is_signed {
+                            self.warnings.push(Diagnostic::warning(
+                                "unverified-profile",
+                                format!(
+                                    "profile `{raw}` is unsigned and will be signed by the tenant CA; devices will show it as unverified unless `raw: true` is set"
+                                ),
+                                entry_span.clone(),
+                            ));
+                        }
+                    }
+                    Err(issues) => {
+                        for issue in issues {
+                            let code = match issue.code {
+                                "profile-too-large" => "profile-too-large",
+                                "mdm-payload" => "profile-mdm-payload",
+                                _ => "profile-invalid",
+                            };
+                            self.diagnostics.push(Diagnostic::new(
+                                code,
+                                format!("{}: {}", raw, issue.message),
+                                entry_span.clone(),
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+            apple_dm_policy::ApplePolicyKind::Declaration => {
+                if let Err(error) = apple_dm_policy::validate_declaration(&bytes) {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-declaration",
+                        format!("{}: {}", raw, error),
+                        entry_span,
+                    ));
+                    return None;
+                }
+            }
+            apple_dm_policy::ApplePolicyKind::Certificate => {
+                if let Err(error) = apple_dm_policy::validate_certificate(&bytes) {
+                    self.diagnostics.push(Diagnostic::new(
+                        "policy-invalid-certificate",
+                        format!("{}: {}", raw, error),
+                        entry_span,
+                    ));
+                    return None;
+                }
+            }
+        }
+
+        let sha256 = Sha256::from_bytes(&bytes);
+        let content = serde_json::json!({
+            "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes),
+            "sha256": sha256.as_hex(),
+        });
+        let mut value = serde_json::Map::new();
+        value.insert("source".to_owned(), serde_json::Value::String(source));
+        value.insert(
+            "kind".to_owned(),
+            serde_json::Value::String(kind.as_str().to_owned()),
+        );
+        value.insert("raw".to_owned(), serde_json::Value::Bool(send_raw));
+        if let Some(conditions) = conditions {
+            value.insert(
+                "conditions".to_owned(),
+                serde_json::to_value(conditions).ok()?,
+            );
+        }
+        value.insert("content".to_owned(), content);
+        Some(json_to_node(
+            &serde_json::Value::Object(value),
+            &entry_span,
+        ))
+    }
+
+    fn parse_policy_conditions(&mut self, node: Node) -> Option<apple_dm_policy::PolicyConditions> {
+        let span = node.span.clone();
+        let NodeKind::Map(entries) = node.kind else {
+            self.diagnostics.push(Diagnostic::new(
+                "policy-invalid-condition",
+                "`conditions` must be an object with `os` and/or `os_version`",
+                span,
+            ));
+            return None;
+        };
+        let mut os = None;
+        let mut os_version = None;
+        let mut ok = true;
+        for entry in entries {
+            match entry.key.as_str() {
+                "os" => match entry.value.as_string() {
+                    Some(value) => os = Some(value.to_owned()),
+                    None => {
+                        self.diagnostics.push(Diagnostic::new(
+                            "policy-invalid-condition",
+                            "`os` must be one of macos, ios, ipados, tvos, visionos",
+                            entry.value.span.clone(),
+                        ));
+                        ok = false;
+                    }
+                },
+                "os_version" => match entry.value.as_string() {
+                    Some(value) => os_version = Some(value.to_owned()),
+                    None => {
+                        self.diagnostics.push(Diagnostic::new(
+                            "policy-invalid-condition",
+                            "`os_version` must be a version constraint string such as \">= 14, < 18\"",
+                            entry.value.span.clone(),
+                        ));
+                        ok = false;
+                    }
+                },
+                key => {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "policy-invalid-condition",
+                            format!("unknown condition key `{key}`"),
+                            entry.key_span,
+                        )
+                        .with_help("supported condition keys are `os` and `os_version`"),
+                    );
+                    ok = false;
+                }
+            }
+        }
+        match apple_dm_policy::PolicyConditions::parse(os.as_deref(), os_version.as_deref()) {
+            Ok(conditions) if ok => Some(conditions),
+            Ok(_) => None,
+            Err(error) => {
+                self.diagnostics.push(Diagnostic::new(
+                    "policy-invalid-condition",
+                    error,
+                    span,
+                ));
+                None
             }
         }
     }
@@ -982,6 +1292,36 @@ impl Resolver {
             }
         }
     }
+}
+
+fn json_to_node(value: &serde_json::Value, span: &Span) -> Node {
+    let kind = match value {
+        serde_json::Value::Null => NodeKind::Null,
+        serde_json::Value::Bool(value) => NodeKind::Bool(*value),
+        serde_json::Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                NodeKind::Int(value)
+            } else if let Some(value) = number.as_u64() {
+                NodeKind::Uint(value)
+            } else {
+                NodeKind::Float(number.as_f64().unwrap_or_default())
+            }
+        }
+        serde_json::Value::String(value) => NodeKind::String(value.clone()),
+        serde_json::Value::Array(items) => {
+            NodeKind::Seq(items.iter().map(|item| json_to_node(item, span)).collect())
+        }
+        serde_json::Value::Object(map) => NodeKind::Map(
+            map.iter()
+                .map(|(key, value)| MapEntry {
+                    key: key.clone(),
+                    key_span: span.clone(),
+                    value: json_to_node(value, span),
+                })
+                .collect(),
+        ),
+    };
+    Node::new(kind, span.clone())
 }
 
 fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, Span)> {
