@@ -2578,8 +2578,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d487b1405077f8588301d0dc5577698ace522d26fb21f9e63022253d2e29610"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2598,8 +2597,7 @@ dependencies = [
 [[package]]
 name = "ruse-hyper"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5628b13585cdb0018410c8ddd66ec0c580fc99b0334e971ab0600c53475b6124"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -2613,8 +2611,7 @@ dependencies = [
 [[package]]
 name = "ruse-openapi"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34364ecd359b60a76a6b8a81d2f55e2efae35cdb54138704b05d0bb5b9b208a"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2629,8 +2626,7 @@ dependencies = [
 [[package]]
 name = "ruse-static"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a80dd1f0d387e0fb670657e518c6e106747ac48d0f92301fce0a24c0b5fa6dfc"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 dependencies = [
  "http",
  "ruse",
@@ -2642,14 +2638,12 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b98db2ca43a1346e8fe368c46b0b2b4f79a20efea3e13d30b0578f4efe0c1fe"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 
 [[package]]
 name = "ruse-tracing"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17b54ea533d731a05152f5218d432c5fc05c3e377d4d75cc3c1f75d750ead2f6"
+source = "git+https://github.com/specta-rs/ruse?rev=558894dcec717c5109880693da4f6d2b6e90f273#558894dcec717c5109880693da4f6d2b6e90f273"
 dependencies = [
  "http",
  "ruse",

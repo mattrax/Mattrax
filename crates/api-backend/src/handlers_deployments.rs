@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentList, DeploymentPath, Deployments, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
+    DeploymentList, DeploymentPath, Deployments, DeploymentsApprove, DeploymentsPromote,
+    DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
     LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, REDEPLOY_DEPLOYMENT,
-    RedeployDeploymentRequest,
+    RedeployDeploymentRequest, TenantCaller,
 };
 use mttx_config::ResolvedConfig;
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
@@ -19,7 +20,7 @@ use serde_json::Value;
 use crate::android_deploy::{
     prepare_android_compilation, store_android_compilation, sync_tenant_domain,
 };
-use crate::auth::{internal, invalid_config, problem, tenant_not_found};
+use crate::auth::{TenantScopeLayer, internal, invalid_config, problem, tenant_not_found};
 use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
@@ -191,11 +192,11 @@ fn validate_config_shape(config: &ResolvedConfig) -> Option<Issue> {
     }
 }
 
-async fn ensure_files_present(
+async fn ensure_files_present<L>(
     state: &ApiState,
     tenant: &TenantId,
     files: &[FileInfo],
-) -> Result<Vec<FileInfo>, ruse::Errors<()>> {
+) -> Result<Vec<FileInfo>, ruse::Errors<L>> {
     let hashes: Vec<Sha256> = files.iter().map(|file| file.sha256.clone()).collect();
     let missing = state
         .depot
@@ -227,13 +228,13 @@ async fn ensure_files_present(
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    CREATE_DEPLOYMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
+            let actor = caller.actor();
             let tenant = req.path.tenant.clone();
-            let caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let mut issues = Vec::new();
@@ -339,7 +340,6 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .into_iter()
                 .map(|file| file.sha256)
                 .collect();
-            let actor = caller.actor();
             let result = state
                 .depot
                 .deployment_create(
@@ -408,13 +408,11 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
-    LIST_DEPLOYMENTS.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    LIST_DEPLOYMENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let ListDeploymentsQuery { limit, cursor } = req.query;
             let limit = limit.unwrap_or(20).clamp(1, 100);
             let page = state
@@ -432,13 +430,11 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    GET_DEPLOYMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let DeploymentPath { tenant, version } = &req.path;
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, tenant)
-                .await?;
             let detail = state
                 .depot
                 .deployment_get(tenant, *version)
@@ -457,13 +453,11 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
-    GET_DEPLOYMENT_CONFIG.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let DeploymentPath { tenant, version } = &req.path;
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, tenant)
-                .await?;
             let config = state
                 .active_config(tenant, *version)
                 .await
@@ -481,24 +475,17 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    APPROVE_DEPLOYMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsApprove>::new(&state);
+    APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let caller: &TenantCaller<DeploymentsApprove> = req.provided.get();
+            let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
-            let caller = state
-                .authenticate_tenant(&req.raw().headers, tenant)
-                .await?;
-            if !caller.is_account() {
-                return Err(problem(
-                    StatusCode::FORBIDDEN,
-                    "approval-requires-account",
-                    "approving a deployment requires a signed-in account",
-                ));
-            }
             let ApproveDeploymentRequest { force } = req.payload;
             match state
                 .depot
-                .deployment_approve(tenant, *version, force.unwrap_or(false), &caller.actor())
+                .deployment_approve(tenant, *version, force.unwrap_or(false), &actor)
                 .await
                 .map_err(internal)?
             {
@@ -537,20 +524,11 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    PROMOTE_DEPLOYMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsPromote>::new(&state);
+    PROMOTE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let DeploymentPath { tenant, version } = &req.path;
-            let caller = state
-                .authenticate_tenant(&req.raw().headers, tenant)
-                .await?;
-            if !caller.is_account() {
-                return Err(problem(
-                    StatusCode::FORBIDDEN,
-                    "approval-requires-account",
-                    "promoting a deployment requires a signed-in account",
-                ));
-            }
             match state
                 .depot
                 .deployment_promote(tenant, *version)
@@ -581,13 +559,13 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    REDEPLOY_DEPLOYMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    REDEPLOY_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
+            let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
-            let caller = state
-                .authenticate_tenant(&req.raw().headers, tenant)
-                .await?;
             let RedeployDeploymentRequest { message } = req.payload;
 
             let Some(sha) = state
@@ -630,7 +608,6 @@ fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 Err(issues) => return Err(invalid_config(issues)),
             };
 
-            let actor = caller.actor();
             let result = state
                 .depot
                 .deployment_create(

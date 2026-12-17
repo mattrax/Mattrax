@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    Auth, CREATE_TOKEN, CreateTokenRequest, DELETE_TOKEN, GET_SESSION, LIST_TOKENS, LOGOUT,
-    LogoutRequest, Problem, REFRESH_SESSION, RefreshRequest, START_LOGIN, SessionInfo,
-    StartLoginResponse, TokenList, VERIFY_LOGIN,
+    AccountCaller, AccountRead, Auth, CREATE_TOKEN, CreateTokenRequest, DELETE_TOKEN, GET_SESSION,
+    LIST_TOKENS, LOGOUT, LogoutRequest, Problem, REFRESH_SESSION, RefreshRequest, START_LOGIN,
+    SessionInfo, StartLoginResponse, TokenList, VERIFY_LOGIN,
 };
 use mttx_depot::{
     LoginVerify, NewLogin, NewPersonalToken, NewSession as DepotNewSession, NextSessionTokens,
@@ -17,7 +17,7 @@ use mttx_domain::{
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{internal, problem, problem_with};
+use crate::auth::{AccountScopeLayer, PublicLayer, internal, problem, problem_with};
 use crate::crypto::{self, TokenPrefix};
 use crate::state::{ApiState, RATE_WINDOW};
 
@@ -44,7 +44,7 @@ fn no_content() -> http::Response<Body> {
 }
 
 fn start_login(state: Arc<ApiState>) -> Handled<Auth> {
-    START_LOGIN.handle(move |req| {
+    START_LOGIN.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let Some(mailer) = state.mailer.clone() else {
@@ -127,7 +127,7 @@ fn start_login(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn verify_login(state: Arc<ApiState>) -> Handled<Auth> {
-    VERIFY_LOGIN.handle(move |req| {
+    VERIFY_LOGIN.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let login_id = req.path.login_id.clone();
@@ -200,7 +200,7 @@ fn verify_login(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn refresh_session(state: Arc<ApiState>) -> Handled<Auth> {
-    REFRESH_SESSION.handle(move |req| {
+    REFRESH_SESSION.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let RefreshRequest { refresh_token } = req.payload;
@@ -274,7 +274,7 @@ fn refresh_session(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn logout(state: Arc<ApiState>) -> Handled<Auth> {
-    LOGOUT.handle(move |req| {
+    LOGOUT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let LogoutRequest { refresh_token } = req.payload;
@@ -296,28 +296,30 @@ fn logout(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
-    GET_SESSION.handle(move |req| {
-        let state = Arc::clone(&state);
+    let layer = AccountScopeLayer::<AccountRead>::new(&state);
+    GET_SESSION.handle_with((layer,), move |req| {
+        let _state = Arc::clone(&state);
         async move {
-            let caller = state.authenticate_account(&req.raw().headers).await?;
+            let caller: &AccountCaller<AccountRead> = req.provided.get();
             Ok(Responses::new(SessionInfo {
                 account: Account {
-                    email: caller.email,
+                    email: caller.email().clone(),
                 },
-                token: caller.token,
+                token: caller.token().clone(),
             }))
         }
     })
 }
 
 fn list_tokens(state: Arc<ApiState>) -> Handled<Auth> {
-    LIST_TOKENS.handle(move |req| {
+    let layer = AccountScopeLayer::<AccountRead>::new(&state);
+    LIST_TOKENS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller = state.authenticate_account(&req.raw().headers).await?;
+            let caller: &AccountCaller<AccountRead> = req.provided.get();
             let items = state
                 .depot
-                .personal_token_list(&caller.email)
+                .personal_token_list(caller.email())
                 .await
                 .map_err(internal)?;
             Ok(Responses::new(TokenList { items }))
@@ -326,10 +328,11 @@ fn list_tokens(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn create_token(state: Arc<ApiState>) -> Handled<Auth> {
-    CREATE_TOKEN.handle(move |req| {
+    let layer = AccountScopeLayer::<AccountRead>::new(&state);
+    CREATE_TOKEN.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller = state.authenticate_account(&req.raw().headers).await?;
+            let caller: &AccountCaller<AccountRead> = req.provided.get();
             let CreateTokenRequest { name, expires_at } = req.payload;
             let name = name.trim().to_owned();
             if name.is_empty() || name.len() > 100 {
@@ -363,7 +366,7 @@ fn create_token(state: Arc<ApiState>) -> Handled<Auth> {
                 .depot
                 .personal_token_create(NewPersonalToken {
                     id,
-                    email: caller.email,
+                    email: caller.email().clone(),
                     name,
                     secret_sha256: crypto::hash_secret(&secret),
                     created_at: now,
@@ -377,16 +380,14 @@ fn create_token(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 fn delete_token(state: Arc<ApiState>) -> Handled<Auth> {
-    DELETE_TOKEN.handle(move |req| {
+    let layer = AccountScopeLayer::<AccountRead>::new(&state);
+    DELETE_TOKEN.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller = match state.authenticate_account(&req.raw().headers).await {
-                Ok(caller) => caller,
-                Err(error) => return Err(error),
-            };
+            let caller: &AccountCaller<AccountRead> = req.provided.get();
             let deleted = state
                 .depot
-                .personal_token_delete(&caller.email, &req.path.id)
+                .personal_token_delete(caller.email(), &req.path.id)
                 .await
                 .map_err(internal)?;
             if deleted {

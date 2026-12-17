@@ -6,6 +6,7 @@ use mttx_api::{GET_HEALTH, Health, HealthStatus, System, Unhealthy, Version};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
+use crate::auth::PublicLayer;
 use crate::state::ApiState;
 
 /// The System tag and everything mounted under it.
@@ -16,7 +17,7 @@ pub fn system(state: Arc<ApiState>) -> Group<System> {
 }
 
 fn health(state: Arc<ApiState>) -> Handled<System> {
-    GET_HEALTH.handle(move |_request| {
+    GET_HEALTH.handle_with((PublicLayer,), move |_request| {
         let state = Arc::clone(&state);
         async move {
             let version = Version::parse(env!("MATTRAX_VERSION")).unwrap_or_default();

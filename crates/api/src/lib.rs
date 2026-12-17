@@ -11,12 +11,17 @@ use mttx_domain::{
     FileInfo, LoginId, NewApiToken, NewSession, PartUpload, SecretInfo, SecretName, Sha256, Tenant,
     TenantId, Timestamp, TokenId, TokenInfo, TokenPair, UploadTarget,
 };
-use ruse::{Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, StatusCode, response};
+use ruse::{
+    Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, StatusCode, With, response,
+};
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub use mttx_config::ResolvedConfig as ResolvedConfigType;
+
+pub mod access;
+pub use access::*;
 
 // ---------------------------------------------------------------------------
 // Errors and issues
@@ -97,7 +102,7 @@ pub struct System;
 impl GroupDef for System {
     const ID: &'static str = "System";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -107,7 +112,7 @@ pub struct Auth;
 impl GroupDef for Auth {
     const ID: &'static str = "Auth";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -117,7 +122,7 @@ pub struct Tenants;
 impl GroupDef for Tenants {
     const ID: &'static str = "Tenants";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -127,7 +132,7 @@ pub struct Files;
 impl GroupDef for Files {
     const ID: &'static str = "Files";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -137,7 +142,7 @@ pub struct Deployments;
 impl GroupDef for Deployments {
     const ID: &'static str = "Deployments";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -147,7 +152,7 @@ pub struct Secrets;
 impl GroupDef for Secrets {
     const ID: &'static str = "Secrets";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -274,10 +279,14 @@ impl HttpStatus for Unhealthy {
 }
 
 /// `GET /health`: report that the server, its storage and its depot are healthy.
-pub const GET_HEALTH: Endpoint<(), response::Ok<Health>, response::Of<Unhealthy>, System> =
-    Endpoint::get("getHealth", "/health")
-        .annotate(OpenAPI::Summary("Health"))
-        .annotate(OpenAPI::Description("Check that the server is alive"));
+pub const GET_HEALTH: Endpoint<
+    (),
+    response::Ok<Health>,
+    response::Of<Unhealthy>,
+    With<System, (Public,)>,
+> = Endpoint::get("getHealth", "/health")
+    .annotate(OpenAPI::Summary("Health"))
+    .annotate(OpenAPI::Description("Check that the server is alive"));
 
 // ---------------------------------------------------------------------------
 // Auth DTOs and endpoints
@@ -351,7 +360,7 @@ pub const START_LOGIN: Endpoint<
     Json<StartLoginRequest>,
     response::Accepted<StartLoginResponse>,
     (),
-    Auth,
+    With<Auth, (Public,)>,
 > = Endpoint::post("startLogin", "/auth/login").annotate(OpenAPI::Summary("Start email sign-in"));
 
 /// `POST /auth/login/{login_id}/verify`.
@@ -359,41 +368,61 @@ pub const VERIFY_LOGIN: Endpoint<
     (Path<LoginPath>, Json<VerifyLoginRequest>),
     response::Created<NewSession>,
     (),
-    Auth,
+    With<Auth, (Public,)>,
 > = Endpoint::post("verifyLogin", "/auth/login/:login_id/verify")
     .annotate(OpenAPI::Summary("Verify a sign-in code"));
 
 /// `POST /auth/refresh`.
-pub const REFRESH_SESSION: Endpoint<Json<RefreshRequest>, response::Ok<TokenPair>, (), Auth> =
-    Endpoint::post("refreshSession", "/auth/refresh")
-        .annotate(OpenAPI::Summary("Refresh a session"));
+pub const REFRESH_SESSION: Endpoint<
+    Json<RefreshRequest>,
+    response::Ok<TokenPair>,
+    (),
+    With<Auth, (Public,)>,
+> = Endpoint::post("refreshSession", "/auth/refresh")
+    .annotate(OpenAPI::Summary("Refresh a session"));
 
 /// `POST /auth/logout`.
-pub const LOGOUT: Endpoint<Json<LogoutRequest>, response::NoContent<()>, (), Auth> =
-    Endpoint::post("logout", "/auth/logout").annotate(OpenAPI::Summary("Log out"));
+pub const LOGOUT: Endpoint<
+    Json<LogoutRequest>,
+    response::NoContent<()>,
+    (),
+    With<Auth, (Public,)>,
+> = Endpoint::post("logout", "/auth/logout").annotate(OpenAPI::Summary("Log out"));
 
 /// `GET /auth/session`.
-pub const GET_SESSION: Endpoint<(), response::Ok<SessionInfo>, (), Auth> =
-    Endpoint::get("getSession", "/auth/session")
-        .annotate(OpenAPI::Summary("Get the current session"));
+pub const GET_SESSION: Endpoint<
+    (),
+    response::Ok<SessionInfo>,
+    (),
+    With<Auth, (AccountScope<AccountRead>,)>,
+> = Endpoint::get("getSession", "/auth/session")
+    .annotate(OpenAPI::Summary("Get the current session"));
 
 /// `GET /auth/tokens`.
-pub const LIST_TOKENS: Endpoint<(), response::Ok<TokenList>, (), Auth> =
-    Endpoint::get("listTokens", "/auth/tokens").annotate(OpenAPI::Summary("List personal tokens"));
+pub const LIST_TOKENS: Endpoint<
+    (),
+    response::Ok<TokenList>,
+    (),
+    With<Auth, (AccountScope<AccountRead>,)>,
+> = Endpoint::get("listTokens", "/auth/tokens").annotate(OpenAPI::Summary("List personal tokens"));
 
 /// `POST /auth/tokens`.
 pub const CREATE_TOKEN: Endpoint<
     Json<CreateTokenRequest>,
     response::Created<NewApiToken>,
     (),
-    Auth,
+    With<Auth, (AccountScope<AccountRead>,)>,
 > = Endpoint::post("createToken", "/auth/tokens")
     .annotate(OpenAPI::Summary("Create a personal token"));
 
 /// `DELETE /auth/tokens/{id}`.
-pub const DELETE_TOKEN: Endpoint<Path<TokenPath>, response::NoContent<()>, (), Auth> =
-    Endpoint::delete("deleteToken", "/auth/tokens/:id")
-        .annotate(OpenAPI::Summary("Delete a personal token"));
+pub const DELETE_TOKEN: Endpoint<
+    Path<TokenPath>,
+    response::NoContent<()>,
+    (),
+    With<Auth, (AccountScope<AccountRead>,)>,
+> = Endpoint::delete("deleteToken", "/auth/tokens/:id")
+    .annotate(OpenAPI::Summary("Delete a personal token"));
 
 // ---------------------------------------------------------------------------
 // Tenant DTOs and endpoints
@@ -432,30 +461,46 @@ pub struct CreateTenantResponse {
 }
 
 /// `GET /tenants`.
-pub const LIST_TENANTS: Endpoint<Query<ListTenantsQuery>, response::Ok<TenantList>, (), Tenants> =
-    Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List accessible tenants"));
+pub const LIST_TENANTS: Endpoint<
+    Query<ListTenantsQuery>,
+    response::Ok<TenantList>,
+    (),
+    With<Tenants, (AccountScope<TenantsRead>,)>,
+> = Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List accessible tenants"));
 
 /// `POST /tenants`.
 pub const CREATE_TENANT: Endpoint<
     Json<CreateTenantRequest>,
     response::Created<CreateTenantResponse>,
     (),
-    Tenants,
+    With<Tenants, (AdminOrScope<TenantsWrite>,)>,
 > = Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"));
 
 /// `GET /tenants/{tenant}`.
-pub const GET_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
-    Endpoint::get("getTenant", "/tenants/:tenant").annotate(OpenAPI::Summary("Get a tenant"));
+pub const GET_TENANT: Endpoint<
+    Path<TenantPath>,
+    response::Ok<Tenant>,
+    (),
+    With<Tenants, (TenantScope<TenantsRead>,)>,
+> = Endpoint::get("getTenant", "/tenants/:tenant").annotate(OpenAPI::Summary("Get a tenant"));
 
 /// `DELETE /tenants/{tenant}`.
-pub const DELETE_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
-    Endpoint::delete("deleteTenant", "/tenants/:tenant")
-        .annotate(OpenAPI::Summary("Delete a tenant"));
+pub const DELETE_TENANT: Endpoint<
+    Path<TenantPath>,
+    response::Ok<Tenant>,
+    (),
+    With<Tenants, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::delete("deleteTenant", "/tenants/:tenant")
+    .annotate(OpenAPI::Summary("Delete a tenant"));
 
 /// `POST /tenants/{tenant}/restore`.
-pub const RESTORE_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
-    Endpoint::post("restoreTenant", "/tenants/:tenant/restore")
-        .annotate(OpenAPI::Summary("Restore a deleted tenant"));
+pub const RESTORE_TENANT: Endpoint<
+    Path<TenantPath>,
+    response::Ok<Tenant>,
+    (),
+    With<Tenants, (AccountScope<TenantsWrite>,)>,
+> = Endpoint::post("restoreTenant", "/tenants/:tenant/restore")
+    .annotate(OpenAPI::Summary("Restore a deleted tenant"));
 
 // ---------------------------------------------------------------------------
 // File DTOs and endpoints
@@ -535,7 +580,7 @@ pub const CREATE_FILE_UPLOADS: Endpoint<
     (Path<TenantPath>, Json<CreateFileUploadsRequest>),
     response::Ok<CreateFileUploadsResponse>,
     (),
-    Files,
+    With<Files, (TenantScope<FilesWrite>,)>,
 > = Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads")
     .annotate(OpenAPI::Summary("Create file upload targets"));
 
@@ -544,7 +589,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
     (Path<UploadPath>, Json<CreateFileUploadPartsRequest>),
     response::Ok<CreateFileUploadPartsResponse>,
     (),
-    Files,
+    With<Files, (TenantScope<FilesWrite>,)>,
 > = Endpoint::post(
     "createFileUploadParts",
     "/tenants/:tenant/files/uploads/:upload_id/parts",
@@ -556,7 +601,7 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
     (Path<UploadPath>, Json<CompleteFileUploadRequest>),
     response::Ok<FileInfo>,
     (),
-    Files,
+    With<Files, (TenantScope<FilesWrite>,)>,
 > = Endpoint::post(
     "completeFileUpload",
     "/tenants/:tenant/files/uploads/:upload_id/complete",
@@ -564,28 +609,36 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
 .annotate(OpenAPI::Summary("Complete a multipart upload"));
 
 /// `DELETE /tenants/{tenant}/files/uploads/{upload_id}`.
-pub const ABORT_FILE_UPLOAD: Endpoint<Path<UploadPath>, response::NoContent<()>, (), Files> =
-    Endpoint::delete(
-        "abortFileUpload",
-        "/tenants/:tenant/files/uploads/:upload_id",
-    )
-    .annotate(OpenAPI::Summary("Abort a multipart upload"));
+pub const ABORT_FILE_UPLOAD: Endpoint<
+    Path<UploadPath>,
+    response::NoContent<()>,
+    (),
+    With<Files, (TenantScope<FilesWrite>,)>,
+> = Endpoint::delete(
+    "abortFileUpload",
+    "/tenants/:tenant/files/uploads/:upload_id",
+)
+.annotate(OpenAPI::Summary("Abort a multipart upload"));
 
 /// `POST /tenants/{tenant}/files/downloads`.
 pub const CREATE_FILE_DOWNLOADS: Endpoint<
     (Path<TenantPath>, Json<CreateFileDownloadsRequest>),
     response::Ok<CreateFileDownloadsResponse>,
     (),
-    Files,
+    With<Files, (TenantScope<FilesRead>,)>,
 > = Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads")
     .annotate(OpenAPI::Summary("Create file download targets"));
 
 /// `PUT /blobs/{token}` (filesystem storage only).
-pub const UPLOAD_BLOB: Endpoint<(Path<BlobPath>, Body), response::NoContent<()>, (), Files> =
-    Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Summary("Upload a signed blob"));
+pub const UPLOAD_BLOB: Endpoint<
+    (Path<BlobPath>, Body),
+    response::NoContent<()>,
+    (),
+    With<Files, (Public,)>,
+> = Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Summary("Upload a signed blob"));
 
 /// `GET /blobs/{token}` (filesystem storage only).
-pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), Files> =
+pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
     Endpoint::get("downloadBlob", "/blobs/:token")
         .annotate(OpenAPI::Summary("Download a signed blob"));
 
@@ -642,7 +695,7 @@ pub const CREATE_DEPLOYMENT: Endpoint<
     (Path<TenantPath>, Json<CreateDeploymentRequest>),
     response::Created<Deployment>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post("createDeployment", "/tenants/:tenant/deployments")
     .annotate(OpenAPI::Summary("Create a deployment"));
 
@@ -651,7 +704,7 @@ pub const LIST_DEPLOYMENTS: Endpoint<
     (Path<TenantPath>, Query<ListDeploymentsQuery>),
     response::Ok<DeploymentList>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::get("listDeployments", "/tenants/:tenant/deployments")
     .annotate(OpenAPI::Summary("List deployments"));
 
@@ -660,7 +713,7 @@ pub const GET_DEPLOYMENT: Endpoint<
     Path<DeploymentPath>,
     response::Ok<DeploymentDetail>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version")
     .annotate(OpenAPI::Summary("Get a deployment"));
 
@@ -669,7 +722,7 @@ pub const GET_DEPLOYMENT_CONFIG: Endpoint<
     Path<DeploymentPath>,
     response::Ok<ResolvedConfig>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::get(
     "getDeploymentConfig",
     "/tenants/:tenant/deployments/:version/config",
@@ -683,7 +736,7 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
     (Path<DeploymentPath>, Json<ApproveDeploymentRequest>),
     response::Ok<Deployment>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsApprove>,)>,
 > = Endpoint::post(
     "approveDeployment",
     "/tenants/:tenant/deployments/:version/approve",
@@ -695,7 +748,7 @@ pub const PROMOTE_DEPLOYMENT: Endpoint<
     Path<DeploymentPath>,
     response::Ok<Deployment>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsPromote>,)>,
 > = Endpoint::post(
     "promoteDeployment",
     "/tenants/:tenant/deployments/:version/promote",
@@ -707,7 +760,7 @@ pub const REDEPLOY_DEPLOYMENT: Endpoint<
     (Path<DeploymentPath>, Json<RedeployDeploymentRequest>),
     response::Created<Deployment>,
     (),
-    Deployments,
+    With<Deployments, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post(
     "redeployDeployment",
     "/tenants/:tenant/deployments/:version/redeploy",
@@ -740,23 +793,31 @@ pub struct PutSecretRequest {
 }
 
 /// `GET /tenants/{tenant}/secrets`.
-pub const LIST_SECRETS: Endpoint<Path<TenantPath>, response::Ok<SecretList>, (), Secrets> =
-    Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
-        .annotate(OpenAPI::Summary("List secrets"));
+pub const LIST_SECRETS: Endpoint<
+    Path<TenantPath>,
+    response::Ok<SecretList>,
+    (),
+    With<Secrets, (TenantScope<SecretsRead>,)>,
+> = Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
+    .annotate(OpenAPI::Summary("List secrets"));
 
 /// `PUT /tenants/{tenant}/secrets/{name}`.
 pub const PUT_SECRET: Endpoint<
     (Path<SecretPath>, Json<PutSecretRequest>),
     response::Ok<SecretInfo>,
     (),
-    Secrets,
+    With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name")
     .annotate(OpenAPI::Summary("Create or replace a secret"));
 
 /// `DELETE /tenants/{tenant}/secrets/{name}`.
-pub const DELETE_SECRET: Endpoint<Path<SecretPath>, response::NoContent<()>, (), Secrets> =
-    Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
-        .annotate(OpenAPI::Summary("Delete a secret"));
+pub const DELETE_SECRET: Endpoint<
+    Path<SecretPath>,
+    response::NoContent<()>,
+    (),
+    With<Secrets, (TenantScope<SecretsWrite>,)>,
+> = Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
+    .annotate(OpenAPI::Summary("Delete a secret"));
 
 /// Re-export domain types used by the CLI.
 pub use mttx_domain as domain;
@@ -776,7 +837,7 @@ pub struct Devices;
 impl GroupDef for Devices {
     const ID: &'static str = "Devices";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -786,7 +847,7 @@ pub struct Enrollment;
 impl GroupDef for Enrollment {
     const ID: &'static str = "Enrollment";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -944,21 +1005,25 @@ pub const LIST_DEVICES: Endpoint<
     (Path<TenantPath>, Query<ListDevicesQuery>),
     response::Ok<DeviceList>,
     (),
-    Devices,
+    With<Devices, (TenantScope<DevicesRead>,)>,
 > = Endpoint::get("listDevices", "/tenants/:tenant/devices")
     .annotate(OpenAPI::Summary("List managed devices"));
 
 /// `GET /tenants/{tenant}/devices/{device}`.
-pub const GET_DEVICE: Endpoint<Path<DevicePath>, response::Ok<DeviceDetail>, (), Devices> =
-    Endpoint::get("getDevice", "/tenants/:tenant/devices/:device")
-        .annotate(OpenAPI::Summary("Get one device"));
+pub const GET_DEVICE: Endpoint<
+    Path<DevicePath>,
+    response::Ok<DeviceDetail>,
+    (),
+    With<Devices, (TenantScope<DevicesRead>,)>,
+> = Endpoint::get("getDevice", "/tenants/:tenant/devices/:device")
+    .annotate(OpenAPI::Summary("Get one device"));
 
 /// `POST /tenants/{tenant}/devices/{device}/unenroll`.
 pub const QUEUE_DEVICE_UNENROLL: Endpoint<
     (Path<DevicePath>, Json<QueueUnenrollRequest>),
     response::Ok<DeviceDetail>,
     (),
-    Devices,
+    With<Devices, (TenantScope<DevicesManage>,)>,
 > = Endpoint::post(
     "queueDeviceUnenroll",
     "/tenants/:tenant/devices/:device/unenroll",
@@ -970,7 +1035,7 @@ pub const CANCEL_DEVICE_UNENROLL: Endpoint<
     Path<DevicePath>,
     response::Ok<DeviceDetail>,
     (),
-    Devices,
+    With<Devices, (TenantScope<DevicesManage>,)>,
 > = Endpoint::post(
     "cancelDeviceUnenroll",
     "/tenants/:tenant/devices/:device/unenroll/cancel",
@@ -984,7 +1049,7 @@ pub const SET_DEVICE_USER_UNENROLL: Endpoint<
     (Path<DevicePath>, Json<SetUserUnenrollRequest>),
     response::Ok<DeviceDetail>,
     (),
-    Devices,
+    With<Devices, (TenantScope<DevicesManage>,)>,
 > = Endpoint::put(
     "setDeviceUserUnenroll",
     "/tenants/:tenant/devices/:device/user-unenroll",
@@ -998,7 +1063,7 @@ pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
     (Path<TenantPath>, Json<CreateEnrollmentRequest>),
     response::Created<EnrollmentTokenCreated>,
     (),
-    Enrollment,
+    With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
 > = Endpoint::post(
     "createAndroidEnrollment",
     "/tenants/:tenant/enrollments/android",
@@ -1011,7 +1076,7 @@ pub struct EnrollPages;
 impl GroupDef for EnrollPages {
     const ID: &'static str = "EnrollPages";
     const TOP_LEVEL: bool = true;
-    type Api = ();
+    type Api = V1;
     type Middleware = ();
 }
 
@@ -1027,24 +1092,36 @@ pub const GET_ANDROID_ENROLL_AUTHORIZE: Endpoint<
     Query<AuthorizeQuery>,
     response::Ok<Body>,
     (),
-    EnrollPages,
+    With<EnrollPages, (Public,)>,
 > = Endpoint::get("getAndroidEnrollAuthorize", "/android/enroll/authorize")
     .annotate(OpenAPI::Summary("Enrollment browser authorization page"));
 
 /// `POST /android/enroll/authorize`.
-pub const POST_ANDROID_ENROLL_AUTHORIZE: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
-    Endpoint::post("postAndroidEnrollAuthorize", "/android/enroll/authorize")
-        .annotate(OpenAPI::Summary("Start email sign-in for enrollment"));
+pub const POST_ANDROID_ENROLL_AUTHORIZE: Endpoint<
+    Body,
+    response::Ok<Body>,
+    (),
+    With<EnrollPages, (Public,)>,
+> = Endpoint::post("postAndroidEnrollAuthorize", "/android/enroll/authorize")
+    .annotate(OpenAPI::Summary("Start email sign-in for enrollment"));
 
 /// `POST /android/enroll/verify`.
-pub const POST_ANDROID_ENROLL_VERIFY: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
-    Endpoint::post("postAndroidEnrollVerify", "/android/enroll/verify")
-        .annotate(OpenAPI::Summary("Verify the enrollment sign-in code"));
+pub const POST_ANDROID_ENROLL_VERIFY: Endpoint<
+    Body,
+    response::Ok<Body>,
+    (),
+    With<EnrollPages, (Public,)>,
+> = Endpoint::post("postAndroidEnrollVerify", "/android/enroll/verify")
+    .annotate(OpenAPI::Summary("Verify the enrollment sign-in code"));
 
 /// `POST /android/enroll/approve`.
-pub const POST_ANDROID_ENROLL_APPROVE: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
-    Endpoint::post("postAndroidEnrollApprove", "/android/enroll/approve")
-        .annotate(OpenAPI::Summary("Approve or deny an enrollment session"));
+pub const POST_ANDROID_ENROLL_APPROVE: Endpoint<
+    Body,
+    response::Ok<Body>,
+    (),
+    With<EnrollPages, (Public,)>,
+> = Endpoint::post("postAndroidEnrollApprove", "/android/enroll/approve")
+    .annotate(OpenAPI::Summary("Approve or deny an enrollment session"));
 
 /// Re-export Android policy types for clients.
 pub use android_dm_policy::{DeviceFacts, ManagementMode};

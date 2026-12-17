@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lexopt::prelude::*;
-use mttx_api_backend::{ApiState, android_admin, management, purge, router, worker};
+use mttx_api_backend::{
+    ApiState, android_admin, management, purge, router, validate_access_control, worker,
+};
 use mttx_depot::Depot;
 use mttx_storage::Storage;
 use ruse::{Body, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status};
@@ -283,8 +285,11 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
         .await
         .map_err(|error| format!("depot health check failed: {error}"))?;
 
+    let api = router(Arc::clone(&state));
+    validate_access_control(&api)
+        .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = Router::new()
-        .nest("/api/v1", router(Arc::clone(&state)))
+        .nest("/api/v1", api)
         .annotate(OpenAPI::Summary(
             "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
         ))

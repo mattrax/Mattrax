@@ -18,7 +18,7 @@ use mttx_domain::{Email, LoginId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode, response};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{problem, problem_with};
+use crate::auth::{PublicLayer, problem, problem_with};
 use crate::crypto;
 use crate::state::{ApiState, RATE_WINDOW};
 
@@ -109,13 +109,13 @@ fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-type PageResult = Result<Responses<response::Ok<Body>>, Errors<()>>;
+type PageResult<L> = Result<Responses<response::Ok<Body>>, Errors<L>>;
 
-fn ok_html(html: String) -> PageResult {
+fn ok_html<L>(html: String) -> PageResult<L> {
     status_html(StatusCode::OK, html)
 }
 
-fn status_html(status: StatusCode, html: String) -> PageResult {
+fn status_html<L>(status: StatusCode, html: String) -> PageResult<L> {
     let response = http::Response::builder()
         .status(status)
         .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -125,7 +125,7 @@ fn status_html(status: StatusCode, html: String) -> PageResult {
     Ok(Responses::raw(response))
 }
 
-fn redirect(location: &str) -> PageResult {
+fn redirect<L>(location: &str) -> PageResult<L> {
     let response = http::Response::builder()
         .status(StatusCode::FOUND)
         .header(http::header::LOCATION, location)
@@ -232,7 +232,7 @@ pub fn pages(state: Arc<ApiState>) -> Group<EnrollPages> {
 }
 
 fn authorize_get(state: Arc<ApiState>) -> Handled<EnrollPages> {
-    GET_ANDROID_ENROLL_AUTHORIZE.handle(move |req| {
+    GET_ANDROID_ENROLL_AUTHORIZE.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let session = req.query.session.clone().unwrap_or_default();
@@ -261,7 +261,7 @@ fn authorize_get(state: Arc<ApiState>) -> Handled<EnrollPages> {
 }
 
 fn authorize_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
-    POST_ANDROID_ENROLL_AUTHORIZE.handle(move |req| {
+    POST_ANDROID_ENROLL_AUTHORIZE.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let payload = req.payload;
@@ -338,7 +338,7 @@ fn authorize_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
 }
 
 fn verify_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
-    POST_ANDROID_ENROLL_VERIFY.handle(move |req| {
+    POST_ANDROID_ENROLL_VERIFY.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let payload = req.payload;
@@ -406,7 +406,7 @@ fn verify_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
 }
 
 fn approve_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
-    POST_ANDROID_ENROLL_APPROVE.handle(move |req| {
+    POST_ANDROID_ENROLL_APPROVE.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let payload = req.payload;
@@ -525,11 +525,11 @@ pub fn authorization_callback(session: &EnrollmentSessionId, state: &str, code: 
 }
 
 /// Small helper for tests and callers that need an error response.
-pub fn bad_request(code: &str, detail: &str) -> Errors<()> {
+pub fn bad_request<L>(code: &str, detail: &str) -> Errors<L> {
     problem(StatusCode::BAD_REQUEST, code, detail)
 }
 
-pub fn rate_limited() -> Errors<()> {
+pub fn rate_limited<L>() -> Errors<L> {
     problem_with(
         mttx_api::Problem::new(
             StatusCode::TOO_MANY_REQUESTS,
