@@ -24,10 +24,11 @@ Items marked **Open** still need a decision.
 - **Device**: an endpoint managed by Mattrax.
 - **Enrollment**: the process that gives a device an identity and a management channel.
 - **Group**: a set of devices or users. Groups decide which policies and software apply to which devices.
+- **Condition**: a rule on a policy entry that the server checks against facts a device reports, such as OS or OS version. A policy with conditions applies only to devices that match. Facts choose which policies apply and are never used for authorisation.
 - **Policy**: a named set of device settings.
 - **Software**: an application to install on devices.
 - **File**: a binary asset that configuration references, such as an installer, icon or certificate. Files are stored by content hash.
-- **Secret**: a sensitive value that configuration refers to by name. The value never goes into the repository. It is provided when a deployment is created and stored encrypted.
+- **Secret**: a sensitive value that configuration refers to by name and version (`!Secret name@version`). The value never goes into the repository and is stored encrypted. Each `secret create` adds a new immutable version. A new deployment may only reference the latest version of each secret. Deleting a secret soft-deletes it, and versions that existing deployments reference are kept until nothing references them.
 - **Deployment**: an immutable snapshot of configuration, its files and its secrets. A deployment is planned, approved and then rolled out to devices. Rolling back means rolling out an earlier deployment.
 - **API token**: a short-lived, scoped credential that lets a client call the API for an account. Clients get API tokens through OAuth: the official web, CLI and desktop clients and third-party clients all use the same flow, and a refresh token renews them. A tenant created with the server admin token returns an initial OAuth grant for its owner, so the operator can start without email sign-in. CI authenticates with a GitHub Actions OIDC token instead. Only a hash of each token is stored. There are no long-lived personal tokens. Creating a tenant itself needs the server's admin token (`MATTRAX_ADMIN_TOKEN`), which is a server setting, not a concept.
 

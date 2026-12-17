@@ -108,13 +108,13 @@ Model certificate records explicitly: issued/active → pending confirmation →
 
 ### B4. Deployment lifecycle and publication
 
-Deployments are immutable snapshots with create → approve → promote/rollback, plus redeploy. Formalize the state machine and enforce these invariants in the depot:
+Deployments are immutable snapshots with create → approve → promote/rollback. Formalize the state machine and enforce these invariants in the depot:
 
 - Exactly one active deployment per tenant (unique constraint/trigger + transactional promote that demotes the previous active one in the same transaction).
 - Approve/promote require account callers and record the actor; concurrent approve/promote races have one deterministic winner and the loser receives a typed conflict.
 - Creating a deployment validates secrets/files/account emails server-side independently of the CLI (already partly in `handlers_deployments.rs`; centralize so it cannot drift from `mttx-config` validation).
 - Android compilation (policy conflicts, manifest storage, depot record) is all-or-nothing/idempotent: a crash after storing manifest blobs but before recording must be retry-safe and leave no active partial deployment; a retry must not publish two manifests. Inject storage/depot failures at each step.
-- Rollback/redeploy tests verify devices converge back to the earlier manifest and declarations are released correctly.
+- Rollback tests verify devices converge back to the earlier manifest and declarations are released correctly.
 
 ### B5. Android engine decision/effect split
 

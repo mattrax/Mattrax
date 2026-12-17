@@ -369,7 +369,7 @@ Each backend keeps an ordered list of SQL migrations (`migrations/0001_init.sql`
 | `tenants/{tenant_id}/files/sha256/{hex}` | Uploaded asset, content-addressed |
 | `tenants/{tenant_id}/configs/sha256/{hex}.json` | Resolved config, content-addressed |
 
-The resolved config is written to storage before `deployment_create` runs, so a failed create leaves at most an unreferenced blob and never a half-written deployment. A redeploy points at the same config hash and doesn't copy it. Secret snapshots live in `deployment_secrets` rather than in storage: they are small, and copying them in the same transaction as the deployment insert is what makes the missing-secret check reliable. They are still encrypted, so a database leak doesn't expose them.
+The resolved config is written to storage before `deployment_create` runs, so a failed create leaves at most an unreferenced blob and never a half-written deployment. Secret snapshots live in `deployment_secrets` rather than in storage: they are small, and copying them in the same transaction as the deployment insert is what makes the missing-secret check reliable. They are still encrypted, so a database leak doesn't expose them.
 
 Devices could later read these objects directly from S3 or a CDN (see the TODO). Files are scoped per tenant, so one tenant can't probe whether another tenant has uploaded a given hash. Uploads bypass the server where the backend allows it. See below.
 
@@ -781,7 +781,7 @@ Today the only tenant resources are the depot rows and those storage objects. Fu
 - **`base`**: when a deployment is created, the server records the active version at that moment as its `base`. This is the "ETag" from the secrets section. Approval only moves `active_version` if it still equals `base`. If someone else changed the active deployment in between, approval fails with `409 stale-base`. The deployment then has to be recreated, or approved with `force: true` after a human has seen the warning.
 - **Tenant access follows the active deployment**: approving or promoting a deployment replaces `tenant_accounts` with that deployment's `deployment_accounts`. No extra step is needed to grant or remove access.
 - **Status**: `pending` → `approved`. Pending deployments are never discarded. Once the active deployment moves past a pending deployment's `base`, `deployment ls` shows it as stale and it can only be approved with `--force`. `active` is not a status. It is `tenants.active_version == version`, and the API reports it as a boolean.
-- **Redeploy** (used by `mttx secret create --redeploy`): create a new pending deployment with an existing deployment's config hash, a fresh secret snapshot and `base` set to the current active version. No client-side resolution is needed, so it also works from a machine without the repository.
+- **No redeploy**: every new deployment is created from source with `mttx deployment create`, so it always matches what is in Git. To pick up a changed secret, deploy again from the repository. To roll back, promote an earlier deployment.
 ## HTTP API
 
 Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint` constants in `mttx-api`, as it does for `getHealth` today. The rules:
@@ -824,7 +824,6 @@ Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint`
 | `GET /tenants/{tenant}/deployments/{version}/config` | `getDeploymentConfig` | – | `200 ResolvedConfig` | `404` |
 | `POST /tenants/{tenant}/deployments/{version}/approve` | `approveDeployment` (account only) | `{ force?: bool }` | `200 Deployment` | `403 approval-requires-account`, `409 not-pending \| stale-base` |
 | `POST /tenants/{tenant}/deployments/{version}/promote` | `promoteDeployment` (account only) | – | `200 Deployment` | `403 approval-requires-account`, `409 not-approved` |
-| `POST /tenants/{tenant}/deployments/{version}/redeploy` | `redeployDeployment` | `{ message? }` | `201 Deployment` | `422 missing-secrets` |
 | `GET /tenants/{tenant}/secrets` | `listSecrets` | – | `200 { items: [SecretInfo] }` | – |
 | `PUT /tenants/{tenant}/secrets/{name}` | `putSecret` | `{ value }` | `201` or `200 SecretInfo` | `422 invalid-secret` |
 | `DELETE /tenants/{tenant}/secrets/{name}` | `deleteSecret` | – | `204` | `404 secret-not-found` |
@@ -933,7 +932,7 @@ struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 | `mttx deployment promote <version>` | `promoteDeployment` |
 | `mttx deployment export [--tenant <id>] <version> <dir>` | `getDeploymentConfig` + `createFileDownloads` + parallel downloads, writes `mattrax.json` with `$file` paths rewritten to `files/<sha256>.<ext>`. The output is valid configuration, so it can be deployed again as is |
 | `mttx secret ls` | `listSecrets` |
-| `mttx secret create [name] [--redeploy \| --no-redeploy]` | `putSecret`; reads stdin when it is not a TTY and prompts with hidden input otherwise. If the active deployment references the secret, asks whether to `redeployDeployment` it |
+| `mttx secret create [name]` | `putSecret`; reads stdin when it is not a TTY and prompts with hidden input otherwise. If the active deployment references the secret, reminds the user to run `mttx deployment create` |
 | `mttx secret rm [name]` | `deleteSecret`; warns if the active deployment references it (its snapshot keeps working) |
 
 `download` is renamed to `export` to match `mttx policies export`.
