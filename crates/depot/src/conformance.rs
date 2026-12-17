@@ -91,8 +91,29 @@ fn account(email: &Email) -> Actor {
     }
 }
 
+use std::sync::{Mutex, OnceLock};
+
+fn fixture_prefix() -> &'static Mutex<String> {
+    static PREFIX: OnceLock<Mutex<String>> = OnceLock::new();
+    PREFIX.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// Build an identifier unique to this conformance run so the suite can be
+/// re-run against the same database without primary-key collisions.
+fn fixture_id(name: &str) -> &'static str {
+    let prefix = match fixture_prefix().lock() {
+        Ok(prefix) => prefix,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Box::leak(format!("{name}-{}", *prefix).into_boxed_str())
+}
+
 /// Run every backend-independent depot test against `depot`.
 pub async fn run(depot: &dyn Depot) {
+    *match fixture_prefix().lock() {
+        Ok(prefix) => prefix,
+        Err(poisoned) => poisoned.into_inner(),
+    } = TenantId::generate().to_string();
     ok(depot.health().await);
     assert!(!depot.kind().is_empty());
 
@@ -2745,7 +2766,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
 
     let cert = ok(depot
         .apple_certificate_create(NewAppleIssuedCertificate {
-            id: "apple-cert-device-1".to_owned(),
+            id: fixture_id("apple-cert-device-1").to_owned(),
             tenant_id: tenant.clone(),
             device_id: None,
             serial: format!("apple-serial-{}", TenantId::generate()),
@@ -2762,7 +2783,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let first = ok(depot
         .apple_device_authenticate(AppleAuthenticateInput {
             tenant_id: tenant.clone(),
-            new_device_id: "apple-dev-1".to_owned(),
+            new_device_id: fixture_id("apple-dev-1").to_owned(),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: cert.id.clone(),
             enrollment_id: Some("enroll-1".to_owned()),
@@ -2776,7 +2797,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             now,
         })
         .await);
-    assert_eq!(first.id, "apple-dev-1");
+    assert_eq!(first.id, fixture_id("apple-dev-1"));
     assert_eq!(first.tenant_id, tenant);
     assert_eq!(first.udid, "UDID-APPLE-1");
     assert_eq!(first.enrollment_id, Some("enroll-1".to_owned()));
@@ -2806,10 +2827,15 @@ async fn test_apple_devices(depot: &dyn Depot) {
         ok(depot.apple_certificate_get(&tenant, &cert.id).await),
         "bound certificate",
     );
-    assert_eq!(bound_cert.device_id, Some("apple-dev-1".to_owned()));
+    assert_eq!(
+        bound_cert.device_id,
+        Some(fixture_id("apple-dev-1").to_owned())
+    );
 
     assert_eq!(
-        ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+        ok(depot
+            .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+            .await),
         Some(first.clone())
     );
     assert_eq!(
@@ -2833,7 +2859,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         ok(depot
             .apple_device_token_update(
                 &tenant,
-                "apple-dev-1",
+                fixture_id("apple-dev-1"),
                 AppleTokenUpdateInput {
                     topic: "com.apple.mgmt.External.topic".to_owned(),
                     token: vec![1, 2, 3, 4],
@@ -2878,7 +2904,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let second = ok(depot
         .apple_device_authenticate(AppleAuthenticateInput {
             tenant_id: tenant.clone(),
-            new_device_id: "apple-dev-2".to_owned(),
+            new_device_id: fixture_id("apple-dev-2").to_owned(),
             udid: "UDID-APPLE-2".to_owned(),
             certificate_id: "cert-other".to_owned(),
             enrollment_id: Some("enroll-2".to_owned()),
@@ -2892,7 +2918,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             now: now2,
         })
         .await);
-    assert_eq!(second.id, "apple-dev-2");
+    assert_eq!(second.id, fixture_id("apple-dev-2"));
     assert_eq!(second.state, AppleDeviceState::Enrolling);
     assert_eq!(ok(depot.apple_device_count(&tenant).await), 2);
 
@@ -2908,8 +2934,11 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(page1.items.len(), 1);
-    assert_eq!(page1.items[0].id, "apple-dev-1");
-    assert_eq!(page1.next_cursor, Some("apple-dev-1".to_owned()));
+    assert_eq!(page1.items[0].id, fixture_id("apple-dev-1"));
+    assert_eq!(
+        page1.next_cursor,
+        Some(fixture_id("apple-dev-1").to_owned())
+    );
     let page2 = ok(depot
         .apple_device_list(
             &tenant,
@@ -2922,7 +2951,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(page2.items.len(), 1);
-    assert_eq!(page2.items[0].id, "apple-dev-2");
+    assert_eq!(page2.items[0].id, fixture_id("apple-dev-2"));
     assert_eq!(page2.next_cursor, None);
 
     let searched = ok(depot
@@ -2937,7 +2966,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(searched.items.len(), 1);
-    assert_eq!(searched.items[0].id, "apple-dev-2");
+    assert_eq!(searched.items[0].id, fixture_id("apple-dev-2"));
     let searched_serial = ok(depot
         .apple_device_list(
             &tenant,
@@ -2950,7 +2979,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(searched_serial.items.len(), 1);
-    assert_eq!(searched_serial.items[0].id, "apple-dev-2");
+    assert_eq!(searched_serial.items[0].id, fixture_id("apple-dev-2"));
     let enrolling = ok(depot
         .apple_device_list(
             &tenant,
@@ -2963,7 +2992,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(enrolling.items.len(), 1);
-    assert_eq!(enrolling.items[0].id, "apple-dev-2");
+    assert_eq!(enrolling.items[0].id, fixture_id("apple-dev-2"));
     let enrolled_list = ok(depot
         .apple_device_list(
             &tenant,
@@ -2976,15 +3005,22 @@ async fn test_apple_devices(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(enrolled_list.items.len(), 1);
-    assert_eq!(enrolled_list.items[0].id, "apple-dev-1");
+    assert_eq!(enrolled_list.items[0].id, fixture_id("apple-dev-1"));
 
     // Bootstrap token, facts, manifest, touch and push clearing.
     let now3 = now.add_minutes(3);
     assert!(ok(depot
-        .apple_device_set_bootstrap_token(&tenant, "apple-dev-1", Some(vec![7, 8]), now3)
+        .apple_device_set_bootstrap_token(
+            &tenant,
+            fixture_id("apple-dev-1"),
+            Some(vec![7, 8]),
+            now3
+        )
         .await));
     let updated = some(
-        ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+        ok(depot
+            .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+            .await),
         "bootstrap device",
     );
     assert_eq!(updated.bootstrap_token, Some(vec![7, 8]));
@@ -2993,11 +3029,13 @@ async fn test_apple_devices(depot: &dyn Depot) {
         .apple_device_set_bootstrap_token(&tenant, "missing", Some(vec![7]), now3)
         .await));
     assert!(ok(depot
-        .apple_device_set_bootstrap_token(&tenant, "apple-dev-1", None, now3)
+        .apple_device_set_bootstrap_token(&tenant, fixture_id("apple-dev-1"), None, now3)
         .await));
     assert_eq!(
         some(
-            ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+            ok(depot
+                .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+                .await),
             "device"
         )
         .bootstrap_token,
@@ -3009,14 +3047,16 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert!(ok(depot
         .apple_device_set_facts(
             &tenant,
-            "apple-dev-1",
+            fixture_id("apple-dev-1"),
             "{\"os\":\"18.1\"}",
             Some(&manifest),
             now4
         )
         .await));
     let updated = some(
-        ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+        ok(depot
+            .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+            .await),
         "facts device",
     );
     assert_eq!(updated.facts, "{\"os\":\"18.1\"}");
@@ -3029,11 +3069,13 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let now5 = now.add_minutes(5);
     let manifest2 = sha("apple-manifest-2");
     assert!(ok(depot
-        .apple_device_set_manifest(&tenant, "apple-dev-1", &manifest2, now5)
+        .apple_device_set_manifest(&tenant, fixture_id("apple-dev-1"), &manifest2, now5)
         .await));
     assert_eq!(
         some(
-            ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+            ok(depot
+                .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+                .await),
             "device"
         )
         .manifest_token,
@@ -3045,11 +3087,13 @@ async fn test_apple_devices(depot: &dyn Depot) {
 
     let now6 = now.add_minutes(6);
     assert!(ok(depot
-        .apple_device_touch(&tenant, "apple-dev-1", now6)
+        .apple_device_touch(&tenant, fixture_id("apple-dev-1"), now6)
         .await));
     assert_eq!(
         some(
-            ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+            ok(depot
+                .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+                .await),
             "device"
         )
         .last_check_in_at,
@@ -3060,10 +3104,12 @@ async fn test_apple_devices(depot: &dyn Depot) {
         .await));
 
     assert!(ok(depot
-        .apple_device_clear_push(&tenant, "apple-dev-1")
+        .apple_device_clear_push(&tenant, fixture_id("apple-dev-1"))
         .await));
     let cleared = some(
-        ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+        ok(depot
+            .apple_device_get(&tenant, fixture_id("apple-dev-1"))
+            .await),
         "cleared device",
     );
     assert_eq!(cleared.topic, None);
@@ -3076,7 +3122,12 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let now7 = now.add_minutes(7);
     let unenrolling = some(
         ok(depot
-            .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolling, now7)
+            .apple_device_set_state(
+                &tenant,
+                fixture_id("apple-dev-1"),
+                AppleDeviceState::Unenrolling,
+                now7,
+            )
             .await),
         "unenrolling device",
     );
@@ -3085,7 +3136,12 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let now8 = now.add_minutes(8);
     let unenrolled = some(
         ok(depot
-            .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolled, now8)
+            .apple_device_set_state(
+                &tenant,
+                fixture_id("apple-dev-1"),
+                AppleDeviceState::Unenrolled,
+                now8,
+            )
             .await),
         "unenrolled device",
     );
@@ -3100,7 +3156,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
 
     let checked_out = some(
         ok(depot
-            .apple_device_checkout(&tenant, "apple-dev-2", now8)
+            .apple_device_checkout(&tenant, fixture_id("apple-dev-2"), now8)
             .await),
         "checked out device",
     );
@@ -3133,7 +3189,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             now: now9,
         })
         .await);
-    assert_eq!(reauthenticated.id, "apple-dev-1");
+    assert_eq!(reauthenticated.id, fixture_id("apple-dev-1"));
     assert_eq!(reauthenticated.created_at, now);
     assert_eq!(reauthenticated.state, AppleDeviceState::Enrolling);
     assert_eq!(
@@ -3157,7 +3213,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(reauthenticated.last_check_in_at, Some(now9));
     let checked_out1 = some(
         ok(depot
-            .apple_device_checkout(&tenant, "apple-dev-1", now.add_minutes(10))
+            .apple_device_checkout(&tenant, fixture_id("apple-dev-1"), now.add_minutes(10))
             .await),
         "checked out first device",
     );
@@ -3168,7 +3224,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let channel = ok(depot
         .apple_user_channel_upsert(NewAppleUserChannel {
             tenant_id: tenant.clone(),
-            device_id: "apple-dev-1".to_owned(),
+            device_id: fixture_id("apple-dev-1").to_owned(),
             user_id: "user-1".to_owned(),
             enrollment_id: Some("enroll-1".to_owned()),
             user_short_name: Some("bob".to_owned()),
@@ -3181,7 +3237,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         })
         .await);
     assert_eq!(channel.tenant_id, tenant);
-    assert_eq!(channel.device_id, "apple-dev-1");
+    assert_eq!(channel.device_id, fixture_id("apple-dev-1"));
     assert_eq!(channel.user_id, "user-1");
     assert_eq!(channel.enrollment_id, Some("enroll-1".to_owned()));
     assert_eq!(channel.user_short_name, Some("bob".to_owned()));
@@ -3197,7 +3253,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let updated_channel = ok(depot
         .apple_user_channel_upsert(NewAppleUserChannel {
             tenant_id: tenant.clone(),
-            device_id: "apple-dev-1".to_owned(),
+            device_id: fixture_id("apple-dev-1").to_owned(),
             user_id: "user-1".to_owned(),
             enrollment_id: Some("enroll-1b".to_owned()),
             user_short_name: Some("bobby".to_owned()),
@@ -3228,7 +3284,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     ok(depot
         .apple_user_channel_upsert(NewAppleUserChannel {
             tenant_id: tenant.clone(),
-            device_id: "apple-dev-1".to_owned(),
+            device_id: fixture_id("apple-dev-1").to_owned(),
             user_id: "user-2".to_owned(),
             enrollment_id: None,
             user_short_name: Some("alice".to_owned()),
@@ -3240,28 +3296,30 @@ async fn test_apple_devices(depot: &dyn Depot) {
             now: channel_time2,
         })
         .await);
-    let channels = ok(depot.apple_user_channel_list(&tenant, "apple-dev-1").await);
+    let channels = ok(depot
+        .apple_user_channel_list(&tenant, fixture_id("apple-dev-1"))
+        .await);
     assert_eq!(channels.len(), 2);
     assert_eq!(channels[0].user_id, "user-1");
     assert_eq!(channels[1].user_id, "user-2");
     assert_eq!(
         ok(depot
-            .apple_user_channel_get(&tenant, "apple-dev-1", "user-1")
+            .apple_user_channel_get(&tenant, fixture_id("apple-dev-1"), "user-1")
             .await),
         Some(updated_channel.clone())
     );
     assert_eq!(
         ok(depot
-            .apple_user_channel_get(&tenant, "apple-dev-1", "missing")
+            .apple_user_channel_get(&tenant, fixture_id("apple-dev-1"), "missing")
             .await),
         None
     );
     assert!(ok(depot
-        .apple_user_channel_clear_push(&tenant, "apple-dev-1", "user-1")
+        .apple_user_channel_clear_push(&tenant, fixture_id("apple-dev-1"), "user-1")
         .await));
     let cleared_channel = some(
         ok(depot
-            .apple_user_channel_get(&tenant, "apple-dev-1", "user-1")
+            .apple_user_channel_get(&tenant, fixture_id("apple-dev-1"), "user-1")
             .await),
         "cleared channel",
     );
@@ -3270,7 +3328,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(cleared_channel.push_magic, None);
     assert!(cleared_channel.configured);
     assert!(!ok(depot
-        .apple_user_channel_clear_push(&tenant, "apple-dev-1", "missing")
+        .apple_user_channel_clear_push(&tenant, fixture_id("apple-dev-1"), "missing")
         .await));
 }
 
@@ -3280,7 +3338,7 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
     let token_sha256 = unique_bytes();
     let enrollment = ok(depot
         .apple_enrollment_create(NewAppleEnrollment {
-            id: "apple-enrollment-1".to_owned(),
+            id: fixture_id("apple-enrollment-1").to_owned(),
             tenant_id: tenant.clone(),
             token_sha256,
             expires_at: now.add_days(7),
@@ -3288,7 +3346,7 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
             created_at: now,
         })
         .await);
-    assert_eq!(enrollment.id, "apple-enrollment-1");
+    assert_eq!(enrollment.id, fixture_id("apple-enrollment-1"));
     assert_eq!(enrollment.tenant_id, tenant);
     assert_eq!(enrollment.token_sha256, token_sha256.to_vec());
     assert_eq!(enrollment.expires_at, now.add_days(7));
@@ -3303,10 +3361,10 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
         None
     );
     assert!(ok(depot
-        .apple_enrollment_delete(&tenant, "apple-enrollment-1")
+        .apple_enrollment_delete(&tenant, fixture_id("apple-enrollment-1"))
         .await));
     assert!(!ok(depot
-        .apple_enrollment_delete(&tenant, "apple-enrollment-1")
+        .apple_enrollment_delete(&tenant, fixture_id("apple-enrollment-1"))
         .await));
     assert_eq!(
         ok(depot.apple_enrollment_get_by_token(&token_sha256).await),
@@ -3319,7 +3377,7 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
         .apple_scep_challenge_create(NewAppleScepChallenge {
             challenge_sha256: challenge,
             tenant_id: tenant.clone(),
-            enrollment_id: "apple-enrollment-1".to_owned(),
+            enrollment_id: fixture_id("apple-enrollment-1").to_owned(),
             expires_at,
             created_at: now,
         })
@@ -3330,7 +3388,7 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
     );
     assert_eq!(consumed.challenge_sha256, challenge.to_vec());
     assert_eq!(consumed.tenant_id, tenant);
-    assert_eq!(consumed.enrollment_id, "apple-enrollment-1");
+    assert_eq!(consumed.enrollment_id, fixture_id("apple-enrollment-1"));
     assert_eq!(consumed.expires_at, expires_at);
     assert_eq!(consumed.consumed_at, Some(now));
     assert_eq!(consumed.created_at, now);
@@ -3346,7 +3404,7 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
         .apple_scep_challenge_create(NewAppleScepChallenge {
             challenge_sha256: expired,
             tenant_id: tenant.clone(),
-            enrollment_id: "apple-enrollment-1".to_owned(),
+            enrollment_id: fixture_id("apple-enrollment-1").to_owned(),
             expires_at: now.add_minutes(-1),
             created_at: now.add_minutes(-2),
         })
@@ -3417,7 +3475,7 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
     let serial = format!("apple-cert-serial-{}", TenantId::generate());
     let certificate = ok(depot
         .apple_certificate_create(NewAppleIssuedCertificate {
-            id: "apple-cert-1".to_owned(),
+            id: fixture_id("apple-cert-1").to_owned(),
             tenant_id: tenant.clone(),
             device_id: None,
             serial: serial.clone(),
@@ -3441,7 +3499,9 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
         None
     );
     assert_eq!(
-        ok(depot.apple_certificate_get(&tenant, "apple-cert-1").await),
+        ok(depot
+            .apple_certificate_get(&tenant, fixture_id("apple-cert-1"))
+            .await),
         Some(certificate.clone())
     );
     assert_eq!(
@@ -3449,10 +3509,12 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
         None
     );
     assert!(ok(depot
-        .apple_certificate_bind_device(&tenant, "apple-cert-1", "apple-device-a")
+        .apple_certificate_bind_device(&tenant, fixture_id("apple-cert-1"), "apple-device-a")
         .await));
     let bound = some(
-        ok(depot.apple_certificate_get(&tenant, "apple-cert-1").await),
+        ok(depot
+            .apple_certificate_get(&tenant, fixture_id("apple-cert-1"))
+            .await),
         "bound certificate",
     );
     assert_eq!(bound.device_id, Some("apple-device-a".to_owned()));
@@ -3474,7 +3536,9 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
         0
     );
     let revoked = some(
-        ok(depot.apple_certificate_get(&tenant, "apple-cert-1").await),
+        ok(depot
+            .apple_certificate_get(&tenant, fixture_id("apple-cert-1"))
+            .await),
         "revoked certificate",
     );
     assert_eq!(revoked.revoked_at, Some(now3));
@@ -3489,11 +3553,11 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
 async fn test_apple_commands(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Apple Commands").await;
     let now = apple_timestamp("2026-03-04T00:00:00Z");
-    let device_id = "apple-device-commands";
+    let device_id = fixture_id("apple-device-commands");
 
     let first = ok(depot
         .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-1".to_owned(),
+            id: fixture_id("apple-cmd-1").to_owned(),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
             user_id: None,
@@ -3509,7 +3573,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
 
     let user_command = ok(depot
         .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-user".to_owned(),
+            id: fixture_id("apple-cmd-user").to_owned(),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
             user_id: Some("user-1".to_owned()),
@@ -3522,7 +3586,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
 
     let second = ok(depot
         .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-2".to_owned(),
+            id: fixture_id("apple-cmd-2").to_owned(),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
             user_id: None,
@@ -3531,20 +3595,20 @@ async fn test_apple_commands(depot: &dyn Depot) {
             created_at: now.add_seconds(1),
         })
         .await);
-    assert_eq!(second.id, "apple-cmd-2");
+    assert_eq!(second.id, fixture_id("apple-cmd-2"));
 
     let now2 = now.add_minutes(1);
     let delivered = some(
         ok(depot.apple_command_next(&tenant, device_id, now2).await),
         "first delivered command",
     );
-    assert_eq!(delivered.id, "apple-cmd-1");
+    assert_eq!(delivered.id, fixture_id("apple-cmd-1"));
     assert_eq!(delivered.state, "delivered");
     assert_eq!(delivered.delivered_at, Some(now2));
     assert_eq!(delivered.acknowledged_at, None);
     assert_eq!(
         ok(depot.apple_command_next(&tenant, device_id, now2).await).map(|command| command.id),
-        Some("apple-cmd-2".to_owned())
+        Some(fixture_id("apple-cmd-2").to_owned())
     );
     assert_eq!(
         ok(depot.apple_command_next(&tenant, device_id, now2).await),
@@ -3555,7 +3619,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert!(ok(depot
         .apple_command_complete(
             &tenant,
-            "apple-cmd-1",
+            fixture_id("apple-cmd-1"),
             "acknowledged",
             Some("{\"ok\":true}"),
             now3
@@ -3564,7 +3628,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert!(!ok(depot
         .apple_command_complete(
             &tenant,
-            "apple-cmd-1",
+            fixture_id("apple-cmd-1"),
             "acknowledged",
             Some("{\"ok\":true}"),
             now3
@@ -3576,9 +3640,9 @@ async fn test_apple_commands(depot: &dyn Depot) {
 
     let listed = ok(depot.apple_command_list(&tenant, device_id).await);
     assert_eq!(listed.len(), 3);
-    assert_eq!(listed[0].id, "apple-cmd-user");
-    assert_eq!(listed[1].id, "apple-cmd-1");
-    assert_eq!(listed[2].id, "apple-cmd-2");
+    assert_eq!(listed[0].id, fixture_id("apple-cmd-user"));
+    assert_eq!(listed[1].id, fixture_id("apple-cmd-1"));
+    assert_eq!(listed[2].id, fixture_id("apple-cmd-2"));
     assert_eq!(listed[1].state, "acknowledged");
     assert_eq!(listed[1].acknowledged_at, Some(now3));
     assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
@@ -3592,7 +3656,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     let key_secret = secret("apple-apns-key");
     let created = ok(depot
         .apple_apns_request_create(NewAppleApnsRequest {
-            id: "apple-apns-1".to_owned(),
+            id: fixture_id("apple-apns-1").to_owned(),
             tenant_id: tenant.clone(),
             apple_id: "apple-id-1".to_owned(),
             certificate_secret_name: cert_secret.clone(),
@@ -3605,7 +3669,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
             created_at: now,
         })
         .await);
-    assert_eq!(created.id, "apple-apns-1");
+    assert_eq!(created.id, fixture_id("apple-apns-1"));
     assert_eq!(created.tenant_id, tenant);
     assert_eq!(created.apple_id, "apple-id-1");
     assert_eq!(created.certificate_secret_name, cert_secret);
@@ -3628,7 +3692,9 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert_eq!(created.completed_at, None);
 
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
+        ok(depot
+            .apple_apns_request_get(&tenant, fixture_id("apple-apns-1"))
+            .await),
         Some(created)
     );
     assert_eq!(
@@ -3637,7 +3703,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     );
     assert_eq!(
         ok(depot
-            .apple_apns_request_get(&TenantId::generate(), "apple-apns-1")
+            .apple_apns_request_get(&TenantId::generate(), fixture_id("apple-apns-1"))
             .await),
         None
     );
@@ -3645,7 +3711,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     let now2 = now.add_minutes(1);
     ok(depot
         .apple_apns_request_create(NewAppleApnsRequest {
-            id: "apple-apns-2".to_owned(),
+            id: fixture_id("apple-apns-2").to_owned(),
             tenant_id: tenant.clone(),
             apple_id: "apple-id-2".to_owned(),
             certificate_secret_name: cert_secret.clone(),
@@ -3660,14 +3726,14 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
         .await);
     let listed = ok(depot.apple_apns_request_list(&tenant).await);
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].id, "apple-apns-2");
-    assert_eq!(listed[1].id, "apple-apns-1");
+    assert_eq!(listed[0].id, fixture_id("apple-apns-2"));
+    assert_eq!(listed[1].id, fixture_id("apple-apns-1"));
 
     let now3 = now.add_minutes(2);
     assert!(ok(depot
         .apple_apns_request_update_worker(
             &tenant,
-            "apple-apns-1",
+            fixture_id("apple-apns-1"),
             "link-1b",
             "poll-1b",
             "https://example.test/verify-1b",
@@ -3678,7 +3744,9 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
         .apple_apns_request_update_worker(&tenant, "missing", "l", "p", "u", now3)
         .await));
     let updated = some(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
+        ok(depot
+            .apple_apns_request_get(&tenant, fixture_id("apple-apns-1"))
+            .await),
         "updated APNs request",
     );
     assert_eq!(updated.link_id, "link-1b");
@@ -3691,7 +3759,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert!(ok(depot
         .apple_apns_request_set_state(
             &tenant,
-            "apple-apns-1",
+            fixture_id("apple-apns-1"),
             "awaiting_apple",
             Some(&plist),
             now4
@@ -3701,7 +3769,9 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
         .apple_apns_request_set_state(&tenant, "missing", "failed", None, now4)
         .await));
     let updated = some(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
+        ok(depot
+            .apple_apns_request_get(&tenant, fixture_id("apple-apns-1"))
+            .await),
         "state APNs request",
     );
     assert_eq!(updated.state, "awaiting_apple");
@@ -3714,7 +3784,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert!(ok(depot
         .apple_apns_request_complete(
             &tenant,
-            "apple-apns-1",
+            fixture_id("apple-apns-1"),
             "com.apple.mgmt.External.topic",
             "fingerprint-1",
             not_before,
@@ -3730,7 +3800,9 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
         )
         .await));
     let completed = some(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
+        ok(depot
+            .apple_apns_request_get(&tenant, fixture_id("apple-apns-1"))
+            .await),
         "completed APNs request",
     );
     assert_eq!(completed.state, "imported");
@@ -3747,14 +3819,14 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert_eq!(completed.updated_at, now5);
 
     assert!(ok(depot
-        .apple_apns_request_delete(&tenant, "apple-apns-2")
+        .apple_apns_request_delete(&tenant, fixture_id("apple-apns-2"))
         .await));
     assert!(!ok(depot
-        .apple_apns_request_delete(&tenant, "apple-apns-2")
+        .apple_apns_request_delete(&tenant, fixture_id("apple-apns-2"))
         .await));
     let listed = ok(depot.apple_apns_request_list(&tenant).await);
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, "apple-apns-1");
+    assert_eq!(listed[0].id, fixture_id("apple-apns-1"));
 }
 
 async fn test_apple_purge(depot: &dyn Depot) {
