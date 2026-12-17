@@ -1708,8 +1708,21 @@ async fn test_android_enrollment_concurrency(depot: &dyn Depot) {
         1,
         "the losing completion should report a consumed session: {outcomes:?}"
     );
-    assert!(ok(depot.device_get(&tenant, &first_device).await).is_some());
-    assert_eq!(ok(depot.device_get(&tenant, &second_device).await), None);
+    let winner = outcomes
+        .iter()
+        .find_map(|outcome| match outcome {
+            EnrollmentCompleteOutcome::Enrolled { device, .. } => Some(device.id.clone()),
+            _ => None,
+        })
+        .expect("one completion should have enrolled a device");
+    assert!(winner == first_device || winner == second_device);
+    assert!(ok(depot.device_get(&tenant, &winner).await).is_some());
+    let loser = if winner == first_device {
+        &second_device
+    } else {
+        &first_device
+    };
+    assert_eq!(ok(depot.device_get(&tenant, loser).await), None);
 
     // A one-time enrollment token can only complete one session even if two
     // distinct keys started sessions with it before completion.
