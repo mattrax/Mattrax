@@ -1,0 +1,22 @@
+{
+  "name": "@mattrax/workspace",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @mattrax/web dev",
+    "build": "pnpm --filter @mattrax/web build",
+    "typecheck": "tsc --noEmit -p packages/ui/tsconfig.json && pnpm --filter @mattrax/web typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=12.21.0"
+  },
+  "packageManager": "pnpm@12.21.0"
+}

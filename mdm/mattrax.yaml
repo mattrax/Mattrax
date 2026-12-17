@@ -3,7 +3,7 @@ tenant:
   # server: http://localhost:3000 # Omit if Mattrax Cloud
   name: Acme School Inc.
   # Allow's including files, these should end up in storage depot
-  icon: !File ../apps/mattrax/assets/favicon.ico # This yaml property will become a reference to an asset on the storage depot. Preferably CAS so hashed by it's content.
+  icon: !File ../apps/mattrax/web/public/favicon.ico # This yaml property will become a reference to an asset on the storage depot. Preferably CAS so hashed by it's content.
   # domain: https://acme-inc.mattrax.app
   support:
     name: Oscar Beaumont

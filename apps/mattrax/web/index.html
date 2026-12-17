@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#e9e9e6" />
+    <link rel="icon" href="/favicon.ico" />
+    <title>Mattrax</title>
+    <style>
+      html {
+        background: #e9e9e6;
+      }
+      html.dark {
+        background: #10100f;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var store = window.localStorage;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          var colours = { light: "#e9e9e6", dark: "#10100f" };
+          var stored = store.getItem("mattrax:theme") || "system";
+          var preference = stored === "light" || stored === "dark" ? stored : "system";
+          var dark =
+            preference === "dark" ||
+            (preference === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var theme = dark ? "dark" : "light";
+          root.classList.toggle("dark", dark);
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          if (meta) meta.setAttribute("content", colours[theme]);
+        } catch (error) {
+          document.documentElement.classList.remove("dark");
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

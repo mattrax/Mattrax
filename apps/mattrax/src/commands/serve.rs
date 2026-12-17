@@ -8,10 +8,9 @@ use lexopt::prelude::*;
 use mttx_api_backend::{ApiState, android_admin, management, purge, router, worker};
 use mttx_depot::Depot;
 use mttx_storage::Storage;
-use ruse::{
-    Body, Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status,
-};
+use ruse::{Body, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
+use ruse_static::StaticAssets;
 
 use super::{Command, print_command_help};
 use crate::error::{Error, Usage};
@@ -22,7 +21,10 @@ const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 #[cfg(not(debug_assertions))]
 const DEFAULT_DATA_DIR: &str = "/opt/mattrax";
 
-const FAVICON: &[u8] = include_bytes!("../../assets/favicon.ico");
+#[cfg(not(debug_assertions))]
+mod embedded_web {
+    include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+}
 
 pub const COMMAND: Command = Command {
     name: "serve",
@@ -31,21 +33,22 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-/// GET /favicon.ico: serve the Mattrax icon.
-///
-/// Registered after the document is generated, so it is not part of the API
-/// contract.
-fn favicon() -> ErasedEndpoint {
-    Endpoint::<(), Response<status::Code<200>, Bytes>>::get("getFavicon", "/favicon.ico")
-        .responses(
-            Response::<status::Code<200>, Bytes>::new()
-                .content_type("image/x-icon")
-                .header("cache-control", "public, max-age=604800"),
-        )
-        .handle(|_request| async { Ok(Responses::new(ruse::bytes::Bytes::from_static(FAVICON))) })
+/// The built auth UI, served from disk in debug builds and embedded in release
+/// builds.
+fn static_assets() -> StaticAssets {
+    #[cfg(debug_assertions)]
+    let assets = StaticAssets::disk(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web/dist"));
+
+    #[cfg(not(debug_assertions))]
+    let assets = StaticAssets::embedded(embedded_web::WEB_ASSETS);
+
+    assets
+        .exclude_prefix("/oauth")
+        .exclude_prefix("/auth")
+        .exclude_prefix("/mdm")
 }
 
-/// GET /: send visitors to the API reference until there is a landing page.
+/// GET /: send visitors to the sign-in UI.
 ///
 /// Registered after the document is generated, so the redirect is not part of
 /// the API contract.
@@ -53,7 +56,7 @@ fn root() -> ErasedEndpoint {
     Endpoint::<(), Response<status::Code<302>, ()>>::get("getRoot", "/")
         .responses(
             Response::<status::Code<302>, ()>::new()
-                .header("location", "/api/docs")
+                .header("location", "/login")
                 .no_content(),
         )
         .handle(|_request| async { Ok(Responses::new(())) })
@@ -315,9 +318,9 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     let router = router
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
-        .with(favicon())
         .with(well_known(Arc::clone(&state)))
         .with(root());
+    let router = static_assets().attach(router);
 
     // Bind first so a bad address fails before the startup banner.
     let listener = tokio::net::TcpListener::bind(listen)
@@ -332,6 +335,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     );
 
     println!("listening on http://{listen}");
+    println!("login: http://{listen}/login");
     println!("docs: http://{listen}/api/docs");
 
     tokio::select! {
