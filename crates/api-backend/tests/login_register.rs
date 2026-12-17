@@ -467,3 +467,76 @@ async fn open_registration_scopes_tenants_to_their_owner() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("tenant-not-found"), "{body}");
 }
+
+#[tokio::test]
+async fn passkey_options_issue_challenges_and_verify_consumes_them() {
+    let app = setup(Registration::Disabled, None, true, fixed_time()).await;
+    let (cookie, csrf) = sign_in_email(&app, "alice@example.com").await;
+    let headers = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+
+    // Missing email is rejected for sign-in discovery.
+    let (status, _, body) = post_json(
+        &app,
+        "/auth/passkey/options",
+        &headers,
+        serde_json::json!({ "mode": "login" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("email-required"), "{body}");
+
+    // A signed-in account can start passkey registration.
+    let (status, response_headers, body) = post_json(
+        &app,
+        "/auth/passkey/options",
+        &[("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())],
+        serde_json::json!({ "mode": "register" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(header(&response_headers, "cache-control"), Some("no-store"));
+    let options = json(&body);
+    let challenge_id = options["challenge_id"]
+        .as_str()
+        .expect("challenge id")
+        .to_owned();
+    assert!(!challenge_id.is_empty());
+    assert_eq!(options["publicKey"]["rp"]["id"], "mattrax.test");
+    assert_eq!(options["publicKey"]["rp"]["name"], "Mattrax");
+    assert_eq!(options["publicKey"]["user"]["name"], "alice@example.com");
+    assert!(options["publicKey"]["challenge"].is_string());
+
+    // A malformed verification response consumes the challenge and fails.
+    let (status, _, body) = post_json(
+        &app,
+        "/auth/passkey/verify",
+        &headers,
+        serde_json::json!({ "challenge_id": challenge_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains("invalid passkey registration response"),
+        "{body}"
+    );
+    let (status, _, body) = post_json(
+        &app,
+        "/auth/passkey/verify",
+        &headers,
+        serde_json::json!({ "challenge_id": challenge_id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("invalid-challenge"), "{body}");
+
+    // Verification also requires a CSRF token pair before consuming a challenge.
+    let (status, _, body) = post_json(
+        &app,
+        "/auth/passkey/verify",
+        &[("cookie", cookie.as_str())],
+        serde_json::json!({ "challenge_id": "missing" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("csrf-failed"), "{body}");
+}
