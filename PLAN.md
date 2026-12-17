@@ -148,8 +148,16 @@ pub trait Depot: Send + Sync {
 
     // Tenants
     async fn tenant_create(&self, tenant: NewTenant, owner: &Email, owner_token: Option<NewPersonalToken>) -> Result<TenantCreate, Error>;
-    async fn tenant_list_for(&self, email: &Email) -> Result<Vec<Tenant>, Error>;
+    /// Active tenants only unless include_deleted is set.
+    async fn tenant_list_for(&self, email: &Email, include_deleted: bool) -> Result<Vec<Tenant>, Error>;
+    /// Active tenants only. A deleted tenant returns None, same as a missing or unauthorised one.
     async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
+    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
+    /// Atomically claims due tenants so only one replica works on each.
+    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
+    /// Deletes every depot row for a claimed tenant in one transaction.
+    async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
 
     // Auth: see "Authentication"
     async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
@@ -194,6 +202,22 @@ pub enum TenantCreate {
     EmailLimitReached { max: u32 },
 }
 
+pub enum TenantDelete {
+    Deleted(Tenant),
+    /// Missing, not an account, or already deleted.
+    NotFound,
+}
+
+pub enum TenantRestore {
+    Restored(Tenant),
+    /// Missing, not an account, or purged.
+    NotFound,
+    /// The tenant is active already.
+    NotDeleted,
+    /// Past the 30-day window or a purge has begun.
+    Expired,
+}
+
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
@@ -235,11 +259,13 @@ Dependency direction: `mttx-domain` ← `mttx-config`, `mttx-depot`, `mttx-api` 
 
 ```sql
 CREATE TABLE tenants (
-  id              TEXT PRIMARY KEY,          -- tnt_<ulid>
-  name            TEXT NOT NULL,
-  latest_version  INTEGER NOT NULL DEFAULT 0, -- last allocated deployment version
-  active_version  INTEGER NULL,              -- FK to deployments(tenant_id, version)
-  created_at      TEXT NOT NULL
+  id               TEXT PRIMARY KEY,         -- tnt_<ulid>
+  name             TEXT NOT NULL,
+  latest_version   INTEGER NOT NULL DEFAULT 0, -- last allocated deployment version
+  active_version   INTEGER NULL,             -- FK to deployments(tenant_id, version)
+  created_at       TEXT NOT NULL,
+  deleted_at        TEXT NULL,               -- set on soft delete; purge due at deleted_at + 30 days
+  purge_started_at  TEXT NULL                -- set when a worker claims the purge; stale after an hour
 );
 
 CREATE TABLE deployments (
@@ -322,6 +348,10 @@ MySQL uses the same tables with `VARCHAR`/`LONGBLOB`/`DATETIME(6)` types and `ut
 - **`secret_put`**: an upsert. Comparing the `created_at` that comes back with the current time tells `Created` and `Replaced` apart, or the backend can try an insert and fall back to an update.
 - **`session_refresh`**: one transaction. If `refresh_tokens.used_at` is set, revoke the session and return `Reused`. Otherwise mark the token used and insert the next refresh token and access token. Two concurrent refreshes of the same token: one succeeds, the other sees it used and revokes the session, which is why the CLI serialises them.
 - **`token_authenticate`**: a personal token checks `api_tokens` with `kind = 'personal'`; an access token joins `sessions` and requires `revoked_at IS NULL` and `sessions.expires_at > now`.
+- **`tenant_delete`**: `UPDATE tenants SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM tenant_accounts WHERE tenant_id = ? AND email = ?)`. No data is touched. Login tokens are email-wide and stay valid for other tenants.
+- **`tenant_restore`**: in one transaction, check the caller is in `tenant_accounts`, then `UPDATE tenants SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND purge_started_at IS NULL AND deleted_at > ?`. Refuse with `Expired` once the window has passed or a purge has started.
+- **`tenant_claim_purge`**: in one transaction, finds up to `limit` tenants with `deleted_at <= now - 30 days` and (`purge_started_at IS NULL` or `purge_started_at < now - 1 hour`), and claims each with `UPDATE tenants SET purge_started_at = ? WHERE id = ? AND (purge_started_at IS NULL OR purge_started_at < ?)`, skipping any row another replica claimed first. Returns the claimed ids.
+- **`tenant_purge_finish`**: deletes the tenant's rows in one transaction (deployments, deployment secrets/files/accounts, secrets, files, tenant accounts, the tenant). Storage is deleted before this; if storage deletion fails, the claim goes stale after an hour and is retried. All deletes are idempotent.
 - **`file_missing`**: one `SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN (...)`, with the difference computed in Rust. The upload flow then checks the remaining hashes against storage with `head` before issuing upload targets.
 
 ### Migrations
@@ -355,14 +385,15 @@ Uploads are the slowest part of `mttx deployment create`, so the client works ou
 4. **Ask what is missing, in one call.** `createFileUploads` takes `[{ sha256, size }]`, up to 1,000 per request. The server returns an upload target only for hashes it doesn't have:
    - A hash already in the tenant's `files` table is skipped.
    - A hash missing from the table gets a `Storage::head` lookup, with the lookups run concurrently. If the blob exists with the right size, for example after an earlier run was interrupted, the server records it and skips it.
-   - Everything else gets a short-lived upload target.
+   - Everything else gets a short-lived upload target: a single `PUT` for files up to 5 GiB, or a multipart upload for larger files on S3 storage (see [Large files](#large-files)).
 
    A re-run after a failure only sends what didn't finish. A deployment that changes nothing but YAML uploads no files.
-5. **Upload in parallel.** Up to `--jobs` uploads run at once (default 8, also `MTTX_UPLOAD_JOBS`):
-   - The largest files start first, so one big installer doesn't start last and hold up the finish.
+5. **Upload in parallel.** Up to `--jobs` transfers run at once (default 8, also `MTTX_UPLOAD_JOBS`). Multipart parts share the same pool:
+   - The largest files start first, so one big installer doesn't start last and hold up the finish. Parts of a multipart upload are scheduled as soon as the target is created, largest remaining parts first.
    - Bodies stream from disk with an exact `Content-Length`.
    - Network errors and `5xx` responses are retried three times with exponential backoff and jitter.
-   - If targets expire mid-run (a `403` from S3 or the server), the client asks `createFileUploads` once more for the files that are left.
+   - If targets expire mid-run (a `403` from S3 or the server), the client asks `createFileUploads` once more for the files that are left (for multipart, it requests fresh part URLs).
+   - After all parts of a multipart upload succeed, the client calls the complete endpoint with the part ETags. If the upload is cancelled with Ctrl-C or fails for good, it calls the abort endpoint best effort.
    - Progress is one overall bar plus a line per active file. Ctrl-C stops in-flight uploads and exits without creating a deployment.
 6. **Create the deployment.** The resolved config is small and goes inline in `createDeployment`. The server stores it by content hash, so an unchanged config costs nothing. Uploads that went straight to S3 never pass through the server, so before calling `deployment_create`, the server looks up each referenced hash that isn't recorded yet (`Storage::head`) and records the ones that exist. Anything still missing is returned as `422 missing-files`.
 
@@ -370,22 +401,62 @@ Uploads are the slowest part of `mttx deployment create`, so the client works ou
 
 ```rust
 /// Where and how to upload one file. The client sends exactly this request; it does not build URLs itself.
-struct UploadTarget {
+enum UploadTarget {
+    /// One presigned `PUT`, for files up to 5 GiB.
+    Single(SingleUpload),
+    /// A multipart upload, for larger files on S3 storage.
+    Multipart(MultipartUpload),
+}
+
+struct SingleUpload {
     sha256: Sha256,
-    /// Always `PUT` today.
-    method: UploadMethod,
     url: String,
     /// Headers that must be sent unchanged, because they are covered by the signature.
     headers: BTreeMap<String, String>,
+    expires_at: Timestamp,
+}
+
+struct MultipartUpload {
+    sha256: Sha256,
+    size: u64,
+    /// Opaque to the client. Encodes the tenant, sha256, size, S3 upload id and expiry under an HMAC.
+    upload_id: String,
+    part_size: u64,
+    part_count: u32,
     expires_at: Timestamp,
 }
 ```
 
 The client handles every target the same way, so it doesn't need to know which storage backend the server uses.
 
-- **S3 storage**: presigned S3 `PutObject` URLs, valid for 15 minutes. The signature covers `content-length` and `x-amz-checksum-sha256` (the base64 digest), so S3 itself rejects a body that doesn't match its hash. A content-addressed key can never hold the wrong bytes, and the server never has to read the upload. Files can be up to 5 GiB, the S3 single-PUT limit.
+- **S3 storage**: presigned S3 `PutObject` URLs, valid for 15 minutes, for files up to 5 GiB. The signature covers `content-length` and `x-amz-checksum-sha256` (the base64 digest), so S3 itself rejects a body that doesn't match its hash. A content-addressed key can never hold the wrong bytes, and the server never has to read the upload.
 - **Filesystem storage**: the server signs its own URLs, which point at `PUT /api/v1/blobs/{token}`. The token is `base64url(payload).base64url(hmac)`, where the payload is `{ op, tenant, sha256, size, exp }`. The HMAC key is derived from `MATTRAX_SECRET_KEY` with HKDF (`info = "mattrax blob url v1"`), so the encryption key is never used directly. The route checks the token, then streams the body to a temporary file while hashing it, checks the size and hash, and atomically renames the file into its content-addressed key. When storage is S3, the route stays in the OpenAPI document but returns `404 blob-route-disabled`.
 - URLs are absolute and built from `MATTRAX_PUBLIC_URL`. When it isn't set, the server builds them from the listen address. Per-tenant domains (see the TODO) will need the same setting.
+
+### Large files
+
+S3 limits a single `PutObject` to 5 GiB. Larger files on S3 storage use a multipart upload:
+
+1. `createFileUploads` returns a `MultipartUpload` target. The server chooses `part_size` so there are at most 10,000 parts and each part is at least 5 MiB (for example 64 MiB, scaled up for very large files). The S3 object limit of 5 TiB is the server's maximum file size; larger files get `413 file-too-large`.
+2. `POST /tenants/{tenant}/files/uploads/{upload_id}/parts` with `{ parts: [part_number] }` returns presigned `UploadPart` requests, each signed with the part's `content-length` and its own `x-amz-checksum-sha256`. The client can request parts in batches as it is ready to send them.
+3. The client uploads parts in parallel, out of order if needed, and collects each `ETag`. It retries individual parts on failure.
+4. `POST /tenants/{tenant}/files/uploads/{upload_id}/complete` with `{ parts: [{ part_number, etag }] }` completes the S3 upload. The server checks every part number is present, calls `CompleteMultipartUpload`, then streams the finished object once to verify its full sha256 (per-part checksums alone cover each part, not the whole file). On a mismatch it deletes the object and returns `422 hash-mismatch`. On success it records the file and returns `200 FileInfo`.
+5. `DELETE /tenants/{tenant}/files/uploads/{upload_id}` aborts the upload. The CLI calls it best effort on failure or Ctrl-C. Operators should also set an S3 bucket lifecycle rule that aborts incomplete multipart uploads after a day, for clients that die without aborting.
+
+`upload_id` is an HMAC-signed token containing the S3 upload id, tenant, sha256, size and expiry (24 hours), using the same derived key as blob URLs. The server therefore holds no multipart state of its own and can validate every part, complete or abort request. If a part URL expires, the client requests a new one for the same upload. Multipart uploads are not resumed across CLI runs in the first version: a re-run starts a new upload, and the lifecycle rule cleans up the old one.
+
+Filesystem storage needs no multipart: its blob route already streams an arbitrarily large body to a temporary file while hashing it, then renames it into place. So `MultipartUpload` is only returned when the backend is S3.
+
+### S3-compatible storage requirements
+
+Direct uploads rely on the storage provider enforcing integrity, so an S3-compatible provider must:
+
+- accept SigV4 presigned `PutObject`, `GetObject` and `UploadPart` requests, and path-style addressing;
+- honor the signed `Content-Length` and `x-amz-checksum-sha256` headers on `PutObject` and `UploadPart`, rejecting a body whose size or sha256 doesn't match;
+- support multipart uploads with parts from 5 MiB to 5 GiB, up to 10,000 parts, objects up to the desired limit, and aborted uploads;
+- support server-side `CreateMultipartUpload`, `CompleteMultipartUpload`, `AbortMultipartUpload` and `ListParts` calls with the configured credentials.
+
+If a provider doesn't meet these requirements, use filesystem storage behind the server instead of direct S3 uploads; the server's blob route checks the hash itself. There is no per-provider fallback flag.
 
 Downloads for `mttx deployment export` work the same way. `createFileDownloads` returns presigned `GetObject` URLs, or `GET /api/v1/blobs/{token}` for filesystem storage. They run in parallel with the same `--jobs` limit, and files already in the export directory with a matching hash are skipped.
 
@@ -400,9 +471,19 @@ async fn put_verified(&self, key: &str, body: BoxStream<'_, io::Result<Bytes>>, 
 
 /// A presigned request, or None when the backend can't presign (the server then signs its own URL).
 fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
+
+/// Start a multipart upload. Unsupported on filesystem storage.
+async fn multipart_create(&self, key: &str, expect: Expected) -> Result<MultipartUpload, Error>;
+fn presign_part(&self, upload: &MultipartUpload, part: PartSpec) -> Result<PresignedRequest, Error>;
+/// Complete the upload, verify the full object's size and sha256, and delete it on mismatch.
+async fn multipart_complete(&self, upload: &MultipartUpload, parts: &[UploadedPart]) -> Result<(), Error>;
+async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error>;
+
+/// Delete every object under prefix, including aborting incomplete multipart uploads. Idempotent.
+async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
 ```
 
-`Presign` is `Put { key, size, sha256, expires_in }` or `Get { key, expires_in }`. `put_verified` replaces whole-body `put` for uploads, which removes the 512 MiB buffering limit.
+`Presign` is `Put { key, size, sha256, expires_in }`, `Get { key, expires_in }` or `UploadPart { upload, part_number, size, sha256, expires_in }`. `put_verified` replaces whole-body `put` for uploads, which removes the 512 MiB buffering limit.
 ## Authentication
 
 Signing in and access to tenants are separate. A login identifies a **person by email**. The email can then access every tenant whose active configuration lists it under `accounts:`. Tokens belong to the email, not to a tenant, so one login works across all your tenants.
@@ -536,7 +617,7 @@ The first deployment, the one adding CI rules, must be created by a person. When
 
 - `AdminAuth` (`security::Bearer<AdminToken>`) guards the admin form of `createTenant`, comparing in constant time.
 - `AccountAuth` (`security::Bearer<ApiToken>`) guards `/auth/session`, `/auth/tokens` and the account form of `createTenant`. It accepts access and personal tokens, rejects refresh tokens and GitHub OIDC, checks expiry and, for access tokens, that the session is not revoked. It provides `AccountCaller { email, token, session: Option<SessionId> }`.
-- `TenantAuth` guards every `/tenants/{tenant}/...` route. It accepts a Mattrax access or personal token (then checks `tenant_accounts`) or a GitHub OIDC token (then checks the tenant's active CI rules), and provides `Caller { actor, credential }` to handlers.
+- `TenantAuth` guards every `/tenants/{tenant}/...` route except `restoreTenant`. It accepts a Mattrax access or personal token (then checks `tenant_accounts`) or a GitHub OIDC token (then checks the tenant's active CI rules), and provides `Caller { actor, credential }` to handlers. `restoreTenant` uses `AccountAuth` and checks the preserved `tenant_accounts` itself, because the tenant is deleted.
 
 A missing, malformed, unknown, expired, revoked or not-allowed credential returns a `Problem` with `401 unauthorized` and a `WWW-Authenticate: Bearer` header . An account without access to the tenant gets `404 tenant-not-found`; a GitHub token not matched by any CI rule gets `403 github-not-allowed`. `refresh-token-reused` is also `401`. Both OpenAPI security schemes (`bearerAuth` and `adminAuth`) document which endpoints accept what.
 
@@ -665,6 +746,35 @@ async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Te
 - **Token from the environment**: `MTTX_TOKEN` overrides the stored token, for non-GitHub CI. GitHub Actions uses OIDC automatically when `ACTIONS_ID_TOKEN_REQUEST_URL` is set and no token is configured.
 - **`mttx init`**: see [Three entry points, one login](#three-entry-points-one-login). In admin mode it reads `MATTRAX_ADMIN_TOKEN` from the environment when set instead of prompting.
 - **Managing personal tokens**: `mttx token create [name] [--expires <duration>]`, `mttx token ls` and `mttx token rm <id>`. These act on the signed-in email, across all its tenants.
+## Tenant deletion and purge
+
+Tenant deletion is a soft delete with a 30-day restore window. This keeps restoring simple: the tenant's rows and storage objects stay exactly as they were, no data is moved to a separate place, and restore just clears `deleted_at`.
+
+### Behaviour
+
+- **`DELETE /tenants/{tenant}`** (`deleteTenant`): account token only; sets `deleted_at` and returns `200 Tenant` with `deleted_at` and `restore_by` (30 days later). Returns `404 tenant-not-found` if the tenant is missing, the caller has no access, or it is already deleted.
+- **`POST /tenants/{tenant}/restore`** (`restoreTenant`): account token only, checked against the preserved `tenant_accounts`. Returns `200 Tenant` with `deleted_at` cleared. It returns `410 tenant-expired` after the 30-day window or once a purge has started, and `409 not-deleted` if the tenant is already active.
+- **`GET /tenants?include_deleted=true`** (`listTenants`): lists the caller's deleted tenants too, with `deleted_at` and `restore_by`, so they can be found for restore. The default listing shows active tenants only.
+- **During the window, a deleted tenant behaves as if it doesn't exist on every ordinary endpoint.** `tenant_get_for` only returns active tenants, so `TenantAuth` and every `/tenants/{tenant}/...` handler return `404 tenant-not-found`, the same as a missing tenant or one the account has no access to. There is no separate `tenant-deleted` status to handle everywhere, and it doesn't reveal that a tenant with that id existed. The only exceptions are `restoreTenant` and `listTenants?include_deleted=true`, which deliberately look at deleted rows.
+- Existing signed links: filesystem blob routes check the tenant is active and reject deleted tenants. Already-issued S3 presigned URLs can't be revoked, but they expire in at most 15 minutes and are cleaned up by the purge. Multipart complete and all other endpoints reject the deleted tenant.
+- **Restore** brings back the tenant exactly as it was: active deployment, pending deployments, secrets, files and `tenant_accounts`. Deleting again starts a fresh 30-day window.
+- **Deleting or restoring requires an account token** (a signed-in person or personal token); GitHub OIDC gets `403 account-required`. It is as sensitive as approving a deployment.
+- **CLI**: `mttx tenant delete [--tenant <id>] [--yes]` uses `tenant.id` from `mattrax.yaml` or `--tenant`, asks you to type the tenant name unless `--yes`, prints the restore deadline, and leaves `mattrax.yaml` in place in case you restore. `mttx tenant restore <id>` restores it, and `mttx tenant ls --deleted` lists deleted tenants with their restore deadlines.
+
+### Cleanup
+
+A background task in `mattrax serve` runs at startup and then hourly. Every replica runs it; there is no leader election. Coordination is just the `purge_started_at` column: a tenant claimed by one replica is skipped by the others, without leases or heartbeats.
+
+For each run:
+
+1. `tenant_claim_purge(now, limit = 10)` atomically claims due tenants, returning only the ones this replica won.
+2. The worker deletes all storage under `tenants/{tenant_id}/` (uploaded files and resolved configs) with `Storage::delete_prefix`. On S3 this lists and batch-deletes objects (and aborts incomplete multipart uploads under the prefix); on the filesystem it removes the directory.
+3. `tenant_purge_finish(id)` deletes every depot row for the tenant in one transaction.
+
+Storage is deleted before the database rows. If a replica dies partway, `purge_started_at` goes stale after an hour, and the next run retries the storage delete (deleting missing objects is a no-op) and finishes the database delete. If a purge runs longer than an hour and two replicas work on it briefly, that's harmless: deleting is idempotent, the tenant is already past its restore window, and the database delete is a no-op the second time. Email logins, sessions and personal tokens are email-wide, not tenant-owned, so they are untouched.
+
+Today the only tenant resources are the depot rows and those storage objects. Future per-tenant resources (custom domains from the TODO, device records, webhooks) must either live under the tenant's storage prefix or be deleted in the same purge step. While a tenant is deleted, its routes are dark, so none of its resources are served.
+
 ## Deployment lifecycle
 
 - **Versions** are numbered `1, 2, 3...` per tenant and allocated from `tenants.latest_version` inside `deployment_create`. The CLI uses the version everywhere, so `get`, `approve`, `promote` and `export` all take the same identifier.
@@ -696,10 +806,15 @@ Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint`
 | `GET /auth/tokens` | `listTokens` (account token) | – | `200 { items: [TokenInfo] }` | – |
 | `POST /auth/tokens` | `createToken` (account token) | `{ name, expires_at? }` | `201 NewApiToken` | `422` |
 | `DELETE /auth/tokens/{id}` | `deleteToken` (account token) | – | `204` | `404 token-not-found` |
-| `GET /tenants` | `listTenants` (account token) | – | `200 { items: [Tenant] }` (tenants the account can access) | – |
+| `GET /tenants` | `listTenants` (account token) | `?include_deleted` | `200 { items: [Tenant] }` (tenants the account can access; deleted only when asked) | – |
 | `POST /tenants` | `createTenant` (admin token, or account token in open mode) | `{ name, owner_email? }` | `201 { tenant: Tenant, owner_token?: NewApiToken }` | `401`, `403 registration-disabled \| tenant-limit-reached`, `422` |
 | `GET /tenants/{tenant}` | `getTenant` | – | `200 Tenant` | `404 tenant-not-found` |
-| `POST /tenants/{tenant}/files/uploads` | `createFileUploads` | `{ files: [{ sha256, size }] }` (≤ 1000) | `200 { uploads: [UploadTarget] }` (missing files only) | `413 file-too-large`, `422` |
+| `DELETE /tenants/{tenant}` | `deleteTenant` (account token) | – | `200 Tenant` (with `deleted_at`, `restore_by`) | `403 account-required`, `404 tenant-not-found` |
+| `POST /tenants/{tenant}/restore` | `restoreTenant` (account token) | – | `200 Tenant` | `403 account-required`, `404 tenant-not-found`, `409 not-deleted`, `410 tenant-expired` |
+| `POST /tenants/{tenant}/files/uploads` | `createFileUploads` | `{ files: [{ sha256, size }] }` (≤ 1000) | `200 { uploads: [UploadTarget] }` (missing files only; single or multipart) | `413 file-too-large`, `422` |
+| `POST /tenants/{tenant}/files/uploads/{upload_id}/parts` | `createFileUploadParts` | `{ parts: [u32] }` (≤ 1000) | `200 { parts: [{ part_number, url, headers, expires_at }] }` | `403 invalid-upload-token`, `410 upload-expired` |
+| `POST /tenants/{tenant}/files/uploads/{upload_id}/complete` | `completeFileUpload` | `{ parts: [{ part_number, etag }] }` | `200 FileInfo` | `403 invalid-upload-token`, `409 upload-incomplete`, `422 hash-mismatch` |
+| `DELETE /tenants/{tenant}/files/uploads/{upload_id}` | `abortFileUpload` | – | `204` | `403 invalid-upload-token` |
 | `POST /tenants/{tenant}/files/downloads` | `createFileDownloads` | `{ sha256: [Sha256] }` | `200 { downloads: [DownloadTarget] }` | `404 file-not-found` |
 | `PUT /blobs/{token}` | `uploadBlob` (signed URL, filesystem storage only) | raw bytes | `204` | `403 invalid-blob-token`, `404 blob-route-disabled`, `422 hash-mismatch` |
 | `GET /blobs/{token}` | `downloadBlob` (signed URL, filesystem storage only) | – | `200` raw bytes | `403 invalid-blob-token`, `404 blob-route-disabled` |
@@ -714,7 +829,7 @@ Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint`
 | `PUT /tenants/{tenant}/secrets/{name}` | `putSecret` | `{ value }` | `201` or `200 SecretInfo` | `422 invalid-secret` |
 | `DELETE /tenants/{tenant}/secrets/{name}` | `deleteSecret` | – | `204` | `404 secret-not-found` |
 
-Every `/tenants/{tenant}/...` route accepts a Mattrax access or personal token of an account with access, or a GitHub OIDC token allowed by the tenant's CI rules. They can return `401 unauthorized`, `404 tenant-not-found` (missing tenant, or an account without access) or `403 github-not-allowed`. `/auth/session`, `/auth/tokens` and `GET /tenants` need an account token. `Health` gains `registration: "disabled" | "admin" | "open"` and `login: "email" | "token-only"`.
+Every `/tenants/{tenant}/...` route accepts a Mattrax access or personal token of an account with access, or a GitHub OIDC token allowed by the tenant's CI rules. They can return `401 unauthorized`, `404 tenant-not-found` (missing tenant, an account without access, or a deleted tenant) or `403 github-not-allowed`. Only `restoreTenant` works on a deleted tenant. `/auth/session`, `/auth/tokens` and `GET /tenants` need an account token. `Health` gains `registration: "disabled" | "admin" | "open"` and `login: "email" | "token-only"`.
 
 ### Core types
 
@@ -760,7 +875,16 @@ struct DeploymentDetail {
 
 struct SecretInfo { name: SecretName, created_at: Timestamp, updated_at: Timestamp }
 struct FileInfo   { sha256: Sha256, size: u64 }
-struct Tenant     { id: TenantId, name: String, created_at: Timestamp, active_deployment: Option<DeploymentVersion> }
+struct Tenant {
+    id: TenantId,
+    name: String,
+    created_at: Timestamp,
+    active_deployment: Option<DeploymentVersion>,
+    /// Set while the tenant is deleted.
+    deleted_at: Option<Timestamp>,
+    /// `deleted_at` + 30 days; the last moment it can be restored.
+    restore_by: Option<Timestamp>,
+}
 
 struct Account { email: Email }
 
@@ -797,6 +921,9 @@ struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 | `mttx auth login` | Server from `mattrax.yaml` or `--server` → `startLogin { email }` → code → `verifyLogin`; then `listTenants` to check a configured tenant. `--token` → `getSession` |
 | `mttx auth logout` | `logout { refresh_token }` |
 | `mttx auth status` | `getSession` + `listTenants` |
+| `mttx tenant ls [--deleted]` | `listTenants` (+ `include_deleted=true` when `--deleted`) |
+| `mttx tenant delete [--tenant <id>] [--yes]` | Tenant from `mattrax.yaml` or `--tenant`; asks the user to type the tenant name unless `--yes`; `deleteTenant`; prints the restore deadline |
+| `mttx tenant restore <id>` | `restoreTenant` |
 | `mttx token create / ls / rm` | `createToken` / `listTokens` / `deleteToken` (signed-in account; works across tenants) |
 | `mttx validate [--offline]` | local resolution + `listSecrets` |
 | `mttx deployment create [-m msg] [--jobs N]` | resolve + validate → hash (cached, parallel) → `createFileUploads` → parallel uploads to the targets → `createDeployment` |
@@ -818,14 +945,13 @@ struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 | `mttx-config` | Uses `mttx-domain` for `SecretName`/`Sha256`. Spanned parser, `extends`, tag resolution, schema types (`Deserialize + Type`), diagnostics |
 | `mttx-domain` (new, `crates/domain`) | Identifier newtypes, records and `Envelope`, shared by config, depot, API and CLI. No I/O |
 | `mttx-depot` (+ sqlite/mysql) | Replace the KV methods with domain operations, add per-backend SQL migrations and a conformance suite |
-| `mttx-storage` (+ fs/s3) | Add `head`, `put_verified` and `presign` (S3 presigns; filesystem returns `None`) |
+| `mttx-storage` (+ fs/s3) | Add `head`, `put_verified`, `presign`, the multipart methods and `delete_prefix` (S3 presigns and starts multipart uploads; filesystem returns `None`/unsupported) |
 | `mttx-api` | Endpoint constants, DTOs, `Problem`. Depends on `mttx-domain`, and on `mttx-config` for `ResolvedConfig` |
-| `mttx-api-backend` | One module per tag, plus `crypto.rs` (envelope and HKDF), `blob_token.rs` (signed blob URLs) `auth.rs` (middlewares, token issuing and hashing, session refresh), `oidc.rs` (GitHub JWT verification and CI rule matching), `login.rs` (codes and rate limits) and `mail.rs` (an SMTP or log mailer behind one trait). Handlers stay thin. Split out a domain crate only when a second consumer needs one |
-| `mttx` (CLI) | Commands use a typed client built from the `mttx-api` endpoints with `ruse-client`, and render diagnostics. A `transfer` module holds the hash cache and the parallel upload/download queue |
+| `mttx-api-backend` | One module per tag, plus `crypto.rs` (envelope and HKDF), `blob_token.rs` (signed blob URLs and multipart upload tokens) `auth.rs` (middlewares, token issuing and hashing, session refresh), `oidc.rs` (GitHub JWT verification and CI rule matching), `login.rs` (codes and rate limits), `mail.rs` (an SMTP or log mailer behind one trait) and `purge.rs` (the tenant purge worker). Handlers stay thin. Split out a domain crate only when a second consumer needs one |
+| `mttx` (CLI) | Commands use a typed client built from the `mttx-api` endpoints with `ruse-client`, and render diagnostics. A `transfer` module holds the hash cache and the parallel upload/download queue, including multipart parts |
+| `apps/mattrax` (server) | Spawns `mttx_api_backend::purge::run` at startup inside the existing runtime |
 
 ## Open questions
 
 - **Roles.** Every account can approve. Per-account roles (for example, read-only accounts) could be added to `accounts:` when needed.
 - **Abuse controls for open registration.** Is a limit of 5 tenants per email plus rate limits enough for Cloud, or does it also need a captcha or billing step?
-- **Checksum support across S3-compatible providers.** Confirm that `rusty-s3` can sign `x-amz-checksum-sha256`, and that R2 and MinIO enforce it. If a provider doesn't, add `MATTRAX_DIRECT_UPLOADS=false` to route its uploads through `uploadBlob`, where the server checks the hash itself.
-- **Files over 5 GiB.** These need presigned multipart uploads, which add create and complete calls.
