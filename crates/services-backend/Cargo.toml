@@ -1,0 +1,20 @@
+[package]
+name = "services-backend"
+description = "APNs CSR signing link state machine, verification and rate limiting"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+apple-certs = { path = "../apple-certs" }
+async-trait = { workspace = true }
+base64 = "0.22"
+getrandom = { version = "0.2", features = ["js"] }
+services-api = { path = "../services-api" }
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

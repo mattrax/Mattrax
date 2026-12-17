@@ -1,0 +1,22 @@
+[package]
+name = "mattrax-services"
+description = "Hosted Mattrax services Worker: APNs CSR signing links"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+apple-certs = { path = "../../crates/apple-certs" }
+async-trait = { workspace = true }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+services-api = { path = "../../crates/services-api" }
+services-backend = { path = "../../crates/services-backend" }
+worker = { version = "0.9", features = ["d1"] }
