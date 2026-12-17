@@ -1,0 +1,4789 @@
+//! Shared SQL depot implementation macro.
+//!
+//! Generated from the MySQL backend; both SQL backends expand the same method bodies.
+
+#[macro_export]
+macro_rules! depot_sql_impl {
+    ($depot:ty, $pool:ty, $row:ty, $db:ty, $text:ty, $kind:literal, $check_op:literal $(,)?) => {
+type TenantRow = ($text, $text, $text, Option<i64>, Option<$text>);
+
+type DeploymentRow = (
+    i64,
+    $text,
+    Option<i64>,
+    Option<$text>,
+    $text,
+    $text,
+    Option<$text>,
+    Option<$text>,
+);
+
+fn row_text<'r>(
+    row: &'r $row,
+    index: usize,
+    operation: &'static str,
+) -> Result<&'r str, Error> {
+    row.try_get_unchecked(index).db(operation)
+}
+
+fn row_opt_text<'r>(
+    row: &'r $row,
+    index: usize,
+    operation: &'static str,
+) -> Result<Option<&'r str>, Error> {
+    row.try_get_unchecked(index).db(operation)
+}
+
+fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let mode = row_text(row, 2, operation)?;
+    let state = row_text(row, 3, operation)?;
+    let user_unenroll_allowed: i64 = row.try_get_unchecked(4).db(operation)?;
+    let facts = row_text(row, 5, operation)?;
+    let manifest_token = row_opt_text(row, 6, operation)?;
+    let last_status_token = row_opt_text(row, 7, operation)?;
+    let statuses = row_text(row, 8, operation)?;
+    let last_error = row_opt_text(row, 9, operation)?;
+    let current_certificate_id = row_opt_text(row, 10, operation)?;
+    let pending_certificate_id = row_opt_text(row, 11, operation)?;
+    let csr_public_key_sha256 = row_opt_text(row, 12, operation)?;
+    let approved_by = row_opt_text(row, 13, operation)?;
+    let enrolled_at = row_text(row, 14, operation)?;
+    let last_check_in_at = row_opt_text(row, 15, operation)?;
+    let unenroll_command_id = row_opt_text(row, 16, operation)?;
+    let unenroll_factory_reset: i64 = row.try_get_unchecked(17).db(operation)?;
+    let unenroll_requested_at = row_opt_text(row, 18, operation)?;
+    let unenroll_delivered_at = row_opt_text(row, 19, operation)?;
+    let unenroll_acknowledged_at = row_opt_text(row, 20, operation)?;
+    let unenroll_completed_at = row_opt_text(row, 21, operation)?;
+    let unenroll_cancelled_at = row_opt_text(row, 22, operation)?;
+    let created_at = row_text(row, 23, operation)?;
+    Ok(DeviceRecord {
+        id: DeviceId::new(id.to_owned()),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        mode: decode_mode(mode, operation)?,
+        state: decode_device_state(state, operation)?,
+        user_unenroll_allowed: user_unenroll_allowed != 0,
+        facts: serde_json::from_str(facts).db(operation)?,
+        manifest_token: manifest_token
+            .map(|value| decode_sha256(value, operation))
+            .transpose()?,
+        last_status_token: last_status_token
+            .map(|value| decode_sha256(value, operation))
+            .transpose()?,
+        statuses: serde_json::from_str(statuses).db(operation)?,
+        last_error: last_error.map(str::to_owned),
+        current_certificate_id: current_certificate_id.map(|id| CertificateId::new(id.to_owned())),
+        pending_certificate_id: pending_certificate_id.map(|id| CertificateId::new(id.to_owned())),
+        csr_public_key_sha256: csr_public_key_sha256.map(str::to_owned),
+        approved_by: approved_by
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
+        enrolled_at: decode_ts(enrolled_at, operation)?,
+        last_check_in_at: opt_ts(last_check_in_at, operation)?,
+        unenroll_command_id: unenroll_command_id.map(|id| CommandId::new(id.to_owned())),
+        unenroll_factory_reset: unenroll_factory_reset != 0,
+        unenroll_requested_at: opt_ts(unenroll_requested_at, operation)?,
+        unenroll_delivered_at: opt_ts(unenroll_delivered_at, operation)?,
+        unenroll_acknowledged_at: opt_ts(unenroll_acknowledged_at, operation)?,
+        unenroll_completed_at: opt_ts(unenroll_completed_at, operation)?,
+        unenroll_cancelled_at: opt_ts(unenroll_cancelled_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+fn certificate_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<IssuedCertificateRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id = row_opt_text(row, 2, operation)?;
+    let serial = row_text(row, 3, operation)?;
+    let issuer_id = row_text(row, 4, operation)?;
+    let kind = row_text(row, 5, operation)?;
+    let certificate_chain_pem = row_text(row, 6, operation)?;
+    let csr_public_key_sha256 = row_opt_text(row, 7, operation)?;
+    let issued_at = row_text(row, 8, operation)?;
+    let expires_at = row_text(row, 9, operation)?;
+    let activated_at = row_opt_text(row, 10, operation)?;
+    let retired_at = row_opt_text(row, 11, operation)?;
+    let revoked_at = row_opt_text(row, 12, operation)?;
+    Ok(IssuedCertificateRecord {
+        id: CertificateId::new(id.to_owned()),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        device_id: device_id.map(|id| DeviceId::new(id.to_owned())),
+        serial: serial.to_owned(),
+        issuer_id: issuer_id.to_owned(),
+        kind: decode_certificate_kind(kind, operation)?,
+        certificate_chain_pem: certificate_chain_pem.to_owned(),
+        csr_public_key_sha256: csr_public_key_sha256.map(str::to_owned),
+        issued_at: decode_ts(issued_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
+        activated_at: opt_ts(activated_at, operation)?,
+        retired_at: opt_ts(retired_at, operation)?,
+        revoked_at: opt_ts(revoked_at, operation)?,
+    })
+}
+
+fn enrollment_session_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<EnrollmentSessionRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let mode = row_text(row, 2, operation)?;
+    let csr_public_key_sha256 = row_text(row, 3, operation)?;
+    let pkce_challenge = row_text(row, 4, operation)?;
+    let state = row_text(row, 5, operation)?;
+    let token_sha256: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
+    let email = row_opt_text(row, 7, operation)?;
+    let code_sha256: Option<Vec<u8>> = row.try_get_unchecked(8).db(operation)?;
+    let approver = row_opt_text(row, 9, operation)?;
+    let expires_at = row_text(row, 10, operation)?;
+    let approved_at = row_opt_text(row, 11, operation)?;
+    let consumed_at = row_opt_text(row, 12, operation)?;
+    let device_id = row_opt_text(row, 13, operation)?;
+    let certificate_id = row_opt_text(row, 14, operation)?;
+    let created_at = row_text(row, 15, operation)?;
+    Ok(EnrollmentSessionRecord {
+        id: EnrollmentSessionId::new(id.to_owned()),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        mode: decode_mode(mode, operation)?,
+        csr_public_key_sha256: csr_public_key_sha256.to_owned(),
+        pkce_challenge: pkce_challenge.to_owned(),
+        state: state.to_owned(),
+        token_sha256,
+        email: email
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
+        code_sha256,
+        approver: approver
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
+        expires_at: decode_ts(expires_at, operation)?,
+        approved_at: opt_ts(approved_at, operation)?,
+        consumed_at: opt_ts(consumed_at, operation)?,
+        device_id: device_id.map(|id| DeviceId::new(id.to_owned())),
+        certificate_id: certificate_id.map(|id| CertificateId::new(id.to_owned())),
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+async fn load_device<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &DeviceId,
+    operation: &'static str,
+) -> Result<Option<DeviceRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND id = ?");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| device_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_certificate<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &CertificateId,
+    operation: &'static str,
+) -> Result<Option<IssuedCertificateRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| certificate_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_session<'e, E>(
+    executor: E,
+    id: &EnrollmentSessionId,
+    operation: &'static str,
+) -> Result<Option<EnrollmentSessionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id.as_str())
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| enrollment_session_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_token<'e, E>(
+    executor: E,
+    token_sha256: &[u8; 32],
+    operation: &'static str,
+) -> Result<Option<EnrollmentTokenRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let row: Option<(Vec<u8>, $text, Option<$text>, $text, Option<$text>, $text)> = sqlx::query_as(
+        "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
+             FROM enrollment_tokens WHERE token_sha256 = ?",
+    )
+    .bind(token_sha256.to_vec())
+    .fetch_optional(executor)
+    .await
+    .db(operation)?;
+    match row {
+        None => Ok(None),
+        Some((token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)) => {
+            Ok(Some(EnrollmentTokenRecord {
+                token_sha256,
+                tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+                mode: decode_optional_mode(mode, operation)?,
+                expires_at: decode_ts(&expires_at, operation)?,
+                consumed_at: opt_ts(consumed_at, operation)?,
+                created_at: decode_ts(&created_at, operation)?,
+            }))
+        }
+    }
+}
+
+async fn insert_device<'e, E>(
+    executor: E,
+    device: &DeviceRecord,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let facts = serde_json::to_string(&device.facts).db(operation)?;
+    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+    sqlx::query(
+        "INSERT INTO devices
+            (id, tenant_id, mode, state, user_unenroll_allowed, facts, manifest_token,
+             last_status_token, statuses, last_error, current_certificate_id,
+             pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
+             last_check_in_at, unenroll_command_id, unenroll_factory_reset,
+             unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at,
+             unenroll_completed_at, unenroll_cancelled_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(device.id.as_str())
+    .bind(device.tenant_id.as_str())
+    .bind(device.mode.as_str())
+    .bind(device.state.as_str())
+    .bind(bool_int(device.user_unenroll_allowed))
+    .bind(facts.as_str())
+    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+    .bind(
+        device
+            .last_status_token
+            .as_ref()
+            .map(|token| token.as_hex()),
+    )
+    .bind(statuses.as_str())
+    .bind(device.last_error.as_deref())
+    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
+    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
+    .bind(device.csr_public_key_sha256.as_deref())
+    .bind(device.approved_by.as_ref().map(|email| email.as_str()))
+    .bind(encode_ts(device.enrolled_at))
+    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(device.unenroll_command_id.as_ref().map(|id| id.as_str()))
+    .bind(bool_int(device.unenroll_factory_reset))
+    .bind(device.unenroll_requested_at.map(encode_ts))
+    .bind(device.unenroll_delivered_at.map(encode_ts))
+    .bind(device.unenroll_acknowledged_at.map(encode_ts))
+    .bind(device.unenroll_completed_at.map(encode_ts))
+    .bind(device.unenroll_cancelled_at.map(encode_ts))
+    .bind(encode_ts(device.created_at))
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn write_device_mutable<'e, E>(
+    executor: E,
+    device: &DeviceRecord,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let facts = serde_json::to_string(&device.facts).db(operation)?;
+    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+    sqlx::query(
+        "UPDATE devices SET
+            state = ?, user_unenroll_allowed = ?, facts = ?, manifest_token = ?,
+            last_status_token = ?, statuses = ?, last_error = ?,
+            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?,
+            unenroll_command_id = ?, unenroll_factory_reset = ?, unenroll_requested_at = ?,
+            unenroll_delivered_at = ?, unenroll_acknowledged_at = ?,
+            unenroll_completed_at = ?, unenroll_cancelled_at = ?
+         WHERE tenant_id = ? AND id = ?",
+    )
+    .bind(device.state.as_str())
+    .bind(bool_int(device.user_unenroll_allowed))
+    .bind(facts.as_str())
+    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+    .bind(
+        device
+            .last_status_token
+            .as_ref()
+            .map(|token| token.as_hex()),
+    )
+    .bind(statuses.as_str())
+    .bind(device.last_error.as_deref())
+    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
+    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
+    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(device.unenroll_command_id.as_ref().map(|id| id.as_str()))
+    .bind(bool_int(device.unenroll_factory_reset))
+    .bind(device.unenroll_requested_at.map(encode_ts))
+    .bind(device.unenroll_delivered_at.map(encode_ts))
+    .bind(device.unenroll_acknowledged_at.map(encode_ts))
+    .bind(device.unenroll_completed_at.map(encode_ts))
+    .bind(device.unenroll_cancelled_at.map(encode_ts))
+    .bind(device.tenant_id.as_str())
+    .bind(device.id.as_str())
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn insert_certificate<'e, E>(
+    executor: E,
+    certificate: &IssuedCertificateRecord,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    sqlx::query(
+        "INSERT INTO issued_certificates
+            (id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem,
+             csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(certificate.id.as_str())
+    .bind(certificate.tenant_id.as_str())
+    .bind(certificate.device_id.as_ref().map(|id| id.as_str()))
+    .bind(certificate.serial.as_str())
+    .bind(certificate.issuer_id.as_str())
+    .bind(certificate.kind.as_str())
+    .bind(certificate.certificate_chain_pem.as_str())
+    .bind(certificate.csr_public_key_sha256.as_deref())
+    .bind(encode_ts(certificate.issued_at))
+    .bind(encode_ts(certificate.expires_at))
+    .bind(certificate.activated_at.map(encode_ts))
+    .bind(certificate.retired_at.map(encode_ts))
+    .bind(certificate.revoked_at.map(encode_ts))
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn insert_wake_row<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    device: &DeviceId,
+    reason: WakeReason,
+    now: Timestamp,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    sqlx::query(
+        "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(tenant.as_str())
+    .bind(device.as_str())
+    .bind(wake_reason_str(reason))
+    .bind(encode_ts(now))
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
+    let (id, name, created_at, active_version, deleted_at) = row;
+    let id = TenantId::parse(&id).db(operation)?;
+    let created_at = decode_ts(&created_at, operation)?;
+    let active_deployment = opt_version(active_version, operation)?;
+    let deleted_at = opt_ts(deleted_at, operation)?;
+    let restore_by = deleted_at.map(|deleted_at| deleted_at.add_days(30));
+    Ok(Tenant {
+        id,
+        name: name.as_str().to_owned(),
+        created_at,
+        active_deployment,
+        deleted_at,
+        restore_by,
+    })
+}
+
+fn deployment_from_row(
+    row: DeploymentRow,
+    active_version: Option<DeploymentVersion>,
+    operation: &'static str,
+) -> Result<Deployment, Error> {
+    let (version, status, base, message, created_at, created_by, approved_at, approved_by) = row;
+    let version = parse_version(version, operation)?;
+    let status = decode_status(&status, operation)?;
+    let base = opt_version(base, operation)?;
+    let created_at = decode_ts(&created_at, operation)?;
+    let created_by = decode_actor(&created_by, operation)?;
+    let approved_at = opt_ts(approved_at, operation)?;
+    let approved_by = match approved_by {
+        Some(approved_by) => Some(decode_actor(&approved_by, operation)?),
+        None => None,
+    };
+    Ok(Deployment {
+        version,
+        status,
+        active: active_version == Some(version),
+        base,
+        message: message.map(|value| value.as_str().to_owned()),
+        created_at,
+        created_by,
+        approved_at,
+        approved_by,
+    })
+}
+
+fn apple_device_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleDeviceRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let udid = row_text(row, 2, operation)?;
+    let enrollment_id = row_opt_text(row, 3, operation)?;
+    let serial_number = row_opt_text(row, 4, operation)?;
+    let device_name = row_opt_text(row, 5, operation)?;
+    let model = row_opt_text(row, 6, operation)?;
+    let model_identifier = row_opt_text(row, 7, operation)?;
+    let product_name = row_opt_text(row, 8, operation)?;
+    let os_version = row_opt_text(row, 9, operation)?;
+    let build_version = row_opt_text(row, 10, operation)?;
+    let state = row_text(row, 11, operation)?;
+    let certificate_id = row_opt_text(row, 12, operation)?;
+    let topic = row_opt_text(row, 13, operation)?;
+    let push_token: Option<Vec<u8>> = row.try_get_unchecked(14).db(operation)?;
+    let push_magic = row_opt_text(row, 15, operation)?;
+    let unlock_token: Option<Vec<u8>> = row.try_get_unchecked(16).db(operation)?;
+    let bootstrap_token: Option<Vec<u8>> = row.try_get_unchecked(17).db(operation)?;
+    let facts = row_text(row, 18, operation)?;
+    let manifest_token = row_opt_text(row, 19, operation)?;
+    let last_check_in_at = row_opt_text(row, 20, operation)?;
+    let enrolled_at = row_opt_text(row, 21, operation)?;
+    let unenrolled_at = row_opt_text(row, 22, operation)?;
+    let created_at = row_text(row, 23, operation)?;
+    Ok(AppleDeviceRecord {
+        id: id.to_owned(),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        udid: udid.to_owned(),
+        enrollment_id: enrollment_id.map(str::to_owned),
+        serial_number: serial_number.map(str::to_owned),
+        device_name: device_name.map(str::to_owned),
+        model: model.map(str::to_owned),
+        model_identifier: model_identifier.map(str::to_owned),
+        product_name: product_name.map(str::to_owned),
+        os_version: os_version.map(str::to_owned),
+        build_version: build_version.map(str::to_owned),
+        state: decode_apple_device_state(state, operation)?,
+        certificate_id: certificate_id.map(str::to_owned),
+        topic: topic.map(str::to_owned),
+        push_token,
+        push_magic: push_magic.map(str::to_owned),
+        unlock_token,
+        bootstrap_token,
+        facts: facts.to_owned(),
+        manifest_token: manifest_token
+            .map(|value| decode_sha256(value, operation))
+            .transpose()?,
+        last_check_in_at: opt_ts(last_check_in_at, operation)?,
+        enrolled_at: opt_ts(enrolled_at, operation)?,
+        unenrolled_at: opt_ts(unenrolled_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+fn apple_user_channel_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleUserChannelRecord, Error> {
+    let tenant_id = row_text(row, 0, operation)?;
+    let device_id = row_text(row, 1, operation)?;
+    let user_id = row_text(row, 2, operation)?;
+    let enrollment_id = row_opt_text(row, 3, operation)?;
+    let user_short_name = row_opt_text(row, 4, operation)?;
+    let user_long_name = row_opt_text(row, 5, operation)?;
+    let topic = row_opt_text(row, 6, operation)?;
+    let push_token: Option<Vec<u8>> = row.try_get_unchecked(7).db(operation)?;
+    let push_magic = row_opt_text(row, 8, operation)?;
+    let configured: i64 = row.try_get_unchecked(9).db(operation)?;
+    let updated_at = row_text(row, 10, operation)?;
+    let created_at = row_text(row, 11, operation)?;
+    Ok(AppleUserChannelRecord {
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        device_id: device_id.to_owned(),
+        user_id: user_id.to_owned(),
+        enrollment_id: enrollment_id.map(str::to_owned),
+        user_short_name: user_short_name.map(str::to_owned),
+        user_long_name: user_long_name.map(str::to_owned),
+        topic: topic.map(str::to_owned),
+        push_token,
+        push_magic: push_magic.map(str::to_owned),
+        configured: configured != 0,
+        updated_at: decode_ts(updated_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+fn apple_enrollment_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleEnrollmentRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let token_sha256: Vec<u8> = row.try_get_unchecked(2).db(operation)?;
+    let expires_at = row_text(row, 3, operation)?;
+    let max_devices: Option<i64> = row.try_get_unchecked(4).db(operation)?;
+    let created_at = row_text(row, 5, operation)?;
+    Ok(AppleEnrollmentRecord {
+        id: id.to_owned(),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        token_sha256,
+        expires_at: decode_ts(expires_at, operation)?,
+        max_devices: opt_u32(max_devices, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+fn apple_scep_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleScepChallengeRecord, Error> {
+    let challenge_sha256: Vec<u8> = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let enrollment_id = row_text(row, 2, operation)?;
+    let expires_at = row_text(row, 3, operation)?;
+    let consumed_at = row_opt_text(row, 4, operation)?;
+    let created_at = row_text(row, 5, operation)?;
+    Ok(AppleScepChallengeRecord {
+        challenge_sha256,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        enrollment_id: enrollment_id.to_owned(),
+        expires_at: decode_ts(expires_at, operation)?,
+        consumed_at: opt_ts(consumed_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+    })
+}
+
+fn apple_ca_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleCaRecord, Error> {
+    let tenant_id = row_text(row, 0, operation)?;
+    let issuer_id = row_text(row, 1, operation)?;
+    let generation: i64 = row.try_get_unchecked(2).db(operation)?;
+    let cert_pem = row_text(row, 3, operation)?;
+    let key_storage_key = row_text(row, 4, operation)?;
+    let created_at = row_text(row, 5, operation)?;
+    let not_after = row_text(row, 6, operation)?;
+    let retired_at = row_opt_text(row, 7, operation)?;
+    let is_current: i64 = row.try_get_unchecked(8).db(operation)?;
+    Ok(AppleCaRecord {
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        issuer_id: issuer_id.to_owned(),
+        generation: decode_u32(generation, operation)?,
+        cert_pem: cert_pem.to_owned(),
+        key_storage_key: key_storage_key.to_owned(),
+        created_at: decode_ts(created_at, operation)?,
+        not_after: decode_ts(not_after, operation)?,
+        retired_at: opt_ts(retired_at, operation)?,
+        is_current: is_current != 0,
+    })
+}
+
+fn apple_certificate_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleIssuedCertificateRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id = row_opt_text(row, 2, operation)?;
+    let serial = row_text(row, 3, operation)?;
+    let issuer_id = row_text(row, 4, operation)?;
+    let certificate_chain_pem = row_text(row, 5, operation)?;
+    let issued_at = row_text(row, 6, operation)?;
+    let expires_at = row_text(row, 7, operation)?;
+    let revoked_at = row_opt_text(row, 8, operation)?;
+    Ok(AppleIssuedCertificateRecord {
+        id: id.to_owned(),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        device_id: device_id.map(str::to_owned),
+        serial: serial.to_owned(),
+        issuer_id: issuer_id.to_owned(),
+        certificate_chain_pem: certificate_chain_pem.to_owned(),
+        issued_at: decode_ts(issued_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
+        revoked_at: opt_ts(revoked_at, operation)?,
+    })
+}
+
+fn apple_command_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleCommandRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id = row_text(row, 2, operation)?;
+    let user_id = row_opt_text(row, 3, operation)?;
+    let command_type = row_text(row, 4, operation)?;
+    let payload = row_text(row, 5, operation)?;
+    let state = row_text(row, 6, operation)?;
+    let created_at = row_text(row, 7, operation)?;
+    let delivered_at = row_opt_text(row, 8, operation)?;
+    let acknowledged_at = row_opt_text(row, 9, operation)?;
+    let result = row_opt_text(row, 10, operation)?;
+    Ok(AppleCommandRecord {
+        id: id.to_owned(),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        device_id: device_id.to_owned(),
+        user_id: user_id.map(str::to_owned),
+        command_type: command_type.to_owned(),
+        payload: payload.to_owned(),
+        state: state.to_owned(),
+        created_at: decode_ts(created_at, operation)?,
+        delivered_at: opt_ts(delivered_at, operation)?,
+        acknowledged_at: opt_ts(acknowledged_at, operation)?,
+        result: result.map(str::to_owned),
+    })
+}
+
+fn apple_apns_request_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<AppleApnsRequestRecord, Error> {
+    let id = row_text(row, 0, operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let apple_id = row_text(row, 2, operation)?;
+    let certificate_secret_name = row_text(row, 3, operation)?;
+    let private_key_secret_name = row_text(row, 4, operation)?;
+    let encrypted_key = row_text(row, 5, operation)?;
+    let csr_der: Vec<u8> = row.try_get_unchecked(6).db(operation)?;
+    let link_id = row_text(row, 7, operation)?;
+    let poll_token = row_text(row, 8, operation)?;
+    let verification_url = row_text(row, 9, operation)?;
+    let state = row_text(row, 10, operation)?;
+    let plist: Option<Vec<u8>> = row.try_get_unchecked(11).db(operation)?;
+    let topic = row_opt_text(row, 12, operation)?;
+    let fingerprint = row_opt_text(row, 13, operation)?;
+    let not_before = row_opt_text(row, 14, operation)?;
+    let not_after = row_opt_text(row, 15, operation)?;
+    let certificate_version: Option<i64> = row.try_get_unchecked(16).db(operation)?;
+    let private_key_version: Option<i64> = row.try_get_unchecked(17).db(operation)?;
+    let created_at = row_text(row, 18, operation)?;
+    let updated_at = row_text(row, 19, operation)?;
+    let completed_at = row_opt_text(row, 20, operation)?;
+    Ok(AppleApnsRequestRecord {
+        id: id.to_owned(),
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        apple_id: apple_id.to_owned(),
+        certificate_secret_name: decode_secret_name(certificate_secret_name, operation)?,
+        private_key_secret_name: decode_secret_name(private_key_secret_name, operation)?,
+        encrypted_key: encrypted_key.to_owned(),
+        csr_der,
+        link_id: link_id.to_owned(),
+        poll_token: poll_token.to_owned(),
+        verification_url: verification_url.to_owned(),
+        state: state.to_owned(),
+        plist,
+        topic: topic.map(str::to_owned),
+        fingerprint: fingerprint.map(str::to_owned),
+        not_before: opt_ts(not_before, operation)?,
+        not_after: opt_ts(not_after, operation)?,
+        certificate_version: opt_u32(certificate_version, operation)?,
+        private_key_version: opt_u32(private_key_version, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+        updated_at: decode_ts(updated_at, operation)?,
+        completed_at: opt_ts(completed_at, operation)?,
+    })
+}
+
+async fn load_apple_device<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &str,
+    operation: &'static str,
+) -> Result<Option<AppleDeviceRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql =
+        format!("SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND id = ?");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_device_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_apple_device_by_udid<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    udid: &str,
+    operation: &'static str,
+) -> Result<Option<AppleDeviceRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND udid = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(udid)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_device_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_apple_user_channel<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    device_id: &str,
+    user_id: &str,
+    operation: &'static str,
+) -> Result<Option<AppleUserChannelRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
+         WHERE tenant_id = ? AND device_id = ? AND user_id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(user_id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_user_channel_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_apple_certificate<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &str,
+    operation: &'static str,
+) -> Result<Option<AppleIssuedCertificateRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
+         WHERE tenant_id = ? AND id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_certificate_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_apple_command<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &str,
+    operation: &'static str,
+) -> Result<Option<AppleCommandRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_command_from_row(row, operation))
+        .transpose()
+}
+
+async fn load_apple_apns_request<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &str,
+    operation: &'static str,
+) -> Result<Option<AppleApnsRequestRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| apple_apns_request_from_row(row, operation))
+        .transpose()
+}
+
+#[async_trait]
+impl Depot for $depot {
+    fn kind(&self) -> &'static str {
+        $kind
+    }
+
+    async fn health(&self) -> Result<(), Error> {
+        const OP: &str = $check_op;
+        sqlx::query_scalar::<_, i64>("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(())
+    }
+
+    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error> {
+        backend_tenant_claim_purge(&self.pool, now, limit).await
+    }
+
+    async fn lease_acquire(
+        &self,
+        name: &str,
+        holder: &str,
+        now: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<bool, Error> {
+        backend_lease_acquire(&self.pool, name, holder, now, expires_at).await
+    }
+
+    async fn secret_create(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+        envelope: &Envelope,
+    ) -> Result<SecretVersionInfo, Error> {
+        backend_secret_create(&self.pool, tenant, name, envelope).await
+    }
+
+    async fn apple_command_next(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleCommandRecord>, Error> {
+        backend_apple_command_next(&self.pool, tenant, device_id, now).await
+    }
+
+    async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error> {
+        backend_file_record(&self.pool, tenant, file).await
+    }
+
+    async fn policy_mapping_put(
+        &self,
+        tenant: &TenantId,
+        source_key: &str,
+        policy_id: &PolicyId,
+        revision: &str,
+    ) -> Result<(), Error> {
+        backend_policy_mapping_put(&self.pool, tenant, source_key, policy_id, revision).await
+    }
+
+    async fn declaration_put(
+        &self,
+        tenant: &TenantId,
+        declaration: &Declaration,
+    ) -> Result<(), Error> {
+        backend_declaration_put(&self.pool, tenant, declaration).await
+    }
+
+    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
+        backend_manifest_put(&self.pool, tenant, manifest).await
+    }
+
+    async fn deployment_manifest_set(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+        manifest_token: &Sha256,
+    ) -> Result<(), Error> {
+        backend_deployment_manifest_set(&self.pool, tenant, version, manifest_token).await
+    }
+
+    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
+        backend_pki_state_put(&self.pool, key, value, now).await
+    }
+
+    async fn apple_user_channel_upsert(
+        &self,
+        channel: NewAppleUserChannel,
+    ) -> Result<AppleUserChannelRecord, Error> {
+        backend_apple_user_channel_upsert(&self.pool, channel).await
+    }
+
+        async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error> {
+        const OP: &str = "create tenant";
+        let NewTenant {
+            id,
+            name,
+            created_at,
+        } = tenant;
+        let mut tx = begin_tx(&self.pool, OP).await?;
+
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)
+             FROM tenants t
+             JOIN tenant_accounts ta ON ta.tenant_id = t.id
+             WHERE ta.email = ? AND t.deleted_at IS NULL",
+        )
+        .bind(owner.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .db(OP)?;
+        if active_count >= 5 {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantCreate::EmailLimitReached { max: 5 });
+        }
+
+        sqlx::query(
+            "INSERT INTO tenants
+                (id, name, latest_version, active_version, created_at, deleted_at, purge_started_at)
+             VALUES (?, ?, 0, NULL, ?, NULL, NULL)",
+        )
+        .bind(id.as_str())
+        .bind(&name)
+        .bind(encode_ts(created_at))
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+
+        sqlx::query("INSERT INTO tenant_accounts (tenant_id, email) VALUES (?, ?)")
+            .bind(id.as_str())
+            .bind(owner.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+
+        tx.commit().await.db(OP)?;
+        Ok(TenantCreate::Created {
+            tenant: Tenant {
+                id,
+                name,
+                created_at,
+                active_deployment: None,
+                deleted_at: None,
+                restore_by: None,
+            },
+        })
+    }
+
+        async fn tenant_list_for(
+        &self,
+        email: &Email,
+        include_deleted: bool,
+    ) -> Result<Vec<Tenant>, Error> {
+        const OP: &str = "list tenants";
+        let sql = if include_deleted {
+            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
+             FROM tenants t
+             JOIN tenant_accounts ta ON ta.tenant_id = t.id
+             WHERE ta.email = ?
+             ORDER BY t.created_at, t.id"
+        } else {
+            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
+             FROM tenants t
+             JOIN tenant_accounts ta ON ta.tenant_id = t.id
+             WHERE ta.email = ? AND t.deleted_at IS NULL
+             ORDER BY t.created_at, t.id"
+        };
+        let rows: Vec<TenantRow> = sqlx::query_as(sql)
+            .bind(email.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.into_iter()
+            .map(|row| tenant_from_row(row, OP))
+            .collect()
+    }
+
+        async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "get tenant";
+        let row: Option<TenantRow> = sqlx::query_as(
+            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
+             FROM tenants t
+             JOIN tenant_accounts ta ON ta.tenant_id = t.id
+             WHERE ta.email = ? AND t.id = ? AND t.deleted_at IS NULL",
+        )
+        .bind(email.as_str())
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
+
+        async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
+        const OP: &str = "list active tenants";
+        let rows: Vec<TenantRow> = sqlx::query_as(
+            "SELECT id, name, created_at, active_version, deleted_at
+             FROM tenants WHERE deleted_at IS NULL
+             ORDER BY created_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.into_iter()
+            .map(|row| tenant_from_row(row, OP))
+            .collect()
+    }
+
+        async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "get tenant";
+        let row: Option<TenantRow> = sqlx::query_as(
+            "SELECT id, name, created_at, active_version, deleted_at
+             FROM tenants WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
+
+        async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error> {
+        const OP: &str = "delete tenant";
+        let now = Timestamp::now();
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let result = sqlx::query(
+            "UPDATE tenants SET deleted_at = ?
+             WHERE id = ? AND deleted_at IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM tenant_accounts
+                   WHERE tenant_id = ? AND email = ?
+               )",
+        )
+        .bind(encode_ts(now))
+        .bind(id.as_str())
+        .bind(id.as_str())
+        .bind(email.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantDelete::NotFound);
+        }
+        let row: TenantRow = sqlx::query_as(
+            "SELECT id, name, created_at, active_version, deleted_at
+             FROM tenants WHERE id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .db(OP)?;
+        let tenant = tenant_from_row(row, OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(TenantDelete::Deleted(tenant))
+    }
+
+        async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error> {
+        const OP: &str = "restore tenant";
+        let now = Timestamp::now();
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let row: Option<($text, $text, $text, Option<i64>, Option<$text>, Option<$text>)> =
+            sqlx::query_as(
+                "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at, t.purge_started_at
+                 FROM tenants t
+                 WHERE t.id = ?
+                   AND EXISTS (
+                       SELECT 1 FROM tenant_accounts ta
+                       WHERE ta.tenant_id = t.id AND ta.email = ?
+                   )",
+            )
+            .bind(id.as_str())
+            .bind(email.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        let Some((row_id, name, created_at, active_version, deleted_at, purge_started_at)) = row
+        else {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantRestore::NotFound);
+        };
+
+        let Some(deleted_at_raw) = deleted_at else {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantRestore::NotDeleted);
+        };
+        if purge_started_at.is_some() {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantRestore::Expired);
+        }
+        let deleted_at = decode_ts(&deleted_at_raw, OP)?;
+        if now > deleted_at.add_days(30) {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantRestore::Expired);
+        }
+
+        let result = sqlx::query(
+            "UPDATE tenants SET deleted_at = NULL
+             WHERE id = ? AND deleted_at IS NOT NULL AND purge_started_at IS NULL",
+        )
+        .bind(row_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantRestore::Expired);
+        }
+        tx.commit().await.db(OP)?;
+
+        let tenant = Tenant {
+            id: TenantId::parse(&row_id).db(OP)?,
+            name: name.as_str().to_owned(),
+            created_at: decode_ts(&created_at, OP)?,
+            active_deployment: opt_version(active_version, OP)?,
+            deleted_at: None,
+            restore_by: None,
+        };
+        Ok(TenantRestore::Restored(tenant))
+    }
+
+        async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
+        const OP: &str = "finish tenant purge";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        const PURGE_STATEMENTS: &[&str] = &[
+            "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
+            "DELETE FROM apple_commands WHERE tenant_id = ?",
+            "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
+            "DELETE FROM apple_ca WHERE tenant_id = ?",
+            "DELETE FROM apple_scep_challenges WHERE tenant_id = ?",
+            "DELETE FROM apple_user_channels WHERE tenant_id = ?",
+            "DELETE FROM apple_enrollments WHERE tenant_id = ?",
+            "DELETE FROM apple_devices WHERE tenant_id = ?",
+            "DELETE FROM deployment_accounts WHERE tenant_id = ?",
+            "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
+            "DELETE FROM deployment_files WHERE tenant_id = ?",
+            "DELETE FROM deployment_android WHERE tenant_id = ?",
+            "DELETE FROM device_commands WHERE tenant_id = ?",
+            "DELETE FROM wake_rows WHERE tenant_id = ?",
+            "DELETE FROM issued_certificates WHERE tenant_id = ?",
+            "DELETE FROM devices WHERE tenant_id = ?",
+            "DELETE FROM enrollment_sessions WHERE tenant_id = ?",
+            "DELETE FROM enrollment_tokens WHERE tenant_id = ?",
+            "DELETE FROM tenant_domains WHERE tenant_id = ?",
+            "DELETE FROM android_manifests WHERE tenant_id = ?",
+            "DELETE FROM android_declarations WHERE tenant_id = ?",
+            "DELETE FROM android_policies WHERE tenant_id = ?",
+            "DELETE FROM deployments WHERE tenant_id = ?",
+            "DELETE FROM secret_versions WHERE tenant_id = ?",
+            "DELETE FROM files WHERE tenant_id = ?",
+            "DELETE FROM tenant_accounts WHERE tenant_id = ?",
+        ];
+        for sql in PURGE_STATEMENTS {
+            sqlx::query(*sql)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        }
+        let result = sqlx::query("DELETE FROM tenants WHERE id = ?")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error> {
+        const OP: &str = "create login";
+        let NewLogin {
+            id,
+            email,
+            code_hmac,
+            created_at,
+            expires_at,
+        } = login;
+        sqlx::query(
+            "INSERT INTO logins
+                (id, email, code_hmac, attempts, created_at, expires_at, used_at)
+             VALUES (?, ?, ?, 0, ?, ?, NULL)",
+        )
+        .bind(id.as_str())
+        .bind(email.as_str())
+        .bind(code_hmac.to_vec())
+        .bind(encode_ts(created_at))
+        .bind(encode_ts(expires_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(id)
+    }
+
+        async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error> {
+        const OP: &str = "verify login";
+        let now = Timestamp::now();
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let result = sqlx::query(
+            "UPDATE logins SET used_at = ?
+             WHERE id = ? AND used_at IS NULL
+               AND expires_at > ? AND attempts < 5 AND code_hmac = ?",
+        )
+        .bind(&now_text)
+        .bind(id.as_str())
+        .bind(&now_text)
+        .bind(code_hmac.to_vec())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 1 {
+            let email: $text = sqlx::query_scalar("SELECT email FROM logins WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_one(&mut *tx)
+                .await
+                .db(OP)?;
+            tx.commit().await.db(OP)?;
+            return Ok(LoginVerify::Verified {
+                email: decode_email(&email, OP)?,
+            });
+        }
+
+        let row: Option<(i64, $text, Option<$text>)> =
+            sqlx::query_as("SELECT attempts, expires_at, used_at FROM logins WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+        let Some((attempts, expires_at, used_at)) = row else {
+            tx.rollback().await.db(OP)?;
+            return Ok(LoginVerify::Gone);
+        };
+        if used_at.is_some() || decode_ts(&expires_at, OP)? <= now || attempts >= 5 {
+            tx.rollback().await.db(OP)?;
+            return Ok(LoginVerify::Gone);
+        }
+
+        let result = sqlx::query(
+            "UPDATE logins SET attempts = attempts + 1
+             WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < 5",
+        )
+        .bind(id.as_str())
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(LoginVerify::Gone);
+        }
+        let new_attempts: i64 = sqlx::query_scalar("SELECT attempts FROM logins WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
+        tx.commit().await.db(OP)?;
+        let attempts_left = 5i64.saturating_sub(new_attempts).clamp(0, 255) as u8;
+        Ok(LoginVerify::WrongCode { attempts_left })
+    }
+
+        async fn session_create(&self, session: NewSession) -> Result<(), Error> {
+        const OP: &str = "create session";
+        let NewSession {
+            email,
+            session_id,
+            kind,
+            principal,
+            client_id,
+            scopes,
+            idp,
+            refresh_id,
+            refresh_secret_sha256,
+            access_id,
+            access_secret_sha256,
+            created_at,
+            session_expires_at,
+            access_expires_at,
+        } = session;
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query(
+            "INSERT INTO sessions
+                (id, email, created_at, expires_at, revoked_at, kind, principal, client_id, scopes, idp)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
+        )
+        .bind(session_id.as_str())
+        .bind(email.as_str())
+        .bind(encode_ts(created_at))
+        .bind(encode_ts(session_expires_at))
+        .bind(kind.as_str())
+        .bind(principal.as_str())
+        .bind(&client_id)
+        .bind(&scopes)
+        .bind(&idp)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if let (Some(refresh_id), Some(refresh_secret_sha256)) = (refresh_id, refresh_secret_sha256)
+        {
+            sqlx::query(
+                "INSERT INTO refresh_tokens
+                    (id, session_id, secret_sha256, created_at, expires_at, used_at)
+                 VALUES (?, ?, ?, ?, ?, NULL)",
+            )
+            .bind(refresh_id.as_str())
+            .bind(session_id.as_str())
+            .bind(refresh_secret_sha256.to_vec())
+            .bind(encode_ts(created_at))
+            .bind(encode_ts(session_expires_at))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        if let (Some(access_id), Some(access_secret_sha256), Some(access_expires_at)) =
+            (access_id, access_secret_sha256, access_expires_at)
+        {
+            sqlx::query(
+                "INSERT INTO api_tokens
+                    (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            )
+            .bind(access_id.as_str())
+            .bind(email.as_str())
+            .bind(session_id.as_str())
+            .bind(access_secret_sha256.to_vec())
+            .bind(encode_ts(created_at))
+            .bind(encode_ts(access_expires_at))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(())
+    }
+
+        async fn session_refresh(
+        &self,
+        proof: RefreshProof,
+        next: NextSessionTokens,
+    ) -> Result<SessionRefresh, Error> {
+        const OP: &str = "refresh session";
+        let RefreshProof {
+            refresh_id,
+            secret_sha256,
+            now,
+        } = proof;
+        let NextSessionTokens {
+            next_refresh_id,
+            next_refresh_secret_sha256,
+            next_refresh_expires_at,
+            next_access_id,
+            next_access_secret_sha256,
+            next_access_expires_at,
+            now: next_now,
+        } = next;
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let row: Option<($text, Vec<u8>, $text, Option<$text>, $text, $text, Option<$text>)> =
+            sqlx::query_as(
+                "SELECT rt.session_id, rt.secret_sha256, rt.expires_at, rt.used_at,
+                    s.email, s.expires_at, s.revoked_at
+             FROM refresh_tokens rt
+             JOIN sessions s ON s.id = rt.session_id
+             WHERE rt.id = ?",
+            )
+            .bind(refresh_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        let Some((
+            session_id,
+            stored_secret,
+            refresh_expires_at,
+            used_at,
+            email,
+            session_expires_at,
+            session_revoked_at,
+        )) = row
+        else {
+            tx.rollback().await.db(OP)?;
+            return Ok(SessionRefresh::Invalid);
+        };
+        if !constant_time_eq(&stored_secret, &secret_sha256)
+            || decode_ts(&refresh_expires_at, OP)? <= now
+            || session_revoked_at.is_some()
+            || decode_ts(&session_expires_at, OP)? <= now
+        {
+            tx.rollback().await.db(OP)?;
+            return Ok(SessionRefresh::Invalid);
+        }
+        if used_at.is_some() {
+            sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+                .bind(&now_text)
+                .bind(session_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+            tx.commit().await.db(OP)?;
+            return Ok(SessionRefresh::Reused);
+        }
+
+        let result = sqlx::query(
+            "UPDATE refresh_tokens SET used_at = ?
+             WHERE id = ? AND used_at IS NULL AND secret_sha256 = ?",
+        )
+        .bind(&now_text)
+        .bind(refresh_id.as_str())
+        .bind(secret_sha256.to_vec())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+                .bind(&now_text)
+                .bind(session_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+            tx.commit().await.db(OP)?;
+            return Ok(SessionRefresh::Reused);
+        }
+
+        sqlx::query(
+            "INSERT INTO refresh_tokens
+                (id, session_id, secret_sha256, created_at, expires_at, used_at)
+             VALUES (?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(next_refresh_id.as_str())
+        .bind(session_id.as_str())
+        .bind(next_refresh_secret_sha256.to_vec())
+        .bind(encode_ts(next_now))
+        .bind(encode_ts(next_refresh_expires_at))
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        sqlx::query(
+            "INSERT INTO api_tokens
+                (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(next_access_id.as_str())
+        .bind(email.as_str())
+        .bind(session_id.as_str())
+        .bind(next_access_secret_sha256.to_vec())
+        .bind(encode_ts(next_now))
+        .bind(encode_ts(next_access_expires_at))
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        tx.commit().await.db(OP)?;
+
+        Ok(SessionRefresh::Rotated {
+            email: decode_email(&email, OP)?,
+            session_id: SessionId::parse(&session_id).db(OP)?,
+        })
+    }
+
+        async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error> {
+        const OP: &str = "revoke session";
+        let RefreshProof {
+            refresh_id,
+            secret_sha256,
+            now,
+        } = proof;
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let row: Option<($text, Vec<u8>)> =
+            sqlx::query_as("SELECT session_id, secret_sha256 FROM refresh_tokens WHERE id = ?")
+                .bind(refresh_id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+        let Some((session_id, stored_secret)) = row else {
+            tx.rollback().await.db(OP)?;
+            return Ok(false);
+        };
+        if !constant_time_eq(&stored_secret, &secret_sha256) {
+            tx.rollback().await.db(OP)?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+            .bind(encode_ts(now))
+            .bind(session_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(true)
+    }
+
+        async fn token_authenticate(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<Caller>, Error> {
+        const OP: &str = "authenticate token";
+        let now = Timestamp::now();
+        let row: Option<(
+            String,
+            String,
+            Vec<u8>,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = sqlx::query_as(
+            "SELECT t.email, t.session_id, t.secret_sha256, t.expires_at,
+                    s.revoked_at, s.expires_at, COALESCE(s.scopes, '')
+             FROM api_tokens t
+             LEFT JOIN sessions s ON s.id = t.session_id
+             WHERE t.id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        let Some((
+            email,
+            session_id,
+            stored_secret,
+            token_expires_at,
+            session_revoked_at,
+            session_expires_at,
+            scopes,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        if !constant_time_eq(&stored_secret, secret_sha256) {
+            return Ok(None);
+        }
+        if decode_ts(&token_expires_at, OP)? <= now {
+            return Ok(None);
+        }
+
+        if session_revoked_at.is_some() {
+            return Ok(None);
+        }
+        let Some(session_expires_at) = session_expires_at else {
+            return Ok(None);
+        };
+        if decode_ts(&session_expires_at, OP)? <= now {
+            return Ok(None);
+        }
+        let caller = Caller {
+            email: decode_email(&email, OP)?,
+            session: Some(SessionId::parse(&session_id).db(OP)?),
+            scopes: scopes.split_whitespace().map(str::to_owned).collect(),
+        };
+
+        let threshold = encode_ts(now.add_seconds(-60));
+        let _ = sqlx::query(
+            "UPDATE api_tokens SET last_used_at = ?
+             WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
+        )
+        .bind(encode_ts(now))
+        .bind(id.as_str())
+        .bind(&threshold)
+        .execute(&self.pool)
+        .await;
+        Ok(Some(caller))
+    }
+
+        async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error> {
+        const OP: &str = "get token";
+        let row: Option<($text, $text, Option<$text>)> =
+            sqlx::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        match row {
+            None => Ok(None),
+            Some((id, expires_at, last_used_at)) => Ok(Some(ApiTokenInfo {
+                id: TokenId::parse(&*id).db(OP)?,
+                kind: TokenKind::Access,
+                name: None,
+                expires_at: decode_ts(&expires_at, OP)?,
+                last_used_at: opt_ts(last_used_at, OP)?,
+            })),
+        }
+    }
+
+        async fn secret_list(
+        &self,
+        tenant: &TenantId,
+        include_deleted: bool,
+    ) -> Result<Vec<SecretInfo>, Error> {
+        const OP: &str = "list secrets";
+        let rows: Vec<($text, i64, $text, Option<$text>)> = sqlx::query_as(
+            "SELECT name, version, created_at, deleted_at
+             FROM secret_versions WHERE tenant_id = ?
+             ORDER BY name, version",
+        )
+        .bind(tenant.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+
+        struct Group {
+            name: String,
+            live_latest: Option<u32>,
+            any_latest: u32,
+            created_at: Timestamp,
+            updated_at: Timestamp,
+            deleted_at: Option<Timestamp>,
+        }
+        let mut out: Vec<SecretInfo> = Vec::new();
+        let mut group: Option<Group> = None;
+        let flush = |out: &mut Vec<SecretInfo>, group: Group| -> Result<(), Error> {
+            if include_deleted || group.live_latest.is_some() {
+                let latest_version = group.live_latest.unwrap_or(group.any_latest);
+                out.push(SecretInfo {
+                    name: decode_secret_name(&group.name, OP)?,
+                    latest_version,
+                    created_at: group.created_at,
+                    updated_at: group.updated_at,
+                    deleted_at: if group.live_latest.is_some() {
+                        None
+                    } else {
+                        group.deleted_at
+                    },
+                });
+            }
+            Ok(())
+        };
+        for (raw_name, version, created_at, deleted) in rows {
+            let raw_name = raw_name.as_str().to_owned();
+            if group.as_ref().is_none_or(|g| g.name != raw_name) {
+                if let Some(finished) = group.take() {
+                    flush(&mut out, finished)?;
+                }
+                group = Some(Group {
+                    name: raw_name,
+                    live_latest: None,
+                    any_latest: 0,
+                    created_at: Timestamp::UNIX_EPOCH,
+                    updated_at: Timestamp::UNIX_EPOCH,
+                    deleted_at: None,
+                });
+            }
+            let version = u32::try_from(version)
+                .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+            let created_at = decode_ts(&created_at, OP)?;
+            let deleted = opt_ts(deleted, OP)?;
+            let group = group.as_mut().expect("group is set");
+            if group.any_latest == 0 {
+                group.created_at = created_at;
+            }
+            group.any_latest = group.any_latest.max(version);
+            group.updated_at = created_at;
+            if deleted.is_none() {
+                group.live_latest = Some(group.live_latest.map_or(version, |v| v.max(version)));
+            } else if group.live_latest.is_none() {
+                group.deleted_at = deleted.or(group.deleted_at);
+            }
+        }
+        if let Some(finished) = group.take() {
+            flush(&mut out, finished)?;
+        }
+        Ok(out)
+    }
+
+        async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
+        const OP: &str = "delete secret";
+        let now = encode_ts(Timestamp::now());
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let result = sqlx::query(
+            "UPDATE secret_versions SET deleted_at = ?
+             WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
+        )
+        .bind(&now)
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM secret_versions
+             WHERE tenant_id = ? AND name = ? AND deleted_at IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM deployment_secret_refs r
+                 WHERE r.tenant_id = secret_versions.tenant_id
+                   AND r.name = secret_versions.name
+                   AND r.version = secret_versions.version
+               )",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(true)
+    }
+
+        async fn secret_version_get(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+        version: u32,
+    ) -> Result<Option<Envelope>, Error> {
+        const OP: &str = "get secret version";
+        let envelope: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT envelope FROM secret_versions
+             WHERE tenant_id = ? AND name = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .bind(i64::from(version))
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        match envelope {
+            Some((bytes,)) => Ok(Some(serde_json::from_slice(&bytes).db(OP)?)),
+            None => Ok(None),
+        }
+    }
+
+        async fn deployment_create(
+        &self,
+        tenant: &TenantId,
+        deployment: NewDeployment,
+        created_by: &Actor,
+    ) -> Result<DeploymentCreate, Error> {
+        const OP: &str = "create deployment";
+        let NewDeployment {
+            config,
+            message,
+            secrets,
+            files,
+            accounts,
+        } = deployment;
+        let created_at = Timestamp::now();
+        let created_by_json = serde_json::to_string(created_by).db(OP)?;
+        let secret_refs: Vec<SecretRef> = secrets
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let file_hashes: Vec<Sha256> = files
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let account_emails: Vec<String> = accounts
+            .into_iter()
+            .map(|email| email.as_str().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let updated =
+            sqlx::query("UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?")
+                .bind(tenant.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentCreate::TenantNotFound);
+        }
+        let (latest_version, active_version): (i64, Option<i64>) =
+            sqlx::query_as("SELECT latest_version, active_version FROM tenants WHERE id = ?")
+                .bind(tenant.as_str())
+                .fetch_one(&mut *tx)
+                .await
+                .db(OP)?;
+        let version = parse_version(latest_version, OP)?;
+        let base = opt_version(active_version, OP)?;
+
+        sqlx::query(
+            "INSERT INTO deployments
+                (tenant_id, version, base_version, status, config_sha256, message,
+                 created_at, created_by, approved_at, approved_by)
+             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL)",
+        )
+        .bind(tenant.as_str())
+        .bind(latest_version)
+        .bind(active_version)
+        .bind(config.as_hex())
+        .bind(message.as_deref())
+        .bind(encode_ts(created_at))
+        .bind(&created_by_json)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+
+        if !account_emails.is_empty() {
+            let sql = format!(
+                "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES {}",
+                row_placeholders(account_emails.len(), 3)
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            for email in &account_emails {
+                query = query
+                    .bind(tenant.as_str())
+                    .bind(latest_version)
+                    .bind(email.as_str());
+            }
+            query.execute(&mut *tx).await.db(OP)?;
+        }
+
+        if !secret_refs.is_empty() {
+            let sql = format!(
+                "SELECT name, MAX(version) FROM secret_versions
+                 WHERE tenant_id = ? AND deleted_at IS NULL AND name IN ({})
+                 GROUP BY name",
+                placeholders(secret_refs.len())
+            );
+            let mut query =
+                sqlx::query_as::<_, ($text, Option<i64>)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(tenant.as_str());
+            for reference in &secret_refs {
+                query = query.bind(reference.name.as_str());
+            }
+            let latest_versions: HashMap<String, Option<i64>> = query
+                .fetch_all(&mut *tx)
+                .await
+                .db(OP)?
+                .into_iter()
+                .map(|(name, version)| (name.as_str().to_owned(), version))
+                .collect();
+            let mut missing_secrets = Vec::new();
+            let mut stale_secrets = Vec::new();
+            for reference in &secret_refs {
+                match latest_versions
+                    .get(reference.name.as_str())
+                    .copied()
+                    .flatten()
+                {
+                    None => missing_secrets.push(reference.clone()),
+                    Some(latest) if latest != i64::from(reference.version) => {
+                        stale_secrets.push(reference.clone())
+                    }
+                    Some(_) => {}
+                }
+            }
+            if !missing_secrets.is_empty() || !stale_secrets.is_empty() {
+                tx.rollback().await.db(OP)?;
+                if !missing_secrets.is_empty() {
+                    return Ok(DeploymentCreate::MissingSecrets(missing_secrets));
+                }
+                return Ok(DeploymentCreate::StaleSecrets(stale_secrets));
+            }
+            let sql = format!(
+                "INSERT INTO deployment_secret_refs (tenant_id, deployment, name, version) VALUES {}",
+                row_placeholders(secret_refs.len(), 4)
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            for reference in &secret_refs {
+                query = query
+                    .bind(tenant.as_str())
+                    .bind(latest_version)
+                    .bind(reference.name.as_str())
+                    .bind(i64::from(reference.version));
+            }
+            query.execute(&mut *tx).await.db(OP)?;
+        }
+
+        if !file_hashes.is_empty() {
+            let sql = format!(
+                "INSERT INTO deployment_files (tenant_id, version, sha256)
+                 SELECT tenant_id, ?, sha256
+                 FROM files
+                 WHERE tenant_id = ? AND sha256 IN ({})",
+                placeholders(file_hashes.len())
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(latest_version)
+                .bind(tenant.as_str());
+            for hash in &file_hashes {
+                query = query.bind(hash.as_hex());
+            }
+            let inserted = query.execute(&mut *tx).await.db(OP)?;
+            if inserted.rows_affected() < file_hashes.len() as u64 {
+                let copied: Vec<($text,)> = sqlx::query_as(
+                    "SELECT sha256 FROM deployment_files WHERE tenant_id = ? AND version = ?",
+                )
+                .bind(tenant.as_str())
+                .bind(latest_version)
+                .fetch_all(&mut *tx)
+                .await
+                .db(OP)?;
+                let copied: HashSet<&str> = copied.iter().map(|(sha,)| sha.as_str()).collect();
+                let missing: Vec<Sha256> = file_hashes
+                    .iter()
+                    .filter(|sha| !copied.contains(sha.as_hex()))
+                    .cloned()
+                    .collect();
+                tx.rollback().await.db(OP)?;
+                return Ok(DeploymentCreate::MissingFiles(missing));
+            }
+        }
+
+        tx.commit().await.db(OP)?;
+        Ok(DeploymentCreate::Created(Deployment {
+            version,
+            status: DeploymentStatus::Pending,
+            active: false,
+            base,
+            message,
+            created_at,
+            created_by: created_by.clone(),
+            approved_at: None,
+            approved_by: None,
+        }))
+    }
+
+        async fn deployment_list(
+        &self,
+        tenant: &TenantId,
+        page: Page,
+    ) -> Result<DeploymentPage, Error> {
+        const OP: &str = "list deployments";
+        let limit = page.limit.clamp(1, 100) as i64;
+        let fetch_limit = limit + 1;
+        let active_row: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                .bind(tenant.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        let active = match active_row {
+            Some((active_version,)) => opt_version(active_version, OP)?,
+            None => None,
+        };
+
+        let rows: Vec<DeploymentRow> = match page.cursor {
+            Some(cursor) => sqlx::query_as(
+                "SELECT version, status, base_version, message, created_at, created_by,
+                            approved_at, approved_by
+                     FROM deployments
+                     WHERE tenant_id = ? AND version < ?
+                     ORDER BY version DESC
+                     LIMIT ?",
+            )
+            .bind(tenant.as_str())
+            .bind(i64::from(cursor.get()))
+            .bind(fetch_limit)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?,
+            None => sqlx::query_as(
+                "SELECT version, status, base_version, message, created_at, created_by,
+                            approved_at, approved_by
+                     FROM deployments
+                     WHERE tenant_id = ?
+                     ORDER BY version DESC
+                     LIMIT ?",
+            )
+            .bind(tenant.as_str())
+            .bind(fetch_limit)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?,
+        };
+
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for (index, row) in rows.into_iter().enumerate() {
+            if index == limit as usize {
+                has_more = true;
+                break;
+            }
+            items.push(deployment_from_row(row, active, OP)?);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|deployment| deployment.version)
+        } else {
+            None
+        };
+        Ok(DeploymentPage {
+            items,
+            active,
+            next_cursor,
+        })
+    }
+
+        async fn deployment_get(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<DeploymentDetail>, Error> {
+        const OP: &str = "get deployment";
+        let active_row: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                .bind(tenant.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        let active = match active_row {
+            Some((active_version,)) => opt_version(active_version, OP)?,
+            None => None,
+        };
+        let row: Option<DeploymentRow> = sqlx::query_as(
+            "SELECT version, status, base_version, message, created_at, created_by,
+                    approved_at, approved_by
+             FROM deployments WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let deployment = deployment_from_row(row, active, OP)?;
+
+        let secret_rows: Vec<($text, i64)> = sqlx::query_as(
+            "SELECT name, version FROM deployment_secret_refs
+             WHERE tenant_id = ? AND deployment = ? ORDER BY name",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let secrets = secret_rows
+            .into_iter()
+            .map(|(name, version)| {
+                let name = decode_secret_name(&name, OP)?;
+                let version = u32::try_from(version)
+                    .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+                SecretRef::new(name, version).map_err(|error| data_error(OP, error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let file_rows: Vec<($text, i64)> = sqlx::query_as(
+            "SELECT df.sha256, f.size
+             FROM deployment_files df
+             JOIN files f ON f.tenant_id = df.tenant_id AND f.sha256 = df.sha256
+             WHERE df.tenant_id = ? AND df.version = ?
+             ORDER BY df.sha256",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let files = file_rows
+            .into_iter()
+            .map(|(sha256, size)| {
+                Ok(FileInfo {
+                    sha256: decode_sha256(&sha256, OP)?,
+                    size: decode_size(size, OP)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+
+        Ok(Some(DeploymentDetail {
+            deployment,
+            secrets,
+            files,
+        }))
+    }
+
+        async fn deployment_config(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<Sha256>, Error> {
+        const OP: &str = "get deployment config";
+        let config: Option<$text> = sqlx::query_scalar(
+            "SELECT config_sha256 FROM deployments WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        match config {
+            Some(config) => Ok(Some(decode_sha256(&config, OP)?)),
+            None => Ok(None),
+        }
+    }
+
+        async fn deployment_secrets(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
+        const OP: &str = "list deployment secrets";
+        let rows: Vec<($text, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT r.name, r.version, sv.envelope
+             FROM deployment_secret_refs r
+             JOIN secret_versions sv
+               ON sv.tenant_id = r.tenant_id AND sv.name = r.name AND sv.version = r.version
+             WHERE r.tenant_id = ? AND r.deployment = ?
+             ORDER BY r.name",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.into_iter()
+            .map(|(name, version, envelope)| {
+                let name = decode_secret_name(&name, OP)?;
+                let version = u32::try_from(version)
+                    .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+                let reference = SecretRef::new(name, version)
+                    .map_err(|error| data_error(OP, error.to_string()))?;
+                Ok((reference, serde_json::from_slice(&envelope).db(OP)?))
+            })
+            .collect()
+    }
+
+        async fn deployment_approve(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+        force: bool,
+        approved_by: &Actor,
+    ) -> Result<DeploymentApprove, Error> {
+        const OP: &str = "approve deployment";
+        let now = Timestamp::now();
+        let now_text = encode_ts(now);
+        let approved_by_json = serde_json::to_string(approved_by).db(OP)?;
+        let version_value = i64::from(version.get());
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let row: Option<($text, Option<i64>, Option<$text>, $text, $text)> = sqlx::query_as(
+            "SELECT status, base_version, message, created_at, created_by
+             FROM deployments WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+        let Some((status, base_version, message, created_at, created_by)) = row else {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::NotFound);
+        };
+        if status.as_str() != "pending" {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::NotPending);
+        }
+
+        let updated = sqlx::query(
+            "UPDATE deployments SET status = 'approved', approved_at = ?, approved_by = ?
+             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
+        )
+        .bind(&now_text)
+        .bind(&approved_by_json)
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::NotPending);
+        }
+
+        let previous_active_row: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                .bind(tenant.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+        let previous_active = previous_active_row.and_then(|(value,)| value);
+        let tenant_update = if force {
+            sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
+                .bind(version_value)
+                .bind(tenant.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?
+        } else {
+            sqlx::query(
+                "UPDATE tenants SET active_version = ?
+                 WHERE id = ?
+                   AND ((active_version IS NULL AND ? IS NULL) OR active_version = ?)",
+            )
+            .bind(version_value)
+            .bind(tenant.as_str())
+            .bind(base_version)
+            .bind(base_version)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?
+        };
+        if tenant_update.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            let base_row: Option<(Option<i64>,)> = sqlx::query_as(
+                "SELECT base_version FROM deployments WHERE tenant_id = ? AND version = ?",
+            )
+            .bind(tenant.as_str())
+            .bind(version_value)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+            let base = match base_row {
+                Some((base_version,)) => opt_version(base_version, OP)?,
+                None => None,
+            };
+            let active_row: Option<(Option<i64>,)> =
+                sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                    .bind(tenant.as_str())
+                    .fetch_optional(&self.pool)
+                    .await
+                    .db(OP)?;
+            let active = match active_row {
+                Some((active_version,)) => opt_version(active_version, OP)?,
+                None => None,
+            };
+            return Ok(DeploymentApprove::StaleBase { base, active });
+        }
+
+        sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        sqlx::query(
+            "INSERT INTO tenant_accounts (tenant_id, email)
+             SELECT tenant_id, email FROM deployment_accounts
+             WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if previous_active != Some(version_value) {
+            sqlx::query(
+                "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
+                 SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
+            )
+            .bind(tenant.as_str())
+            .bind(wake_reason_str(WakeReason::DesiredStateChanged))
+            .bind(&now_text)
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+
+        Ok(DeploymentApprove::Approved(Deployment {
+            version,
+            status: DeploymentStatus::Approved,
+            active: true,
+            base: opt_version(base_version, OP)?,
+            message: message.map(|value| value.as_str().to_owned()),
+            created_at: decode_ts(&created_at, OP)?,
+            created_by: decode_actor(&created_by, OP)?,
+            approved_at: Some(now),
+            approved_by: Some(approved_by.clone()),
+        }))
+    }
+
+        async fn deployment_promote(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<DeploymentPromote, Error> {
+        const OP: &str = "promote deployment";
+        let now = Timestamp::now();
+        let now_text = encode_ts(now);
+        let version_value = i64::from(version.get());
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let row: Option<(
+            $text,
+            Option<i64>,
+            Option<$text>,
+            $text,
+            $text,
+            Option<$text>,
+            Option<$text>,
+        )> = sqlx::query_as(
+            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by
+             FROM deployments WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+        let Some((status, base_version, message, created_at, created_by, approved_at, approved_by)) =
+            row
+        else {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentPromote::NotFound);
+        };
+        if status.as_str() != "approved" {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentPromote::NotApproved);
+        }
+
+        let previous_active_row: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                .bind(tenant.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+        let previous_active = previous_active_row.and_then(|(value,)| value);
+        sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
+            .bind(version_value)
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        sqlx::query(
+            "INSERT INTO tenant_accounts (tenant_id, email)
+             SELECT tenant_id, email FROM deployment_accounts
+             WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if previous_active != Some(version_value) {
+            sqlx::query(
+                "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
+                 SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
+            )
+            .bind(tenant.as_str())
+            .bind(wake_reason_str(WakeReason::DesiredStateChanged))
+            .bind(&now_text)
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+
+        let approved_by = match approved_by {
+            Some(approved_by) => Some(decode_actor(&approved_by, OP)?),
+            None => None,
+        };
+        Ok(DeploymentPromote::Promoted(Deployment {
+            version,
+            status: DeploymentStatus::Approved,
+            active: true,
+            base: opt_version(base_version, OP)?,
+            message: message.map(|value| value.as_str().to_owned()),
+            created_at: decode_ts(&created_at, OP)?,
+            created_by: decode_actor(&created_by, OP)?,
+            approved_at: opt_ts(approved_at, OP)?,
+            approved_by,
+        }))
+    }
+
+        async fn missing_files(
+        &self,
+        tenant: &TenantId,
+        hashes: &[Sha256],
+    ) -> Result<Vec<Sha256>, Error> {
+        const OP: &str = "find missing files";
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN ({})",
+            placeholders(hashes.len())
+        );
+        let mut query =
+            sqlx::query_scalar::<_, $text>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+        for hash in hashes {
+            query = query.bind(hash.as_hex());
+        }
+        let present: Vec<$text> = query.fetch_all(&self.pool).await.db(OP)?;
+        let present: HashSet<String> = present.into_iter().map(|value| value.as_str().to_owned()).collect();
+        Ok(hashes
+            .iter()
+            .filter(|hash| !present.contains(hash.as_hex()))
+            .cloned()
+            .collect())
+    }
+
+        async fn policy_mapping_get(
+        &self,
+        tenant: &TenantId,
+        source_key: &str,
+    ) -> Result<Option<(PolicyId, String)>, Error> {
+        const OP: &str = "get Android policy mapping";
+        let row: Option<($text, $text)> = sqlx::query_as(
+            "SELECT policy_id, revision FROM android_policies WHERE tenant_id = ? AND source_key = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(source_key)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        match row {
+            Some((policy_id, revision)) => Ok(Some((
+                decode_policy_id(&policy_id, OP)?,
+                revision.as_str().to_owned(),
+            ))),
+            None => Ok(None),
+        }
+    }
+
+        async fn declarations_get(
+        &self,
+        tenant: &TenantId,
+        refs: &[DeclarationRef],
+    ) -> Result<Vec<Declaration>, Error> {
+        const OP: &str = "get Android declarations";
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT declaration_id, token, content FROM android_declarations
+             WHERE tenant_id = ? AND (declaration_id, token) IN ({})",
+            row_placeholders(refs.len(), 2)
+        );
+        let mut query = sqlx::query_as::<_, ($text, $text, $text)>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str());
+        for reference in refs {
+            query = query
+                .bind(reference.id.as_str())
+                .bind(reference.token.as_hex());
+        }
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let contents: HashMap<(&str, &str), &str> = rows
+            .iter()
+            .map(|(id, token, content)| ((id.as_str(), token.as_str()), content.as_str()))
+            .collect();
+        let mut declarations = Vec::with_capacity(refs.len());
+        for reference in refs {
+            if let Some(content) = contents.get(&(reference.id.as_str(), reference.token.as_hex()))
+            {
+                declarations.push(serde_json::from_str(content).db(OP)?);
+            }
+        }
+        Ok(declarations)
+    }
+
+        async fn manifest_get(
+        &self,
+        tenant: &TenantId,
+        token: &Sha256,
+    ) -> Result<Option<Manifest>, Error> {
+        const OP: &str = "get Android manifest";
+        let content: Option<$text> = sqlx::query_scalar(
+            "SELECT manifest FROM android_manifests WHERE tenant_id = ? AND token = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(token.as_hex())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        match content {
+            Some(content) => Ok(Some(serde_json::from_str(content.as_str()).db(OP)?)),
+            None => Ok(None),
+        }
+    }
+
+        async fn deployment_manifest_get(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<Sha256>, Error> {
+        const OP: &str = "get deployment Android manifest";
+        let token: Option<$text> = sqlx::query_scalar(
+            "SELECT manifest_token FROM deployment_android WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(i64::from(version.get()))
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        token.map(|value| decode_sha256(&value, OP)).transpose()
+    }
+
+        async fn tenant_domain_set(
+        &self,
+        tenant: &TenantId,
+        domain: Option<&str>,
+    ) -> Result<(), Error> {
+        const OP: &str = "set tenant domain";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query("DELETE FROM tenant_domains WHERE tenant_id = ?")
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        if let Some(domain) = domain {
+            sqlx::query("INSERT INTO tenant_domains (tenant_id, domain) VALUES (?, ?)")
+                .bind(tenant.as_str())
+                .bind(domain)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(())
+    }
+
+        async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "find tenant by domain";
+        let row: Option<TenantRow> = sqlx::query_as(
+            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
+             FROM tenants t
+             JOIN tenant_domains td ON td.tenant_id = t.id
+             WHERE td.domain = ? AND t.deleted_at IS NULL",
+        )
+        .bind(domain)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
+
+        async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
+        const OP: &str = "create enrollment token";
+        let NewEnrollmentToken {
+            token_sha256,
+            tenant_id,
+            mode,
+            expires_at,
+            created_at,
+        } = token;
+        sqlx::query(
+            "INSERT INTO enrollment_tokens
+                (token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)",
+        )
+        .bind(token_sha256.to_vec())
+        .bind(tenant_id.as_str())
+        .bind(mode.map(|mode| mode.as_str()))
+        .bind(encode_ts(expires_at))
+        .bind(encode_ts(created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+        async fn enrollment_token_get(
+        &self,
+        token_sha256: &[u8; 32],
+    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
+        const OP: &str = "get enrollment token";
+        load_token(&self.pool, token_sha256, OP).await
+    }
+
+        async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
+        const OP: &str = "create enrollment session";
+        let NewEnrollmentSession {
+            id,
+            tenant_id,
+            mode,
+            csr_public_key_sha256,
+            pkce_challenge,
+            state,
+            token_sha256,
+            email,
+            expires_at,
+            created_at,
+        } = session;
+        sqlx::query(
+            "INSERT INTO enrollment_sessions
+                (id, tenant_id, mode, csr_public_key_sha256, pkce_challenge, state,
+                 token_sha256, email, code_sha256, approver, expires_at, approved_at,
+                 consumed_at, device_id, certificate_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?)",
+        )
+        .bind(id.as_str())
+        .bind(tenant_id.as_str())
+        .bind(mode.as_str())
+        .bind(csr_public_key_sha256.as_str())
+        .bind(pkce_challenge.as_str())
+        .bind(state.as_str())
+        .bind(token_sha256.map(|value| value.to_vec()))
+        .bind(email.as_ref().map(|email| email.as_str()))
+        .bind(encode_ts(expires_at))
+        .bind(encode_ts(created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+        async fn enrollment_session_get(
+        &self,
+        id: &EnrollmentSessionId,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        const OP: &str = "get enrollment session";
+        load_session(&self.pool, id, OP).await
+    }
+
+        async fn enrollment_session_find_by_token_key(
+        &self,
+        token_sha256: &[u8; 32],
+        csr_key: &str,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        const OP: &str = "find enrollment session by token key";
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS} FROM enrollment_sessions
+             WHERE token_sha256 = ? AND csr_public_key_sha256 = ?
+             ORDER BY created_at DESC, id DESC LIMIT 1"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(token_sha256.to_vec())
+            .bind(csr_key)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| enrollment_session_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn enrollment_session_authorize(
+        &self,
+        id: &EnrollmentSessionId,
+        code_sha256: [u8; 32],
+        approver: &Email,
+        now: Timestamp,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        const OP: &str = "authorize enrollment session";
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let result = sqlx::query(
+            "UPDATE enrollment_sessions
+             SET code_sha256 = ?, approver = ?, approved_at = ?
+             WHERE id = ? AND consumed_at IS NULL AND approved_at IS NULL AND expires_at > ?",
+        )
+        .bind(code_sha256.to_vec())
+        .bind(approver.as_str())
+        .bind(&now_text)
+        .bind(id.as_str())
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        }
+        let session = load_session(&mut *tx, id, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(session)
+    }
+
+        async fn enrollment_complete(
+        &self,
+        completion: EnrollmentCompletion,
+    ) -> Result<EnrollmentCompleteOutcome, Error> {
+        const OP: &str = "complete enrollment";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(session) = load_session(&mut *tx, &completion.session_id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(EnrollmentCompleteOutcome::SessionNotFound);
+        };
+        if session.csr_public_key_sha256 != completion.csr_public_key_sha256 {
+            tx.rollback().await.db(OP)?;
+            return Ok(EnrollmentCompleteOutcome::CsrMismatch);
+        }
+        if session.mode != completion.mode {
+            tx.rollback().await.db(OP)?;
+            return Ok(EnrollmentCompleteOutcome::ModeMismatch);
+        }
+        if session.consumed_at.is_some() {
+            if session.device_id.as_ref() == Some(&completion.device_id) {
+                if let (Some(device_id), Some(certificate_id)) =
+                    (session.device_id.clone(), session.certificate_id.clone())
+                {
+                    let device =
+                        load_device(&mut *tx, &session.tenant_id, &device_id, OP).await?;
+                    let certificate =
+                        load_certificate(&mut *tx, &session.tenant_id, &certificate_id, OP)
+                            .await?;
+                    if let (Some(device), Some(certificate)) = (device, certificate) {
+                        tx.commit().await.db(OP)?;
+                        return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
+                            device,
+                            certificate,
+                        });
+                    }
+                }
+            }
+            tx.rollback().await.db(OP)?;
+            return Ok(EnrollmentCompleteOutcome::SessionConsumed);
+        }
+        if session.expires_at <= completion.now {
+            tx.rollback().await.db(OP)?;
+            return Ok(EnrollmentCompleteOutcome::SessionExpired);
+        }
+
+        let device = DeviceRecord {
+            id: completion.device_id.clone(),
+            tenant_id: session.tenant_id.clone(),
+            mode: completion.mode,
+            state: DeviceState::Enrolled,
+            user_unenroll_allowed: true,
+            facts: DeviceFacts::default(),
+            manifest_token: None,
+            last_status_token: None,
+            statuses: Vec::new(),
+            last_error: None,
+            current_certificate_id: Some(completion.certificate.id.clone()),
+            pending_certificate_id: None,
+            csr_public_key_sha256: Some(completion.csr_public_key_sha256.clone()),
+            approved_by: completion.approved_by.clone(),
+            enrolled_at: completion.now,
+            last_check_in_at: None,
+            unenroll_command_id: None,
+            unenroll_factory_reset: false,
+            unenroll_requested_at: None,
+            unenroll_delivered_at: None,
+            unenroll_acknowledged_at: None,
+            unenroll_completed_at: None,
+            unenroll_cancelled_at: None,
+            created_at: completion.now,
+        };
+        insert_device(&mut *tx, &device, OP).await?;
+
+        let new_certificate = &completion.certificate;
+        let certificate = IssuedCertificateRecord {
+            id: new_certificate.id.clone(),
+            tenant_id: new_certificate.tenant_id.clone(),
+            device_id: new_certificate.device_id.clone(),
+            serial: new_certificate.serial.clone(),
+            issuer_id: new_certificate.issuer_id.clone(),
+            kind: new_certificate.kind,
+            certificate_chain_pem: new_certificate.certificate_chain_pem.clone(),
+            csr_public_key_sha256: new_certificate.csr_public_key_sha256.clone(),
+            issued_at: new_certificate.issued_at,
+            expires_at: new_certificate.expires_at,
+            activated_at: new_certificate.activated_at,
+            retired_at: None,
+            revoked_at: None,
+        };
+        insert_certificate(&mut *tx, &certificate, OP).await?;
+
+        let now_text = encode_ts(completion.now);
+        sqlx::query(
+            "UPDATE enrollment_sessions
+             SET consumed_at = ?, device_id = ?, certificate_id = ?
+             WHERE id = ?",
+        )
+        .bind(&now_text)
+        .bind(completion.device_id.as_str())
+        .bind(completion.certificate.id.as_str())
+        .bind(completion.session_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+
+        if let Some(token_sha256) = completion.token_sha256 {
+            sqlx::query(
+                "UPDATE enrollment_tokens SET consumed_at = ?
+                 WHERE token_sha256 = ? AND consumed_at IS NULL",
+            )
+            .bind(&now_text)
+            .bind(token_sha256.to_vec())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+
+        tx.commit().await.db(OP)?;
+        Ok(EnrollmentCompleteOutcome::Enrolled {
+            device,
+            certificate,
+        })
+    }
+
+        async fn device_get(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        const OP: &str = "get Android device";
+        load_device(&self.pool, tenant, id, OP).await
+    }
+
+        async fn device_list(
+        &self,
+        tenant: &TenantId,
+        filter: DeviceFilter,
+    ) -> Result<DevicePage, Error> {
+        const OP: &str = "list Android devices";
+        let limit = i64::from(filter.limit.clamp(1, 100));
+        let mut sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ?");
+        if filter.mode.is_some() {
+            sql.push_str(" AND mode = ?");
+        }
+        if filter.state.is_some() {
+            sql.push_str(" AND state = ?");
+        }
+        if filter.search.is_some() {
+            sql.push_str(
+                " AND (INSTR(LOWER(id), LOWER(?)) > 0 OR INSTR(LOWER(facts), LOWER(?)) > 0)",
+            );
+        }
+        if filter.cursor.is_some() {
+            sql.push_str(" AND id > ?");
+        }
+        sql.push_str(" ORDER BY id ASC LIMIT ?");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+        if let Some(mode) = filter.mode {
+            query = query.bind(mode.as_str());
+        }
+        if let Some(state) = filter.state {
+            query = query.bind(state.as_str());
+        }
+        if let Some(search) = &filter.search {
+            query = query.bind(search.as_str()).bind(search.as_str());
+        }
+        if let Some(cursor) = &filter.cursor {
+            query = query.bind(cursor.as_str());
+        }
+        query = query.bind(limit + 1);
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for (index, row) in rows.iter().enumerate() {
+            if index == limit as usize {
+                has_more = true;
+                break;
+            }
+            items.push(device_from_row(row, OP)?);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|device| device.id.clone())
+        } else {
+            None
+        };
+        Ok(DevicePage { items, next_cursor })
+    }
+
+        async fn device_sync(
+        &self,
+        update: DeviceSyncUpdate,
+    ) -> Result<Option<DeviceSyncOutcome>, Error> {
+        const OP: &str = "sync Android device";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) =
+            load_device(&mut *tx, &update.tenant_id, &update.device_id, OP).await?
+        else {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        };
+        let now_text = encode_ts(update.now);
+
+        let ack_states: HashMap<String, CommandState> = if update.command_acks.is_empty() {
+            HashMap::new()
+        } else {
+            let sql = format!(
+                "SELECT id, state FROM device_commands
+                 WHERE tenant_id = ? AND device_id = ? AND id IN ({})",
+                placeholders(update.command_acks.len())
+            );
+            let mut query = sqlx::query_as::<_, ($text, $text)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(update.tenant_id.as_str())
+                .bind(update.device_id.as_str());
+            for ack in &update.command_acks {
+                query = query.bind(ack.id.as_str());
+            }
+            query
+                .fetch_all(&mut *tx)
+                .await
+                .db(OP)?
+                .into_iter()
+                .map(|(id, state)| {
+                    let state = state.as_str().to_owned();
+                    let parsed = CommandState::parse(&state).ok_or_else(|| {
+                        data_error(OP, format!("invalid command state '{state}'"))
+                    })?;
+                    Ok((id.as_str().to_owned(), parsed))
+                })
+                .collect::<Result<HashMap<_, _>, Error>>()?
+        };
+        for ack in &update.command_acks {
+            let Some(state) = ack_states.get(ack.id.as_str()).copied() else {
+                continue;
+            };
+            let Some(next_state) = state.acknowledged(ack.outcome) else {
+                continue;
+            };
+            match next_state {
+                CommandState::Acknowledged => {
+                    sqlx::query(
+                        "UPDATE device_commands
+                         SET state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                }
+                CommandState::Completed => {
+                    sqlx::query(
+                        "UPDATE device_commands
+                         SET state = 'completed', completed_at = COALESCE(completed_at, ?),
+                             detail = COALESCE(?, detail)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(ack.detail.as_deref())
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                }
+                CommandState::Failed => {
+                    sqlx::query(
+                        "UPDATE device_commands
+                         SET state = 'failed', completed_at = COALESCE(completed_at, ?),
+                             detail = COALESCE(?, detail)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(ack.detail.as_deref())
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                }
+                _ => {}
+            }
+            apply_command_acknowledgement(&mut device, ack, update.now);
+        }
+
+        apply_sync_metadata(&mut device, &update);
+
+        let command_rows: Vec<($text, i64, $text)> = sqlx::query_as(
+            "SELECT id, factory_reset, state FROM device_commands
+             WHERE tenant_id = ? AND device_id = ?
+               AND state IN ('queued', 'delivered')
+               AND acknowledged_at IS NULL AND completed_at IS NULL
+             ORDER BY created_at, id",
+        )
+        .bind(update.tenant_id.as_str())
+        .bind(update.device_id.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .db(OP)?;
+        let queued_ids: Vec<&str> = command_rows
+            .iter()
+            .filter(|(_, _, state)| state.as_str() == "queued")
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        if !queued_ids.is_empty() {
+            let sql = format!(
+                "UPDATE device_commands
+                 SET state = 'delivered', delivered_at = COALESCE(delivered_at, ?)
+                 WHERE tenant_id = ? AND device_id = ?
+                   AND state = 'queued' AND acknowledged_at IS NULL AND completed_at IS NULL
+                   AND id IN ({})",
+                placeholders(queued_ids.len())
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&now_text)
+                .bind(update.tenant_id.as_str())
+                .bind(update.device_id.as_str());
+            for id in queued_ids {
+                query = query.bind(id);
+            }
+            query.execute(&mut *tx).await.db(OP)?;
+        }
+        let mut commands = Vec::with_capacity(command_rows.len());
+        for (command_id, factory_reset, _) in command_rows {
+            let command_id = CommandId::new(command_id.as_str().to_owned());
+            apply_command_delivery(&mut device, &command_id, update.now);
+            commands.push(Command::Unenroll {
+                id: command_id,
+                factory_reset: factory_reset != 0,
+            });
+        }
+
+        let stored_status_token = device.last_status_token.clone();
+        write_device_mutable(&mut *tx, &device, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(Some(DeviceSyncOutcome {
+            device,
+            commands,
+            stored_status_token,
+        }))
+    }
+
+        async fn device_set_user_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        allowed: bool,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        const OP: &str = "set device user unenroll";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        };
+        sqlx::query("UPDATE devices SET user_unenroll_allowed = ? WHERE tenant_id = ? AND id = ?")
+            .bind(bool_int(allowed))
+            .bind(tenant.as_str())
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        device.user_unenroll_allowed = allowed;
+        insert_wake_row(
+            &mut *tx,
+            tenant,
+            id,
+            WakeReason::UserUnenrollChanged,
+            now,
+            OP,
+        )
+        .await?;
+        tx.commit().await.db(OP)?;
+        Ok(Some(device))
+    }
+
+        async fn device_queue_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        factory_reset: bool,
+        now: Timestamp,
+    ) -> Result<UnenrollQueueOutcome, Error> {
+        const OP: &str = "queue device unenroll";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(UnenrollQueueOutcome::NotFound);
+        };
+        let active: Option<($text,)> = sqlx::query_as(
+            "SELECT id FROM device_commands
+             WHERE tenant_id = ? AND device_id = ? AND state IN ('queued', 'delivered')
+             LIMIT 1",
+        )
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+        if let Err(block) = validate_queue_unenroll(&device, active.is_some()) {
+            tx.rollback().await.db(OP)?;
+            return Ok(queue_outcome(block, device));
+        }
+
+        let command_id = CommandId::generate();
+        let now_text = encode_ts(now);
+        sqlx::query(
+            "INSERT INTO device_commands
+                (id, tenant_id, device_id, factory_reset, state, created_at,
+                 delivered_at, acknowledged_at, completed_at, detail)
+             VALUES (?, ?, ?, ?, 'queued', ?, NULL, NULL, NULL, NULL)",
+        )
+        .bind(command_id.as_str())
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .bind(bool_int(factory_reset))
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        sqlx::query(
+            "UPDATE devices SET
+                unenroll_command_id = ?, unenroll_factory_reset = ?,
+                unenroll_requested_at = ?, unenroll_delivered_at = NULL,
+                unenroll_acknowledged_at = NULL, unenroll_completed_at = NULL,
+                unenroll_cancelled_at = NULL
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(command_id.as_str())
+        .bind(bool_int(factory_reset))
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        apply_queued_unenroll(&mut device, command_id, factory_reset, now);
+        insert_wake_row(&mut *tx, tenant, id, WakeReason::CommandQueued, now, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(UnenrollQueueOutcome::Queued(device))
+    }
+
+        async fn device_cancel_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        now: Timestamp,
+    ) -> Result<UnenrollCancelOutcome, Error> {
+        const OP: &str = "cancel device unenroll";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(UnenrollCancelOutcome::NotFound);
+        };
+        let command_id = match validate_cancel_unenroll(&device) {
+            Ok(command_id) => command_id,
+            Err(block) => {
+                tx.rollback().await.db(OP)?;
+                return Ok(cancel_outcome(block, device));
+            }
+        };
+        let now_text = encode_ts(now);
+        let updated = sqlx::query(
+            "UPDATE device_commands SET state = 'cancelled'
+             WHERE id = ? AND tenant_id = ? AND device_id = ?
+               AND state IN ('queued', 'delivered')",
+        )
+        .bind(command_id.as_str())
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(UnenrollCancelOutcome::InvalidState(device));
+        }
+        sqlx::query(
+            "UPDATE devices SET
+                unenroll_command_id = NULL, unenroll_factory_reset = 0,
+                unenroll_requested_at = NULL, unenroll_delivered_at = NULL,
+                unenroll_acknowledged_at = NULL, unenroll_cancelled_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        apply_cancelled_unenroll(&mut device, now);
+        tx.commit().await.db(OP)?;
+        Ok(UnenrollCancelOutcome::Cancelled(device))
+    }
+
+        async fn device_user_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        reason: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        const OP: &str = "record user unenroll";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        };
+        let now_text = encode_ts(now);
+        sqlx::query(
+            "UPDATE devices SET state = ?, unenroll_completed_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(DeviceState::Unenrolled.as_str())
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if let Some(command_id) = &device.unenroll_command_id {
+            sqlx::query(
+                "UPDATE device_commands
+                 SET state = 'completed', completed_at = COALESCE(completed_at, ?),
+                     detail = COALESCE(?, detail)
+                 WHERE id = ? AND tenant_id = ? AND device_id = ?",
+            )
+            .bind(&now_text)
+            .bind(reason)
+            .bind(command_id.as_str())
+            .bind(tenant.as_str())
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        apply_unenrolled(&mut device, now);
+        tx.commit().await.db(OP)?;
+        Ok(Some(device))
+    }
+
+        async fn device_report_unenrolled(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        reason: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        const OP: &str = "record device unenrolled report";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        };
+        let now_text = encode_ts(now);
+        sqlx::query(
+            "UPDATE devices SET state = ?, unenroll_completed_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(DeviceState::Unenrolled.as_str())
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if let Some(command_id) = &device.unenroll_command_id {
+            sqlx::query(
+                "UPDATE device_commands
+                 SET state = 'completed', completed_at = COALESCE(completed_at, ?),
+                     detail = COALESCE(?, detail)
+                 WHERE id = ? AND tenant_id = ? AND device_id = ?",
+            )
+            .bind(&now_text)
+            .bind(reason)
+            .bind(command_id.as_str())
+            .bind(tenant.as_str())
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        apply_unenrolled(&mut device, now);
+        tx.commit().await.db(OP)?;
+        Ok(Some(device))
+    }
+
+        async fn certificate_lookup(
+        &self,
+        issuer_id: &str,
+        serial: &str,
+    ) -> Result<CertificateLookup, Error> {
+        const OP: &str = "lookup certificate";
+        let sql = format!(
+            "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates
+             WHERE issuer_id = ? AND serial = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(issuer_id)
+            .bind(serial)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        match row {
+            Some(row) => Ok(CertificateLookup::Found(certificate_from_row(
+                &row, OP,
+            )?)),
+            None => Ok(CertificateLookup::NotFound),
+        }
+    }
+
+        async fn certificate_get(
+        &self,
+        tenant: &TenantId,
+        id: &CertificateId,
+    ) -> Result<Option<IssuedCertificateRecord>, Error> {
+        const OP: &str = "get certificate";
+        load_certificate(&self.pool, tenant, id, OP).await
+    }
+
+        async fn certificate_set_pending(
+        &self,
+        tenant: &TenantId,
+        device: &DeviceId,
+        certificate: NewIssuedCertificate,
+        now: Timestamp,
+    ) -> Result<CertificatePending, Error> {
+        const OP: &str = "set pending certificate";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(mut device) = load_device(&mut *tx, tenant, device, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(CertificatePending::NotFound);
+        };
+        if device.state != DeviceState::Enrolled {
+            tx.rollback().await.db(OP)?;
+            return Ok(CertificatePending::InvalidState);
+        }
+        let now_text = encode_ts(now);
+        sqlx::query(
+            "UPDATE issued_certificates SET retired_at = ?
+             WHERE tenant_id = ? AND device_id = ? AND kind = 'pending_device'
+               AND retired_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(device.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let record = IssuedCertificateRecord {
+            id: certificate.id.clone(),
+            tenant_id: tenant.clone(),
+            device_id: Some(device.id.clone()),
+            serial: certificate.serial.clone(),
+            issuer_id: certificate.issuer_id.clone(),
+            kind: CertificateKind::PendingDevice,
+            certificate_chain_pem: certificate.certificate_chain_pem.clone(),
+            csr_public_key_sha256: certificate.csr_public_key_sha256.clone(),
+            issued_at: certificate.issued_at,
+            expires_at: certificate.expires_at,
+            activated_at: None,
+            retired_at: None,
+            revoked_at: None,
+        };
+        insert_certificate(&mut *tx, &record, OP).await?;
+        sqlx::query("UPDATE devices SET pending_certificate_id = ? WHERE tenant_id = ? AND id = ?")
+            .bind(record.id.as_str())
+            .bind(tenant.as_str())
+            .bind(device.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        device.pending_certificate_id = Some(record.id.clone());
+        tx.commit().await.db(OP)?;
+        Ok(CertificatePending::Set(record))
+    }
+
+        async fn certificate_activate(
+        &self,
+        tenant: &TenantId,
+        device: &DeviceId,
+        certificate_id: &CertificateId,
+        now: Timestamp,
+    ) -> Result<CertificateActivate, Error> {
+        const OP: &str = "activate certificate";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(certificate) =
+            load_certificate(&mut *tx, tenant, certificate_id, OP).await?
+        else {
+            tx.rollback().await.db(OP)?;
+            return Ok(CertificateActivate::NotFound);
+        };
+        let Some(device) = load_device(&mut *tx, tenant, device, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(CertificateActivate::NotFound);
+        };
+        if device.pending_certificate_id.as_ref() == Some(certificate_id)
+            && certificate.kind == CertificateKind::PendingDevice
+            && certificate.retired_at.is_none()
+            && certificate.revoked_at.is_none()
+        {
+            let now_text = encode_ts(now);
+            if let Some(old_id) = &device.current_certificate_id {
+                sqlx::query(
+                    "UPDATE issued_certificates SET retired_at = ?
+                     WHERE tenant_id = ? AND id = ? AND retired_at IS NULL",
+                )
+                .bind(&now_text)
+                .bind(tenant.as_str())
+                .bind(old_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+            }
+            sqlx::query(
+                "UPDATE issued_certificates SET kind = 'device', activated_at = ?
+                 WHERE tenant_id = ? AND id = ?",
+            )
+            .bind(&now_text)
+            .bind(tenant.as_str())
+            .bind(certificate_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            sqlx::query(
+                "UPDATE devices
+                 SET current_certificate_id = ?, pending_certificate_id = NULL
+                 WHERE tenant_id = ? AND id = ?",
+            )
+            .bind(certificate_id.as_str())
+            .bind(tenant.as_str())
+            .bind(device.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            tx.commit().await.db(OP)?;
+            let mut updated = certificate;
+            updated.kind = CertificateKind::Device;
+            updated.activated_at = Some(now);
+            updated.retired_at = None;
+            return Ok(CertificateActivate::Activated(updated));
+        }
+        if device.current_certificate_id.as_ref() == Some(certificate_id)
+            && certificate.kind == CertificateKind::Device
+            && certificate.retired_at.is_none()
+            && certificate.revoked_at.is_none()
+        {
+            tx.commit().await.db(OP)?;
+            return Ok(CertificateActivate::AlreadyActive(certificate));
+        }
+        tx.rollback().await.db(OP)?;
+        Ok(CertificateActivate::InvalidState)
+    }
+
+        async fn wake_list_after(
+        &self,
+        device: &DeviceId,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<WakeRow>, Error> {
+        const OP: &str = "list wake rows";
+        let limit = i64::from(limit.clamp(1, 200));
+        let rows: Vec<(i64, $text, $text, $text, $text)> = sqlx::query_as(
+            "SELECT id, tenant_id, device_id, reason, created_at
+             FROM wake_rows WHERE device_id = ? AND id > ?
+             ORDER BY id ASC LIMIT ?",
+        )
+        .bind(device.as_str())
+        .bind(after_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.into_iter()
+            .map(
+                |(id, tenant_id, device_id, reason, created_at)| -> Result<WakeRow, Error> {
+                    Ok(WakeRow {
+                        id,
+                        tenant_id: TenantId::parse(&tenant_id).db(OP)?,
+                        device_id: DeviceId::new(device_id.as_str().to_owned()),
+                        reason: decode_wake_reason(&reason, OP)?,
+                        created_at: decode_ts(&created_at, OP)?,
+                    })
+                },
+            )
+            .collect()
+    }
+
+        async fn wake_latest_id(&self) -> Result<i64, Error> {
+        const OP: &str = "get latest wake row id";
+        let latest: Option<i64> =
+            sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(id) FROM wake_rows")
+                .fetch_one(&self.pool)
+                .await
+                .db(OP)?;
+        Ok(latest.unwrap_or(0))
+    }
+
+        async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
+        const OP: &str = "get PKI state";
+        let row: Option<($text, $text, $text)> =
+            sqlx::query_as("SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        match row {
+            Some((key, value, updated_at)) => Ok(Some(PkiStateRecord {
+                key: key.as_str().to_owned(),
+                value: value.as_str().to_owned(),
+                updated_at: decode_ts(&updated_at, OP)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+        async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
+        const OP: &str = "release depot lease";
+        let result = sqlx::query("DELETE FROM depot_leases WHERE name = ? AND holder = ?")
+            .bind(name)
+            .bind(holder)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn android_cleanup(
+        &self,
+        now: Timestamp,
+        pending_cert_cutoff: Timestamp,
+        unenroll_window_cutoff: Timestamp,
+    ) -> Result<CleanupCounts, Error> {
+        const OP: &str = "Android cleanup";
+        let now_text = encode_ts(now);
+        let cert_cutoff = encode_ts(pending_cert_cutoff);
+        let window_cutoff = encode_ts(unenroll_window_cutoff);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let enrollment_sessions = sqlx::query(
+            "DELETE FROM enrollment_sessions
+             WHERE consumed_at IS NOT NULL OR expires_at <= ?",
+        )
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?
+        .rows_affected();
+        let enrollment_tokens = sqlx::query(
+            "DELETE FROM enrollment_tokens
+             WHERE consumed_at IS NOT NULL OR expires_at <= ?",
+        )
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?
+        .rows_affected();
+
+        sqlx::query(
+            "UPDATE devices SET pending_certificate_id = NULL
+             WHERE pending_certificate_id IN (
+                 SELECT id FROM issued_certificates
+                 WHERE kind = 'pending_device' AND retired_at IS NULL AND revoked_at IS NULL
+                   AND issued_at < ?
+             )",
+        )
+        .bind(&cert_cutoff)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let pending_certificates = sqlx::query(
+            "UPDATE issued_certificates SET retired_at = ?
+             WHERE kind = 'pending_device' AND retired_at IS NULL
+               AND revoked_at IS NULL AND issued_at < ?",
+        )
+        .bind(&now_text)
+        .bind(&cert_cutoff)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?
+        .rows_affected();
+
+        let manifests = sqlx::query(
+            "DELETE FROM android_manifests
+             WHERE created_at < ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM deployment_android da
+                   WHERE da.tenant_id = android_manifests.tenant_id
+                     AND da.manifest_token = android_manifests.token
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM devices d
+                   WHERE d.tenant_id = android_manifests.tenant_id
+                     AND d.manifest_token = android_manifests.token
+               )",
+        )
+        .bind(&cert_cutoff)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?
+        .rows_affected();
+
+        sqlx::query(
+            "UPDATE devices SET state = 'unenroll_unconfirmed'
+             WHERE state = 'unenrolling' AND unenroll_completed_at IS NULL
+               AND (
+                   (unenroll_acknowledged_at IS NOT NULL AND unenroll_acknowledged_at < ?)
+                   OR (unenroll_delivered_at IS NOT NULL AND unenroll_delivered_at < ?)
+                   OR (unenroll_requested_at IS NOT NULL AND unenroll_requested_at < ?)
+               )",
+        )
+        .bind(&window_cutoff)
+        .bind(&window_cutoff)
+        .bind(&window_cutoff)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+
+        tx.commit().await.db(OP)?;
+        Ok(CleanupCounts {
+            enrollment_sessions,
+            enrollment_tokens,
+            pending_certificates,
+            manifests,
+        })
+    }
+
+        async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
+        session_get_sql(&self.pool, id).await
+    }
+
+        async fn access_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error> {
+        token_session_sql(&self.pool, "api_tokens", id, secret_sha256).await
+    }
+
+        async fn refresh_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error> {
+        token_session_sql(&self.pool, "refresh_tokens", id, secret_sha256).await
+    }
+
+        async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
+        session_revoke_by_id_sql(&self.pool, id, now).await
+    }
+
+        async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error> {
+        oauth_request_create_sql(&self.pool, request).await
+    }
+
+        async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_by_str_sql(&self.pool, "id", id).await
+    }
+
+        async fn oauth_request_find_by_user_code(
+        &self,
+        user_code: &str,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_by_str_sql(&self.pool, "user_code", user_code).await
+    }
+
+        async fn oauth_request_find_by_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_by_hash_sql(&self.pool, "code_hash", hash).await
+    }
+
+        async fn oauth_request_find_by_device_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_by_hash_sql(&self.pool, "device_code_hash", hash).await
+    }
+
+        async fn oauth_request_approve(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        email: &Email,
+        code_hash: Option<&[u8; 32]>,
+        code_expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_approve_sql(
+            &self.pool,
+            id,
+            session_id,
+            email,
+            code_hash,
+            code_expires_at,
+            now,
+        )
+        .await
+    }
+
+        async fn oauth_request_deny(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_deny_sql(&self.pool, id, session_id, now).await
+    }
+
+        async fn oauth_request_consume(
+        &self,
+        id: &str,
+        issued_session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        oauth_request_consume_sql(&self.pool, id, issued_session_id, now).await
+    }
+
+        async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error> {
+        oauth_request_touch_poll_sql(&self.pool, id, at).await
+    }
+
+        async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error> {
+        oauth_client_create_sql(&self.pool, client).await
+    }
+
+        async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error> {
+        oauth_client_get_sql(&self.pool, client_id).await
+    }
+
+        async fn oauth_client_count(&self) -> Result<u64, Error> {
+        oauth_client_count_sql(&self.pool).await
+    }
+
+        async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error> {
+        passkey_create_sql(&self.pool, passkey).await
+    }
+
+        async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error> {
+        passkey_list_for_sql(&self.pool, email).await
+    }
+
+        async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error> {
+        passkey_get_sql(&self.pool, credential_id).await
+    }
+
+        async fn passkey_update_use(
+        &self,
+        credential_id: &str,
+        sign_count: u64,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        passkey_update_use_sql(&self.pool, credential_id, sign_count, now).await
+    }
+
+        async fn apple_device_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "get Apple device";
+        load_apple_device(&self.pool, tenant, id, OP).await
+    }
+
+        async fn apple_device_get_by_udid(
+        &self,
+        tenant: &TenantId,
+        udid: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "get Apple device by udid";
+        load_apple_device_by_udid(&self.pool, tenant, udid, OP).await
+    }
+
+        async fn apple_device_get_by_certificate(
+        &self,
+        certificate_id: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "get Apple device by certificate";
+        let sql = format!(
+            "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE certificate_id = ? LIMIT 1"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(certificate_id)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| apple_device_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn apple_device_list(
+        &self,
+        tenant: &TenantId,
+        filter: AppleDeviceFilter,
+    ) -> Result<AppleDevicePage, Error> {
+        const OP: &str = "list Apple devices";
+        let limit = i64::from(filter.limit.clamp(1, 100));
+        let mut sql =
+            format!("SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ?");
+        if filter.state.is_some() {
+            sql.push_str(" AND state = ?");
+        }
+        if filter.search.is_some() {
+            sql.push_str(
+                " AND (INSTR(LOWER(id), LOWER(?)) > 0
+                    OR INSTR(LOWER(udid), LOWER(?)) > 0
+                    OR INSTR(LOWER(COALESCE(serial_number, '')), LOWER(?)) > 0
+                    OR INSTR(LOWER(COALESCE(device_name, '')), LOWER(?)) > 0
+                    OR INSTR(LOWER(COALESCE(model, '')), LOWER(?)) > 0)",
+            );
+        }
+        if filter.cursor.is_some() {
+            sql.push_str(" AND id > ?");
+        }
+        sql.push_str(" ORDER BY id ASC LIMIT ?");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+        if let Some(state) = filter.state {
+            query = query.bind(state.as_str());
+        }
+        if let Some(search) = &filter.search {
+            query = query
+                .bind(search.as_str())
+                .bind(search.as_str())
+                .bind(search.as_str())
+                .bind(search.as_str())
+                .bind(search.as_str());
+        }
+        if let Some(cursor) = &filter.cursor {
+            query = query.bind(cursor.as_str());
+        }
+        query = query.bind(limit + 1);
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for (index, row) in rows.iter().enumerate() {
+            if index == limit as usize {
+                has_more = true;
+                break;
+            }
+            items.push(apple_device_from_row(row, OP)?);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|device| device.id.clone())
+        } else {
+            None
+        };
+        Ok(AppleDevicePage { items, next_cursor })
+    }
+
+        async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
+        const OP: &str = "count Apple devices";
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM apple_devices
+             WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled')",
+        )
+        .bind(tenant.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .db(OP)?;
+        decode_u32(count, OP)
+    }
+
+        async fn apple_device_authenticate(
+        &self,
+        input: AppleAuthenticateInput,
+    ) -> Result<AppleDeviceRecord, Error> {
+        const OP: &str = "authenticate Apple device";
+        let now_text = encode_ts(input.now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let existing =
+            load_apple_device_by_udid(&mut *tx, &input.tenant_id, &input.udid, OP).await?;
+        let device_id = if let Some(existing) = existing {
+            sqlx::query(
+                "UPDATE apple_devices SET
+                    enrollment_id = ?, serial_number = ?, device_name = ?, model = ?,
+                    model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
+                    state = 'enrolling', certificate_id = ?, topic = NULL, push_token = NULL,
+                    push_magic = NULL, unlock_token = NULL, bootstrap_token = NULL,
+                    facts = '{}', manifest_token = NULL, last_check_in_at = ?, enrolled_at = NULL,
+                    unenrolled_at = NULL
+                 WHERE tenant_id = ? AND id = ?",
+            )
+            .bind(input.enrollment_id.as_deref())
+            .bind(input.serial_number.as_deref())
+            .bind(input.device_name.as_deref())
+            .bind(input.model.as_deref())
+            .bind(input.model_identifier.as_deref())
+            .bind(input.product_name.as_deref())
+            .bind(input.os_version.as_deref())
+            .bind(input.build_version.as_deref())
+            .bind(input.certificate_id.as_str())
+            .bind(&now_text)
+            .bind(input.tenant_id.as_str())
+            .bind(&existing.id)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            existing.id
+        } else {
+            sqlx::query(
+                "INSERT INTO apple_devices
+                    (id, tenant_id, udid, enrollment_id, serial_number, device_name, model,
+                     model_identifier, product_name, os_version, build_version, state,
+                     certificate_id, topic, push_token, push_magic, unlock_token,
+                     bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at,
+                     unenrolled_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolling', ?, NULL, NULL, NULL,
+                         NULL, NULL, '{}', NULL, ?, NULL, NULL, ?)",
+            )
+            .bind(input.new_device_id.as_str())
+            .bind(input.tenant_id.as_str())
+            .bind(input.udid.as_str())
+            .bind(input.enrollment_id.as_deref())
+            .bind(input.serial_number.as_deref())
+            .bind(input.device_name.as_deref())
+            .bind(input.model.as_deref())
+            .bind(input.model_identifier.as_deref())
+            .bind(input.product_name.as_deref())
+            .bind(input.os_version.as_deref())
+            .bind(input.build_version.as_deref())
+            .bind(input.certificate_id.as_str())
+            .bind(&now_text)
+            .bind(&now_text)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            input.new_device_id.clone()
+        };
+        sqlx::query(
+            "UPDATE apple_issued_certificates SET device_id = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(&device_id)
+        .bind(input.tenant_id.as_str())
+        .bind(input.certificate_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let record = load_apple_device(&mut *tx, &input.tenant_id, &device_id, OP)
+            .await?
+            .ok_or_else(|| data_error(OP, "authenticated device disappeared".to_owned()))?;
+        tx.commit().await.db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_device_token_update(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        input: AppleTokenUpdateInput,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "update Apple device token";
+        let _ = input.awaiting_configuration;
+        let now_text = encode_ts(input.now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query(
+            "UPDATE apple_devices SET
+                topic = ?, push_token = ?, push_magic = ?,
+                unlock_token = COALESCE(?, unlock_token),
+                enrolled_at = CASE WHEN state = 'enrolling' AND enrolled_at IS NULL
+                    THEN ? ELSE enrolled_at END,
+                state = CASE WHEN state = 'enrolling' THEN 'enrolled' ELSE state END,
+                last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(input.topic.as_str())
+        .bind(input.token.as_slice())
+        .bind(input.push_magic.as_str())
+        .bind(input.unlock_token.as_deref())
+        .bind(&now_text)
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let record = load_apple_device(&mut *tx, tenant, device_id, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_device_checkout(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "checkout Apple device";
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query(
+            "UPDATE apple_devices SET
+                state = 'unenrolled', unenrolled_at = ?, topic = NULL, push_token = NULL,
+                push_magic = NULL, unlock_token = NULL, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(&now_text)
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let record = load_apple_device(&mut *tx, tenant, device_id, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_device_set_bootstrap_token(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        token: Option<Vec<u8>>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple bootstrap token";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET bootstrap_token = ?, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(token.as_deref())
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_set_facts(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        facts: &str,
+        manifest_token: Option<&Sha256>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple device facts";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET facts = ?, manifest_token = ?, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(facts)
+        .bind(manifest_token.map(|token| token.as_hex()))
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_set_manifest(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        manifest_token: &Sha256,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple device manifest";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET manifest_token = ?, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(manifest_token.as_hex())
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_touch(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "touch Apple device";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET last_check_in_at = ? WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_clear_push(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<bool, Error> {
+        const OP: &str = "clear Apple device push";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET topic = NULL, push_token = NULL, push_magic = NULL
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_set_state(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        state: AppleDeviceState,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        const OP: &str = "set Apple device state";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query(
+            "UPDATE apple_devices SET
+                state = ?,
+                unenrolled_at = CASE WHEN ? = 'unenrolled' THEN ? ELSE unenrolled_at END
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(state.as_str())
+        .bind(state.as_str())
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        let record = load_apple_device(&mut *tx, tenant, device_id, OP).await?;
+        tx.commit().await.db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_user_channel_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<AppleUserChannelRecord>, Error> {
+        const OP: &str = "list Apple user channels";
+        let sql = format!(
+            "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
+             WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(device_id)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| apple_user_channel_from_row(row, OP))
+            .collect()
+    }
+
+        async fn apple_user_channel_get(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        user_id: &str,
+    ) -> Result<Option<AppleUserChannelRecord>, Error> {
+        const OP: &str = "get Apple user channel";
+        load_apple_user_channel(&self.pool, tenant, device_id, user_id, OP).await
+    }
+
+        async fn apple_user_channel_clear_push(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        user_id: &str,
+    ) -> Result<bool, Error> {
+        const OP: &str = "clear Apple user channel push";
+        let result = sqlx::query(
+            "UPDATE apple_user_channels SET topic = NULL, push_token = NULL, push_magic = NULL
+             WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_enrollment_create(
+        &self,
+        enrollment: NewAppleEnrollment,
+    ) -> Result<AppleEnrollmentRecord, Error> {
+        const OP: &str = "create Apple enrollment";
+        let record = AppleEnrollmentRecord {
+            id: enrollment.id.clone(),
+            tenant_id: enrollment.tenant_id.clone(),
+            token_sha256: enrollment.token_sha256.to_vec(),
+            expires_at: enrollment.expires_at,
+            max_devices: enrollment.max_devices,
+            created_at: enrollment.created_at,
+        };
+        sqlx::query(
+            "INSERT INTO apple_enrollments
+                (id, tenant_id, token_sha256, expires_at, max_devices, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(record.id.as_str())
+        .bind(record.tenant_id.as_str())
+        .bind(record.token_sha256.as_slice())
+        .bind(encode_ts(record.expires_at))
+        .bind(record.max_devices.map(i64::from))
+        .bind(encode_ts(record.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_enrollment_get_by_token(
+        &self,
+        token_sha256: &[u8; 32],
+    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
+        const OP: &str = "get Apple enrollment by token";
+        let sql = format!(
+            "SELECT {APPLE_ENROLLMENT_COLUMNS} FROM apple_enrollments WHERE token_sha256 = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(token_sha256.as_slice())
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| apple_enrollment_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
+        const OP: &str = "delete Apple enrollment";
+        let result = sqlx::query("DELETE FROM apple_enrollments WHERE tenant_id = ? AND id = ?")
+            .bind(tenant.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_scep_challenge_create(
+        &self,
+        challenge: NewAppleScepChallenge,
+    ) -> Result<(), Error> {
+        const OP: &str = "create Apple SCEP challenge";
+        sqlx::query(
+            "INSERT INTO apple_scep_challenges
+                (challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at,
+                 created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)",
+        )
+        .bind(challenge.challenge_sha256.as_slice())
+        .bind(challenge.tenant_id.as_str())
+        .bind(challenge.enrollment_id.as_str())
+        .bind(encode_ts(challenge.expires_at))
+        .bind(encode_ts(challenge.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+        async fn apple_scep_challenge_consume(
+        &self,
+        challenge_sha256: &[u8; 32],
+        now: Timestamp,
+    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
+        const OP: &str = "consume Apple SCEP challenge";
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let result = sqlx::query(
+            "UPDATE apple_scep_challenges SET consumed_at = ?
+             WHERE challenge_sha256 = ? AND consumed_at IS NULL AND expires_at > ?",
+        )
+        .bind(&now_text)
+        .bind(challenge_sha256.as_slice())
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT {APPLE_SCEP_COLUMNS} FROM apple_scep_challenges WHERE challenge_sha256 = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(challenge_sha256.as_slice())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
+        let record = apple_scep_from_row(&row, OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(Some(record))
+    }
+
+        async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
+        const OP: &str = "get current Apple CA";
+        let sql = format!(
+            "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
+             WHERE tenant_id = ? AND is_current = 1
+             ORDER BY generation DESC LIMIT 1"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| apple_ca_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error> {
+        const OP: &str = "list Apple CA history";
+        let sql = format!(
+            "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
+             WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| apple_ca_from_row(row, OP))
+            .collect()
+    }
+
+        async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
+        const OP: &str = "add Apple CA";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        sqlx::query(
+            "UPDATE apple_ca SET is_current = 0, retired_at = COALESCE(retired_at, ?)
+             WHERE tenant_id = ? AND is_current = 1",
+        )
+        .bind(encode_ts(ca.created_at))
+        .bind(ca.tenant_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        sqlx::query(
+            "INSERT INTO apple_ca
+                (tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at,
+                 not_after, retired_at, is_current)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)",
+        )
+        .bind(ca.tenant_id.as_str())
+        .bind(ca.issuer_id.as_str())
+        .bind(i64::from(ca.generation))
+        .bind(ca.cert_pem.as_str())
+        .bind(ca.key_storage_key.as_str())
+        .bind(encode_ts(ca.created_at))
+        .bind(encode_ts(ca.not_after))
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(AppleCaRecord {
+            tenant_id: ca.tenant_id,
+            issuer_id: ca.issuer_id,
+            generation: ca.generation,
+            cert_pem: ca.cert_pem,
+            key_storage_key: ca.key_storage_key,
+            created_at: ca.created_at,
+            not_after: ca.not_after,
+            retired_at: None,
+            is_current: true,
+        })
+    }
+
+        async fn apple_certificate_create(
+        &self,
+        cert: NewAppleIssuedCertificate,
+    ) -> Result<AppleIssuedCertificateRecord, Error> {
+        const OP: &str = "create Apple certificate";
+        let record = AppleIssuedCertificateRecord {
+            id: cert.id,
+            tenant_id: cert.tenant_id,
+            device_id: cert.device_id,
+            serial: cert.serial,
+            issuer_id: cert.issuer_id,
+            certificate_chain_pem: cert.certificate_chain_pem,
+            issued_at: cert.issued_at,
+            expires_at: cert.expires_at,
+            revoked_at: None,
+        };
+        sqlx::query(
+            "INSERT INTO apple_issued_certificates
+                (id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem,
+                 issued_at, expires_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(record.id.as_str())
+        .bind(record.tenant_id.as_str())
+        .bind(record.device_id.as_deref())
+        .bind(record.serial.as_str())
+        .bind(record.issuer_id.as_str())
+        .bind(record.certificate_chain_pem.as_str())
+        .bind(encode_ts(record.issued_at))
+        .bind(encode_ts(record.expires_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_certificate_find_by_serial(
+        &self,
+        serial: &str,
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
+        const OP: &str = "find Apple certificate by serial";
+        let sql = format!(
+            "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates WHERE serial = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(serial)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| apple_certificate_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn apple_certificate_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
+        const OP: &str = "get Apple certificate";
+        load_apple_certificate(&self.pool, tenant, id, OP).await
+    }
+
+        async fn apple_certificate_bind_device(
+        &self,
+        tenant: &TenantId,
+        certificate_id: &str,
+        device_id: &str,
+    ) -> Result<bool, Error> {
+        const OP: &str = "bind Apple certificate to device";
+        let result = sqlx::query(
+            "UPDATE apple_issued_certificates SET device_id = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(device_id)
+        .bind(tenant.as_str())
+        .bind(certificate_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_certificate_revoke_for_device(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        const OP: &str = "revoke Apple certificates for device";
+        let result = sqlx::query(
+            "UPDATE apple_issued_certificates SET revoked_at = ?
+             WHERE tenant_id = ? AND device_id = ? AND revoked_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        decode_u32(result.rows_affected() as i64, OP)
+    }
+
+        async fn apple_command_queue(
+        &self,
+        command: NewAppleCommand,
+    ) -> Result<AppleCommandRecord, Error> {
+        const OP: &str = "queue Apple command";
+        let record = AppleCommandRecord {
+            id: command.id,
+            tenant_id: command.tenant_id,
+            device_id: command.device_id,
+            user_id: command.user_id,
+            command_type: command.command_type,
+            payload: command.payload,
+            state: "queued".to_owned(),
+            created_at: command.created_at,
+            delivered_at: None,
+            acknowledged_at: None,
+            result: None,
+        };
+        sqlx::query(
+            "INSERT INTO apple_commands
+                (id, tenant_id, device_id, user_id, command_type, payload, state, created_at,
+                 delivered_at, acknowledged_at, result)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
+        )
+        .bind(record.id.as_str())
+        .bind(record.tenant_id.as_str())
+        .bind(record.device_id.as_str())
+        .bind(record.user_id.as_deref())
+        .bind(record.command_type.as_str())
+        .bind(record.payload.as_str())
+        .bind(record.state.as_str())
+        .bind(encode_ts(record.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_command_complete(
+        &self,
+        tenant: &TenantId,
+        command_id: &str,
+        status: &str,
+        result: Option<&str>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "complete Apple command";
+        let result = sqlx::query(
+            "UPDATE apple_commands SET state = ?, acknowledged_at = ?, result = ?
+             WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
+        )
+        .bind(status)
+        .bind(encode_ts(now))
+        .bind(result)
+        .bind(tenant.as_str())
+        .bind(command_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_command_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<AppleCommandRecord>, Error> {
+        const OP: &str = "list Apple commands";
+        let sql = format!(
+            "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
+             WHERE tenant_id = ? AND device_id = ?
+             ORDER BY created_at ASC, id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(device_id)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| apple_command_from_row(row, OP))
+            .collect()
+    }
+
+        async fn apple_apns_request_create(
+        &self,
+        request: NewAppleApnsRequest,
+    ) -> Result<AppleApnsRequestRecord, Error> {
+        const OP: &str = "create Apple APNs request";
+        let record = AppleApnsRequestRecord {
+            id: request.id,
+            tenant_id: request.tenant_id,
+            apple_id: request.apple_id,
+            certificate_secret_name: request.certificate_secret_name,
+            private_key_secret_name: request.private_key_secret_name,
+            encrypted_key: request.encrypted_key,
+            csr_der: request.csr_der,
+            link_id: request.link_id,
+            poll_token: request.poll_token,
+            verification_url: request.verification_url,
+            state: "pending".to_owned(),
+            plist: None,
+            topic: None,
+            fingerprint: None,
+            not_before: None,
+            not_after: None,
+            certificate_version: None,
+            private_key_version: None,
+            created_at: request.created_at,
+            updated_at: request.created_at,
+            completed_at: None,
+        };
+        sqlx::query(
+            "INSERT INTO apple_apns_requests
+                (id, tenant_id, apple_id, certificate_secret_name,
+                 private_key_secret_name, encrypted_key, csr_der, link_id, poll_token,
+                 verification_url, state, plist, topic, fingerprint, not_before, not_after,
+                 certificate_version, private_key_version, created_at, updated_at,
+                 completed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL,
+                     NULL, ?, ?, NULL)",
+        )
+        .bind(record.id.as_str())
+        .bind(record.tenant_id.as_str())
+        .bind(record.apple_id.as_str())
+        .bind(record.certificate_secret_name.as_str())
+        .bind(record.private_key_secret_name.as_str())
+        .bind(record.encrypted_key.as_str())
+        .bind(record.csr_der.as_slice())
+        .bind(record.link_id.as_str())
+        .bind(record.poll_token.as_str())
+        .bind(record.verification_url.as_str())
+        .bind(record.state.as_str())
+        .bind(encode_ts(record.created_at))
+        .bind(encode_ts(record.updated_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(record)
+    }
+
+        async fn apple_apns_request_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleApnsRequestRecord>, Error> {
+        const OP: &str = "get Apple APNs request";
+        load_apple_apns_request(&self.pool, tenant, id, OP).await
+    }
+
+        async fn apple_apns_request_list(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
+        const OP: &str = "list Apple APNs requests";
+        let sql = format!(
+            "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests
+             WHERE tenant_id = ? ORDER BY created_at DESC, id DESC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| apple_apns_request_from_row(row, OP))
+            .collect()
+    }
+
+        async fn apple_apns_request_update_worker(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        link_id: &str,
+        poll_token: &str,
+        verification_url: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "update Apple APNs request worker state";
+        let result = sqlx::query(
+            "UPDATE apple_apns_requests
+             SET link_id = ?, poll_token = ?, verification_url = ?, updated_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(link_id)
+        .bind(poll_token)
+        .bind(verification_url)
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_apns_request_set_state(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        state: &str,
+        plist: Option<&[u8]>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple APNs request state";
+        let result = sqlx::query(
+            "UPDATE apple_apns_requests SET state = ?, plist = ?, updated_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(state)
+        .bind(plist)
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_apns_request_complete(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        topic: &str,
+        fingerprint: &str,
+        not_before: Timestamp,
+        not_after: Timestamp,
+        certificate_version: u32,
+        private_key_version: u32,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "complete Apple APNs request";
+        let now_text = encode_ts(now);
+        let result = sqlx::query(
+            "UPDATE apple_apns_requests SET
+                state = 'imported', topic = ?, fingerprint = ?, not_before = ?, not_after = ?,
+                certificate_version = ?, private_key_version = ?, completed_at = ?, updated_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(topic)
+        .bind(fingerprint)
+        .bind(encode_ts(not_before))
+        .bind(encode_ts(not_after))
+        .bind(i64::from(certificate_version))
+        .bind(i64::from(private_key_version))
+        .bind(&now_text)
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
+        const OP: &str = "delete Apple APNs request";
+        let result = sqlx::query("DELETE FROM apple_apns_requests WHERE tenant_id = ? AND id = ?")
+            .bind(tenant.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+    };
+}

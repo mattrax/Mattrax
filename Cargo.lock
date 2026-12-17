@@ -1940,6 +1940,7 @@ dependencies = [
  "async-trait",
  "mttx-domain",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

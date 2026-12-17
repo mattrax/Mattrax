@@ -20,6 +20,8 @@ pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
 mod oauth_sql;
+pub mod sql;
+mod sql_impl;
 
 pub use android::{
     CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
