@@ -4,41 +4,32 @@ import org.json.JSONObject
 
 /** Builds the exact intent JSON shapes documented in docs/android-dm-bridge.md. */
 object EnrollmentIntents {
-    fun syncNow(): String = JSONObject().put("kind", "sync_now").toString()
+    private fun intent(kind: String, configure: JSONObject.() -> Unit = {}): String =
+        JSONObject().put("kind", kind).apply(configure).toString()
 
-    fun unenroll(): String = JSONObject().put("kind", "unenroll").toString()
+    fun syncNow(): String = intent("sync_now")
 
-    fun screenOpened(): String = JSONObject().put("kind", "screen_opened").toString()
+    fun unenroll(): String = intent("unenroll")
 
-    fun enrollUri(uri: String): String =
-        JSONObject()
-            .put("kind", "enroll_uri")
-            .put("uri", uri)
-            .toString()
+    fun screenOpened(): String = intent("screen_opened")
 
-    fun enrollCallback(uri: String): String =
-        JSONObject()
-            .put("kind", "enroll_callback")
-            .put("uri", uri)
-            .toString()
+    private fun uriIntent(kind: String, uri: String): String = intent(kind) { put("uri", uri) }
 
-    fun enrollEmail(email: String, mode: String): String =
-        JSONObject()
-            .put("kind", "enroll_email")
-            .put("email", email)
-            .put("mode", mode)
-            .toString()
+    fun enrollUri(uri: String): String = uriIntent("enroll_uri", uri)
+
+    fun enrollCallback(uri: String): String = uriIntent("enroll_callback", uri)
+
+    fun enrollEmail(email: String, mode: String): String = intent("enroll_email") {
+        put("email", email)
+        put("mode", mode)
+    }
 
     fun enrollProvisioning(extras: Map<String, String>): String {
-        val safe = ProvisioningExtras.extract(extras.mapValues { it.value as String? })
-        val extrasJson = JSONObject()
-        for (key in ProvisioningExtras.KEYS) {
-            val value = safe[key] ?: continue
-            extrasJson.put(key, value)
+        val safe = ProvisioningExtras.extract(extras)
+        return intent("enroll_provisioning") {
+            put("extras", JSONObject().apply {
+                for (key in ProvisioningExtras.KEYS) safe[key]?.let { put(key, it) }
+            })
         }
-        return JSONObject()
-            .put("kind", "enroll_provisioning")
-            .put("extras", extrasJson)
-            .toString()
     }
 }

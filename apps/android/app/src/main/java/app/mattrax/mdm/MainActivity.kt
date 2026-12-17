@@ -46,9 +46,7 @@ class MainActivity : ComponentActivity() {
     private fun processIntent(intent: Intent?) {
         if (intent == null) return
         val extras = ProvisioningIntentExtractor.extract(intent)
-        if (extras.isNotEmpty()) {
-            model.submitProvisioning(extras)
-        }
+        if (extras.isNotEmpty()) model.submitProvisioning(extras)
         val data: Uri = intent.data ?: return
         if (!data.scheme.equals("mattrax", ignoreCase = true)) return
         val raw = data.toString()
@@ -56,8 +54,7 @@ class MainActivity : ComponentActivity() {
         when (summary.kind) {
             EnrollUriSummary.Kind.CALLBACK -> model.submitEnrollCallback(raw)
             EnrollUriSummary.Kind.TOKEN, EnrollUriSummary.Kind.EMAIL -> model.proposeLink(raw, summary)
-            EnrollUriSummary.Kind.BARE -> model.submitEnrollUri(raw)
-            EnrollUriSummary.Kind.INVALID -> model.submitEnrollUri(raw)
+            EnrollUriSummary.Kind.BARE, EnrollUriSummary.Kind.INVALID -> model.submitEnrollUri(raw)
         }
     }
 

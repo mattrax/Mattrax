@@ -11,7 +11,6 @@ class DnsMessageTest {
         val query = DnsMessage.buildQuery("androidenrollment.acme.example")
         assertTrue(query.size > 12)
         assertEquals(1, ((query[4].toInt() and 0xff) shl 8) or (query[5].toInt() and 0xff))
-        // Ends with QTYPE CNAME (5) and QCLASS IN (1)
         val tail = query.takeLast(4).map { it.toInt() and 0xff }
         assertEquals(listOf(0, 5, 0, 1), tail)
     }
@@ -19,36 +18,27 @@ class DnsMessageTest {
     @Test
     fun parsesCnameAnswer() {
         val out = ByteArrayOutputStream()
-        fun u16(value: Int) {
-            out.write((value shr 8) and 0xff)
-            out.write(value and 0xff)
-        }
-        fun name(value: String) {
-            for (label in value.split('.')) {
-                val bytes = label.toByteArray(Charsets.US_ASCII)
-                out.write(bytes.size)
-                out.write(bytes)
-            }
-            out.write(0)
-        }
-        // Header: id, flags, qd=0, an=1, ns=0, ar=0
-        u16(0x4d54); u16(0x8180); u16(0); u16(1); u16(0); u16(0)
-        // Answer owner as pointer to itself is invalid; use inline name.
-        name("androidenrollment.acme.example")
-        u16(5) // CNAME
-        u16(1) // IN
-        out.write(byteArrayOf(0, 0, 0, 60)) // TTL
-        val target = ByteArrayOutputStream()
-        for (label in "acme.enroll.mattrax.app".split('.')) {
+        out.u16(0x4d54); out.u16(0x8180); out.u16(0); out.u16(1); out.u16(0); out.u16(0)
+        out.name("androidenrollment.acme.example")
+        out.u16(5); out.u16(1)
+        out.write(byteArrayOf(0, 0, 0, 60))
+        val target = ByteArrayOutputStream().apply { name("acme.enroll.mattrax.app") }.toByteArray()
+        out.u16(target.size)
+        out.write(target)
+        assertEquals(listOf("acme.enroll.mattrax.app"), DnsMessage.parseCnameTargets(out.toByteArray()))
+    }
+
+    private fun ByteArrayOutputStream.u16(value: Int) {
+        write((value shr 8) and 0xff)
+        write(value and 0xff)
+    }
+
+    private fun ByteArrayOutputStream.name(value: String) {
+        for (label in value.split('.')) {
             val bytes = label.toByteArray(Charsets.US_ASCII)
-            target.write(bytes.size)
-            target.write(bytes)
+            write(bytes.size)
+            write(bytes)
         }
-        target.write(0)
-        val targetBytes = target.toByteArray()
-        u16(targetBytes.size)
-        out.write(targetBytes)
-        val targets = DnsMessage.parseCnameTargets(out.toByteArray())
-        assertEquals(listOf("acme.enroll.mattrax.app"), targets)
+        write(0)
     }
 }

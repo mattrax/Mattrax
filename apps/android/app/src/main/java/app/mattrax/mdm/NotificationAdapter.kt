@@ -6,31 +6,27 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import org.json.JSONObject
 
 object NotificationAdapter {
     const val CHANNEL_SERVICE = "mattrax_service"
     const val CHANNEL_NOTIFY = "mattrax_notifications"
 
+    private fun channel(id: String, name: String, importance: Int, description: String, configure: NotificationChannel.() -> Unit = {}) =
+        NotificationChannel(id, name, importance).apply {
+            this.description = description
+            configure()
+        }
+
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val service = NotificationChannel(
-            CHANNEL_SERVICE,
-            "Mattrax background management",
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = "Keeps Mattrax connected while this device is managed."
-            setShowBadge(false)
-        }
-        val general = NotificationChannel(
-            CHANNEL_NOTIFY,
-            "Mattrax notifications",
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = "Notifications from your device administrator."
-        }
-        manager.createNotificationChannel(service)
-        manager.createNotificationChannel(general)
+        manager.createNotificationChannel(
+            channel(CHANNEL_SERVICE, "Mattrax background management", NotificationManager.IMPORTANCE_LOW,
+                "Keeps Mattrax connected while this device is managed.") { setShowBadge(false) },
+        )
+        manager.createNotificationChannel(
+            channel(CHANNEL_NOTIFY, "Mattrax notifications", NotificationManager.IMPORTANCE_DEFAULT,
+                "Notifications from your device administrator."),
+        )
     }
 
     fun buildServiceNotification(context: Context): Notification {
@@ -48,29 +44,21 @@ object NotificationAdapter {
     }
 
     fun notifyFromJson(context: Context, json: String) {
-        val obj = try {
-            JSONObject(json)
-        } catch (_: Exception) {
-            return
-        }
+        val obj = parseJsonObject(json) ?: return
         ensureChannels(context)
         val id = obj.optString("id", "mattrax").ifBlank { "mattrax" }
-        val title = obj.optString("title", "Mattrax")
         val text = obj.optString("text", "")
         val ongoing = obj.optBoolean("ongoing", false)
         val builder = Notification.Builder(context, CHANNEL_NOTIFY)
             .setSmallIcon(R.drawable.ic_stat_mattrax)
-            .setContentTitle(title)
+            .setContentTitle(obj.optString("title", "Mattrax"))
             .setContentText(text)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
             .setContentIntent(openAppIntent(context))
-        if (text.length > 80) {
-            builder.setStyle(Notification.BigTextStyle().bigText(text))
-        }
-        val notification = builder.build()
+        if (text.length > 80) builder.setStyle(Notification.BigTextStyle().bigText(text))
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(id.hashCode(), notification)
+        manager.notify(id.hashCode(), builder.build())
     }
 
     private fun openAppIntent(context: Context): PendingIntent {

@@ -28,46 +28,37 @@ object KeystoreAdapter {
     private const val KEY_BACKING_PREFIX = "backing:"
     private val ALIAS_PATTERN = Regex("[A-Za-z0-9._:-]{1,256}")
 
-    data class GeneratedKey(
-        val publicKeyDerB64: String,
-        val backing: String,
-    )
+    data class GeneratedKey(val publicKeyDerB64: String, val backing: String)
 
     fun generate(context: Context, alias: String, preferStrongBox: Boolean): GeneratedKey {
         validateAlias(alias)
         deleteAliasInternal(alias)
-
-        var generated = false
+        var generatedKey: PublicKey? = null
         var requestedStrongBox = false
-        var generatedPublicKey: PublicKey? = null
         var lastError: Throwable? = null
         if (preferStrongBox) {
             try {
-                generatedPublicKey = generateKeyPair(alias, strongBox = true)
-                generated = true
+                generatedKey = generateKeyPair(alias, strongBox = true)
                 requestedStrongBox = true
             } catch (error: Throwable) {
                 lastError = error
                 deleteAliasInternal(alias)
             }
         }
-        if (!generated) {
+        if (generatedKey == null) {
             try {
-                generatedPublicKey = generateKeyPair(alias, strongBox = false)
+                generatedKey = generateKeyPair(alias, strongBox = false)
             } catch (error: Throwable) {
                 deleteAliasInternal(alias)
                 throw IllegalStateException("keystore key generation failed", lastError ?: error)
             }
         }
-
-        val keyStore = loadKeyStore()
-        val publicKey = keyStore.getCertificate(alias)?.publicKey
-            ?: generatedPublicKey
+        val publicKey = loadKeyStore().getCertificate(alias)?.publicKey
+            ?: generatedKey
             ?: throw IllegalStateException("generated key has no public key")
         val publicB64 = Base64.getEncoder().encodeToString(publicKey.encoded)
         val backing = detectBackingForAlias(alias, requestedStrongBox)
-        val prefs = context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
-        prefs.edit()
+        prefs(context).edit()
             .putString(KEY_PUBLIC_PREFIX + alias, publicB64)
             .putString(KEY_BACKING_PREFIX + alias, backing)
             .apply()
@@ -84,40 +75,33 @@ object KeystoreAdapter {
         } catch (_: IllegalArgumentException) {
             throw IllegalArgumentException("invalid base64 data")
         }
-        val keyStore = loadKeyStore()
-        val key = keyStore.getKey(alias, null) as? PrivateKey
+        val key = loadKeyStore().getKey(alias, null) as? PrivateKey
             ?: throw IllegalStateException("keystore key not found")
-        val signature = Signature.getInstance(algorithm)
-        signature.initSign(key)
-        signature.update(data)
-        return Base64.getEncoder().encodeToString(signature.sign())
+        return Signature.getInstance(algorithm).run {
+            initSign(key)
+            update(data)
+            Base64.getEncoder().encodeToString(sign())
+        }
     }
 
     fun publicKey(context: Context, alias: String): String {
         validateAlias(alias)
-        val keyStore = loadKeyStore()
-        val encoded = keyStore.getCertificate(alias)?.publicKey?.encoded
-            ?: context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_PUBLIC_PREFIX + alias, null)
-                ?.let { Base64.getDecoder().decode(it) }
+        val encoded = loadKeyStore().getCertificate(alias)?.publicKey?.encoded
+            ?: prefs(context).getString(KEY_PUBLIC_PREFIX + alias, null)?.let { Base64.getDecoder().decode(it) }
             ?: throw IllegalStateException("keystore key not found")
         return Base64.getEncoder().encodeToString(encoded)
     }
 
     fun backing(context: Context, alias: String): String {
         validateAlias(alias)
-        val keyStore = loadKeyStore()
-        val key = keyStore.getKey(alias, null)
-            ?: throw IllegalStateException("keystore key not found")
-        val cached = context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_BACKING_PREFIX + alias, null)
-        return detectBacking(key, cached == "strongbox")
+        val key = loadKeyStore().getKey(alias, null) ?: throw IllegalStateException("keystore key not found")
+        return detectBacking(key, prefs(context).getString(KEY_BACKING_PREFIX + alias, null) == "strongbox")
     }
 
     fun delete(context: Context, alias: String) {
         validateAlias(alias)
         deleteAliasInternal(alias)
-        context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE).edit()
+        prefs(context).edit()
             .remove(KEY_PUBLIC_PREFIX + alias)
             .remove(KEY_BACKING_PREFIX + alias)
             .apply()
@@ -128,8 +112,7 @@ object KeystoreAdapter {
         return try {
             val keyStore = loadKeyStore()
             val aliases = Collections.list(keyStore.aliases())
-            val alias = aliases.firstOrNull { it.startsWith("dev-key") } ?: aliases.firstOrNull()
-                ?: return null
+            val alias = aliases.firstOrNull { it.startsWith("dev-key") } ?: aliases.firstOrNull() ?: return null
             keyStore.getKey(alias, null)?.let { detectBacking(it, false) }
         } catch (_: Throwable) {
             null
@@ -142,20 +125,12 @@ object KeystoreAdapter {
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(
-                KeyProperties.DIGEST_SHA256,
-                KeyProperties.DIGEST_SHA384,
-                KeyProperties.DIGEST_SHA512,
-            )
+            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
             .setUserAuthenticationRequired(false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                builder.setIsStrongBoxBacked(strongBox)
-            } catch (error: StrongBoxUnavailableException) {
-                if (strongBox) throw error
-            } catch (error: NoSuchMethodError) {
-                if (strongBox) throw error
-            }
+        try {
+            builder.setIsStrongBoxBacked(strongBox)
+        } catch (error: StrongBoxUnavailableException) {
+            if (strongBox) throw error
         }
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
         generator.initialize(builder.build())
@@ -163,8 +138,7 @@ object KeystoreAdapter {
     }
 
     private fun detectBackingForAlias(alias: String, requestedStrongBox: Boolean): String {
-        val keyStore = loadKeyStore()
-        val key = keyStore.getKey(alias, null) ?: return if (requestedStrongBox) "strongbox" else "software"
+        val key = loadKeyStore().getKey(alias, null) ?: return if (requestedStrongBox) "strongbox" else "software"
         return detectBacking(key, requestedStrongBox)
     }
 
@@ -189,8 +163,9 @@ object KeystoreAdapter {
         }
     }
 
-    private fun loadKeyStore(): KeyStore =
-        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private fun prefs(context: Context) = context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+
+    private fun loadKeyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
     private fun deleteAliasInternal(alias: String) {
         try {
@@ -202,8 +177,6 @@ object KeystoreAdapter {
     }
 
     private fun validateAlias(alias: String) {
-        if (!ALIAS_PATTERN.matches(alias)) {
-            throw IllegalArgumentException("invalid keystore alias")
-        }
+        if (!ALIAS_PATTERN.matches(alias)) throw IllegalArgumentException("invalid keystore alias")
     }
 }

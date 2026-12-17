@@ -20,10 +20,8 @@ data class PendingLink(
 class MdmViewModel(application: Application) : AndroidViewModel(application) {
     var snapshot by mutableStateOf(SnapshotParser.parse(EngineHost.snapshot(application)))
         private set
-
     var pendingLink by mutableStateOf<PendingLink?>(null)
         private set
-
     var busy by mutableStateOf(false)
         private set
 
@@ -32,12 +30,11 @@ class MdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         if (busy) return
-        val next = try {
+        snapshot = try {
             SnapshotParser.parse(EngineHost.snapshot(getApplication()))
         } catch (_: Throwable) {
-            return
+            snapshot
         }
-        snapshot = next
     }
 
     private fun submit(intentJson: String) {
@@ -52,7 +49,7 @@ class MdmViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 snapshot = SnapshotParser.parse(result)
             } catch (_: Throwable) {
-                snapshot = SnapshotParser.parse(EngineHost.emptySnapshot("engine_unavailable"))
+                snapshot = Snapshot(lastError = "engine_unavailable")
             } finally {
                 busy = false
             }
@@ -65,29 +62,19 @@ class MdmViewModel(application: Application) : AndroidViewModel(application) {
         submit(EnrollmentIntents.screenOpened())
     }
 
-    fun submitEnrollEmail(email: String, mode: String) {
+    fun submitEnrollEmail(email: String, mode: String) =
         submit(EnrollmentIntents.enrollEmail(email.trim(), mode))
-    }
 
-    fun submitSyncNow() {
-        submit(EnrollmentIntents.syncNow())
-    }
+    fun submitSyncNow() = submit(EnrollmentIntents.syncNow())
 
-    fun submitUnenroll() {
-        submit(EnrollmentIntents.unenroll())
-    }
+    fun submitUnenroll() = submit(EnrollmentIntents.unenroll())
 
-    fun submitEnrollUri(rawUri: String) {
-        submit(EnrollmentIntents.enrollUri(rawUri))
-    }
+    fun submitEnrollUri(rawUri: String) = submit(EnrollmentIntents.enrollUri(rawUri))
 
-    fun submitEnrollCallback(rawUri: String) {
-        submit(EnrollmentIntents.enrollCallback(rawUri))
-    }
+    fun submitEnrollCallback(rawUri: String) = submit(EnrollmentIntents.enrollCallback(rawUri))
 
     fun submitProvisioning(extras: Map<String, String>) {
-        if (extras.isEmpty()) return
-        submit(EnrollmentIntents.enrollProvisioning(extras))
+        if (extras.isNotEmpty()) submit(EnrollmentIntents.enrollProvisioning(extras))
     }
 
     fun proposeLink(rawUri: String, summary: EnrollUriSummary) {

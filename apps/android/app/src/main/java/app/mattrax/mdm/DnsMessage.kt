@@ -12,15 +12,13 @@ object DnsMessage {
         val labels = name.trimEnd('.').split('.').filter { it.isNotEmpty() }
         val out = ByteArrayOutputStream()
         fun u16(value: Int) {
-            out.write((value shr 8) and 0xff)
-            out.write(value and 0xff)
+            out.write(value shr 8)
+            out.write(value)
         }
-        u16(0x4d54) // query id
-        u16(0x0100) // standard query, recursion desired
-        u16(1) // questions
-        u16(0)
-        u16(0)
-        u16(0)
+        u16(0x4d54)
+        u16(0x0100)
+        u16(1)
+        repeat(3) { u16(0) }
         for (label in labels) {
             val bytes = label.toByteArray(StandardCharsets.US_ASCII)
             out.write(bytes.size and 0xff)
@@ -73,22 +71,17 @@ object DnsMessage {
         var guard = 0
         while (offset in data.indices && guard++ < 256) {
             val length = data[offset].toInt() and 0xff
-            if (length == 0) {
-                if (nextOffset < 0) nextOffset = offset + 1
-                return labels.joinToString(".") to nextOffset
-            }
+            if (length == 0) return labels.joinToString(".") to (if (nextOffset < 0) offset + 1 else nextOffset)
             if ((length and 0xc0) == 0xc0) {
                 if (offset + 1 >= data.size) return null
                 val pointer = ((length and 0x3f) shl 8) or (data[offset + 1].toInt() and 0xff)
                 if (nextOffset < 0) nextOffset = offset + 2
-                if (pointer < 0 || pointer >= data.size) return null
+                if (pointer !in data.indices) return null
                 offset = pointer
-                jumps++
-                if (jumps > 32) return null
+                if (++jumps > 32) return null
                 continue
             }
-            if ((length and 0xc0) != 0) return null
-            if (offset + 1 + length > data.size) return null
+            if ((length and 0xc0) != 0 || offset + 1 + length > data.size) return null
             labels.add(String(data, offset + 1, length, StandardCharsets.UTF_8))
             offset += 1 + length
         }

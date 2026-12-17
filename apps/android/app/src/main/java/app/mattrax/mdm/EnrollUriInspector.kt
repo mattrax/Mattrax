@@ -1,6 +1,8 @@
 package app.mattrax.mdm
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 /**
@@ -25,18 +27,16 @@ data class EnrollUriSummary(
         get() = when (kind) {
             Kind.BARE -> "Open Mattrax enrollment setup"
             Kind.CALLBACK -> "Enrollment callback"
-            Kind.TOKEN -> buildString {
-                append("Administrator enrollment link")
-                server?.let { append(" for ").append(it) }
-                mode?.let { append(" (").append(modeLabel(it)).append(")") }
-            }
-            Kind.EMAIL -> buildString {
-                append("Enrollment link")
-                email?.let { append(" for ").append(it) }
-                mode?.let { append(" (").append(modeLabel(it)).append(")") }
-            }
+            Kind.TOKEN -> "Administrator enrollment link" + describe()
+            Kind.EMAIL -> "Enrollment link" + describe()
             Kind.INVALID -> "Invalid enrollment link"
         }
+
+    private fun describe(): String = buildString {
+        server?.let { append(" for ").append(it) }
+        email?.let { append(" for ").append(it) }
+        mode?.let { append(" (").append(modeLabel(it)).append(")") }
+    }
 
     companion object {
         fun modeLabel(mode: String): String = when (mode) {
@@ -48,35 +48,27 @@ data class EnrollUriSummary(
 }
 
 object EnrollUriInspector {
+    private val RECOGNISED = setOf("v", "email", "token", "server", "ca", "mode", "session", "state", "code", "error")
+
     fun isCallbackUri(raw: String): Boolean = inspect(raw).kind == EnrollUriSummary.Kind.CALLBACK
 
     fun inspect(raw: String): EnrollUriSummary {
         val schemeEnd = raw.indexOf("://")
         if (schemeEnd <= 0 || !raw.substring(0, schemeEnd).equals("mattrax", ignoreCase = true)) {
-            return EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = "Unsupported URI scheme")
+            return invalid("Unsupported URI scheme")
         }
-        var rest = raw.substring(schemeEnd + 3)
-        val fragment = rest.indexOf('#')
-        if (fragment >= 0) rest = rest.substring(0, fragment)
+        val rest = raw.substring(schemeEnd + 3).substringBefore('#')
         val queryIndex = rest.indexOf('?')
         val authorityPath = if (queryIndex >= 0) rest.substring(0, queryIndex) else rest
         val query = if (queryIndex >= 0) rest.substring(queryIndex + 1) else ""
         val slash = authorityPath.indexOf('/')
         val host = if (slash >= 0) authorityPath.substring(0, slash) else authorityPath
         val path = if (slash >= 0) authorityPath.substring(slash + 1) else ""
-        if (!host.equals("enroll", ignoreCase = true)) {
-            return EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = "Unsupported enrollment host")
-        }
+        if (!host.equals("enroll", ignoreCase = true)) return invalid("Unsupported enrollment host")
         val params = parseParams(query)
-        if (path.trim('/') == "callback") {
-            return EnrollUriSummary(EnrollUriSummary.Kind.CALLBACK)
-        }
-        if (path.trim('/').isNotEmpty()) {
-            return EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = "Unknown enrollment path")
-        }
-        if (params.isEmpty()) {
-            return EnrollUriSummary(EnrollUriSummary.Kind.BARE)
-        }
+        if (path.trim('/') == "callback") return EnrollUriSummary(EnrollUriSummary.Kind.CALLBACK)
+        if (path.trim('/').isNotEmpty()) return invalid("Unknown enrollment path")
+        if (params.isEmpty()) return EnrollUriSummary(EnrollUriSummary.Kind.BARE)
         val version = params["v"]
         if (version != "1") {
             return EnrollUriSummary(
@@ -86,16 +78,13 @@ object EnrollUriInspector {
             )
         }
         val mode = params["mode"]?.takeIf { it == "work_profile" || it == "device_owner" }
-        val tokenPresent = params.containsKey("token")
         val email = params["email"]?.takeIf { it.isNotBlank() }
-        val server = params["server"]?.takeIf { it.startsWith("https://") }
-        if (tokenPresent) {
+        if (params.containsKey("token")) {
             return EnrollUriSummary(
                 kind = EnrollUriSummary.Kind.TOKEN,
-                server = server,
+                server = params["server"]?.takeIf { it.startsWith("https://") },
                 mode = mode,
                 version = version,
-                reason = if (version != "1") "Unsupported enrollment link version" else null,
             )
         }
         if (email != null) {
@@ -104,23 +93,24 @@ object EnrollUriInspector {
                 email = email,
                 mode = mode,
                 version = version,
-                reason = if (version != "1") "Unsupported enrollment link version" else null,
             )
         }
-        return EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = "Missing enrollment parameters")
+        return invalid("Missing enrollment parameters")
     }
+
+    private fun invalid(reason: String): EnrollUriSummary =
+        EnrollUriSummary(EnrollUriSummary.Kind.INVALID, reason = reason)
 
     private fun parseParams(query: String): Map<String, String> {
         if (query.isEmpty()) return emptyMap()
         val result = LinkedHashMap<String, String>()
-        val recognised = setOf("v", "email", "token", "server", "ca", "mode", "session", "state", "code", "error")
         for (pair in query.split('&')) {
             if (pair.isEmpty()) continue
             val equals = pair.indexOf('=')
             val rawKey = if (equals >= 0) pair.substring(0, equals) else pair
             val rawValue = if (equals >= 0) pair.substring(equals + 1) else ""
             val key = percentDecode(rawKey) ?: continue
-            if (key !in recognised) continue
+            if (key !in RECOGNISED) continue
             val value = percentDecode(rawValue) ?: continue
             if (!result.containsKey(key)) result[key] = value
         }
@@ -152,10 +142,10 @@ object EnrollUriInspector {
             }
         }
         return try {
-            val decoder = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            decoder.decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString()
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
         } catch (_: Exception) {
             null
         }
