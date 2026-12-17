@@ -30,6 +30,34 @@ macro_rules! oauth_depot_sql {
             SessionId::parse(&session_id).db(OP).map(Some)
         }
 
+        async fn token_session_sql(
+            pool: &$pool,
+            table: &str,
+            id: &TokenId,
+            secret_sha256: &[u8; 32],
+        ) -> Result<Option<SessionRecord>, Error> {
+            use sqlx::Row as _;
+            const OP: &str = "find session for token";
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT s.id, s.email, s.kind, s.principal, s.client_id, s.scopes, s.idp,
+                        s.created_at, s.expires_at, s.revoked_at, t.secret_sha256
+                 FROM {table} t JOIN sessions s ON s.id = t.session_id
+                 WHERE t.id = ?"
+            )))
+            .bind(id.as_str())
+            .fetch_optional(pool)
+            .await
+            .db(OP)?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let stored: &[u8] = row.try_get_unchecked(10).db(OP)?;
+            if !constant_time_eq(stored, secret_sha256) {
+                return Ok(None);
+            }
+            session_from_row(&row, OP).map(Some)
+        }
+
         async fn oauth_request_by_str_sql(
             pool: &$pool,
             column: &str,
@@ -69,42 +97,64 @@ macro_rules! oauth_depot_sql {
             op: &'static str,
         ) -> Result<OAuthRequestRecord, Error> {
             use sqlx::Row as _;
-            let status: String = row.try_get("status").db(op)?;
-            let source: String = row.try_get("client_source").db(op)?;
-            let session_id: Option<String> = row.try_get("session_id").db(op)?;
-            let approved_by: Option<String> = row.try_get("approved_by").db(op)?;
-            let expires_at: String = row.try_get("expires_at").db(op)?;
-            let code_expires_at: Option<String> = row.try_get("code_expires_at").db(op)?;
-            let last_polled_at: Option<String> = row.try_get("last_polled_at").db(op)?;
-            let issued_session_id: Option<String> = row.try_get("issued_session_id").db(op)?;
+            let status = row.try_get_unchecked::<&str, _>(10).db(op)?;
+            let source = row.try_get_unchecked::<&str, _>(2).db(op)?;
+            let session_id = row
+                .try_get_unchecked::<Option<&str>, _>(8)
+                .db(op)?;
+            let approved_by = row
+                .try_get_unchecked::<Option<&str>, _>(9)
+                .db(op)?;
+            let expires_at = row.try_get_unchecked::<&str, _>(18).db(op)?;
+            let code_expires_at = row
+                .try_get_unchecked::<Option<&str>, _>(12)
+                .db(op)?;
+            let last_polled_at = row
+                .try_get_unchecked::<Option<&str>, _>(16)
+                .db(op)?;
+            let issued_session_id = row
+                .try_get_unchecked::<Option<&str>, _>(17)
+                .db(op)?;
             Ok(OAuthRequestRecord {
-                id: row.try_get("id").db(op)?,
-                client_id: row.try_get("client_id").db(op)?,
-                client_source: OAuthClientSource::parse(&source)
+                id: row.try_get_unchecked::<&str, _>(0).db(op)?.to_owned(),
+                client_id: row.try_get_unchecked::<&str, _>(1).db(op)?.to_owned(),
+                client_source: OAuthClientSource::parse(source)
                     .ok_or_else(|| data_error(op, format!("invalid client source '{source}'")))?,
-                client_snapshot: row.try_get("client_snapshot").db(op)?,
-                redirect_uri: row.try_get("redirect_uri").db(op)?,
-                scopes: row.try_get("scopes").db(op)?,
-                pkce_challenge: row.try_get("pkce_challenge").db(op)?,
-                state: row.try_get("state").db(op)?,
+                client_snapshot: row.try_get_unchecked::<&str, _>(3).db(op)?.to_owned(),
+                redirect_uri: row
+                    .try_get_unchecked::<Option<&str>, _>(4)
+                    .db(op)?
+                    .map(str::to_owned),
+                scopes: row.try_get_unchecked::<&str, _>(5).db(op)?.to_owned(),
+                pkce_challenge: row
+                    .try_get_unchecked::<Option<&str>, _>(6)
+                    .db(op)?
+                    .map(str::to_owned),
+                state: row
+                    .try_get_unchecked::<Option<&str>, _>(7)
+                    .db(op)?
+                    .map(str::to_owned),
                 session_id: session_id
                     .map(|id| SessionId::parse(id).db(op))
                     .transpose()?,
                 approved_by: approved_by
-                    .map(|email| decode_email(&email, op))
+                    .map(|email| decode_email(email, op))
                     .transpose()?,
-                status: OAuthRequestStatus::parse(&status)
+                status: OAuthRequestStatus::parse(status)
                     .ok_or_else(|| data_error(op, format!("invalid oauth status '{status}'")))?,
-                code_hash: row.try_get("code_hash").db(op)?,
-                code_expires_at: code_expires_at.map(|ts| decode_ts(&ts, op)).transpose()?,
-                device_code_hash: row.try_get("device_code_hash").db(op)?,
-                user_code: row.try_get("user_code").db(op)?,
-                poll_interval: row.try_get("poll_interval").db(op)?,
-                last_polled_at: last_polled_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+                code_hash: row.try_get_unchecked(11).db(op)?,
+                code_expires_at: code_expires_at.map(|ts| decode_ts(ts, op)).transpose()?,
+                device_code_hash: row.try_get_unchecked(13).db(op)?,
+                user_code: row
+                    .try_get_unchecked::<Option<&str>, _>(14)
+                    .db(op)?
+                    .map(str::to_owned),
+                poll_interval: row.try_get_unchecked(15).db(op)?,
+                last_polled_at: last_polled_at.map(|ts| decode_ts(ts, op)).transpose()?,
                 issued_session_id: issued_session_id
                     .map(|id| SessionId::parse(id).db(op))
                     .transpose()?,
-                expires_at: decode_ts(&expires_at, op)?,
+                expires_at: decode_ts(expires_at, op)?,
             })
         }
 
@@ -113,24 +163,29 @@ macro_rules! oauth_depot_sql {
             op: &'static str,
         ) -> Result<SessionRecord, Error> {
             use sqlx::Row as _;
-            let kind: String = row.try_get("kind").db(op)?;
-            let principal: String = row.try_get("principal").db(op)?;
-            let created_at: String = row.try_get("created_at").db(op)?;
-            let expires_at: String = row.try_get("expires_at").db(op)?;
-            let revoked_at: Option<String> = row.try_get("revoked_at").db(op)?;
+            let kind = row.try_get_unchecked::<&str, _>(2).db(op)?;
+            let principal = row.try_get_unchecked::<&str, _>(3).db(op)?;
+            let created_at = row.try_get_unchecked::<&str, _>(7).db(op)?;
+            let expires_at = row.try_get_unchecked::<&str, _>(8).db(op)?;
+            let revoked_at = row
+                .try_get_unchecked::<Option<&str>, _>(9)
+                .db(op)?;
             Ok(SessionRecord {
-                id: SessionId::parse(row.try_get::<String, _>("id").db(op)?).db(op)?,
-                email: decode_email(&row.try_get::<String, _>("email").db(op)?, op)?,
-                kind: SessionKind::parse(&kind)
+                id: SessionId::parse(row.try_get_unchecked::<&str, _>(0).db(op)?).db(op)?,
+                email: decode_email(row.try_get_unchecked::<&str, _>(1).db(op)?, op)?,
+                kind: SessionKind::parse(kind)
                     .ok_or_else(|| data_error(op, format!("invalid session kind '{kind}'")))?,
-                principal: SessionPrincipal::parse(&principal)
+                principal: SessionPrincipal::parse(principal)
                     .ok_or_else(|| data_error(op, format!("invalid principal '{principal}'")))?,
-                client_id: row.try_get("client_id").db(op)?,
-                scopes: row.try_get("scopes").db(op)?,
-                idp: row.try_get("idp").db(op)?,
-                created_at: decode_ts(&created_at, op)?,
-                expires_at: decode_ts(&expires_at, op)?,
-                revoked_at: revoked_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+                client_id: row.try_get_unchecked::<&str, _>(4).db(op)?.to_owned(),
+                scopes: row.try_get_unchecked::<&str, _>(5).db(op)?.to_owned(),
+                idp: row
+                    .try_get_unchecked::<Option<&str>, _>(6)
+                    .db(op)?
+                    .map(str::to_owned),
+                created_at: decode_ts(created_at, op)?,
+                expires_at: decode_ts(expires_at, op)?,
+                revoked_at: revoked_at.map(|ts| decode_ts(ts, op)).transpose()?,
             })
         }
 
@@ -139,14 +194,17 @@ macro_rules! oauth_depot_sql {
             op: &'static str,
         ) -> Result<PasskeyRecord, Error> {
             use sqlx::Row as _;
-            let email: String = row.try_get("email").db(op)?;
-            let sign_count: i64 = row.try_get("sign_count").db(op)?;
+            let email = row.try_get_unchecked::<&str, _>(1).db(op)?;
+            let sign_count: i64 = row.try_get_unchecked(3).db(op)?;
             Ok(PasskeyRecord {
-                credential_id: row.try_get("credential_id").db(op)?,
-                email: decode_email(&email, op)?,
-                public_key: row.try_get("public_key").db(op)?,
+                credential_id: row.try_get_unchecked::<&str, _>(0).db(op)?.to_owned(),
+                email: decode_email(email, op)?,
+                public_key: row.try_get_unchecked(2).db(op)?,
                 sign_count: u64::try_from(sign_count).unwrap_or(0),
-                transports: row.try_get("transports").db(op)?,
+                transports: row
+                    .try_get_unchecked::<Option<&str>, _>(4)
+                    .db(op)?
+                    .map(str::to_owned),
             })
         }
 

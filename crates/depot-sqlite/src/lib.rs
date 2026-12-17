@@ -1,7 +1,8 @@
 //! SQLite implementation of the Mattrax metadata depot.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error as StdError;
+use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -38,7 +39,10 @@ use mttx_domain::{
     Tenant, TenantId, Timestamp, TokenId, TokenKind,
 };
 use sqlx::Row;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
+    SqliteSynchronous,
+};
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
@@ -47,6 +51,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_oauth_cutover.sql")),
     (5, include_str!("../migrations/0005_versioned_secrets.sql")),
     (6, include_str!("../migrations/0006_apple.sql")),
+    (7, include_str!("../migrations/0007_indexes.sql")),
 ];
 
 type TenantRow = (String, String, String, Option<i64>, Option<String>);
@@ -84,35 +89,60 @@ fn data_error(operation: &'static str, message: String) -> Error {
 /// Store timestamps as fixed-width UTC RFC 3339 so SQL string comparison and
 /// ordering agree with chronological ordering.
 fn encode_ts(timestamp: Timestamp) -> String {
-    let raw = timestamp.to_string();
-    let (body, suffix) = if let Some(body) = raw.strip_suffix('Z') {
-        (body, "Z")
-    } else if let Some(body) = raw.strip_suffix("+00:00") {
-        (body, "Z")
+    let mut out = String::with_capacity(40);
+    let _ = write!(out, "{timestamp}");
+    let body_len = if out.ends_with("+00:00") {
+        out.len() - 6
+    } else if out.ends_with('Z') {
+        out.len() - 1
     } else {
-        return raw;
+        return out;
     };
-    let (date_time, fraction) = match body.split_once('.') {
-        Some((date_time, fraction)) => (date_time, fraction),
-        None => (body, ""),
-    };
-    let mut fraction = fraction.to_owned();
-    if fraction.len() < 9 {
-        fraction.push_str(&"0".repeat(9 - fraction.len()));
+    out.truncate(body_len);
+    match out.find('.') {
+        Some(dot) => {
+            let fraction_len = body_len - dot - 1;
+            if fraction_len > 9 {
+                out.truncate(dot + 10);
+            } else if fraction_len < 9 {
+                const ZEROS: &str = "000000000";
+                out.insert_str(body_len, &ZEROS[..9 - fraction_len]);
+            }
+        }
+        None => out.insert_str(body_len, ".000000000"),
     }
-    fraction.truncate(9);
-    format!("{date_time}.{fraction}{suffix}")
+    out.push('Z');
+    out
 }
 
 fn decode_ts(value: &str, operation: &'static str) -> Result<Timestamp, Error> {
     Timestamp::parse(value).db(operation)
 }
 
-fn opt_ts(value: Option<String>, operation: &'static str) -> Result<Option<Timestamp>, Error> {
+fn opt_ts(
+    value: Option<impl AsRef<str>>,
+    operation: &'static str,
+) -> Result<Option<Timestamp>, Error> {
     match value {
-        Some(value) => Ok(Some(decode_ts(&value, operation)?)),
+        Some(value) => Ok(Some(decode_ts(value.as_ref(), operation)?)),
         None => Ok(None),
     }
+}
+
+fn row_text<'r>(
+    row: &'r SqliteRow,
+    index: usize,
+    operation: &'static str,
+) -> Result<&'r str, Error> {
+    row.try_get_unchecked(index).db(operation)
+}
+
+fn row_opt_text<'r>(
+    row: &'r SqliteRow,
+    index: usize,
+    operation: &'static str,
+) -> Result<Option<&'r str>, Error> {
+    row.try_get_unchecked(index).db(operation)
 }
 
 fn parse_version(value: i64, operation: &'static str) -> Result<DeploymentVersion, Error> {
@@ -229,72 +259,53 @@ fn decode_optional_mode(
     }
 }
 
-fn decode_optional_email(
-    value: Option<String>,
-    operation: &'static str,
-) -> Result<Option<Email>, Error> {
-    match value {
-        Some(value) => Ok(Some(decode_email(&value, operation)?)),
-        None => Ok(None),
-    }
-}
-
-fn device_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
-    operation: &'static str,
-) -> Result<DeviceRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let mode: String = row.try_get("mode").db(operation)?;
-    let state: String = row.try_get("state").db(operation)?;
-    let user_unenroll_allowed: i64 = row.try_get("user_unenroll_allowed").db(operation)?;
-    let facts: String = row.try_get("facts").db(operation)?;
-    let manifest_token: Option<String> = row.try_get("manifest_token").db(operation)?;
-    let last_status_token: Option<String> = row.try_get("last_status_token").db(operation)?;
-    let statuses: String = row.try_get("statuses").db(operation)?;
-    let last_error: Option<String> = row.try_get("last_error").db(operation)?;
-    let current_certificate_id: Option<String> =
-        row.try_get("current_certificate_id").db(operation)?;
-    let pending_certificate_id: Option<String> =
-        row.try_get("pending_certificate_id").db(operation)?;
-    let csr_public_key_sha256: Option<String> =
-        row.try_get("csr_public_key_sha256").db(operation)?;
-    let approved_by: Option<String> = row.try_get("approved_by").db(operation)?;
-    let enrolled_at: String = row.try_get("enrolled_at").db(operation)?;
-    let last_check_in_at: Option<String> = row.try_get("last_check_in_at").db(operation)?;
-    let unenroll_command_id: Option<String> = row.try_get("unenroll_command_id").db(operation)?;
-    let unenroll_factory_reset: i64 = row.try_get("unenroll_factory_reset").db(operation)?;
-    let unenroll_requested_at: Option<String> =
-        row.try_get("unenroll_requested_at").db(operation)?;
-    let unenroll_delivered_at: Option<String> =
-        row.try_get("unenroll_delivered_at").db(operation)?;
-    let unenroll_acknowledged_at: Option<String> =
-        row.try_get("unenroll_acknowledged_at").db(operation)?;
-    let unenroll_completed_at: Option<String> =
-        row.try_get("unenroll_completed_at").db(operation)?;
-    let unenroll_cancelled_at: Option<String> =
-        row.try_get("unenroll_cancelled_at").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+fn device_from_sqlite_row(row: &SqliteRow, operation: &'static str) -> Result<DeviceRecord, Error> {
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let mode = row_text(row, 2, operation)?;
+    let state = row_text(row, 3, operation)?;
+    let user_unenroll_allowed: i64 = row.try_get_unchecked(4).db(operation)?;
+    let facts = row_text(row, 5, operation)?;
+    let manifest_token = row_opt_text(row, 6, operation)?;
+    let last_status_token = row_opt_text(row, 7, operation)?;
+    let statuses = row_text(row, 8, operation)?;
+    let last_error: Option<String> = row.try_get_unchecked(9).db(operation)?;
+    let current_certificate_id: Option<String> = row.try_get_unchecked(10).db(operation)?;
+    let pending_certificate_id: Option<String> = row.try_get_unchecked(11).db(operation)?;
+    let csr_public_key_sha256: Option<String> = row.try_get_unchecked(12).db(operation)?;
+    let approved_by = row_opt_text(row, 13, operation)?;
+    let enrolled_at = row_text(row, 14, operation)?;
+    let last_check_in_at = row_opt_text(row, 15, operation)?;
+    let unenroll_command_id: Option<String> = row.try_get_unchecked(16).db(operation)?;
+    let unenroll_factory_reset: i64 = row.try_get_unchecked(17).db(operation)?;
+    let unenroll_requested_at = row_opt_text(row, 18, operation)?;
+    let unenroll_delivered_at = row_opt_text(row, 19, operation)?;
+    let unenroll_acknowledged_at = row_opt_text(row, 20, operation)?;
+    let unenroll_completed_at = row_opt_text(row, 21, operation)?;
+    let unenroll_cancelled_at = row_opt_text(row, 22, operation)?;
+    let created_at = row_text(row, 23, operation)?;
     Ok(DeviceRecord {
         id: DeviceId::new(id),
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
-        mode: decode_mode(&mode, operation)?,
-        state: decode_device_state(&state, operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        mode: decode_mode(mode, operation)?,
+        state: decode_device_state(state, operation)?,
         user_unenroll_allowed: user_unenroll_allowed != 0,
-        facts: serde_json::from_str(&facts).db(operation)?,
+        facts: serde_json::from_str(facts).db(operation)?,
         manifest_token: manifest_token
-            .map(|value| decode_sha256(&value, operation))
+            .map(|value| decode_sha256(value, operation))
             .transpose()?,
         last_status_token: last_status_token
-            .map(|value| decode_sha256(&value, operation))
+            .map(|value| decode_sha256(value, operation))
             .transpose()?,
-        statuses: serde_json::from_str(&statuses).db(operation)?,
+        statuses: serde_json::from_str(statuses).db(operation)?,
         last_error,
         current_certificate_id: current_certificate_id.map(CertificateId::new),
         pending_certificate_id: pending_certificate_id.map(CertificateId::new),
         csr_public_key_sha256,
-        approved_by: decode_optional_email(approved_by, operation)?,
-        enrolled_at: decode_ts(&enrolled_at, operation)?,
+        approved_by: approved_by
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
+        enrolled_at: decode_ts(enrolled_at, operation)?,
         last_check_in_at: opt_ts(last_check_in_at, operation)?,
         unenroll_command_id: unenroll_command_id.map(CommandId::new),
         unenroll_factory_reset: unenroll_factory_reset != 0,
@@ -303,39 +314,38 @@ fn device_from_sqlite_row(
         unenroll_acknowledged_at: opt_ts(unenroll_acknowledged_at, operation)?,
         unenroll_completed_at: opt_ts(unenroll_completed_at, operation)?,
         unenroll_cancelled_at: opt_ts(unenroll_cancelled_at, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
 fn certificate_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<IssuedCertificateRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let device_id: Option<String> = row.try_get("device_id").db(operation)?;
-    let serial: String = row.try_get("serial").db(operation)?;
-    let issuer_id: String = row.try_get("issuer_id").db(operation)?;
-    let kind: String = row.try_get("kind").db(operation)?;
-    let certificate_chain_pem: String = row.try_get("certificate_chain_pem").db(operation)?;
-    let csr_public_key_sha256: Option<String> =
-        row.try_get("csr_public_key_sha256").db(operation)?;
-    let issued_at: String = row.try_get("issued_at").db(operation)?;
-    let expires_at: String = row.try_get("expires_at").db(operation)?;
-    let activated_at: Option<String> = row.try_get("activated_at").db(operation)?;
-    let retired_at: Option<String> = row.try_get("retired_at").db(operation)?;
-    let revoked_at: Option<String> = row.try_get("revoked_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id: Option<String> = row.try_get_unchecked(2).db(operation)?;
+    let serial: String = row.try_get_unchecked(3).db(operation)?;
+    let issuer_id: String = row.try_get_unchecked(4).db(operation)?;
+    let kind = row_text(row, 5, operation)?;
+    let certificate_chain_pem: String = row.try_get_unchecked(6).db(operation)?;
+    let csr_public_key_sha256: Option<String> = row.try_get_unchecked(7).db(operation)?;
+    let issued_at = row_text(row, 8, operation)?;
+    let expires_at = row_text(row, 9, operation)?;
+    let activated_at = row_opt_text(row, 10, operation)?;
+    let retired_at = row_opt_text(row, 11, operation)?;
+    let revoked_at = row_opt_text(row, 12, operation)?;
     Ok(IssuedCertificateRecord {
         id: CertificateId::new(id),
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         device_id: device_id.map(DeviceId::new),
         serial,
         issuer_id,
-        kind: decode_certificate_kind(&kind, operation)?,
+        kind: decode_certificate_kind(kind, operation)?,
         certificate_chain_pem,
         csr_public_key_sha256,
-        issued_at: decode_ts(&issued_at, operation)?,
-        expires_at: decode_ts(&expires_at, operation)?,
+        issued_at: decode_ts(issued_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
         activated_at: opt_ts(activated_at, operation)?,
         retired_at: opt_ts(retired_at, operation)?,
         revoked_at: opt_ts(revoked_at, operation)?,
@@ -343,42 +353,46 @@ fn certificate_from_sqlite_row(
 }
 
 fn session_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<EnrollmentSessionRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let mode: String = row.try_get("mode").db(operation)?;
-    let csr_public_key_sha256: String = row.try_get("csr_public_key_sha256").db(operation)?;
-    let pkce_challenge: String = row.try_get("pkce_challenge").db(operation)?;
-    let state: String = row.try_get("state").db(operation)?;
-    let token_sha256: Option<Vec<u8>> = row.try_get("token_sha256").db(operation)?;
-    let email: Option<String> = row.try_get("email").db(operation)?;
-    let code_sha256: Option<Vec<u8>> = row.try_get("code_sha256").db(operation)?;
-    let approver: Option<String> = row.try_get("approver").db(operation)?;
-    let expires_at: String = row.try_get("expires_at").db(operation)?;
-    let approved_at: Option<String> = row.try_get("approved_at").db(operation)?;
-    let consumed_at: Option<String> = row.try_get("consumed_at").db(operation)?;
-    let device_id: Option<String> = row.try_get("device_id").db(operation)?;
-    let certificate_id: Option<String> = row.try_get("certificate_id").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let mode = row_text(row, 2, operation)?;
+    let csr_public_key_sha256: String = row.try_get_unchecked(3).db(operation)?;
+    let pkce_challenge: String = row.try_get_unchecked(4).db(operation)?;
+    let state: String = row.try_get_unchecked(5).db(operation)?;
+    let token_sha256: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
+    let email = row_opt_text(row, 7, operation)?;
+    let code_sha256: Option<Vec<u8>> = row.try_get_unchecked(8).db(operation)?;
+    let approver = row_opt_text(row, 9, operation)?;
+    let expires_at = row_text(row, 10, operation)?;
+    let approved_at = row_opt_text(row, 11, operation)?;
+    let consumed_at = row_opt_text(row, 12, operation)?;
+    let device_id: Option<String> = row.try_get_unchecked(13).db(operation)?;
+    let certificate_id: Option<String> = row.try_get_unchecked(14).db(operation)?;
+    let created_at = row_text(row, 15, operation)?;
     Ok(EnrollmentSessionRecord {
         id: EnrollmentSessionId::new(id),
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
-        mode: decode_mode(&mode, operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        mode: decode_mode(mode, operation)?,
         csr_public_key_sha256,
         pkce_challenge,
         state,
         token_sha256,
-        email: decode_optional_email(email, operation)?,
+        email: email
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
         code_sha256,
-        approver: decode_optional_email(approver, operation)?,
-        expires_at: decode_ts(&expires_at, operation)?,
+        approver: approver
+            .map(|email| decode_email(email, operation))
+            .transpose()?,
+        expires_at: decode_ts(expires_at, operation)?,
         approved_at: opt_ts(approved_at, operation)?,
         consumed_at: opt_ts(consumed_at, operation)?,
         device_id: device_id.map(DeviceId::new),
         certificate_id: certificate_id.map(CertificateId::new),
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
@@ -703,7 +717,32 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn placeholders(count: usize) -> String {
-    vec!["?"; count].join(", ")
+    let mut out = String::with_capacity(count * 3);
+    for index in 0..count {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push('?');
+    }
+    out
+}
+
+fn row_placeholders(rows: usize, columns: usize) -> String {
+    let mut out = String::with_capacity(rows * (columns * 3 + 2));
+    for row in 0..rows {
+        if row > 0 {
+            out.push_str(", ");
+        }
+        out.push('(');
+        for column in 0..columns {
+            if column > 0 {
+                out.push_str(", ");
+            }
+            out.push('?');
+        }
+        out.push(')');
+    }
+    out
 }
 
 const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at";
@@ -738,36 +777,36 @@ fn opt_u32(value: Option<i64>, operation: &'static str) -> Result<Option<u32>, E
 }
 
 fn apple_device_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleDeviceRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let udid: String = row.try_get("udid").db(operation)?;
-    let enrollment_id: Option<String> = row.try_get("enrollment_id").db(operation)?;
-    let serial_number: Option<String> = row.try_get("serial_number").db(operation)?;
-    let device_name: Option<String> = row.try_get("device_name").db(operation)?;
-    let model: Option<String> = row.try_get("model").db(operation)?;
-    let model_identifier: Option<String> = row.try_get("model_identifier").db(operation)?;
-    let product_name: Option<String> = row.try_get("product_name").db(operation)?;
-    let os_version: Option<String> = row.try_get("os_version").db(operation)?;
-    let build_version: Option<String> = row.try_get("build_version").db(operation)?;
-    let state: String = row.try_get("state").db(operation)?;
-    let certificate_id: Option<String> = row.try_get("certificate_id").db(operation)?;
-    let topic: Option<String> = row.try_get("topic").db(operation)?;
-    let push_token: Option<Vec<u8>> = row.try_get("push_token").db(operation)?;
-    let push_magic: Option<String> = row.try_get("push_magic").db(operation)?;
-    let unlock_token: Option<Vec<u8>> = row.try_get("unlock_token").db(operation)?;
-    let bootstrap_token: Option<Vec<u8>> = row.try_get("bootstrap_token").db(operation)?;
-    let facts: String = row.try_get("facts").db(operation)?;
-    let manifest_token: Option<String> = row.try_get("manifest_token").db(operation)?;
-    let last_check_in_at: Option<String> = row.try_get("last_check_in_at").db(operation)?;
-    let enrolled_at: Option<String> = row.try_get("enrolled_at").db(operation)?;
-    let unenrolled_at: Option<String> = row.try_get("unenrolled_at").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let udid: String = row.try_get_unchecked(2).db(operation)?;
+    let enrollment_id: Option<String> = row.try_get_unchecked(3).db(operation)?;
+    let serial_number: Option<String> = row.try_get_unchecked(4).db(operation)?;
+    let device_name: Option<String> = row.try_get_unchecked(5).db(operation)?;
+    let model: Option<String> = row.try_get_unchecked(6).db(operation)?;
+    let model_identifier: Option<String> = row.try_get_unchecked(7).db(operation)?;
+    let product_name: Option<String> = row.try_get_unchecked(8).db(operation)?;
+    let os_version: Option<String> = row.try_get_unchecked(9).db(operation)?;
+    let build_version: Option<String> = row.try_get_unchecked(10).db(operation)?;
+    let state = row_text(row, 11, operation)?;
+    let certificate_id: Option<String> = row.try_get_unchecked(12).db(operation)?;
+    let topic: Option<String> = row.try_get_unchecked(13).db(operation)?;
+    let push_token: Option<Vec<u8>> = row.try_get_unchecked(14).db(operation)?;
+    let push_magic: Option<String> = row.try_get_unchecked(15).db(operation)?;
+    let unlock_token: Option<Vec<u8>> = row.try_get_unchecked(16).db(operation)?;
+    let bootstrap_token: Option<Vec<u8>> = row.try_get_unchecked(17).db(operation)?;
+    let facts: String = row.try_get_unchecked(18).db(operation)?;
+    let manifest_token = row_opt_text(row, 19, operation)?;
+    let last_check_in_at = row_opt_text(row, 20, operation)?;
+    let enrolled_at = row_opt_text(row, 21, operation)?;
+    let unenrolled_at = row_opt_text(row, 22, operation)?;
+    let created_at = row_text(row, 23, operation)?;
     Ok(AppleDeviceRecord {
         id,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         udid,
         enrollment_id,
         serial_number,
@@ -777,7 +816,7 @@ fn apple_device_from_sqlite_row(
         product_name,
         os_version,
         build_version,
-        state: decode_apple_device_state(&state, operation)?,
+        state: decode_apple_device_state(state, operation)?,
         certificate_id,
         topic,
         push_token,
@@ -786,33 +825,33 @@ fn apple_device_from_sqlite_row(
         bootstrap_token,
         facts,
         manifest_token: manifest_token
-            .map(|value| decode_sha256(&value, operation))
+            .map(|value| decode_sha256(value, operation))
             .transpose()?,
         last_check_in_at: opt_ts(last_check_in_at, operation)?,
         enrolled_at: opt_ts(enrolled_at, operation)?,
         unenrolled_at: opt_ts(unenrolled_at, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
 fn apple_user_channel_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleUserChannelRecord, Error> {
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let device_id: String = row.try_get("device_id").db(operation)?;
-    let user_id: String = row.try_get("user_id").db(operation)?;
-    let enrollment_id: Option<String> = row.try_get("enrollment_id").db(operation)?;
-    let user_short_name: Option<String> = row.try_get("user_short_name").db(operation)?;
-    let user_long_name: Option<String> = row.try_get("user_long_name").db(operation)?;
-    let topic: Option<String> = row.try_get("topic").db(operation)?;
-    let push_token: Option<Vec<u8>> = row.try_get("push_token").db(operation)?;
-    let push_magic: Option<String> = row.try_get("push_magic").db(operation)?;
-    let configured: i64 = row.try_get("configured").db(operation)?;
-    let updated_at: String = row.try_get("updated_at").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+    let tenant_id = row_text(row, 0, operation)?;
+    let device_id: String = row.try_get_unchecked(1).db(operation)?;
+    let user_id: String = row.try_get_unchecked(2).db(operation)?;
+    let enrollment_id: Option<String> = row.try_get_unchecked(3).db(operation)?;
+    let user_short_name: Option<String> = row.try_get_unchecked(4).db(operation)?;
+    let user_long_name: Option<String> = row.try_get_unchecked(5).db(operation)?;
+    let topic: Option<String> = row.try_get_unchecked(6).db(operation)?;
+    let push_token: Option<Vec<u8>> = row.try_get_unchecked(7).db(operation)?;
+    let push_magic: Option<String> = row.try_get_unchecked(8).db(operation)?;
+    let configured: i64 = row.try_get_unchecked(9).db(operation)?;
+    let updated_at = row_text(row, 10, operation)?;
+    let created_at = row_text(row, 11, operation)?;
     Ok(AppleUserChannelRecord {
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         device_id,
         user_id,
         enrollment_id,
@@ -822,127 +861,127 @@ fn apple_user_channel_from_sqlite_row(
         push_token,
         push_magic,
         configured: configured != 0,
-        updated_at: decode_ts(&updated_at, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
+        updated_at: decode_ts(updated_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
 fn apple_enrollment_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleEnrollmentRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let token_sha256: Vec<u8> = row.try_get("token_sha256").db(operation)?;
-    let expires_at: String = row.try_get("expires_at").db(operation)?;
-    let max_devices: Option<i64> = row.try_get("max_devices").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let token_sha256: Vec<u8> = row.try_get_unchecked(2).db(operation)?;
+    let expires_at = row_text(row, 3, operation)?;
+    let max_devices: Option<i64> = row.try_get_unchecked(4).db(operation)?;
+    let created_at = row_text(row, 5, operation)?;
     Ok(AppleEnrollmentRecord {
         id,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         token_sha256,
-        expires_at: decode_ts(&expires_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
         max_devices: opt_u32(max_devices, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
 fn apple_scep_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleScepChallengeRecord, Error> {
-    let challenge_sha256: Vec<u8> = row.try_get("challenge_sha256").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let enrollment_id: String = row.try_get("enrollment_id").db(operation)?;
-    let expires_at: String = row.try_get("expires_at").db(operation)?;
-    let consumed_at: Option<String> = row.try_get("consumed_at").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
+    let challenge_sha256: Vec<u8> = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let enrollment_id: String = row.try_get_unchecked(2).db(operation)?;
+    let expires_at = row_text(row, 3, operation)?;
+    let consumed_at = row_opt_text(row, 4, operation)?;
+    let created_at = row_text(row, 5, operation)?;
     Ok(AppleScepChallengeRecord {
         challenge_sha256,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         enrollment_id,
-        expires_at: decode_ts(&expires_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
         consumed_at: opt_ts(consumed_at, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
     })
 }
 
 fn apple_ca_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleCaRecord, Error> {
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let issuer_id: String = row.try_get("issuer_id").db(operation)?;
-    let generation: i64 = row.try_get("generation").db(operation)?;
-    let cert_pem: String = row.try_get("cert_pem").db(operation)?;
-    let key_storage_key: String = row.try_get("key_storage_key").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
-    let not_after: String = row.try_get("not_after").db(operation)?;
-    let retired_at: Option<String> = row.try_get("retired_at").db(operation)?;
-    let is_current: i64 = row.try_get("is_current").db(operation)?;
+    let tenant_id = row_text(row, 0, operation)?;
+    let issuer_id: String = row.try_get_unchecked(1).db(operation)?;
+    let generation: i64 = row.try_get_unchecked(2).db(operation)?;
+    let cert_pem: String = row.try_get_unchecked(3).db(operation)?;
+    let key_storage_key: String = row.try_get_unchecked(4).db(operation)?;
+    let created_at = row_text(row, 5, operation)?;
+    let not_after = row_text(row, 6, operation)?;
+    let retired_at = row_opt_text(row, 7, operation)?;
+    let is_current: i64 = row.try_get_unchecked(8).db(operation)?;
     Ok(AppleCaRecord {
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         issuer_id,
         generation: decode_u32(generation, operation)?,
         cert_pem,
         key_storage_key,
-        created_at: decode_ts(&created_at, operation)?,
-        not_after: decode_ts(&not_after, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+        not_after: decode_ts(not_after, operation)?,
         retired_at: opt_ts(retired_at, operation)?,
         is_current: is_current != 0,
     })
 }
 
 fn apple_certificate_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleIssuedCertificateRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let device_id: Option<String> = row.try_get("device_id").db(operation)?;
-    let serial: String = row.try_get("serial").db(operation)?;
-    let issuer_id: String = row.try_get("issuer_id").db(operation)?;
-    let certificate_chain_pem: String = row.try_get("certificate_chain_pem").db(operation)?;
-    let issued_at: String = row.try_get("issued_at").db(operation)?;
-    let expires_at: String = row.try_get("expires_at").db(operation)?;
-    let revoked_at: Option<String> = row.try_get("revoked_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id: Option<String> = row.try_get_unchecked(2).db(operation)?;
+    let serial: String = row.try_get_unchecked(3).db(operation)?;
+    let issuer_id: String = row.try_get_unchecked(4).db(operation)?;
+    let certificate_chain_pem: String = row.try_get_unchecked(5).db(operation)?;
+    let issued_at = row_text(row, 6, operation)?;
+    let expires_at = row_text(row, 7, operation)?;
+    let revoked_at = row_opt_text(row, 8, operation)?;
     Ok(AppleIssuedCertificateRecord {
         id,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         device_id,
         serial,
         issuer_id,
         certificate_chain_pem,
-        issued_at: decode_ts(&issued_at, operation)?,
-        expires_at: decode_ts(&expires_at, operation)?,
+        issued_at: decode_ts(issued_at, operation)?,
+        expires_at: decode_ts(expires_at, operation)?,
         revoked_at: opt_ts(revoked_at, operation)?,
     })
 }
 
 fn apple_command_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleCommandRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let device_id: String = row.try_get("device_id").db(operation)?;
-    let user_id: Option<String> = row.try_get("user_id").db(operation)?;
-    let command_type: String = row.try_get("command_type").db(operation)?;
-    let payload: String = row.try_get("payload").db(operation)?;
-    let state: String = row.try_get("state").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
-    let delivered_at: Option<String> = row.try_get("delivered_at").db(operation)?;
-    let acknowledged_at: Option<String> = row.try_get("acknowledged_at").db(operation)?;
-    let result: Option<String> = row.try_get("result").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id: String = row.try_get_unchecked(2).db(operation)?;
+    let user_id: Option<String> = row.try_get_unchecked(3).db(operation)?;
+    let command_type: String = row.try_get_unchecked(4).db(operation)?;
+    let payload: String = row.try_get_unchecked(5).db(operation)?;
+    let state: String = row.try_get_unchecked(6).db(operation)?;
+    let created_at = row_text(row, 7, operation)?;
+    let delivered_at = row_opt_text(row, 8, operation)?;
+    let acknowledged_at = row_opt_text(row, 9, operation)?;
+    let result: Option<String> = row.try_get_unchecked(10).db(operation)?;
     Ok(AppleCommandRecord {
         id,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         device_id,
         user_id,
         command_type,
         payload,
         state,
-        created_at: decode_ts(&created_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
         delivered_at: opt_ts(delivered_at, operation)?,
         acknowledged_at: opt_ts(acknowledged_at, operation)?,
         result,
@@ -950,36 +989,36 @@ fn apple_command_from_sqlite_row(
 }
 
 fn apple_apns_request_from_sqlite_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleApnsRequestRecord, Error> {
-    let id: String = row.try_get("id").db(operation)?;
-    let tenant_id: String = row.try_get("tenant_id").db(operation)?;
-    let apple_id: String = row.try_get("apple_id").db(operation)?;
-    let certificate_secret_name: String = row.try_get("certificate_secret_name").db(operation)?;
-    let private_key_secret_name: String = row.try_get("private_key_secret_name").db(operation)?;
-    let encrypted_key: String = row.try_get("encrypted_key").db(operation)?;
-    let csr_der: Vec<u8> = row.try_get("csr_der").db(operation)?;
-    let link_id: String = row.try_get("link_id").db(operation)?;
-    let poll_token: String = row.try_get("poll_token").db(operation)?;
-    let verification_url: String = row.try_get("verification_url").db(operation)?;
-    let state: String = row.try_get("state").db(operation)?;
-    let plist: Option<Vec<u8>> = row.try_get("plist").db(operation)?;
-    let topic: Option<String> = row.try_get("topic").db(operation)?;
-    let fingerprint: Option<String> = row.try_get("fingerprint").db(operation)?;
-    let not_before: Option<String> = row.try_get("not_before").db(operation)?;
-    let not_after: Option<String> = row.try_get("not_after").db(operation)?;
-    let certificate_version: Option<i64> = row.try_get("certificate_version").db(operation)?;
-    let private_key_version: Option<i64> = row.try_get("private_key_version").db(operation)?;
-    let created_at: String = row.try_get("created_at").db(operation)?;
-    let updated_at: String = row.try_get("updated_at").db(operation)?;
-    let completed_at: Option<String> = row.try_get("completed_at").db(operation)?;
+    let id: String = row.try_get_unchecked(0).db(operation)?;
+    let tenant_id = row_text(row, 1, operation)?;
+    let apple_id: String = row.try_get_unchecked(2).db(operation)?;
+    let certificate_secret_name = row_text(row, 3, operation)?;
+    let private_key_secret_name = row_text(row, 4, operation)?;
+    let encrypted_key: String = row.try_get_unchecked(5).db(operation)?;
+    let csr_der: Vec<u8> = row.try_get_unchecked(6).db(operation)?;
+    let link_id: String = row.try_get_unchecked(7).db(operation)?;
+    let poll_token: String = row.try_get_unchecked(8).db(operation)?;
+    let verification_url: String = row.try_get_unchecked(9).db(operation)?;
+    let state: String = row.try_get_unchecked(10).db(operation)?;
+    let plist: Option<Vec<u8>> = row.try_get_unchecked(11).db(operation)?;
+    let topic: Option<String> = row.try_get_unchecked(12).db(operation)?;
+    let fingerprint: Option<String> = row.try_get_unchecked(13).db(operation)?;
+    let not_before = row_opt_text(row, 14, operation)?;
+    let not_after = row_opt_text(row, 15, operation)?;
+    let certificate_version: Option<i64> = row.try_get_unchecked(16).db(operation)?;
+    let private_key_version: Option<i64> = row.try_get_unchecked(17).db(operation)?;
+    let created_at = row_text(row, 18, operation)?;
+    let updated_at = row_text(row, 19, operation)?;
+    let completed_at = row_opt_text(row, 20, operation)?;
     Ok(AppleApnsRequestRecord {
         id,
-        tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
         apple_id,
-        certificate_secret_name: decode_secret_name(&certificate_secret_name, operation)?,
-        private_key_secret_name: decode_secret_name(&private_key_secret_name, operation)?,
+        certificate_secret_name: decode_secret_name(certificate_secret_name, operation)?,
+        private_key_secret_name: decode_secret_name(private_key_secret_name, operation)?,
         encrypted_key,
         csr_der,
         link_id,
@@ -993,8 +1032,8 @@ fn apple_apns_request_from_sqlite_row(
         not_after: opt_ts(not_after, operation)?,
         certificate_version: opt_u32(certificate_version, operation)?,
         private_key_version: opt_u32(private_key_version, operation)?,
-        created_at: decode_ts(&created_at, operation)?,
-        updated_at: decode_ts(&updated_at, operation)?,
+        created_at: decode_ts(created_at, operation)?,
+        updated_at: decode_ts(updated_at, operation)?,
         completed_at: opt_ts(completed_at, operation)?,
     })
 }
@@ -1152,12 +1191,29 @@ impl SqliteDepot {
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
     /// database files are created.
     pub async fn connect(url: &str) -> Result<Self, Error> {
-        let options = SqliteConnectOptions::from_str(url)
+        let is_memory =
+            url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
+        let mut options = SqliteConnectOptions::from_str(url)
             .db("parse SQLite depot URL")?
             .create_if_missing(true)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
-            .journal_mode(SqliteJournalMode::Wal);
+            .statement_cache_capacity(256)
+            .analysis_limit(400)
+            .pragma("temp_store", "MEMORY")
+            .pragma("journal_size_limit", "8388608")
+            .optimize_on_close(true, Some(400));
+        options = if is_memory {
+            options
+                .journal_mode(SqliteJournalMode::Memory)
+                .synchronous(SqliteSynchronous::Off)
+        } else {
+            // WAL with NORMAL synchronous keeps transactions safe against process
+            // crashes while avoiding an fsync on every commit.
+            options
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal)
+        };
 
         if let Some(parent) = options.get_filename().parent()
             && !parent.as_os_str().is_empty()
@@ -1165,11 +1221,12 @@ impl SqliteDepot {
             std::fs::create_dir_all(parent).db("create SQLite depot directory")?;
         }
 
-        let is_memory =
-            url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
         let max_connections = if is_memory { 1 } else { 5 };
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
+            .test_before_acquire(false)
+            .max_lifetime(None::<Duration>)
+            .idle_timeout(Some(Duration::from_secs(300)))
             .connect_with(options)
             .await
             .db("connect to SQLite depot")?;
@@ -1211,6 +1268,10 @@ impl SqliteDepot {
                 .db(OP)?;
             tx.commit().await.db(OP)?;
         }
+        sqlx::query("PRAGMA optimize")
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
         Ok(())
     }
 }
@@ -1472,77 +1533,68 @@ impl Depot for SqliteDepot {
         let now_text = encode_ts(now);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
         let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT id FROM tenants
-             WHERE deleted_at IS NOT NULL
+            "UPDATE tenants SET purge_started_at = ?
+             WHERE id IN (
+                 SELECT id FROM tenants
+                 WHERE deleted_at IS NOT NULL
+                   AND deleted_at <= ?
+                   AND (purge_started_at IS NULL OR purge_started_at < ?)
+                 ORDER BY deleted_at, id
+                 LIMIT ?
+             )
+               AND deleted_at IS NOT NULL
                AND deleted_at <= ?
                AND (purge_started_at IS NULL OR purge_started_at < ?)
-             ORDER BY deleted_at, id
-             LIMIT ?",
+             RETURNING id",
         )
+        .bind(&now_text)
         .bind(&due_before)
         .bind(&stale_before)
         .bind(i64::from(limit))
+        .bind(&due_before)
+        .bind(&stale_before)
         .fetch_all(&mut *tx)
         .await
         .db(OP)?;
-
-        let mut claimed = Vec::new();
-        for (id,) in rows {
-            let result = sqlx::query(
-                "UPDATE tenants SET purge_started_at = ?
-                 WHERE id = ?
-                   AND deleted_at IS NOT NULL
-                   AND deleted_at <= ?
-                   AND (purge_started_at IS NULL OR purge_started_at < ?)",
-            )
-            .bind(&now_text)
-            .bind(&id)
-            .bind(&due_before)
-            .bind(&stale_before)
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            if result.rows_affected() > 0 {
-                claimed.push(TenantId::parse(&id).db(OP)?);
-            }
-        }
         tx.commit().await.db(OP)?;
-        Ok(claimed)
+        rows.into_iter()
+            .map(|(id,)| TenantId::parse(&id).db(OP))
+            .collect()
     }
 
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
         const OP: &str = "finish tenant purge";
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-        for table in [
-            "apple_apns_requests",
-            "apple_commands",
-            "apple_issued_certificates",
-            "apple_ca",
-            "apple_scep_challenges",
-            "apple_user_channels",
-            "apple_enrollments",
-            "apple_devices",
-            "deployment_accounts",
-            "deployment_secret_refs",
-            "deployment_files",
-            "deployment_android",
-            "device_commands",
-            "wake_rows",
-            "issued_certificates",
-            "devices",
-            "enrollment_sessions",
-            "enrollment_tokens",
-            "tenant_domains",
-            "android_manifests",
-            "android_declarations",
-            "android_policies",
-            "deployments",
-            "secret_versions",
-            "files",
-            "tenant_accounts",
-        ] {
-            let sql = format!("DELETE FROM {table} WHERE tenant_id = ?");
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        const PURGE_STATEMENTS: &[&str] = &[
+            "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
+            "DELETE FROM apple_commands WHERE tenant_id = ?",
+            "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
+            "DELETE FROM apple_ca WHERE tenant_id = ?",
+            "DELETE FROM apple_scep_challenges WHERE tenant_id = ?",
+            "DELETE FROM apple_user_channels WHERE tenant_id = ?",
+            "DELETE FROM apple_enrollments WHERE tenant_id = ?",
+            "DELETE FROM apple_devices WHERE tenant_id = ?",
+            "DELETE FROM deployment_accounts WHERE tenant_id = ?",
+            "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
+            "DELETE FROM deployment_files WHERE tenant_id = ?",
+            "DELETE FROM deployment_android WHERE tenant_id = ?",
+            "DELETE FROM device_commands WHERE tenant_id = ?",
+            "DELETE FROM wake_rows WHERE tenant_id = ?",
+            "DELETE FROM issued_certificates WHERE tenant_id = ?",
+            "DELETE FROM devices WHERE tenant_id = ?",
+            "DELETE FROM enrollment_sessions WHERE tenant_id = ?",
+            "DELETE FROM enrollment_tokens WHERE tenant_id = ?",
+            "DELETE FROM tenant_domains WHERE tenant_id = ?",
+            "DELETE FROM android_manifests WHERE tenant_id = ?",
+            "DELETE FROM android_declarations WHERE tenant_id = ?",
+            "DELETE FROM android_policies WHERE tenant_id = ?",
+            "DELETE FROM deployments WHERE tenant_id = ?",
+            "DELETE FROM secret_versions WHERE tenant_id = ?",
+            "DELETE FROM files WHERE tenant_id = ?",
+            "DELETE FROM tenant_accounts WHERE tenant_id = ?",
+        ];
+        for sql in PURGE_STATEMENTS {
+            sqlx::query(*sql)
                 .bind(id.as_str())
                 .execute(&mut *tx)
                 .await
@@ -2227,57 +2279,75 @@ impl Depot for SqliteDepot {
         .await
         .db(OP)?;
 
-        for email in &account_emails {
-            sqlx::query(
-                "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES (?, ?, ?)",
-            )
-            .bind(tenant.as_str())
-            .bind(latest_version)
-            .bind(email.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
+        if !account_emails.is_empty() {
+            let sql = format!(
+                "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES {}",
+                row_placeholders(account_emails.len(), 3)
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            for email in &account_emails {
+                query = query
+                    .bind(tenant.as_str())
+                    .bind(latest_version)
+                    .bind(email.as_str());
+            }
+            query.execute(&mut *tx).await.db(OP)?;
         }
 
-        let mut missing_secrets = Vec::new();
-        let mut stale_secrets = Vec::new();
-        for reference in &secret_refs {
-            let latest: Option<i64> = sqlx::query_scalar(
-                "SELECT MAX(version) FROM secret_versions
-                 WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
-            )
-            .bind(tenant.as_str())
-            .bind(reference.name.as_str())
-            .fetch_one(&mut *tx)
-            .await
-            .db(OP)?;
-            match latest {
-                None => missing_secrets.push(reference.clone()),
-                Some(latest) if latest != i64::from(reference.version) => {
-                    stale_secrets.push(reference.clone())
+        if !secret_refs.is_empty() {
+            let sql = format!(
+                "SELECT name, MAX(version) FROM secret_versions
+                 WHERE tenant_id = ? AND deleted_at IS NULL AND name IN ({})
+                 GROUP BY name",
+                placeholders(secret_refs.len())
+            );
+            let mut query =
+                sqlx::query_as::<_, (String, Option<i64>)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(tenant.as_str());
+            for reference in &secret_refs {
+                query = query.bind(reference.name.as_str());
+            }
+            let latest_versions: HashMap<String, Option<i64>> = query
+                .fetch_all(&mut *tx)
+                .await
+                .db(OP)?
+                .into_iter()
+                .collect();
+            let mut missing_secrets = Vec::new();
+            let mut stale_secrets = Vec::new();
+            for reference in &secret_refs {
+                match latest_versions
+                    .get(reference.name.as_str())
+                    .copied()
+                    .flatten()
+                {
+                    None => missing_secrets.push(reference.clone()),
+                    Some(latest) if latest != i64::from(reference.version) => {
+                        stale_secrets.push(reference.clone())
+                    }
+                    Some(_) => {}
                 }
-                Some(_) => {}
             }
-        }
-        if !missing_secrets.is_empty() || !stale_secrets.is_empty() {
-            tx.rollback().await.db(OP)?;
-            if !missing_secrets.is_empty() {
-                return Ok(DeploymentCreate::MissingSecrets(missing_secrets));
+            if !missing_secrets.is_empty() || !stale_secrets.is_empty() {
+                tx.rollback().await.db(OP)?;
+                if !missing_secrets.is_empty() {
+                    return Ok(DeploymentCreate::MissingSecrets(missing_secrets));
+                }
+                return Ok(DeploymentCreate::StaleSecrets(stale_secrets));
             }
-            return Ok(DeploymentCreate::StaleSecrets(stale_secrets));
-        }
-        for reference in &secret_refs {
-            sqlx::query(
-                "INSERT INTO deployment_secret_refs (tenant_id, deployment, name, version)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(tenant.as_str())
-            .bind(latest_version)
-            .bind(reference.name.as_str())
-            .bind(i64::from(reference.version))
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
+            let sql = format!(
+                "INSERT INTO deployment_secret_refs (tenant_id, deployment, name, version) VALUES {}",
+                row_placeholders(secret_refs.len(), 4)
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            for reference in &secret_refs {
+                query = query
+                    .bind(tenant.as_str())
+                    .bind(latest_version)
+                    .bind(reference.name.as_str())
+                    .bind(i64::from(reference.version));
+            }
+            query.execute(&mut *tx).await.db(OP)?;
         }
 
         if !file_hashes.is_empty() {
@@ -2895,21 +2965,32 @@ impl Depot for SqliteDepot {
         refs: &[DeclarationRef],
     ) -> Result<Vec<Declaration>, Error> {
         const OP: &str = "get Android declarations";
-        let mut declarations = Vec::new();
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT declaration_id, token, content FROM android_declarations
+             WHERE tenant_id = ? AND (declaration_id, token) IN ({})",
+            row_placeholders(refs.len(), 2)
+        );
+        let mut query =
+            sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(tenant.as_str());
         for reference in refs {
-            let content: Option<String> = sqlx::query_scalar(
-                "SELECT content FROM android_declarations
-                 WHERE tenant_id = ? AND declaration_id = ? AND token = ?",
-            )
-            .bind(tenant.as_str())
-            .bind(reference.id.as_str())
-            .bind(reference.token.as_hex())
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-            if let Some(content) = content {
-                let declaration: Declaration = serde_json::from_str(&content).db(OP)?;
-                declarations.push(declaration);
+            query = query
+                .bind(reference.id.as_str())
+                .bind(reference.token.as_hex());
+        }
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let contents: HashMap<(&str, &str), &str> = rows
+            .iter()
+            .map(|(id, token, content)| ((id.as_str(), token.as_str()), content.as_str()))
+            .collect();
+        let mut declarations = Vec::with_capacity(refs.len());
+        for reference in refs {
+            if let Some(content) = contents.get(&(reference.id.as_str(), reference.token.as_hex()))
+            {
+                declarations.push(serde_json::from_str(content).db(OP)?);
             }
         }
         Ok(declarations)
@@ -3365,23 +3446,38 @@ impl Depot for SqliteDepot {
         };
         let now_text = encode_ts(update.now);
 
+        let ack_states: HashMap<String, String> = if update.command_acks.is_empty() {
+            HashMap::new()
+        } else {
+            let sql = format!(
+                "SELECT id, state FROM device_commands
+                 WHERE tenant_id = ? AND device_id = ? AND id IN ({})",
+                placeholders(update.command_acks.len())
+            );
+            let mut query =
+                sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str());
+            for ack in &update.command_acks {
+                query = query.bind(ack.id.as_str());
+            }
+            query
+                .fetch_all(&mut *tx)
+                .await
+                .db(OP)?
+                .into_iter()
+                .collect()
+        };
         for ack in &update.command_acks {
-            let row: Option<(String,)> = sqlx::query_as(
-                "SELECT state FROM device_commands
-                 WHERE id = ? AND tenant_id = ? AND device_id = ?",
-            )
-            .bind(ack.id.as_str())
-            .bind(update.tenant_id.as_str())
-            .bind(update.device_id.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
-            let Some((state,)) = row else {
+            let Some(state) = ack_states.get(ack.id.as_str()) else {
                 continue;
             };
             match ack.outcome {
                 CommandOutcome::Received => {
-                    if state != "completed" && state != "failed" && state != "cancelled" {
+                    if state.as_str() != "completed"
+                        && state.as_str() != "failed"
+                        && state.as_str() != "cancelled"
+                    {
                         sqlx::query(
                             "UPDATE device_commands
                              SET state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?)
@@ -3462,22 +3558,31 @@ impl Depot for SqliteDepot {
         .fetch_all(&mut *tx)
         .await
         .db(OP)?;
-        let mut commands = Vec::new();
-        for (command_id, factory_reset, state) in command_rows {
-            if state == "queued" {
-                sqlx::query(
-                    "UPDATE device_commands
-                     SET state = 'delivered', delivered_at = COALESCE(delivered_at, ?)
-                     WHERE id = ? AND tenant_id = ? AND device_id = ?",
-                )
+        let queued_ids: Vec<&str> = command_rows
+            .iter()
+            .filter(|(_, _, state)| state == "queued")
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        if !queued_ids.is_empty() {
+            let sql = format!(
+                "UPDATE device_commands
+                 SET state = 'delivered', delivered_at = COALESCE(delivered_at, ?)
+                 WHERE tenant_id = ? AND device_id = ?
+                   AND state = 'queued' AND acknowledged_at IS NULL AND completed_at IS NULL
+                   AND id IN ({})",
+                placeholders(queued_ids.len())
+            );
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&now_text)
-                .bind(&command_id)
                 .bind(update.tenant_id.as_str())
-                .bind(update.device_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
+                .bind(update.device_id.as_str());
+            for id in queued_ids {
+                query = query.bind(id);
             }
+            query.execute(&mut *tx).await.db(OP)?;
+        }
+        let mut commands = Vec::with_capacity(command_rows.len());
+        for (command_id, factory_reset, _) in command_rows {
             if device
                 .unenroll_command_id
                 .as_ref()
@@ -4109,38 +4214,29 @@ impl Depot for SqliteDepot {
         .db(OP)?
         .rows_affected();
 
-        let pending_ids: Vec<(String,)> = sqlx::query_as(
-            "SELECT id FROM issued_certificates
-             WHERE kind = 'pending_device' AND retired_at IS NULL AND revoked_at IS NULL
-               AND issued_at < ?",
+        sqlx::query(
+            "UPDATE devices SET pending_certificate_id = NULL
+             WHERE pending_certificate_id IN (
+                 SELECT id FROM issued_certificates
+                 WHERE kind = 'pending_device' AND retired_at IS NULL AND revoked_at IS NULL
+                   AND issued_at < ?
+             )",
         )
         .bind(&cert_cutoff)
-        .fetch_all(&mut *tx)
+        .execute(&mut *tx)
         .await
         .db(OP)?;
-        let mut pending_certificates = 0u64;
-        for (id,) in &pending_ids {
-            let updated = sqlx::query(
-                "UPDATE issued_certificates SET retired_at = ?
-                 WHERE id = ? AND kind = 'pending_device' AND retired_at IS NULL
-                   AND revoked_at IS NULL AND issued_at < ?",
-            )
-            .bind(&now_text)
-            .bind(id)
-            .bind(&cert_cutoff)
-            .execute(&mut *tx)
-            .await
-            .db(OP)?
-            .rows_affected();
-            pending_certificates += updated;
-            if updated > 0 {
-                sqlx::query("UPDATE devices SET pending_certificate_id = NULL WHERE pending_certificate_id = ?")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await
-                    .db(OP)?;
-            }
-        }
+        let pending_certificates = sqlx::query(
+            "UPDATE issued_certificates SET retired_at = ?
+             WHERE kind = 'pending_device' AND retired_at IS NULL
+               AND revoked_at IS NULL AND issued_at < ?",
+        )
+        .bind(&now_text)
+        .bind(&cert_cutoff)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?
+        .rows_affected();
 
         let manifests = sqlx::query(
             "DELETE FROM android_manifests
@@ -4196,12 +4292,7 @@ impl Depot for SqliteDepot {
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
-        let Some(session_id) =
-            token_session_id_sql(&self.pool, "api_tokens", id, secret_sha256).await?
-        else {
-            return Ok(None);
-        };
-        session_get_sql(&self.pool, &session_id).await
+        token_session_sql(&self.pool, "api_tokens", id, secret_sha256).await
     }
 
     async fn refresh_token_session(
@@ -4209,12 +4300,7 @@ impl Depot for SqliteDepot {
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
-        let Some(session_id) =
-            token_session_id_sql(&self.pool, "refresh_tokens", id, secret_sha256).await?
-        else {
-            return Ok(None);
-        };
-        session_get_sql(&self.pool, &session_id).await
+        token_session_sql(&self.pool, "refresh_tokens", id, secret_sha256).await
     }
 
     async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
@@ -5422,7 +5508,7 @@ impl Depot for SqliteDepot {
     }
 }
 
-mttx_depot::oauth_depot_sql!(SqlitePool, sqlx::sqlite::SqliteRow);
+mttx_depot::oauth_depot_sql!(SqlitePool, SqliteRow);
 
 #[cfg(test)]
 mod tests {
@@ -5434,5 +5520,39 @@ mod tests {
             .await
             .expect("connect sqlite depot");
         mttx_depot::conformance::run(&depot).await;
+    }
+
+    #[tokio::test]
+    async fn file_database_uses_wal_and_migrates_indexes() {
+        let path = std::env::temp_dir().join(format!(
+            "mttx-depot-sqlite-{}.db",
+            TenantId::generate().as_str()
+        ));
+        let url = format!("sqlite://{}", path.display());
+        let depot = SqliteDepot::connect(&url)
+            .await
+            .expect("connect file sqlite depot");
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&depot.pool)
+            .await
+            .expect("read journal_mode");
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&depot.pool)
+            .await
+            .expect("read synchronous");
+        assert_eq!(synchronous, 1);
+        let index: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_devices_tenant_id'",
+        )
+        .fetch_optional(&depot.pool)
+        .await
+        .expect("read schema");
+        assert!(index.is_some());
+        drop(depot);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 }
