@@ -427,6 +427,45 @@ where
     Ok(())
 }
 
+async fn activate_deployment_rows(
+    tx: &mut sqlx::Transaction<'_, $db>,
+    tenant: &TenantId,
+    version: i64,
+    previous_active: Option<i64>,
+    now_text: &str,
+    operation: &'static str,
+) -> Result<(), Error> {
+    sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
+        .bind(tenant.as_str())
+        .execute(&mut **tx)
+        .await
+        .db(operation)?;
+    sqlx::query(
+        "INSERT INTO tenant_accounts (tenant_id, email)
+         SELECT tenant_id, email FROM deployment_accounts
+         WHERE tenant_id = ? AND version = ?",
+    )
+    .bind(tenant.as_str())
+    .bind(version)
+    .execute(&mut **tx)
+    .await
+    .db(operation)?;
+    if previous_active != Some(version) {
+        sqlx::query(
+            "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
+             SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(wake_reason_str(WakeReason::DesiredStateChanged))
+        .bind(now_text)
+        .bind(tenant.as_str())
+        .execute(&mut **tx)
+        .await
+        .db(operation)?;
+    }
+    Ok(())
+}
+
 fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
     let (id, name, created_at, active_version, deleted_at) = row;
     let id = TenantId::parse(&id).db(operation)?;
@@ -2266,18 +2305,6 @@ impl Depot for $depot {
         };
         if tenant_update.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
-            let base_row: Option<(Option<i64>,)> = sqlx::query_as(
-                "SELECT base_version FROM deployments WHERE tenant_id = ? AND version = ?",
-            )
-            .bind(tenant.as_str())
-            .bind(version_value)
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-            let base = match base_row {
-                Some((base_version,)) => opt_version(base_version, OP)?,
-                None => None,
-            };
             let active_row: Option<(Option<i64>,)> =
                 sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
                     .bind(tenant.as_str())
@@ -2288,37 +2315,21 @@ impl Depot for $depot {
                 Some((active_version,)) => opt_version(active_version, OP)?,
                 None => None,
             };
-            return Ok(DeploymentApprove::StaleBase { base, active });
+            return Ok(DeploymentApprove::StaleBase {
+                base: opt_version(base_version, OP)?,
+                active,
+            });
         }
 
-        sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        sqlx::query(
-            "INSERT INTO tenant_accounts (tenant_id, email)
-             SELECT tenant_id, email FROM deployment_accounts
-             WHERE tenant_id = ? AND version = ?",
+        activate_deployment_rows(
+            &mut tx,
+            tenant,
+            version_value,
+            previous_active,
+            &now_text,
+            OP,
         )
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if previous_active != Some(version_value) {
-            sqlx::query(
-                "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
-                 SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
-            )
-            .bind(tenant.as_str())
-            .bind(wake_reason_str(WakeReason::DesiredStateChanged))
-            .bind(&now_text)
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
+        .await?;
         tx.commit().await.db(OP)?;
 
         Ok(DeploymentApprove::Approved(Deployment {
@@ -2385,34 +2396,15 @@ impl Depot for $depot {
             .execute(&mut *tx)
             .await
             .db(OP)?;
-        sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        sqlx::query(
-            "INSERT INTO tenant_accounts (tenant_id, email)
-             SELECT tenant_id, email FROM deployment_accounts
-             WHERE tenant_id = ? AND version = ?",
+        activate_deployment_rows(
+            &mut tx,
+            tenant,
+            version_value,
+            previous_active,
+            &now_text,
+            OP,
         )
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if previous_active != Some(version_value) {
-            sqlx::query(
-                "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
-                 SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
-            )
-            .bind(tenant.as_str())
-            .bind(wake_reason_str(WakeReason::DesiredStateChanged))
-            .bind(&now_text)
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
+        .await?;
         tx.commit().await.db(OP)?;
 
         let approved_by = match approved_by {
