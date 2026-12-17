@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
@@ -34,6 +35,7 @@ use mttx_depot::{
     Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
     Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
 };
+use mttx_domain::Clock;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
     FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
@@ -60,9 +62,18 @@ const MIGRATIONS: &[(i64, &str)] = &[
 use mttx_depot::sql::*;
 
 /// A depot backed by a SQLite database file.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SqliteDepot {
     pool: SqlitePool,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for SqliteDepot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteDepot")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SqliteDepot {
@@ -71,6 +82,11 @@ impl SqliteDepot {
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
     /// database files are created.
     pub async fn connect(url: &str) -> Result<Self, Error> {
+        Self::connect_with_clock(url, Arc::new(mttx_domain::SystemClock)).await
+    }
+
+    /// Connect using the supplied clock for all time-dependent operations.
+    pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         let is_memory =
             url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
         let mut options = SqliteConnectOptions::from_str(url)
@@ -111,7 +127,7 @@ impl SqliteDepot {
             .await
             .db("connect to SQLite depot")?;
 
-        let depot = Self { pool };
+        let depot = Self { pool, clock };
         depot.migrate().await?;
         Ok(depot)
     }
@@ -142,7 +158,7 @@ impl SqliteDepot {
             sqlx::raw_sql(*sql).execute(&mut *tx).await.db(OP)?;
             sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
                 .bind(*version)
-                .bind(encode_ts(Timestamp::now()))
+                .bind(encode_ts(self.clock.now()))
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
@@ -256,12 +272,13 @@ async fn backend_lease_acquire(
 
 async fn backend_secret_create(
     pool: &SqlitePool,
+    clock: &dyn Clock,
     tenant: &TenantId,
     name: &SecretName,
     envelope: &Envelope,
 ) -> Result<SecretVersionInfo, Error> {
     const OP: &str = "create secret";
-    let now = Timestamp::now();
+    let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
     let max: Option<i64> = sqlx::query_scalar(
@@ -339,6 +356,7 @@ async fn backend_apple_command_next(
 
 async fn backend_file_record(
     pool: &SqlitePool,
+    clock: &dyn Clock,
     tenant: &TenantId,
     file: &FileInfo,
 ) -> Result<(), Error> {
@@ -353,7 +371,7 @@ async fn backend_file_record(
     .bind(tenant.as_str())
     .bind(file.sha256.as_hex())
     .bind(size)
-    .bind(encode_ts(Timestamp::now()))
+    .bind(encode_ts(clock.now()))
     .execute(pool)
     .await
     .db(OP)?;
@@ -387,6 +405,7 @@ async fn backend_policy_mapping_put(
 
 async fn backend_declaration_put(
     pool: &SqlitePool,
+    clock: &dyn Clock,
     tenant: &TenantId,
     declaration: &Declaration,
 ) -> Result<(), Error> {
@@ -402,7 +421,7 @@ async fn backend_declaration_put(
     .bind(declaration.id().as_str())
     .bind(declaration.token().as_hex())
     .bind(&content)
-    .bind(encode_ts(Timestamp::now()))
+    .bind(encode_ts(clock.now()))
     .execute(pool)
     .await
     .db(OP)?;
@@ -411,6 +430,7 @@ async fn backend_declaration_put(
 
 async fn backend_manifest_put(
     pool: &SqlitePool,
+    clock: &dyn Clock,
     tenant: &TenantId,
     manifest: &Manifest,
 ) -> Result<(), Error> {
@@ -424,7 +444,7 @@ async fn backend_manifest_put(
     .bind(tenant.as_str())
     .bind(manifest.token.as_hex())
     .bind(&content)
-    .bind(encode_ts(Timestamp::now()))
+    .bind(encode_ts(clock.now()))
     .execute(pool)
     .await
     .db(OP)?;
@@ -547,6 +567,46 @@ mod tests {
             .await
             .expect("connect sqlite depot");
         mttx_depot::conformance::run(&depot).await;
+    }
+
+    struct FixedClock(Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn time_dependent_operations_use_the_injected_clock() {
+        let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
+        let depot = SqliteDepot::connect_with_clock("sqlite::memory:", Arc::new(FixedClock(now)))
+            .await
+            .expect("connect sqlite depot");
+        let owner = Email::parse("clock@example.test").expect("parse email");
+        let tenant = TenantId::generate();
+        depot
+            .tenant_create(
+                mttx_depot::NewTenant {
+                    id: tenant.clone(),
+                    name: "Clock".to_owned(),
+                    created_at: now,
+                },
+                &owner,
+            )
+            .await
+            .expect("create tenant");
+        let deleted = depot
+            .tenant_delete(&tenant, &owner)
+            .await
+            .expect("delete tenant");
+        match deleted {
+            TenantDelete::Deleted(tenant) => {
+                assert_eq!(tenant.deleted_at, Some(now));
+                assert_eq!(tenant.restore_by, Some(now.add_days(30)));
+            }
+            other => panic!("unexpected tenant delete outcome: {other:?}"),
+        }
     }
 
     #[tokio::test]

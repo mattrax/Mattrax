@@ -911,7 +911,7 @@ impl Depot for $depot {
         name: &SecretName,
         envelope: &Envelope,
     ) -> Result<SecretVersionInfo, Error> {
-        backend_secret_create(&self.pool, tenant, name, envelope).await
+        backend_secret_create(&self.pool, self.clock.as_ref(), tenant, name, envelope).await
     }
 
     async fn apple_command_next(
@@ -924,7 +924,7 @@ impl Depot for $depot {
     }
 
     async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error> {
-        backend_file_record(&self.pool, tenant, file).await
+        backend_file_record(&self.pool, self.clock.as_ref(), tenant, file).await
     }
 
     async fn policy_mapping_put(
@@ -942,11 +942,11 @@ impl Depot for $depot {
         tenant: &TenantId,
         declaration: &Declaration,
     ) -> Result<(), Error> {
-        backend_declaration_put(&self.pool, tenant, declaration).await
+        backend_declaration_put(&self.pool, self.clock.as_ref(), tenant, declaration).await
     }
 
     async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
-        backend_manifest_put(&self.pool, tenant, manifest).await
+        backend_manifest_put(&self.pool, self.clock.as_ref(), tenant, manifest).await
     }
 
     async fn deployment_manifest_set(
@@ -1100,7 +1100,7 @@ impl Depot for $depot {
 
         async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error> {
         const OP: &str = "delete tenant";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
         let result = sqlx::query(
             "UPDATE tenants SET deleted_at = ?
@@ -1136,7 +1136,7 @@ impl Depot for $depot {
 
         async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error> {
         const OP: &str = "restore tenant";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
         let row: Option<($text, $text, $text, Option<i64>, Option<$text>, Option<$text>)> =
             sqlx::query_as(
@@ -1272,7 +1272,7 @@ impl Depot for $depot {
 
         async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error> {
         const OP: &str = "verify login";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
         let result = sqlx::query(
@@ -1571,7 +1571,7 @@ impl Depot for $depot {
         secret_sha256: &[u8; 32],
     ) -> Result<Option<Caller>, Error> {
         const OP: &str = "authenticate token";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let row: Option<(
             String,
             String,
@@ -1740,7 +1740,7 @@ impl Depot for $depot {
 
         async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
         const OP: &str = "delete secret";
-        let now = encode_ts(Timestamp::now());
+        let now = encode_ts(self.clock.now());
         let mut tx = begin_tx(&self.pool, OP).await?;
         let result = sqlx::query(
             "UPDATE secret_versions SET deleted_at = ?
@@ -1812,7 +1812,7 @@ impl Depot for $depot {
             files,
             accounts,
         } = deployment;
-        let created_at = Timestamp::now();
+        let created_at = self.clock.now();
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
         let secret_refs: Vec<SecretRef> = secrets
             .into_iter()
@@ -2197,7 +2197,7 @@ impl Depot for $depot {
         approved_by: &Actor,
     ) -> Result<DeploymentApprove, Error> {
         const OP: &str = "approve deployment";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let now_text = encode_ts(now);
         let approved_by_json = serde_json::to_string(approved_by).db(OP)?;
         let version_value = i64::from(version.get());
@@ -2340,7 +2340,7 @@ impl Depot for $depot {
         version: DeploymentVersion,
     ) -> Result<DeploymentPromote, Error> {
         const OP: &str = "promote deployment";
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let now_text = encode_ts(now);
         let version_value = i64::from(version.get());
         let mut tx = begin_tx(&self.pool, OP).await?;

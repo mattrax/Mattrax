@@ -646,6 +646,24 @@ impl<'de> Deserialize<'de> for Email {
     }
 }
 
+/// A source of the current wall-clock time.
+///
+/// Services take a `Clock` so tests and simulations can advance time without
+/// sleeping or depending on the host clock.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Timestamp;
+}
+
+/// The real system clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+}
+
 /// The current time as a timestamp.
 pub fn now() -> Timestamp {
     Timestamp::now()
