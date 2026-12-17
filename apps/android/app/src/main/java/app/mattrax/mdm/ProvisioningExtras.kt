@@ -7,14 +7,8 @@ package app.mattrax.mdm
 object ProvisioningExtras {
     val KEYS: List<String> = listOf("server", "token", "ca", "mode")
 
-    fun extract(values: Map<String?, String?>): Map<String, String> {
-        val result = LinkedHashMap<String, String>()
-        for (key in KEYS) {
-            val value = values[key]
-            if (value != null && value.isNotBlank()) {
-                result[key] = value
-            }
-        }
-        return result
-    }
+    fun extract(values: Map<String, String?>): Map<String, String> =
+        KEYS.mapNotNull { key ->
+            values[key]?.takeIf { it.isNotBlank() }?.let { key to it }
+        }.toMap(LinkedHashMap())
 }

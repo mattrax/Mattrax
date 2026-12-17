@@ -39,19 +39,12 @@ class MdmService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         EngineHost.ensureStarted(applicationContext)
         when (intent?.action) {
-            ACTION_EVENT -> {
-                val kind = intent.getStringExtra(EXTRA_EVENT_KIND)
-                if (!kind.isNullOrBlank()) {
-                    EngineHost.onEvent(applicationContext, kind, intent.getStringExtra(EXTRA_PACKAGE))
-                }
+            ACTION_EVENT -> intent.getStringExtra(EXTRA_EVENT_KIND)?.takeIf { it.isNotBlank() }?.let {
+                EngineHost.onEvent(applicationContext, it, intent.getStringExtra(EXTRA_PACKAGE))
             }
-            ACTION_INTENT -> {
-                val json = intent.getStringExtra(EXTRA_INTENT_JSON)
-                if (!json.isNullOrBlank()) {
-                    EngineHost.submitIntent(applicationContext, json)
-                }
+            ACTION_INTENT -> intent.getStringExtra(EXTRA_INTENT_JSON)?.takeIf { it.isNotBlank() }?.let {
+                EngineHost.submitIntent(applicationContext, it)
             }
-            else -> Unit
         }
         return START_STICKY
     }
@@ -59,20 +52,13 @@ class MdmService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        try {
-            networkCallback?.let { callback ->
-                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+        safely {
+            networkCallback?.let {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it)
             }
-        } catch (_: Throwable) {
         }
-        try {
-            packageReceiver?.let { unregisterReceiver(it) }
-        } catch (_: Throwable) {
-        }
-        try {
-            profileReceiver?.let { unregisterReceiver(it) }
-        } catch (_: Throwable) {
-        }
+        safely { packageReceiver?.let { unregisterReceiver(it) } }
+        safely { profileReceiver?.let { unregisterReceiver(it) } }
         super.onDestroy()
     }
 
@@ -80,74 +66,65 @@ class MdmService : Service() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         if (connectivity != null) {
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    EngineHost.onEvent(applicationContext, "network_changed")
-                }
+                override fun onAvailable(network: Network) = notifyNetworkChanged()
+                override fun onLost(network: Network) = notifyNetworkChanged()
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+                    notifyNetworkChanged()
 
-                override fun onLost(network: Network) {
-                    EngineHost.onEvent(applicationContext, "network_changed")
-                }
-
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                private fun notifyNetworkChanged() {
                     EngineHost.onEvent(applicationContext, "network_changed")
                 }
             }
-            try {
+            safely {
                 connectivity.registerDefaultNetworkCallback(callback)
                 networkCallback = callback
-            } catch (_: Throwable) {
             }
+        }
+        packageReceiver = registerReceiver(
+            filter(
+                Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED,
+                Intent.ACTION_PACKAGE_REPLACED, Intent.ACTION_PACKAGE_CHANGED,
+            ) { addDataScheme("package") },
+        ) { EngineHost.onEvent(applicationContext, "package_changed", it.data?.schemeSpecificPart) }
+        profileReceiver = registerReceiver(
+            filter(
+                Intent.ACTION_MANAGED_PROFILE_ADDED, Intent.ACTION_MANAGED_PROFILE_REMOVED,
+                Intent.ACTION_MANAGED_PROFILE_AVAILABLE, Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE,
+                Intent.ACTION_PROFILE_ADDED, Intent.ACTION_PROFILE_REMOVED,
+                "android.intent.action.USER_ADDED", "android.intent.action.USER_REMOVED",
+            ),
+        ) { EngineHost.onEvent(applicationContext, "profile_changed") }
+    }
+
+    private fun filter(vararg actions: String, configure: IntentFilter.() -> Unit = {}): IntentFilter =
+        IntentFilter().apply {
+            for (action in actions) addAction(action)
+            configure()
         }
 
-        val packageFilter = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addAction(Intent.ACTION_PACKAGE_CHANGED)
-            addDataScheme("package")
+    private fun registerReceiver(
+        intentFilter: IntentFilter,
+        onReceive: (Intent) -> Unit,
+    ): BroadcastReceiver? {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = onReceive(intent)
         }
-        val packageListener = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                val packageName = intent.data?.schemeSpecificPart
-                EngineHost.onEvent(applicationContext, "package_changed", packageName)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, intentFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(receiver, intentFilter)
             }
-        }
-        if (registerSafely(packageListener, packageFilter)) {
-            packageReceiver = packageListener
-        }
-
-        val profileFilter = IntentFilter().apply {
-            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
-            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
-            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
-            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
-            addAction(Intent.ACTION_PROFILE_ADDED)
-            addAction(Intent.ACTION_PROFILE_REMOVED)
-            addAction("android.intent.action.USER_ADDED")
-            addAction("android.intent.action.USER_REMOVED")
-        }
-        val profileListener = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                EngineHost.onEvent(applicationContext, "profile_changed")
-            }
-        }
-        if (registerSafely(profileListener, profileFilter)) {
-            profileReceiver = profileListener
+            receiver
+        } catch (_: Throwable) {
+            null
         }
     }
 
-    private fun registerSafely(receiver: BroadcastReceiver, filter: IntentFilter): Boolean =
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                registerReceiver(receiver, filter)
-            }
-            true
-        } catch (_: Throwable) {
-            false
-        }
+    private inline fun safely(block: () -> Unit) {
+        try { block() } catch (_: Throwable) {}
+    }
 
     companion object {
         private const val NOTIFICATION_ID = 0x4d44
@@ -158,37 +135,31 @@ class MdmService : Service() {
         private const val EXTRA_PACKAGE = "package"
         private const val EXTRA_INTENT_JSON = "intent_json"
 
-        fun start(context: Context) {
+        private fun send(context: Context, action: String, configure: Intent.() -> Unit = {}): Boolean =
             try {
                 context.startForegroundService(
-                    Intent(context, MdmService::class.java).setAction(ACTION_START),
+                    Intent(context, MdmService::class.java).setAction(action).apply(configure),
                 )
+                true
             } catch (_: Throwable) {
-                EngineHost.ensureStarted(context)
+                false
             }
+
+        fun start(context: Context) {
+            if (!send(context, ACTION_START)) EngineHost.ensureStarted(context)
         }
 
         fun dispatchEvent(context: Context, kind: String, packageName: String? = null) {
-            val intent = Intent(context, MdmService::class.java)
-                .setAction(ACTION_EVENT)
-                .putExtra(EXTRA_EVENT_KIND, kind)
-            if (packageName != null) intent.putExtra(EXTRA_PACKAGE, packageName)
-            try {
-                context.startForegroundService(intent)
-            } catch (_: Throwable) {
-                EngineHost.onEvent(context, kind, packageName)
+            val sent = send(context, ACTION_EVENT) {
+                putExtra(EXTRA_EVENT_KIND, kind)
+                if (packageName != null) putExtra(EXTRA_PACKAGE, packageName)
             }
+            if (!sent) EngineHost.onEvent(context, kind, packageName)
         }
 
         fun submitIntent(context: Context, intentJson: String) {
-            val intent = Intent(context, MdmService::class.java)
-                .setAction(ACTION_INTENT)
-                .putExtra(EXTRA_INTENT_JSON, intentJson)
-            try {
-                context.startForegroundService(intent)
-            } catch (_: Throwable) {
-                EngineHost.submitIntent(context, intentJson)
-            }
+            val sent = send(context, ACTION_INTENT) { putExtra(EXTRA_INTENT_JSON, intentJson) }
+            if (!sent) EngineHost.submitIntent(context, intentJson)
         }
     }
 }

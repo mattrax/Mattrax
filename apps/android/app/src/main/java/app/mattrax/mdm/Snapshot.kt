@@ -3,84 +3,42 @@ package app.mattrax.mdm
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class DeclarationUi(
-    val id: String,
-    val token: String,
-    val state: String,
-    val error: String?,
-)
+data class DeclarationUi(val id: String, val token: String, val state: String, val error: String?)
 
-data class CertificateUi(
-    val alias: String?,
-    val backing: String?,
-    val expiresAt: String?,
-)
+data class CertificateUi(val alias: String?, val backing: String?, val expiresAt: String?)
 
 data class DiscoveryUi(
-    val tenantName: String?,
-    val tenantId: String?,
-    val serverUrl: String?,
-    val domain: String?,
-    val supportedModes: List<String>,
-    val selectedMode: String?,
-    val email: String?,
+    val tenantName: String?, val tenantId: String?, val serverUrl: String?, val domain: String?,
+    val supportedModes: List<String>, val selectedMode: String?, val email: String?,
 )
 
 data class EnrollmentUi(
-    val authorizationUrl: String?,
-    val status: String?,
-    val error: String?,
-    val mode: String?,
-    val email: String?,
+    val authorizationUrl: String?, val status: String?, val error: String?, val mode: String?, val email: String?,
 )
 
 data class Snapshot(
-    val enrolled: Boolean,
-    val serverUrl: String?,
-    val tenantName: String?,
-    val tenantId: String?,
-    val deviceId: String?,
-    val mode: String?,
-    val lastSyncAt: String?,
-    val lastError: String?,
-    val syncInProgress: Boolean,
-    val userUnenrollAllowed: Boolean,
-    val desired: List<DeclarationUi>,
-    val declarations: List<DeclarationUi>,
-    val certificate: CertificateUi?,
-    val discovery: DiscoveryUi?,
-    val enrollmentInProgress: EnrollmentUi?,
-) {
-    companion object {
-        fun empty(error: String?): Snapshot = Snapshot(
-            enrolled = false,
-            serverUrl = null,
-            tenantName = null,
-            tenantId = null,
-            deviceId = null,
-            mode = null,
-            lastSyncAt = null,
-            lastError = error,
-            syncInProgress = false,
-            userUnenrollAllowed = false,
-            desired = emptyList(),
-            declarations = emptyList(),
-            certificate = null,
-            discovery = null,
-            enrollmentInProgress = null,
-        )
-    }
-}
+    val enrolled: Boolean = false,
+    val serverUrl: String? = null,
+    val tenantName: String? = null,
+    val tenantId: String? = null,
+    val deviceId: String? = null,
+    val mode: String? = null,
+    val lastSyncAt: String? = null,
+    val lastError: String? = null,
+    val syncInProgress: Boolean = false,
+    val userUnenrollAllowed: Boolean = false,
+    val desired: List<DeclarationUi> = emptyList(),
+    val declarations: List<DeclarationUi> = emptyList(),
+    val certificate: CertificateUi? = null,
+    val discovery: DiscoveryUi? = null,
+    val enrollmentInProgress: EnrollmentUi? = null,
+)
 
 /** Parses the Rust snapshot JSON into view data without keeping any state of its own. */
 object SnapshotParser {
     fun parse(json: String): Snapshot {
-        val root = try {
-            JSONObject(json)
-        } catch (_: Exception) {
-            return Snapshot.empty("invalid_snapshot")
-        }
-        val enrollmentObject = root.optJSONObject("enrollment_in_progress")
+        val root = parseJsonObject(json) ?: return Snapshot(lastError = "invalid_snapshot")
+        val enrollment = root.optJSONObject("enrollment_in_progress")
             ?: root.optJSONObject("enrollmentInProgress")
         return Snapshot(
             enrolled = root.optBoolean("enrolled", false),
@@ -103,26 +61,22 @@ object SnapshotParser {
                 )
             },
             discovery = root.optJSONObject("discovery")?.let { parseDiscovery(it) },
-            enrollmentInProgress = enrollmentObject?.let { parseEnrollment(it) },
+            enrollmentInProgress = enrollment?.let { parseEnrollment(it) },
         )
     }
 
     private fun parseDeclarations(array: JSONArray?): List<DeclarationUi> {
         if (array == null) return emptyList()
-        val result = ArrayList<DeclarationUi>(array.length())
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
-            val id = stringOrNull(item, "id") ?: continue
-            result.add(
-                DeclarationUi(
-                    id = id,
-                    token = stringOrNull(item, "token") ?: "",
-                    state = stringOrNull(item, "state") ?: "unknown",
-                    error = stringOrNull(item, "error"),
-                ),
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = stringOrNull(item, "id") ?: return@mapNotNull null
+            DeclarationUi(
+                id = id,
+                token = stringOrNull(item, "token") ?: "",
+                state = stringOrNull(item, "state") ?: "unknown",
+                error = stringOrNull(item, "error"),
             )
         }
-        return result
     }
 
     private fun parseDiscovery(obj: JSONObject): DiscoveryUi {
@@ -130,13 +84,6 @@ object SnapshotParser {
         val modesArray = obj.optJSONArray("supported_modes")
             ?: obj.optJSONArray("supportedModes")
             ?: obj.optJSONArray("modes")
-        val modes = ArrayList<String>()
-        if (modesArray != null) {
-            for (index in 0 until modesArray.length()) {
-                val value = modesArray.optString(index, "")
-                if (value.isNotBlank()) modes.add(value)
-            }
-        }
         return DiscoveryUi(
             tenantName = stringOrNull(obj, "tenant_name", "tenantName", "name")
                 ?: tenant?.let { stringOrNull(it, "name") },
@@ -144,10 +91,20 @@ object SnapshotParser {
                 ?: tenant?.let { stringOrNull(it, "id") },
             serverUrl = stringOrNull(obj, "server_url", "serverUrl", "server"),
             domain = stringOrNull(obj, "domain"),
-            supportedModes = modes,
+            supportedModes = stringList(modesArray),
             selectedMode = stringOrNull(obj, "mode"),
             email = stringOrNull(obj, "email"),
         )
+    }
+
+    private fun stringList(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val result = ArrayList<String>(array.length())
+        for (index in 0 until array.length()) {
+            val value = array.optString(index, "")
+            if (value.isNotBlank()) result.add(value)
+        }
+        return result
     }
 
     private fun parseEnrollment(obj: JSONObject): EnrollmentUi = EnrollmentUi(

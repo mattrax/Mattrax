@@ -13,6 +13,4 @@ object AppContext {
 
     fun require(): Context =
         applicationContext ?: throw IllegalStateException("Mattrax application context is not initialised")
-
-    fun getOrNull(): Context? = applicationContext
 }

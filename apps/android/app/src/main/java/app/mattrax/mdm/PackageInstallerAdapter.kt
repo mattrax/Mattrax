@@ -25,72 +25,59 @@ object PackageInstallerAdapter {
     private const val MAX_APK_BYTES = 512L * 1024L * 1024L
 
     fun install(context: Context, json: String): String {
-        val request = try {
-            JSONObject(json)
-        } catch (_: Exception) {
-            return error("invalid_request", "request is not valid JSON", unsupported = false)
-        }
+        val request = parseJsonObject(json)
+            ?: return errorJson("invalid_request", "request is not valid JSON", unsupported = false)
         val provider = request.optString("provider", "self_hosted_apk").ifBlank { "self_hosted_apk" }
         if (provider == "managed_google_play") {
             return try {
-                val googleRequest = JSONObject(json).put("action", "install")
-                GoogleAdapter.handle(context, googleRequest.toString())
+                GoogleAdapter.handle(context, JSONObject(json).put("action", "install").toString())
             } catch (_: Exception) {
-                error("managed_google_play_unavailable", "Managed Google Play is not configured", unsupported = true)
+                errorJson("managed_google_play_unavailable", "Managed Google Play is not configured", true)
             }
         }
         if (provider != "self_hosted_apk") {
-            return error("unsupported_provider", "unsupported package provider", unsupported = true)
+            return errorJson("unsupported_provider", "unsupported package provider", true)
         }
         val role = ManagementRole.resolve(context)
-        if (role == ManagementRole.NONE) {
-            return error("unsupported_scope", "device has no management role", unsupported = true)
-        }
+        if (role == ManagementRole.NONE) return errorJson("unsupported_scope", "device has no management role", true)
         val installer = context.getSystemService(PackageInstaller::class.java)
-            ?: return error("unsupported_api", "PackageInstaller is unavailable", unsupported = true)
+            ?: return errorJson("unsupported_api", "PackageInstaller is unavailable", true)
         val packageName = request.optString("package", "").ifBlank { null }
         if (packageName != null && !DpmPureParsers.validPackageName(packageName)) {
-            return error("invalid_value", "invalid package name", unsupported = false)
+            return errorJson("invalid_value", "invalid package name", false)
         }
         val checksum = request.optString("checksum", "").ifBlank { null }
 
         var downloaded = false
-        var file: File
+        val file: File
         val path = firstString(request, "apk_path", "path", "file")
         if (path != null) {
-            val canonical = try {
-                File(path).canonicalFile
-            } catch (_: Exception) {
-                return error("invalid_request", "apk path is invalid", unsupported = false)
+            val canonical = try { File(path).canonicalFile } catch (_: Exception) {
+                return errorJson("invalid_request", "apk path is invalid", false)
             }
             if (!isAllowedApkPath(context, canonical)) {
-                return error("invalid_request", "apk must be inside app-private storage", unsupported = false)
+                return errorJson("invalid_request", "apk must be inside app-private storage", false)
             }
             if (!canonical.isFile || canonical.length() <= 0L) {
-                return error("file_not_found", "apk file does not exist", unsupported = false)
+                return errorJson("file_not_found", "apk file does not exist", false)
             }
             if (!matchesChecksum(canonical, checksum)) {
-                return error("checksum_mismatch", "apk checksum did not match", unsupported = false)
+                return errorJson("checksum_mismatch", "apk checksum did not match", false)
             }
             file = canonical
         } else {
             val url = request.optString("url", "")
             if (url.isBlank()) {
-                return error(
-                    "invalid_request",
-                    "self-hosted APK requires a verified URL or apk_path",
-                    unsupported = false,
-                )
+                return errorJson("invalid_request", "self-hosted APK requires a verified URL or apk_path", false)
             }
             val result = downloadApk(context, url, checksum, packageName)
-            if (result.file == null) {
-                return error(
+            val downloadedFile = result.file
+                ?: return errorJson(
                     result.code ?: "download_failed",
                     result.message ?: "APK download failed",
-                    unsupported = false,
+                    false,
                 )
-            }
-            file = result.file
+            file = downloadedFile
             downloaded = true
         }
 
@@ -105,12 +92,10 @@ object PackageInstallerAdapter {
         var userActionRequired = role != ManagementRole.DEVICE_OWNER
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
-                val action = if (role == ManagementRole.DEVICE_OWNER) {
-                    PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
-                } else {
-                    PackageInstaller.SessionParams.USER_ACTION_UNSPECIFIED
-                }
-                params.setRequireUserAction(action)
+                params.setRequireUserAction(
+                    if (role == ManagementRole.DEVICE_OWNER) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                    else PackageInstaller.SessionParams.USER_ACTION_UNSPECIFIED,
+                )
                 userActionRequired = role != ManagementRole.DEVICE_OWNER
             } catch (_: Throwable) {
                 userActionRequired = true
@@ -132,31 +117,22 @@ object PackageInstallerAdapter {
                     action = ACTION_INSTALL_STATUS
                     putExtra(EXTRA_PACKAGE_NAME, packageName ?: "")
                 }
-                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val pendingIntent = PendingIntent.getBroadcast(context, sessionId, resultIntent, flags)
                 session.commit(pendingIntent.intentSender)
             } catch (error: Throwable) {
-                try {
-                    session.abandon()
-                } catch (_: Throwable) {
-                }
+                try { session.abandon() } catch (_: Throwable) {}
                 throw error
             } finally {
                 session.close()
             }
         } catch (error: Throwable) {
             if (sessionId >= 0) {
-                try {
-                    installer.abandonSession(sessionId)
-                } catch (_: Throwable) {
-                }
+                try { installer.abandonSession(sessionId) } catch (_: Throwable) {}
             }
             if (downloaded) file.delete()
-            return error("install_failed", error.message ?: "PackageInstaller session failed", unsupported = false)
+            return errorJson("install_failed", error.message ?: "PackageInstaller session failed", false)
         }
         if (downloaded) file.delete()
 
@@ -169,11 +145,7 @@ object PackageInstallerAdapter {
             .toString()
     }
 
-    private data class DownloadResult(
-        val file: File? = null,
-        val code: String? = null,
-        val message: String? = null,
-    )
+    private data class DownloadResult(val file: File? = null, val code: String? = null, val message: String? = null)
 
     private fun downloadApk(
         context: Context,
@@ -181,8 +153,7 @@ object PackageInstallerAdapter {
         checksum: String?,
         packageName: String?,
     ): DownloadResult {
-        val uri = android.net.Uri.parse(urlText)
-        if (!uri.scheme.equals("https", ignoreCase = true)) {
+        if (!android.net.Uri.parse(urlText).scheme.equals("https", ignoreCase = true)) {
             return DownloadResult(code = "invalid_request", message = "APK URL must use https")
         }
         val directory = File(context.cacheDir, "apk_downloads")
@@ -192,10 +163,14 @@ object PackageInstallerAdapter {
         val stem = (packageName ?: "package").replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(directory, stem + "-" + System.nanoTime() + ".apk")
         val temporary = File(directory, destination.name + ".part")
+        fun failed(code: String, message: String): DownloadResult {
+            temporary.delete()
+            return DownloadResult(code = code, message = message)
+        }
         var connection: HttpURLConnection? = null
         return try {
             val opened = URL(urlText).openConnection() as? HttpURLConnection
-                ?: return DownloadResult(code = "download_failed", message = "unsupported download connection")
+                ?: return failed("download_failed", "unsupported download connection")
             connection = opened
             opened.connectTimeout = 15_000
             opened.readTimeout = 30_000
@@ -203,9 +178,7 @@ object PackageInstallerAdapter {
             opened.useCaches = false
             opened.requestMethod = "GET"
             val status = opened.responseCode
-            if (status !in 200..299) {
-                return DownloadResult(code = "download_failed", message = "download returned HTTP " + status)
-            }
+            if (status !in 200..299) return failed("download_failed", "download returned HTTP " + status)
             val digest = MessageDigest.getInstance("SHA-256")
             var total = 0L
             opened.inputStream.use { input ->
@@ -215,25 +188,15 @@ object PackageInstallerAdapter {
                         val read = input.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > MAX_APK_BYTES) {
-                            temporary.delete()
-                            return DownloadResult(code = "download_too_large", message = "APK exceeds size limit")
-                        }
+                        if (total > MAX_APK_BYTES) return failed("download_too_large", "APK exceeds size limit")
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                     }
                 }
             }
-            if (total <= 0L) {
-                temporary.delete()
-                return DownloadResult(code = "download_failed", message = "downloaded APK was empty")
-            }
-            if (!checksum.isNullOrBlank()) {
-                val actual = digest.digest().toHex()
-                if (!checksumMatches(checksum, actual)) {
-                    temporary.delete()
-                    return DownloadResult(code = "checksum_mismatch", message = "apk checksum did not match")
-                }
+            if (total <= 0L) return failed("download_failed", "downloaded APK was empty")
+            if (!checksum.isNullOrBlank() && !checksumMatches(checksum, digest.digest().toHex())) {
+                return failed("checksum_mismatch", "apk checksum did not match")
             }
             if (!temporary.renameTo(destination)) {
                 temporary.copyTo(destination, overwrite = true)
@@ -241,13 +204,9 @@ object PackageInstallerAdapter {
             }
             DownloadResult(file = destination)
         } catch (_: Exception) {
-            temporary.delete()
-            DownloadResult(code = "download_failed", message = "APK download failed")
+            failed("download_failed", "APK download failed")
         } finally {
-            try {
-                connection?.disconnect()
-            } catch (_: Throwable) {
-            }
+            try { connection?.disconnect() } catch (_: Throwable) {}
         }
     }
 
@@ -270,13 +229,10 @@ object PackageInstallerAdapter {
     }
 
     private fun checksumMatches(expected: String, actualHex: String): Boolean {
-        val trimmed = expected.trim()
-        if (trimmed.equals(actualHex, ignoreCase = true)) return true
-        val withoutPrefix = trimmed.removePrefix("sha256:").removePrefix("SHA256:")
-        if (withoutPrefix.equals(actualHex, ignoreCase = true)) return true
+        val normalized = expected.trim().removePrefix("sha256:").removePrefix("SHA256:")
+        if (normalized.equals(actualHex, ignoreCase = true)) return true
         return try {
-            val expectedBytes = Base64.getDecoder().decode(withoutPrefix)
-            expectedBytes.toHex().equals(actualHex, ignoreCase = true)
+            Base64.getDecoder().decode(normalized).toHex().equals(actualHex, ignoreCase = true)
         } catch (_: Exception) {
             false
         }
@@ -299,31 +255,7 @@ object PackageInstallerAdapter {
             context.cacheDir,
             context.noBackupFilesDir,
             context.getExternalFilesDir(null),
-        ).mapNotNull {
-            try {
-                it.canonicalFile
-            } catch (_: Exception) {
-                null
-            }
-        }
-        return roots.any { root ->
-            file.path == root.path || file.path.startsWith(root.path + File.separator)
-        }
+        ).mapNotNull { try { it.canonicalFile } catch (_: Exception) { null } }
+        return roots.any { file.path == it.path || file.path.startsWith(it.path + File.separator) }
     }
-
-    private fun firstString(obj: JSONObject, vararg keys: String): String? {
-        for (key in keys) {
-            val value = obj.optString(key, "")
-            if (value.isNotBlank()) return value
-        }
-        return null
-    }
-
-    private fun error(code: String, message: String, unsupported: Boolean): String =
-        JSONObject()
-            .put("ok", false)
-            .put("unsupported", unsupported)
-            .put("code", code)
-            .put("message", message)
-            .toString()
 }

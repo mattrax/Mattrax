@@ -35,9 +35,7 @@ object PlatformBridge {
         KeystoreAdapter.backing(AppContext.require(), alias)
 
     @JvmStatic
-    fun keystoreDelete(alias: String) {
-        KeystoreAdapter.delete(AppContext.require(), alias)
-    }
+    fun keystoreDelete(alias: String) = KeystoreAdapter.delete(AppContext.require(), alias)
 
     @JvmStatic
     fun managementRole(): String = ManagementRole.resolve(AppContext.require())
@@ -47,18 +45,10 @@ object PlatformBridge {
         val context = AppContext.require()
         val packageManager = context.packageManager
         val capabilities = JSONArray()
-        if (isPackageInstalled(packageManager, "com.google.android.gms")) {
-            capabilities.put("play_services")
-        }
-        if (isPackageInstalled(packageManager, "com.android.vending")) {
-            capabilities.put("play_store")
-        }
-        if (hasStrongBox(packageManager)) {
-            capabilities.put("strongbox")
-        }
-        if (context.getSystemService(PackageInstaller::class.java) != null) {
-            capabilities.put("package_installer")
-        }
+        if (isPackageInstalled(packageManager, "com.google.android.gms")) capabilities.put("play_services")
+        if (isPackageInstalled(packageManager, "com.android.vending")) capabilities.put("play_store")
+        if (hasStrongBox(packageManager)) capabilities.put("strongbox")
+        if (context.getSystemService(PackageInstaller::class.java) != null) capabilities.put("package_installer")
         return JSONObject()
             .put("sdk_int", Build.VERSION.SDK_INT)
             .put("os_version", Build.VERSION.RELEASE)
@@ -72,41 +62,21 @@ object PlatformBridge {
 
     @JvmStatic
     fun dpmApply(commandJson: String): String =
-        try {
-            DpmAdapter.apply(commandJson)
-        } catch (_: Throwable) {
-            errorJson("internal_error", "DPM apply failed")
-        }
+        runCatching { DpmAdapter.apply(commandJson) }.getOrElse { errorJson("internal_error", "DPM apply failed") }
 
     @JvmStatic
     fun dpmRelease(commandJson: String): String =
-        try {
-            DpmAdapter.release(commandJson)
-        } catch (_: Throwable) {
-            errorJson("internal_error", "DPM release failed")
-        }
+        runCatching { DpmAdapter.release(commandJson) }.getOrElse { errorJson("internal_error", "DPM release failed") }
 
     @JvmStatic
-    fun schedule(workJson: String) {
-        try {
-            ScheduleAdapter.schedule(AppContext.require(), workJson)
-        } catch (_: Throwable) {
-            // Scheduling is best effort from Kotlin; Rust still owns timers.
-        }
-    }
+    fun schedule(workJson: String) = ignore { ScheduleAdapter.schedule(AppContext.require(), workJson) }
 
     @JvmStatic
-    fun notify(notificationJson: String) {
-        try {
-            NotificationAdapter.notifyFromJson(AppContext.require(), notificationJson)
-        } catch (_: Throwable) {
-            // Notification failures must not crash the Rust platform thread.
-        }
-    }
+    fun notify(notificationJson: String) =
+        ignore { NotificationAdapter.notifyFromJson(AppContext.require(), notificationJson) }
 
     @JvmStatic
-    fun dnsLookup(name: String): String =
-        NetworkAdapter.dnsLookup(AppContext.require(), name)
+    fun dnsLookup(name: String): String = NetworkAdapter.dnsLookup(AppContext.require(), name)
 
     @JvmStatic
     fun networkState(): String = NetworkAdapter.networkState(AppContext.require())
@@ -116,12 +86,14 @@ object PlatformBridge {
         ProvisioningAdapter.startProvisioning(AppContext.require(), json)
 
     @JvmStatic
-    fun googleAdapter(json: String): String =
-        GoogleAdapter.handle(AppContext.require(), json)
+    fun googleAdapter(json: String): String = GoogleAdapter.handle(AppContext.require(), json)
 
     @JvmStatic
-    fun installPackage(json: String): String =
-        PackageInstallerAdapter.install(AppContext.require(), json)
+    fun installPackage(json: String): String = PackageInstallerAdapter.install(AppContext.require(), json)
+
+    private inline fun ignore(block: () -> Unit) {
+        try { block() } catch (_: Throwable) {}
+    }
 
     internal fun isPackageInstalled(packageManager: PackageManager, packageName: String): Boolean =
         try {
@@ -134,11 +106,4 @@ object PlatformBridge {
     internal fun hasStrongBox(packageManager: PackageManager): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-
-    private fun errorJson(code: String, message: String): String =
-        JSONObject()
-            .put("ok", false)
-            .put("code", code)
-            .put("message", message)
-            .toString()
 }

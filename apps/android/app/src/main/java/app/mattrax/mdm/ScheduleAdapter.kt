@@ -6,9 +6,9 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
-import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
 
 object ScheduleAdapter {
@@ -16,49 +16,30 @@ object ScheduleAdapter {
     private const val UNIQUE_CERTIFICATE_TICK = "mattrax-certificate-tick"
 
     fun schedule(context: Context, workJson: String) {
-        val request = try {
-            JSONObject(workJson)
-        } catch (_: Exception) {
-            return
-        }
+        val request = parseJsonObject(workJson) ?: return
         when (request.optString("kind", "")) {
-            "periodic_sync" -> {
-                val minutes = request.optLong("interval_minutes", 60L)
-                schedulePeriodicSync(context, minutes)
-            }
-            "certificate_renewal" -> {
-                val at = request.optString("at", "")
-                if (at.isNotBlank()) scheduleCertificateTick(context, at)
+            "periodic_sync" -> schedulePeriodicSync(context, request.optLong("interval_minutes", 60L))
+            "certificate_renewal" -> request.optString("at", "").takeIf { it.isNotBlank() }?.let {
+                scheduleCertificateTick(context, it)
             }
         }
     }
 
     fun schedulePeriodicSync(context: Context, intervalMinutes: Long) {
-        val minutes = intervalMinutes.coerceAtLeast(15L)
-        try {
-            val request = PeriodicWorkRequest.Builder(
-                PeriodicSyncWorker::class.java,
-                minutes,
-                TimeUnit.MINUTES,
-            ).build()
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.UPDATE, request)
-        } catch (_: Throwable) {
-            // WorkManager may not be available in a unit-test or stripped process.
-        }
+        enqueuePeriodicSync(context, intervalMinutes.coerceAtLeast(15L), ExistingPeriodicWorkPolicy.UPDATE)
     }
 
     fun ensureDefaultPeriodicSync(context: Context) {
+        enqueuePeriodicSync(context, 60L, ExistingPeriodicWorkPolicy.KEEP)
+    }
+
+    private fun enqueuePeriodicSync(context: Context, minutes: Long, policy: ExistingPeriodicWorkPolicy) {
         try {
-            val request = PeriodicWorkRequest.Builder(
-                PeriodicSyncWorker::class.java,
-                60L,
-                TimeUnit.MINUTES,
-            ).build()
+            val request = PeriodicWorkRequest.Builder(PeriodicSyncWorker::class.java, minutes, TimeUnit.MINUTES).build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, ExistingPeriodicWorkPolicy.KEEP, request)
+                .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_SYNC, policy, request)
         } catch (_: Throwable) {
-            // Ignore; the foreground service still schedules from Rust.
+            // WorkManager may not be available in a unit-test or stripped process.
         }
     }
 
@@ -66,11 +47,7 @@ object ScheduleAdapter {
         val instant = try {
             Instant.parse(at)
         } catch (_: Exception) {
-            try {
-                java.time.OffsetDateTime.parse(at).toInstant()
-            } catch (_: Exception) {
-                return
-            }
+            try { OffsetDateTime.parse(at).toInstant() } catch (_: Exception) { return }
         }
         val delay = Duration.between(Instant.now(), instant).toMillis().coerceAtLeast(0L)
         try {
