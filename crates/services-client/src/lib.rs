@@ -61,6 +61,7 @@ pub struct ServicesClient {
 
 impl ServicesClient {
     pub fn new(base_url: impl Into<String>) -> Self {
+        install_tls_provider();
         Self::with_client(base_url, Client::new())
     }
 
@@ -210,4 +211,9 @@ async fn decode_json<T: DeserializeOwned>(response: reqwest::Response) -> Result
         return Err(api_error(status.as_u16(), &bytes));
     }
     serde_json::from_slice(&bytes).map_err(|err| Error::Decode(err.to_string()))
+}
+
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }

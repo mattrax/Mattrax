@@ -263,7 +263,7 @@ impl Pki {
     }
 
     async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
-        let holder = format!("srv-{}", ulid::Ulid::new());
+        let holder = format!("srv-{}", ulid::Ulid::generate());
         let now = Timestamp::now();
         let expires_at = now.add_seconds(duration_seconds);
         let acquired = self
@@ -326,7 +326,7 @@ impl Pki {
         if let Some(state) = self.root_state().await? {
             return Ok(state);
         }
-        let key_id = format!("root-{}", ulid::Ulid::new());
+        let key_id = format!("root-{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate root key: {error}")))?;
         let now = now_dt();
@@ -425,7 +425,7 @@ impl Pki {
             .as_ref()
             .map(|state| state.current.generation + 1)
             .unwrap_or(1);
-        let issuer_id = format!("iss_{}", ulid::Ulid::new());
+        let issuer_id = format!("iss_{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate issuer key: {error}")))?;
         let now = now_dt();
@@ -562,7 +562,7 @@ impl Pki {
             .signed_by(&key, &root_issuer)
             .map_err(|error| PkiError::new(format!("sign server cert: {error}")))?;
         let cert_pem = cert.pem();
-        let key_id = format!("server-{}", ulid::Ulid::new());
+        let key_id = format!("server-{}", ulid::Ulid::generate());
         let storage_key = format!("pki/server/{key_id}.key.enc");
         let purpose = format!("mattrax pki server {key_id}");
         self.store_key(&storage_key, &purpose, &key.serialize_pem())

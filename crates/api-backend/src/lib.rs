@@ -4,6 +4,12 @@ use std::sync::Arc;
 
 use ruse::{Api, Router};
 
+/// Installs the ring rustls crypto provider for reqwest and SMTP TLS clients.
+#[allow(deprecated)]
+pub fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub mod android_admin;
 pub mod android_deploy;
 pub mod apple_admin;

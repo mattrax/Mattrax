@@ -39,6 +39,7 @@ const DEFAULT_FILTER: &str = "info";
 ///
 /// Dropping the returned value flushes and shuts the exporter down.
 pub fn init() -> Result<Telemetry, Error> {
+    mttx_api_backend::install_tls_provider();
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
 

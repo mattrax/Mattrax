@@ -45,6 +45,7 @@ impl Client {
     pub fn new(server: impl Into<String>) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
         let credentials = Credentials::load().map_err(Error::Credentials)?;
+        install_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()?;
@@ -989,4 +990,9 @@ fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Erro
             detail
         },
     ))
+}
+
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }

@@ -21,15 +21,14 @@ mttx-depot-sqlite.workspace = true
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
 mttx-storage-s3.workspace = true
-opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
-opentelemetry-otlp = { version = "0.31", default-features = false, features = [
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = [
     "http-proto",
     "internal-logs",
     "reqwest-blocking-client",
-    "reqwest-rustls-webpki-roots",
     "trace",
 ] }
-opentelemetry_sdk = { version = "0.31", default-features = false, features = [
+opentelemetry_sdk = { version = "0.33", default-features = false, features = [
     "internal-logs",
     "trace",
 ] }
@@ -39,8 +38,8 @@ ruse-openapi.workspace = true
 ruse-static.workspace = true
 ruse-tracing.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
-tracing-opentelemetry = "0.32"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 
 [build-dependencies]
 ruse-static-build.workspace = true

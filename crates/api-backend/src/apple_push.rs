@@ -106,6 +106,7 @@ pub async fn active_credentials(
 }
 
 fn client_with_identity(credentials: &ApnsCredentials) -> Result<reqwest::Client, String> {
+    crate::install_tls_provider();
     let pem = format!("{}\n{}", credentials.cert_pem, credentials.key_pem);
     let identity = reqwest::Identity::from_pem(pem.as_bytes())
         .map_err(|error| format!("could not build APNs identity: {error}"))?;

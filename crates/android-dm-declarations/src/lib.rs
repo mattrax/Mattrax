@@ -59,7 +59,7 @@ pub struct PolicyId(String);
 
 impl PolicyId {
     pub fn generate() -> Self {
-        Self(format!("pol_{}", ulid::Ulid::new()))
+        Self(format!("pol_{}", ulid::Ulid::generate()))
     }
 
     pub fn parse(value: impl Into<String>) -> Result<Self, String> {

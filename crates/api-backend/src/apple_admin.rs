@@ -74,7 +74,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
             let csr =
                 apple_certs::generate_csr(&key, Some(&tenant_record.name), Some(tenant.as_str()))
                     .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
-            let id = format!("aar_{}", ulid::Ulid::new());
+            let id = format!("aar_{}", ulid::Ulid::generate());
             let purpose = format!("mattrax apple apns request {tenant} {id}");
             let encrypted_key = state
                 .crypto
@@ -496,7 +496,7 @@ pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enroll
             let expires_at = now.add_minutes(ttl_minutes);
             let token = format!("aple_{}", crate::crypto::generate_secret());
             let hash = crate::crypto::hash_secret(&token);
-            let id = format!("aen_{}", ulid::Ulid::new());
+            let id = format!("aen_{}", ulid::Ulid::generate());
             state
                 .depot
                 .apple_enrollment_create(NewAppleEnrollment {

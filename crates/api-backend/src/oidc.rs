@@ -83,6 +83,7 @@ impl Default for OidcVerifier {
 
 impl OidcVerifier {
     pub fn new() -> Self {
+        crate::install_tls_provider();
         Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))

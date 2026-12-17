@@ -271,8 +271,8 @@ async fn setup(apns_url: String) -> Setup {
         .await
         .unwrap();
 
-    let token = format!("aple_test_{}", ulid::Ulid::new());
-    let enrollment_id = format!("aen_{}", ulid::Ulid::new());
+    let token = format!("aple_test_{}", ulid::Ulid::generate());
+    let enrollment_id = format!("aen_{}", ulid::Ulid::generate());
     state
         .depot
         .apple_enrollment_create(NewAppleEnrollment {
@@ -757,7 +757,7 @@ async fn simulated_apple_client_flow() {
     );
 
     // 8. Queued unenroll command is delivered once and completes the device.
-    let command_id = format!("acmd_{}", ulid::Ulid::new());
+    let command_id = format!("acmd_{}", ulid::Ulid::generate());
     setup
         .state
         .depot

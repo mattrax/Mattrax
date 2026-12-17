@@ -56,7 +56,7 @@ impl ApplePki {
     }
 
     async fn try_lease(&self, name: &str, seconds: i64) -> Result<bool> {
-        let holder = format!("apple-{}", ulid::Ulid::new());
+        let holder = format!("apple-{}", ulid::Ulid::generate());
         let now = Timestamp::now();
         let expires_at = now.add_seconds(seconds);
         self.depot
@@ -171,7 +171,7 @@ impl ApplePki {
             .max()
             .unwrap_or(0)
             + 1;
-        let issuer_id = format!("aiss_{}", ulid::Ulid::new());
+        let issuer_id = format!("aiss_{}", ulid::Ulid::generate());
         let key = apple_certs::PrivateKey::generate_rsa_2048()
             .map_err(|error| ApplePkiError::new(format!("generate Apple CA key: {error}")))?;
         let now = Timestamp::now();
@@ -246,7 +246,7 @@ impl ApplePki {
         }
         chain_pem.push_str(&ca_record.cert_pem);
         let record = NewAppleIssuedCertificate {
-            id: format!("aic_{}", ulid::Ulid::new()),
+            id: format!("aic_{}", ulid::Ulid::generate()),
             tenant_id: tenant.clone(),
             device_id: None,
             serial,

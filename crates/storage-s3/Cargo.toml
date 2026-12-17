@@ -19,7 +19,8 @@ hex = "0.4"
 instant-xml = "0.7"
 jiff = "1"
 mttx-storage.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
 sha2 = "0.11"
 url = "2"

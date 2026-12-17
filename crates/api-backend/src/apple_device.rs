@@ -925,7 +925,7 @@ async fn handle_checkin(
                     "Authenticate is missing UDID",
                 );
             };
-            let new_device_id = format!("apd_{}", ulid::Ulid::new());
+            let new_device_id = format!("apd_{}", ulid::Ulid::generate());
             let device = match state
                 .depot
                 .apple_device_authenticate(AppleAuthenticateInput {
@@ -1456,7 +1456,7 @@ async fn handle_command_results(
         }
     });
     let output = Command {
-        command_uuid: format!("cmd_{}", ulid::Ulid::new()),
+        command_uuid: format!("cmd_{}", ulid::Ulid::generate()),
         command: CommandCommand {
             request_type: "DeclarativeManagement".to_owned(),
             data: Some(plist::Data::new(

@@ -434,6 +434,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
+    crate::install_tls_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()

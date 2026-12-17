@@ -69,7 +69,7 @@ macro_rules! id_type {
         impl $name {
             /// Generate a fresh identifier.
             pub fn generate() -> Self {
-                let id = ulid::Ulid::new().to_string();
+                let id = ulid::Ulid::generate().to_string();
                 Self(format!("{}{}", $prefix, id))
             }
 

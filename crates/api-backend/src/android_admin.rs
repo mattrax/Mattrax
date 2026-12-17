@@ -478,7 +478,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                     state
                         .depot
                         .apple_command_queue(NewAppleCommand {
-                            id: format!("acmd_{}", ulid::Ulid::new()),
+                            id: format!("acmd_{}", ulid::Ulid::generate()),
                             tenant_id: tenant.clone(),
                             device_id: apple.id.clone(),
                             user_id: None,

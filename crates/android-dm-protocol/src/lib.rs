@@ -481,7 +481,7 @@ macro_rules! prefixed_id {
         impl $name {
             /// Generate a fresh prefixed ULID identifier.
             pub fn generate() -> Self {
-                Self(format!("{}{}", $prefix, ulid::Ulid::new()))
+                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
         }
     };

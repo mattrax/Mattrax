@@ -81,6 +81,7 @@ impl OAuthService {
 }
 
 fn build_client(allow_private: bool) -> reqwest::Client {
+    crate::install_tls_provider();
     reqwest::Client::builder()
         .timeout(CIMD_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -892,7 +893,7 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                 )));
             }
             let now = Timestamp::now();
-            let request_id = format!("oar_{}", ulid::Ulid::new());
+            let request_id = format!("oar_{}", ulid::Ulid::generate());
             if let Err(error) = state
                 .depot
                 .oauth_request_create(NewOAuthRequest {
@@ -1273,7 +1274,7 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
             let device_code = crypto::generate_secret();
             let device_hash = crypto::hash_secret(&device_code);
             let user_code = issue_user_code();
-            let request_id = format!("oar_{}", ulid::Ulid::new());
+            let request_id = format!("oar_{}", ulid::Ulid::generate());
             if let Err(error) = state
                 .depot
                 .oauth_request_create(NewOAuthRequest {
@@ -1409,7 +1410,10 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
         }
         _ => {}
     }
-    let client_id = format!("dcr_{}", ulid::Ulid::new().to_string().to_ascii_lowercase());
+    let client_id = format!(
+        "dcr_{}",
+        ulid::Ulid::generate().to_string().to_ascii_lowercase()
+    );
     let client_name = object
         .get("client_name")
         .and_then(Value::as_str)

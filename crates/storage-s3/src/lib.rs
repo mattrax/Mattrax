@@ -144,6 +144,7 @@ impl S3Storage {
 
         let credentials = Credentials::from_env().ok_or(S3Error::MissingCredentials)?;
 
+        install_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .build()
@@ -1339,6 +1340,11 @@ impl StdError for S3Error {
         }
     }
 }
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
