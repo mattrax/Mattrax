@@ -13,15 +13,19 @@ pub async fn sign_in_email(
     email_arg: Option<String>,
 ) -> Result<StoredCredential, Error> {
     let mut client = Client::new(server)?;
-    let suggested = email_arg.or_else(|| prompt::git_config("user.email"));
-    let answer = match &suggested {
-        Some(email) => prompt::ask(&format!("Email [{email}]: "))?,
-        None => prompt::ask("Email: ")?,
-    };
-    let email_text = if answer.is_empty() {
-        suggested.ok_or_else(|| "an email address is required".to_owned())?
+    let email_text = if let Some(email) = email_arg {
+        email
     } else {
-        answer
+        let suggested = prompt::git_config("user.email");
+        let answer = match &suggested {
+            Some(email) => prompt::ask(&format!("Email [{email}]: "))?,
+            None => prompt::ask("Email: ")?,
+        };
+        if answer.is_empty() {
+            suggested.ok_or_else(|| "an email address is required".to_owned())?
+        } else {
+            answer
+        }
     };
     let email = Email::parse(&email_text).map_err(|error| error.to_string())?;
 
