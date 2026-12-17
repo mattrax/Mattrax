@@ -304,21 +304,15 @@ impl S3Storage {
         key_marker: Option<&str>,
         upload_id_marker: Option<&str>,
     ) -> Result<ListMultipartUploadsResponse, StorageError> {
-        let mut params: Vec<(&str, String)> = vec![
-            ("uploads", String::new()),
-            ("prefix", prefix.to_owned()),
-        ];
+        let mut params: Vec<(&str, String)> =
+            vec![("uploads", String::new()), ("prefix", prefix.to_owned())];
         if let Some(key_marker) = key_marker {
             params.push(("key-marker", key_marker.to_owned()));
         }
         if let Some(upload_id_marker) = upload_id_marker {
             params.push(("upload-id-marker", upload_id_marker.to_owned()));
         }
-        params.sort_by(|left, right| {
-            left.0
-                .cmp(right.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
+        params.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1)));
 
         let url = self.bucket.base_url().clone();
         let query = params.iter().map(|(key, value)| (*key, value.as_str()));
@@ -812,9 +806,7 @@ impl Storage for S3Storage {
                 headers.insert("x-amz-checksum-sha256".to_owned(), checksum.clone());
 
                 let mut action = self.bucket.put_object(Some(&self.credentials), &key);
-                action
-                    .headers_mut()
-                    .insert("content-length", length);
+                action.headers_mut().insert("content-length", length);
                 action
                     .headers_mut()
                     .insert("x-amz-checksum-sha256", checksum);
@@ -859,12 +851,11 @@ impl Storage for S3Storage {
                 }
                 validate_expires_in(expires_in)?;
 
-                let part_number = u16::try_from(part_number).map_err(|_| {
-                    StorageError::InvalidArgument {
+                let part_number =
+                    u16::try_from(part_number).map_err(|_| StorageError::InvalidArgument {
                         field: "part_number",
                         reason: "must fit in 16 bits",
-                    }
-                })?;
+                    })?;
                 let checksum = if sha256.is_empty() {
                     None
                 } else {
@@ -883,9 +874,7 @@ impl Storage for S3Storage {
                     part_number,
                     &upload.upload_id,
                 );
-                action
-                    .headers_mut()
-                    .insert("content-length", length);
+                action.headers_mut().insert("content-length", length);
                 if let Some(checksum) = checksum {
                     action
                         .headers_mut()
@@ -1011,12 +1000,11 @@ impl Storage for S3Storage {
         let mut sorted: Vec<&UploadedPart> = parts.iter().collect();
         sorted.sort_by_key(|part| part.part_number);
         for (index, part) in sorted.iter().enumerate() {
-            let expected_number = u32::try_from(index + 1).map_err(|_| {
-                StorageError::InvalidArgument {
+            let expected_number =
+                u32::try_from(index + 1).map_err(|_| StorageError::InvalidArgument {
                     field: "parts",
                     reason: "too many parts",
-                }
-            })?;
+                })?;
             if part.part_number != expected_number {
                 return Err(StorageError::InvalidArgument {
                     field: "parts",
@@ -1380,10 +1368,7 @@ mod tests {
             parsed.next_key_marker.as_deref(),
             Some("tenants/t1/files/b")
         );
-        assert_eq!(
-            parsed.next_upload_id_marker.as_deref(),
-            Some("upload-2")
-        );
+        assert_eq!(parsed.next_upload_id_marker.as_deref(), Some("upload-2"));
         assert_eq!(parsed.uploads.len(), 1);
         assert_eq!(parsed.uploads[0].key, "tenants/t1/files/a");
         assert_eq!(parsed.uploads[0].upload_id, "upload-1");
@@ -1391,10 +1376,9 @@ mod tests {
 
     #[test]
     fn encodes_sha256_checksum_as_base64() {
-        let checksum = checksum_base64(
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        )
-        .expect("valid sha256 should encode");
+        let checksum =
+            checksum_base64("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                .expect("valid sha256 should encode");
         assert_eq!(checksum, "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
     }
 }

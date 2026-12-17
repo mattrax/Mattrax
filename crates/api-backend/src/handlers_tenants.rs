@@ -3,13 +3,10 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    CREATE_TENANT, CreateTenantRequest, CreateTenantResponse, DELETE_TENANT, GET_TENANT,
-    Issue, LIST_TENANTS, Problem, RESTORE_TENANT, Tenants, TenantList,
-    TenantPath,
+    CREATE_TENANT, CreateTenantRequest, CreateTenantResponse, DELETE_TENANT, GET_TENANT, Issue,
+    LIST_TENANTS, Problem, RESTORE_TENANT, TenantList, TenantPath, Tenants,
 };
-use mttx_depot::{
-    NewPersonalToken, NewTenant, TenantCreate, TenantDelete, TenantRestore,
-};
+use mttx_depot::{NewPersonalToken, NewTenant, TenantCreate, TenantDelete, TenantRestore};
 use mttx_domain::{NewApiToken, TenantId, Timestamp};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -163,9 +160,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         async move {
             let headers = req.raw().headers.clone();
             let TenantPath { tenant } = &req.path;
-            let _caller = state
-                .authenticate_tenant(&headers, tenant)
-                .await?;
+            let _caller = state.authenticate_tenant(&headers, tenant).await?;
             let found = state
                 .depot
                 .tenant_get(tenant)
@@ -183,9 +178,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         async move {
             let headers = req.raw().headers.clone();
             let tenant = req.path.tenant.clone();
-            let caller = state
-                .authenticate_tenant(&headers, &tenant)
-                .await?;
+            let caller = state.authenticate_tenant(&headers, &tenant).await?;
             let crate::auth::TenantCaller::Account(account) = caller else {
                 return Err(account_required());
             };
@@ -230,4 +223,3 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         }
     })
 }
-

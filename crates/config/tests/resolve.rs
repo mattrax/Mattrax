@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{resolve, Asset, AssetFile, Text};
+use mttx_config::{Asset, AssetFile, Text, resolve};
 use mttx_domain::{SecretName, Sha256, TenantId};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -95,7 +95,12 @@ accounts:
     assert_eq!(resolved.assets, vec![icon.file.clone()]);
 
     assert_eq!(
-        resolved.config.tenant.domain.as_ref().and_then(Text::secret_name),
+        resolved
+            .config
+            .tenant
+            .domain
+            .as_ref()
+            .and_then(Text::secret_name),
         Some(&secret("acme-domain"))
     );
     let support = resolved
@@ -138,7 +143,11 @@ accounts:
         .collect();
     assert_eq!(
         names,
-        vec![secret("acme-domain"), secret("support-email"), secret("admin-email")]
+        vec![
+            secret("acme-domain"),
+            secret("support-email"),
+            secret("admin-email")
+        ]
     );
     assert_eq!(resolved.sources.len(), 1);
 
@@ -180,7 +189,12 @@ tenant:
         Some(TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("valid id"))
     );
     assert_eq!(
-        resolved.config.tenant.domain.as_ref().and_then(Text::as_plain),
+        resolved
+            .config
+            .tenant
+            .domain
+            .as_ref()
+            .and_then(Text::as_plain),
         Some("example.com")
     );
     assert_eq!(resolved.config.accounts.len(), 1);
@@ -253,7 +267,12 @@ tenant:
     let resolved = resolve(&root).expect("diamond extends should resolve");
     assert_eq!(resolved.config.tenant.name, "Acme");
     assert_eq!(
-        resolved.config.tenant.domain.as_ref().and_then(Text::as_plain),
+        resolved
+            .config
+            .tenant
+            .domain
+            .as_ref()
+            .and_then(Text::as_plain),
         Some("example.com")
     );
     assert_eq!(resolved.sources.len(), 4);
@@ -302,7 +321,12 @@ fn json_tags_resolve() {
     assert_eq!(icon.file.size, 3);
     assert_eq!(icon.file.name, "logo.bin");
     assert_eq!(
-        resolved.config.tenant.domain.as_ref().and_then(Text::secret_name),
+        resolved
+            .config
+            .tenant
+            .domain
+            .as_ref()
+            .and_then(Text::secret_name),
         Some(&secret("acme-domain"))
     );
     let support = resolved.config.tenant.support.as_ref().expect("support");
@@ -312,17 +336,17 @@ fn json_tags_resolve() {
 
     let value = serde_json::to_value(&resolved.config).expect("serialize config");
     assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
-    assert_eq!(
-        value["tenant"]["domain"]["$secret"],
-        "acme-domain"
-    );
+    assert_eq!(value["tenant"]["domain"]["$secret"], "acme-domain");
     let asset: Asset =
         serde_json::from_value(value["tenant"]["icon"].clone()).expect("asset roundtrip");
-    assert_eq!(asset.file, AssetFile {
-        sha256: Sha256::from_bytes(&[9u8, 8, 7]),
-        size: 3,
-        name: "logo.bin".to_owned(),
-    });
+    assert_eq!(
+        asset.file,
+        AssetFile {
+            sha256: Sha256::from_bytes(&[9u8, 8, 7]),
+            size: 3,
+            name: "logo.bin".to_owned(),
+        }
+    );
 }
 
 #[test]

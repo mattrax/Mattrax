@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use mttx_api::{
-    DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets,
-};
+use mttx_api::{DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets};
 use mttx_depot::SecretPut;
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -70,10 +68,9 @@ fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
                 .await
                 .map_err(internal)?
             {
-                SecretPut::Created(info) => Ok(Responses::raw(json_response(
-                    StatusCode::CREATED,
-                    &info,
-                ))),
+                SecretPut::Created(info) => {
+                    Ok(Responses::raw(json_response(StatusCode::CREATED, &info)))
+                }
                 SecretPut::Replaced(info) => {
                     Ok(Responses::raw(json_response(StatusCode::OK, &info)))
                 }

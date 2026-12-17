@@ -61,7 +61,9 @@ pub enum VerifiedIdentity {
 impl VerifiedIdentity {
     pub fn actor(&self) -> Actor {
         match self {
-            Self::Account(email) => Actor::Account { email: email.clone() },
+            Self::Account(email) => Actor::Account {
+                email: email.clone(),
+            },
             Self::Github(actor) => actor.clone(),
         }
     }
@@ -135,7 +137,8 @@ impl OidcVerifier {
 
     /// Verify a GitHub Actions OIDC JWT for the given server audience.
     pub async fn verify(&self, token: &str, audience: &str) -> Result<Actor, OidcError> {
-        let header = decode_header(token).map_err(|error| OidcError::Malformed(error.to_string()))?;
+        let header =
+            decode_header(token).map_err(|error| OidcError::Malformed(error.to_string()))?;
         if header.alg != Algorithm::RS256 {
             return Err(OidcError::Invalid("expected RS256".to_owned()));
         }
@@ -193,8 +196,9 @@ pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
     ci.github.iter().any(|rule| {
         rule.repository.eq_ignore_ascii_case(repository)
             && rule.git_ref.as_deref().is_none_or(|r| r == git_ref)
-            && rule.environment.as_deref().is_none_or(|e| {
-                environment.as_deref().is_some_and(|actual| actual == e)
-            })
+            && rule
+                .environment
+                .as_deref()
+                .is_none_or(|e| environment.as_deref().is_some_and(|actual| actual == e))
     })
 }

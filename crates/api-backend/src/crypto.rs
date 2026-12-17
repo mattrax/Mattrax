@@ -84,10 +84,7 @@ impl SecretCrypto {
                     .decode(value)
                     .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
                 let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                    CryptoError::InvalidKey(format!(
-                        "expected 32 bytes, got {}",
-                        bytes.len()
-                    ))
+                    CryptoError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
                 })?;
                 return Ok(Self::new(key));
             }
@@ -235,8 +232,8 @@ impl SecretCrypto {
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
         let key = self.derive_key(b"mattrax login code v1");
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
         mac.update(login_id.as_str().as_bytes());
         mac.update(&[0]);
         mac.update(code.as_bytes());
@@ -258,8 +255,8 @@ impl SecretCrypto {
     /// Sign arbitrary bytes with an HMAC key derived for `purpose`.
     pub fn hmac(&self, purpose: &[u8], message: &[u8]) -> [u8; 32] {
         let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
         mac.update(message);
         mac.finalize().into_bytes().into()
     }
@@ -267,8 +264,8 @@ impl SecretCrypto {
     /// Verify an HMAC using constant-time comparison.
     pub fn hmac_verify(&self, purpose: &[u8], message: &[u8], expected: &[u8]) -> bool {
         let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
         mac.update(message);
         mac.verify_slice(expected).is_ok()
     }

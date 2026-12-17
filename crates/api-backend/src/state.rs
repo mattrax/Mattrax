@@ -28,10 +28,7 @@ pub struct ApiState {
 
 impl ApiState {
     /// Build the state from the process environment.
-    pub fn from_env(
-        storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
-    ) -> Result<Arc<Self>, String> {
+    pub fn from_env(storage: Arc<dyn Storage>, depot: Arc<dyn Depot>) -> Result<Arc<Self>, String> {
         let crypto = SecretCrypto::from_env().map_err(|error| error.to_string())?;
         let mailer = mail::from_env().map_err(|error| error.to_string())?;
         let public_url =
@@ -47,7 +44,7 @@ impl ApiState {
             "admin" => {
                 if admin_token.is_none() {
                     return Err(
-                        "MATTRAX_REGISTRATION=admin requires MATTRAX_ADMIN_TOKEN".to_owned(),
+                        "MATTRAX_REGISTRATION=admin requires MATTRAX_ADMIN_TOKEN".to_owned()
                     );
                 }
                 Registration::Admin

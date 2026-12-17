@@ -4,8 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use lettre::message::header::ContentType;
 use lettre::message::Mailbox;
+use lettre::message::header::ContentType;
 use lettre::transport::smtp::AsyncSmtpTransport;
 use lettre::{AsyncTransport, Message, Tokio1Executor};
 use mttx_domain::Email;
@@ -76,7 +76,10 @@ impl Mailer for SmtpMailer {
 /// `MATTRAX_SMTP_URL=log:` logs codes. Returns `None` when email login is disabled.
 pub fn from_env() -> Result<Option<Arc<dyn Mailer>>, MailError> {
     let url = std::env::var("MATTRAX_SMTP_URL").ok();
-    let Some(url) = url.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty()) else {
+    let Some(url) = url
+        .map(|value| value.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    else {
         return Ok(None);
     };
     if url == "log:" || url == "log" {
@@ -87,7 +90,9 @@ pub fn from_env() -> Result<Option<Arc<dyn Mailer>>, MailError> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned()))?;
+        .ok_or_else(|| {
+            MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
+        })?;
     let from: Mailbox = from
         .parse()
         .map_err(|error| MailError(format!("invalid MATTRAX_EMAIL_FROM: {error}")))?;

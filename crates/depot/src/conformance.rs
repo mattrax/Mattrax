@@ -12,9 +12,9 @@ use mttx_domain::{
 };
 
 use crate::{
-    Caller, Depot, DeploymentApprove, DeploymentCreate, DeploymentPromote, LoginVerify, NewDeployment,
-    NewLogin, NewPersonalToken, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof,
-    SecretPut, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
+    Caller, DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, LoginVerify,
+    NewDeployment, NewLogin, NewPersonalToken, NewSession, NewTenant, NextSessionTokens, Page,
+    RefreshProof, SecretPut, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
 };
 
 fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
@@ -95,19 +95,17 @@ async fn test_tenants(depot: &dyn Depot) {
         Err(error) => panic!("invalid test timestamp: {error}"),
     };
 
-    let created = ok(
-        depot
-            .tenant_create(
-                NewTenant {
-                    id: id.clone(),
-                    name: "Acme".to_owned(),
-                    created_at,
-                },
-                &owner,
-                None,
-            )
-            .await,
-    );
+    let created = ok(depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: "Acme".to_owned(),
+                created_at,
+            },
+            &owner,
+            None,
+        )
+        .await);
     let tenant = match created {
         TenantCreate::Created {
             tenant,
@@ -139,19 +137,17 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     let other = email("lifecycle-other");
     let id = TenantId::generate();
     let now = Timestamp::now();
-    ok(
-        depot
-            .tenant_create(
-                NewTenant {
-                    id: id.clone(),
-                    name: "Lifecycle".to_owned(),
-                    created_at: now,
-                },
-                &owner,
-                None,
-            )
-            .await,
-    );
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: "Lifecycle".to_owned(),
+                created_at: now,
+            },
+            &owner,
+            None,
+        )
+        .await);
 
     assert_eq!(
         ok(depot.tenant_delete(&id, &other).await),
@@ -173,10 +169,7 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     assert_eq!(with_deleted.len(), 1);
     assert_eq!(with_deleted[0].id, id);
     assert_eq!(with_deleted[0].deleted_at, Some(deleted_at));
-    assert_eq!(
-        with_deleted[0].restore_by,
-        Some(deleted_at.add_days(30))
-    );
+    assert_eq!(with_deleted[0].restore_by, Some(deleted_at.add_days(30)));
 
     assert_eq!(
         ok(depot.tenant_delete(&id, &owner).await),
@@ -194,10 +187,7 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     assert_eq!(restored.deleted_at, None);
     assert_eq!(restored.restore_by, None);
     assert_eq!(ok(depot.tenant_get(&id).await), Some(restored.clone()));
-    assert_eq!(
-        ok(depot.tenant_get_for(&owner, &id).await),
-        Some(restored)
-    );
+    assert_eq!(ok(depot.tenant_get_for(&owner, &id).await), Some(restored));
     assert_eq!(
         ok(depot.tenant_restore(&id, &owner).await),
         TenantRestore::NotDeleted
@@ -240,37 +230,33 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
     let mut created_ids = Vec::new();
     for index in 0..5 {
         let id = TenantId::generate();
-        let outcome = ok(
-            depot
-                .tenant_create(
-                    NewTenant {
-                        id: id.clone(),
-                        name: format!("Limit {index}"),
-                        created_at: now,
-                    },
-                    &owner,
-                    None,
-                )
-                .await,
-        );
+        let outcome = ok(depot
+            .tenant_create(
+                NewTenant {
+                    id: id.clone(),
+                    name: format!("Limit {index}"),
+                    created_at: now,
+                },
+                &owner,
+                None,
+            )
+            .await);
         assert!(matches!(outcome, TenantCreate::Created { .. }));
         created_ids.push(id);
     }
     let sixth = TenantId::generate();
     assert_eq!(
-        ok(
-            depot
-                .tenant_create(
-                    NewTenant {
-                        id: sixth,
-                        name: "Limit 5".to_owned(),
-                        created_at: now,
-                    },
-                    &owner,
-                    None,
-                )
-                .await
-        ),
+        ok(depot
+            .tenant_create(
+                NewTenant {
+                    id: sixth,
+                    name: "Limit 5".to_owned(),
+                    created_at: now,
+                },
+                &owner,
+                None,
+            )
+            .await),
         TenantCreate::EmailLimitReached { max: 5 }
     );
 
@@ -281,19 +267,17 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
     ));
     let seventh = TenantId::generate();
     assert!(matches!(
-        ok(
-            depot
-                .tenant_create(
-                    NewTenant {
-                        id: seventh.clone(),
-                        name: "Limit 6".to_owned(),
-                        created_at: now,
-                    },
-                    &owner,
-                    None,
-                )
-                .await
-        ),
+        ok(depot
+            .tenant_create(
+                NewTenant {
+                    id: seventh.clone(),
+                    name: "Limit 6".to_owned(),
+                    created_at: now,
+                },
+                &owner,
+                None,
+            )
+            .await),
         TenantCreate::Created { .. }
     ));
     assert_eq!(ok(depot.tenant_list_for(&owner, false).await).len(), 5);
@@ -304,26 +288,24 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
     let tenant_id = TenantId::generate();
     let token_id = TokenId::generate();
     let expires_at = now.add_days(1);
-    let outcome = ok(
-        depot
-            .tenant_create(
-                NewTenant {
-                    id: tenant_id.clone(),
-                    name: "With token".to_owned(),
-                    created_at: now,
-                },
-                &token_owner,
-                Some(NewPersonalToken {
-                    id: token_id.clone(),
-                    email: token_owner.clone(),
-                    name: "setup".to_owned(),
-                    secret_sha256: [7; 32],
-                    created_at: now,
-                    expires_at,
-                }),
-            )
-            .await,
-    );
+    let outcome = ok(depot
+        .tenant_create(
+            NewTenant {
+                id: tenant_id.clone(),
+                name: "With token".to_owned(),
+                created_at: now,
+            },
+            &token_owner,
+            Some(NewPersonalToken {
+                id: token_id.clone(),
+                email: token_owner.clone(),
+                name: "setup".to_owned(),
+                secret_sha256: [7; 32],
+                created_at: now,
+                expires_at,
+            }),
+        )
+        .await);
     let token = match outcome {
         TenantCreate::Created {
             tenant,
@@ -360,17 +342,15 @@ async fn test_login(depot: &dyn Depot) {
     let now = Timestamp::now();
     let address = email("login");
     let id = LoginId::generate();
-    ok(
-        depot
-            .login_create(NewLogin {
-                id: id.clone(),
-                email: address.clone(),
-                code_hmac: [1; 32],
-                created_at: now,
-                expires_at: now.add_minutes(10),
-            })
-            .await,
-    );
+    ok(depot
+        .login_create(NewLogin {
+            id: id.clone(),
+            email: address.clone(),
+            code_hmac: [1; 32],
+            created_at: now,
+            expires_at: now.add_minutes(10),
+        })
+        .await);
     assert_eq!(
         ok(depot.login_verify(&id, &[2; 32]).await),
         LoginVerify::WrongCode { attempts_left: 4 }
@@ -388,17 +368,15 @@ async fn test_login(depot: &dyn Depot) {
 
     // Five wrong codes consume the login.
     let attempts_id = LoginId::generate();
-    ok(
-        depot
-            .login_create(NewLogin {
-                id: attempts_id.clone(),
-                email: email("login-attempts"),
-                code_hmac: [3; 32],
-                created_at: now,
-                expires_at: now.add_minutes(10),
-            })
-            .await,
-    );
+    ok(depot
+        .login_create(NewLogin {
+            id: attempts_id.clone(),
+            email: email("login-attempts"),
+            code_hmac: [3; 32],
+            created_at: now,
+            expires_at: now.add_minutes(10),
+        })
+        .await);
     for expected in [4u8, 3, 2, 1, 0] {
         assert_eq!(
             ok(depot.login_verify(&attempts_id, &[4; 32]).await),
@@ -414,25 +392,21 @@ async fn test_login(depot: &dyn Depot) {
 
     // Expired and unknown logins are both Gone.
     let expired_id = LoginId::generate();
-    ok(
-        depot
-            .login_create(NewLogin {
-                id: expired_id.clone(),
-                email: email("login-expired"),
-                code_hmac: [5; 32],
-                created_at: now.add_minutes(-11),
-                expires_at: now.add_minutes(-1),
-            })
-            .await,
-    );
+    ok(depot
+        .login_create(NewLogin {
+            id: expired_id.clone(),
+            email: email("login-expired"),
+            code_hmac: [5; 32],
+            created_at: now.add_minutes(-11),
+            expires_at: now.add_minutes(-1),
+        })
+        .await);
     assert_eq!(
         ok(depot.login_verify(&expired_id, &[5; 32]).await),
         LoginVerify::Gone
     );
     assert_eq!(
-        ok(depot
-            .login_verify(&LoginId::generate(), &[5; 32])
-            .await),
+        ok(depot.login_verify(&LoginId::generate(), &[5; 32]).await),
         LoginVerify::Gone
     );
 }
@@ -446,21 +420,19 @@ async fn test_sessions(depot: &dyn Depot) {
     let refresh_secret = [10u8; 32];
     let access_secret = [11u8; 32];
     let session_expires = now.add_days(30);
-    ok(
-        depot
-            .session_create(NewSession {
-                email: address.clone(),
-                session_id: session_id.clone(),
-                refresh_id: refresh_id.clone(),
-                refresh_secret_sha256: refresh_secret,
-                access_id: access_id.clone(),
-                access_secret_sha256: access_secret,
-                created_at: now,
-                session_expires_at: session_expires,
-                access_expires_at: now.add_minutes(15),
-            })
-            .await,
-    );
+    ok(depot
+        .session_create(NewSession {
+            email: address.clone(),
+            session_id: session_id.clone(),
+            refresh_id: refresh_id.clone(),
+            refresh_secret_sha256: refresh_secret,
+            access_id: access_id.clone(),
+            access_secret_sha256: access_secret,
+            created_at: now,
+            session_expires_at: session_expires,
+            access_expires_at: now.add_minutes(15),
+        })
+        .await);
     let access_info = some(ok(depot.token_get(&access_id).await), "access token info");
     assert_eq!(access_info.id, access_id);
     assert_eq!(access_info.kind, TokenKind::Access);
@@ -534,7 +506,9 @@ async fn test_sessions(depot: &dyn Depot) {
         now: refresh_time,
     };
     assert_eq!(
-        ok(depot.session_refresh(reuse_proof.clone(), dummy_next.clone()).await),
+        ok(depot
+            .session_refresh(reuse_proof.clone(), dummy_next.clone())
+            .await),
         SessionRefresh::Reused
     );
     assert_eq!(
@@ -544,24 +518,20 @@ async fn test_sessions(depot: &dyn Depot) {
         None
     );
     assert_eq!(
-        ok(depot
-            .token_authenticate(&access_id, &access_secret)
-            .await),
+        ok(depot.token_authenticate(&access_id, &access_secret).await),
         None
     );
     assert_eq!(
-        ok(
-            depot
-                .session_refresh(
-                    RefreshProof {
-                        refresh_id: next_refresh_id,
-                        secret_sha256: next_refresh_secret,
-                        now: refresh_time,
-                    },
-                    dummy_next.clone(),
-                )
-                .await
-        ),
+        ok(depot
+            .session_refresh(
+                RefreshProof {
+                    refresh_id: next_refresh_id,
+                    secret_sha256: next_refresh_secret,
+                    now: refresh_time,
+                },
+                dummy_next.clone(),
+            )
+            .await),
         SessionRefresh::Invalid
     );
 
@@ -569,123 +539,100 @@ async fn test_sessions(depot: &dyn Depot) {
     let revoke_session = SessionId::generate();
     let revoke_refresh = TokenId::generate();
     let revoke_access = TokenId::generate();
-    ok(
-        depot
-            .session_create(NewSession {
-                email: address.clone(),
-                session_id: revoke_session.clone(),
-                refresh_id: revoke_refresh.clone(),
-                refresh_secret_sha256: [20; 32],
-                access_id: revoke_access.clone(),
-                access_secret_sha256: [21; 32],
-                created_at: now,
-                session_expires_at: session_expires,
-                access_expires_at: now.add_minutes(15),
-            })
-            .await,
-    );
-    assert!(!ok(
-        depot
-            .session_revoke(RefreshProof {
-                refresh_id: revoke_refresh.clone(),
-                secret_sha256: [22; 32],
-                now,
-            })
-            .await
-    ));
-    assert!(
-        ok(depot
-            .token_authenticate(&revoke_access, &[21; 32])
-            .await)
-        .is_some()
-    );
-    assert!(ok(
-        depot
-            .session_revoke(RefreshProof {
-                refresh_id: revoke_refresh.clone(),
-                secret_sha256: [20; 32],
-                now,
-            })
-            .await
-    ));
-    assert!(ok(
-        depot
-            .session_revoke(RefreshProof {
-                refresh_id: revoke_refresh,
-                secret_sha256: [20; 32],
-                now,
-            })
-            .await
-    ));
+    ok(depot
+        .session_create(NewSession {
+            email: address.clone(),
+            session_id: revoke_session.clone(),
+            refresh_id: revoke_refresh.clone(),
+            refresh_secret_sha256: [20; 32],
+            access_id: revoke_access.clone(),
+            access_secret_sha256: [21; 32],
+            created_at: now,
+            session_expires_at: session_expires,
+            access_expires_at: now.add_minutes(15),
+        })
+        .await);
+    assert!(!ok(depot
+        .session_revoke(RefreshProof {
+            refresh_id: revoke_refresh.clone(),
+            secret_sha256: [22; 32],
+            now,
+        })
+        .await));
+    assert!(ok(depot.token_authenticate(&revoke_access, &[21; 32]).await).is_some());
+    assert!(ok(depot
+        .session_revoke(RefreshProof {
+            refresh_id: revoke_refresh.clone(),
+            secret_sha256: [20; 32],
+            now,
+        })
+        .await));
+    assert!(ok(depot
+        .session_revoke(RefreshProof {
+            refresh_id: revoke_refresh,
+            secret_sha256: [20; 32],
+            now,
+        })
+        .await));
     assert_eq!(
-        ok(depot
-            .token_authenticate(&revoke_access, &[21; 32])
-            .await),
+        ok(depot.token_authenticate(&revoke_access, &[21; 32]).await),
         None
     );
 
     // Bad secret and expired refresh tokens are Invalid.
     let bad_secret_id = TokenId::generate();
     let bad_secret_session = SessionId::generate();
-    ok(
-        depot
-            .session_create(NewSession {
-                email: address.clone(),
-                session_id: bad_secret_session,
-                refresh_id: bad_secret_id.clone(),
-                refresh_secret_sha256: [30; 32],
-                access_id: TokenId::generate(),
-                access_secret_sha256: [31; 32],
-                created_at: now,
-                session_expires_at: session_expires,
-                access_expires_at: now.add_minutes(15),
-            })
-            .await,
-    );
+    ok(depot
+        .session_create(NewSession {
+            email: address.clone(),
+            session_id: bad_secret_session,
+            refresh_id: bad_secret_id.clone(),
+            refresh_secret_sha256: [30; 32],
+            access_id: TokenId::generate(),
+            access_secret_sha256: [31; 32],
+            created_at: now,
+            session_expires_at: session_expires,
+            access_expires_at: now.add_minutes(15),
+        })
+        .await);
     assert_eq!(
-        ok(
-            depot
-                .session_refresh(
-                    RefreshProof {
-                        refresh_id: bad_secret_id,
-                        secret_sha256: [32; 32],
-                        now,
-                    },
-                    dummy_next.clone(),
-                )
-                .await
-        ),
+        ok(depot
+            .session_refresh(
+                RefreshProof {
+                    refresh_id: bad_secret_id,
+                    secret_sha256: [32; 32],
+                    now,
+                },
+                dummy_next.clone(),
+            )
+            .await),
         SessionRefresh::Invalid
     );
     let expired_id = TokenId::generate();
-    ok(
-        depot
-            .session_create(NewSession {
-                email: address.clone(),
-                session_id: SessionId::generate(),
-                refresh_id: expired_id.clone(),
-                refresh_secret_sha256: [33; 32],
-                access_id: TokenId::generate(),
-                access_secret_sha256: [34; 32],
-                created_at: now.add_days(-31),
-                session_expires_at: now.add_days(-1),
-                access_expires_at: now.add_days(-31),
-            })
-            .await,
-    );
+    ok(depot
+        .session_create(NewSession {
+            email: address.clone(),
+            session_id: SessionId::generate(),
+            refresh_id: expired_id.clone(),
+            refresh_secret_sha256: [33; 32],
+            access_id: TokenId::generate(),
+            access_secret_sha256: [34; 32],
+            created_at: now.add_days(-31),
+            session_expires_at: now.add_days(-1),
+            access_expires_at: now.add_days(-31),
+        })
+        .await);
     assert_eq!(
-        ok(
-            depot
-                .session_refresh(
-                    RefreshProof {
-                        refresh_id: expired_id,
-                        secret_sha256: [33; 32],
-                        now,
-                    },
-                    dummy_next,
-                )
-                .await
-        ),
+        ok(depot
+            .session_refresh(
+                RefreshProof {
+                    refresh_id: expired_id,
+                    secret_sha256: [33; 32],
+                    now,
+                },
+                dummy_next,
+            )
+            .await),
         SessionRefresh::Invalid
     );
 }
@@ -698,18 +645,16 @@ async fn test_personal_tokens(depot: &dyn Depot) {
     let token2 = TokenId::generate();
     let expires1 = now.add_days(30);
     let expires2 = now.add_days(60);
-    let info = ok(
-        depot
-            .personal_token_create(NewPersonalToken {
-                id: token1.clone(),
-                email: address.clone(),
-                name: "ci".to_owned(),
-                secret_sha256: [40; 32],
-                created_at: now,
-                expires_at: expires1,
-            })
-            .await,
-    );
+    let info = ok(depot
+        .personal_token_create(NewPersonalToken {
+            id: token1.clone(),
+            email: address.clone(),
+            name: "ci".to_owned(),
+            secret_sha256: [40; 32],
+            created_at: now,
+            expires_at: expires1,
+        })
+        .await);
     assert_eq!(
         info,
         TokenInfo {
@@ -721,22 +666,17 @@ async fn test_personal_tokens(depot: &dyn Depot) {
         }
     );
     assert_eq!(ok(depot.token_get(&token1).await), Some(info));
-    assert_eq!(
-        ok(depot.token_get(&TokenId::generate()).await),
-        None
-    );
-    ok(
-        depot
-            .personal_token_create(NewPersonalToken {
-                id: token2.clone(),
-                email: address.clone(),
-                name: "laptop".to_owned(),
-                secret_sha256: [41; 32],
-                created_at: now.add_seconds(1),
-                expires_at: expires2,
-            })
-            .await,
-    );
+    assert_eq!(ok(depot.token_get(&TokenId::generate()).await), None);
+    ok(depot
+        .personal_token_create(NewPersonalToken {
+            id: token2.clone(),
+            email: address.clone(),
+            name: "laptop".to_owned(),
+            secret_sha256: [41; 32],
+            created_at: now.add_seconds(1),
+            expires_at: expires2,
+        })
+        .await);
 
     assert_eq!(
         some(
@@ -748,10 +688,7 @@ async fn test_personal_tokens(depot: &dyn Depot) {
             session: None,
         }
     );
-    assert_eq!(
-        ok(depot.token_authenticate(&token1, &[42; 32]).await),
-        None
-    );
+    assert_eq!(ok(depot.token_authenticate(&token1, &[42; 32]).await), None);
 
     let listed = ok(depot.personal_token_list(&address).await);
     assert_eq!(listed.len(), 2);
@@ -759,33 +696,24 @@ async fn test_personal_tokens(depot: &dyn Depot) {
     assert!(listed.iter().any(|token| token.id == token2));
     assert!(ok(depot.personal_token_list(&other).await).is_empty());
 
-    assert!(!ok(
-        depot
-            .personal_token_delete(&other, &token1)
-            .await
-    ));
+    assert!(!ok(depot.personal_token_delete(&other, &token1).await));
     assert!(ok(depot.personal_token_delete(&address, &token1).await));
     assert!(!ok(depot.personal_token_delete(&address, &token1).await));
-    assert_eq!(
-        ok(depot.token_authenticate(&token1, &[40; 32]).await),
-        None
-    );
+    assert_eq!(ok(depot.token_authenticate(&token1, &[40; 32]).await), None);
     assert_eq!(ok(depot.personal_token_list(&address).await).len(), 1);
 
     // Expired personal tokens do not authenticate.
     let expired = TokenId::generate();
-    ok(
-        depot
-            .personal_token_create(NewPersonalToken {
-                id: expired.clone(),
-                email: address.clone(),
-                name: "expired".to_owned(),
-                secret_sha256: [43; 32],
-                created_at: now.add_days(-2),
-                expires_at: now.add_days(-1),
-            })
-            .await,
-    );
+    ok(depot
+        .personal_token_create(NewPersonalToken {
+            id: expired.clone(),
+            email: address.clone(),
+            name: "expired".to_owned(),
+            secret_sha256: [43; 32],
+            created_at: now.add_days(-2),
+            expires_at: now.add_days(-1),
+        })
+        .await);
     assert_eq!(
         ok(depot.token_authenticate(&expired, &[43; 32]).await),
         None
@@ -797,44 +725,38 @@ async fn test_deployments(depot: &dyn Depot) {
     let other = email("deploy-other");
     let tenant_id = TenantId::generate();
     let now = Timestamp::now();
-    ok(
-        depot
-            .tenant_create(
-                NewTenant {
-                    id: tenant_id.clone(),
-                    name: "Deployments".to_owned(),
-                    created_at: now,
-                },
-                &owner,
-                None,
-            )
-            .await,
-    );
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: tenant_id.clone(),
+                name: "Deployments".to_owned(),
+                created_at: now,
+            },
+            &owner,
+            None,
+        )
+        .await);
 
     let file1 = sha("file-1");
     let file2 = sha("file-2");
-    ok(
-        depot
-            .file_record(
-                &tenant_id,
-                &FileInfo {
-                    sha256: file1.clone(),
-                    size: 10,
-                },
-            )
-            .await,
-    );
-    ok(
-        depot
-            .file_record(
-                &tenant_id,
-                &FileInfo {
-                    sha256: file2.clone(),
-                    size: 20,
-                },
-            )
-            .await,
-    );
+    ok(depot
+        .file_record(
+            &tenant_id,
+            &FileInfo {
+                sha256: file1.clone(),
+                size: 10,
+            },
+        )
+        .await);
+    ok(depot
+        .file_record(
+            &tenant_id,
+            &FileInfo {
+                sha256: file2.clone(),
+                size: 20,
+            },
+        )
+        .await);
     let missing_file = sha("missing-file");
     assert_eq!(
         ok(depot
@@ -842,31 +764,21 @@ async fn test_deployments(depot: &dyn Depot) {
             .await),
         vec![missing_file.clone()]
     );
-    assert!(
-        ok(depot.missing_files(&tenant_id, &[]).await).is_empty()
-    );
+    assert!(ok(depot.missing_files(&tenant_id, &[]).await).is_empty());
 
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
     let envelope1 = envelope("cipher-1");
     let envelope2 = envelope("cipher-2");
     let envelope3 = envelope("cipher-3");
-    match ok(
-        depot
-            .secret_put(&tenant_id, &secret1, &envelope1)
-            .await,
-    ) {
+    match ok(depot.secret_put(&tenant_id, &secret1, &envelope1).await) {
         SecretPut::Created(info) => {
             assert_eq!(info.name, secret1);
             assert_eq!(info.created_at, info.updated_at);
         }
         SecretPut::Replaced(_) => panic!("first secret put should be Created"),
     }
-    match ok(
-        depot
-            .secret_put(&tenant_id, &secret2, &envelope2)
-            .await,
-    ) {
+    match ok(depot.secret_put(&tenant_id, &secret2, &envelope2).await) {
         SecretPut::Created(info) => assert_eq!(info.name, secret2),
         SecretPut::Replaced(_) => panic!("secret put should be Created"),
     }
@@ -878,21 +790,19 @@ async fn test_deployments(depot: &dyn Depot) {
     // Missing secrets roll back without allocating a version.
     let missing_secret = secret("missing-secret");
     assert_eq!(
-        ok(
-            depot
-                .deployment_create(
-                    &tenant_id,
-                    NewDeployment {
-                        config: sha("config-bad-secret"),
-                        message: Some("bad".to_owned()),
-                        secrets: vec![secret1.clone(), missing_secret.clone()],
-                        files: vec![file1.clone()],
-                        accounts: vec![owner.clone()],
-                    },
-                    &actor_owner,
-                )
-                .await
-        ),
+        ok(depot
+            .deployment_create(
+                &tenant_id,
+                NewDeployment {
+                    config: sha("config-bad-secret"),
+                    message: Some("bad".to_owned()),
+                    secrets: vec![secret1.clone(), missing_secret.clone()],
+                    files: vec![file1.clone()],
+                    accounts: vec![owner.clone()],
+                },
+                &actor_owner,
+            )
+            .await),
         DeploymentCreate::MissingSecrets(vec![missing_secret])
     );
 
@@ -900,40 +810,37 @@ async fn test_deployments(depot: &dyn Depot) {
     let missing_a = sha("missing-a");
     let missing_b = sha("missing-b");
     assert_eq!(
-        ok(
-            depot
-                .deployment_create(
-                    &tenant_id,
-                    NewDeployment {
-                        config: sha("config-bad-file"),
-                        message: None,
-                        secrets: vec![secret1.clone()],
-                        files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
-                        accounts: vec![owner.clone()],
-                    },
-                    &actor_owner,
-                )
-                .await
-        ),
+        ok(depot
+            .deployment_create(
+                &tenant_id,
+                NewDeployment {
+                    config: sha("config-bad-file"),
+                    message: None,
+                    secrets: vec![secret1.clone()],
+                    files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
+                    accounts: vec![owner.clone()],
+                },
+                &actor_owner,
+            )
+            .await),
         DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
     // First valid deployment is version 1: no gaps from the failed creates.
-    let dep1 = match ok(
-        depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-1"),
-                    message: Some("one".to_owned()),
-                    secrets: vec![secret1.clone()],
-                    files: vec![file1.clone()],
-                    accounts: vec![owner.clone(), other.clone()],
-                },
-                &actor_owner,
-            )
-            .await,
-    ) {
+    let dep1 = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-1"),
+                message: Some("one".to_owned()),
+                secrets: vec![secret1.clone()],
+                files: vec![file1.clone()],
+                accounts: vec![owner.clone(), other.clone()],
+            },
+            &actor_owner,
+        )
+        .await)
+    {
         DeploymentCreate::Created(deployment) => deployment,
         other => panic!("unexpected create outcome: {other:?}"),
     };
@@ -981,16 +888,10 @@ async fn test_deployments(depot: &dyn Depot) {
         ok(depot.deployment_get(&tenant_id, version(99)).await),
         None
     );
-    assert!(
-        ok(depot.deployment_secrets(&tenant_id, version(99)).await).is_empty()
-    );
+    assert!(ok(depot.deployment_secrets(&tenant_id, version(99)).await).is_empty());
 
     // Updating the live secret does not change the deployment snapshot.
-    match ok(
-        depot
-            .secret_put(&tenant_id, &secret1, &envelope3)
-            .await,
-    ) {
+    match ok(depot.secret_put(&tenant_id, &secret1, &envelope3).await) {
         SecretPut::Replaced(info) => assert_eq!(info.name, secret1),
         SecretPut::Created(_) => panic!("second secret put should be Replaced"),
     }
@@ -999,55 +900,51 @@ async fn test_deployments(depot: &dyn Depot) {
         vec![(secret1.clone(), envelope1.clone())]
     );
 
-    match ok(
-        depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-2"),
-                    message: Some("two".to_owned()),
-                    secrets: vec![secret1.clone(), secret2.clone()],
-                    files: vec![file1.clone(), file2.clone()],
-                    accounts: vec![owner.clone()],
-                },
-                &actor_owner,
-            )
-            .await,
-    ) {
+    match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-2"),
+                message: Some("two".to_owned()),
+                secrets: vec![secret1.clone(), secret2.clone()],
+                files: vec![file1.clone(), file2.clone()],
+                accounts: vec![owner.clone()],
+            },
+            &actor_owner,
+        )
+        .await)
+    {
         DeploymentCreate::Created(deployment) => assert_eq!(deployment.version, version(2)),
         other => panic!("unexpected create outcome: {other:?}"),
     }
-    match ok(
-        depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-3"),
-                    message: None,
-                    secrets: Vec::new(),
-                    files: Vec::new(),
-                    accounts: vec![other.clone()],
-                },
-                &actor_owner,
-            )
-            .await,
-    ) {
+    match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-3"),
+                message: None,
+                secrets: Vec::new(),
+                files: Vec::new(),
+                accounts: vec![other.clone()],
+            },
+            &actor_owner,
+        )
+        .await)
+    {
         DeploymentCreate::Created(deployment) => assert_eq!(deployment.version, version(3)),
         other => panic!("unexpected create outcome: {other:?}"),
     }
 
     // Listing is newest first and cursor pagination works.
-    let page1 = ok(
-        depot
-            .deployment_list(
-                &tenant_id,
-                Page {
-                    limit: 2,
-                    cursor: None,
-                },
-            )
-            .await,
-    );
+    let page1 = ok(depot
+        .deployment_list(
+            &tenant_id,
+            Page {
+                limit: 2,
+                cursor: None,
+            },
+        )
+        .await);
     assert_eq!(page1.active, None);
     assert_eq!(
         page1
@@ -1058,17 +955,15 @@ async fn test_deployments(depot: &dyn Depot) {
         vec![version(3), version(2)]
     );
     assert_eq!(page1.next_cursor, Some(version(2)));
-    let page2 = ok(
-        depot
-            .deployment_list(
-                &tenant_id,
-                Page {
-                    limit: 2,
-                    cursor: Some(version(2)),
-                },
-            )
-            .await,
-    );
+    let page2 = ok(depot
+        .deployment_list(
+            &tenant_id,
+            Page {
+                limit: 2,
+                cursor: Some(version(2)),
+            },
+        )
+        .await);
     assert_eq!(page2.active, None);
     assert_eq!(
         page2
@@ -1081,11 +976,10 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(page2.next_cursor, None);
 
     // Approving version 1 makes it active and switches accounts.
-    let approved1 = match ok(
-        depot
-            .deployment_approve(&tenant_id, version(1), false, &actor_owner)
-            .await,
-    ) {
+    let approved1 = match ok(depot
+        .deployment_approve(&tenant_id, version(1), false, &actor_owner)
+        .await)
+    {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected approve outcome: {other:?}"),
     };
@@ -1099,19 +993,14 @@ async fn test_deployments(depot: &dyn Depot) {
         "owner tenant",
     );
     assert_eq!(tenant.active_deployment, Some(version(1)));
-    assert!(
-        ok(depot.tenant_get_for(&other, &tenant_id).await)
-            .is_some()
-    );
+    assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
 
     // Version 2 was based on active=None, so approving without force is stale
     // and must roll back its status change.
     assert_eq!(
-        ok(
-            depot
-                .deployment_approve(&tenant_id, version(2), false, &actor_owner)
-                .await
-        ),
+        ok(depot
+            .deployment_approve(&tenant_id, version(2), false, &actor_owner)
+            .await),
         DeploymentApprove::StaleBase {
             base: None,
             active: Some(version(1)),
@@ -1133,21 +1022,17 @@ async fn test_deployments(depot: &dyn Depot) {
     );
 
     // Force approves despite the stale base, switching accounts to owner only.
-    let approved2 = match ok(
-        depot
-            .deployment_approve(&tenant_id, version(2), true, &actor_owner)
-            .await,
-    ) {
+    let approved2 = match ok(depot
+        .deployment_approve(&tenant_id, version(2), true, &actor_owner)
+        .await)
+    {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected force approve outcome: {other:?}"),
     };
     assert_eq!(approved2.version, version(2));
     assert!(approved2.active);
     assert_eq!(approved2.base, None);
-    assert_eq!(
-        ok(depot.tenant_get_for(&other, &tenant_id).await),
-        None
-    );
+    assert_eq!(ok(depot.tenant_get_for(&other, &tenant_id).await), None);
     assert_eq!(
         some(
             ok(depot.tenant_get_for(&owner, &tenant_id).await),
@@ -1158,19 +1043,15 @@ async fn test_deployments(depot: &dyn Depot) {
     );
 
     assert_eq!(
-        ok(
-            depot
-                .deployment_approve(&tenant_id, version(2), false, &actor_owner)
-                .await
-        ),
+        ok(depot
+            .deployment_approve(&tenant_id, version(2), false, &actor_owner)
+            .await),
         DeploymentApprove::NotPending
     );
     assert_eq!(
-        ok(
-            depot
-                .deployment_approve(&tenant_id, version(99), false, &actor_owner)
-                .await
-        ),
+        ok(depot
+            .deployment_approve(&tenant_id, version(99), false, &actor_owner)
+            .await),
         DeploymentApprove::NotFound
     );
 
@@ -1187,10 +1068,7 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(promoted1.version, version(1));
     assert!(promoted1.active);
     assert_eq!(promoted1.status, DeploymentStatus::Approved);
-    assert!(
-        ok(depot.tenant_get_for(&other, &tenant_id).await)
-            .is_some()
-    );
+    assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
     let dep2_after = some(
         ok(depot.deployment_get(&tenant_id, version(2)).await),
         "deployment 2",
@@ -1201,17 +1079,15 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentPromote::NotFound
     );
 
-    let page = ok(
-        depot
-            .deployment_list(
-                &tenant_id,
-                Page {
-                    limit: 10,
-                    cursor: None,
-                },
-            )
-            .await,
-    );
+    let page = ok(depot
+        .deployment_list(
+            &tenant_id,
+            Page {
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await);
     assert_eq!(page.active, Some(version(1)));
     assert_eq!(page.items.len(), 3);
     assert_eq!(
@@ -1234,42 +1110,37 @@ async fn test_deployments(depot: &dyn Depot) {
     assert!(ok(depot.secret_delete(&tenant_id, &secret2).await));
     assert!(!ok(depot.secret_delete(&tenant_id, &secret2).await));
     assert_eq!(
-        ok(
-            depot
-                .deployment_create(
-                    &tenant_id,
-                    NewDeployment {
-                        config: sha("config-4"),
-                        message: None,
-                        secrets: vec![secret2.clone()],
-                        files: Vec::new(),
-                        accounts: vec![owner.clone()],
-                    },
-                    &actor_owner,
-                )
-                .await
-        ),
+        ok(depot
+            .deployment_create(
+                &tenant_id,
+                NewDeployment {
+                    config: sha("config-4"),
+                    message: None,
+                    secrets: vec![secret2.clone()],
+                    files: Vec::new(),
+                    accounts: vec![owner.clone()],
+                },
+                &actor_owner,
+            )
+            .await),
         DeploymentCreate::MissingSecrets(vec![secret2])
     );
 
     // A missing tenant returns TenantNotFound.
     assert_eq!(
-        ok(
-            depot
-                .deployment_create(
-                    &TenantId::generate(),
-                    NewDeployment {
-                        config: sha("config-missing-tenant"),
-                        message: None,
-                        secrets: Vec::new(),
-                        files: Vec::new(),
-                        accounts: vec![owner.clone()],
-                    },
-                    &actor_other,
-                )
-                .await
-        ),
+        ok(depot
+            .deployment_create(
+                &TenantId::generate(),
+                NewDeployment {
+                    config: sha("config-missing-tenant"),
+                    message: None,
+                    secrets: Vec::new(),
+                    files: Vec::new(),
+                    accounts: vec![owner.clone()],
+                },
+                &actor_other,
+            )
+            .await),
         DeploymentCreate::TenantNotFound
     );
 }
-

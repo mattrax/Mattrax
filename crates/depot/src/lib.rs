@@ -42,36 +42,26 @@ pub trait Depot: Send + Sync {
         owner_token: Option<NewPersonalToken>,
     ) -> Result<TenantCreate, Error>;
     /// Active tenants only unless `include_deleted` is set.
-    async fn tenant_list_for(&self, email: &Email, include_deleted: bool)
-    -> Result<Vec<Tenant>, Error>;
-    /// Active tenants only. A deleted tenant returns `None`, same as a missing
-    /// or unauthorised one.
-    async fn tenant_get_for(
+    async fn tenant_list_for(
         &self,
         email: &Email,
-        id: &TenantId,
-    ) -> Result<Option<Tenant>, Error>;
+        include_deleted: bool,
+    ) -> Result<Vec<Tenant>, Error>;
+    /// Active tenants only. A deleted tenant returns `None`, same as a missing
+    /// or unauthorised one.
+    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
     /// Active tenant by id, regardless of account membership.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
     async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
-    async fn tenant_restore(&self, id: &TenantId, email: &Email)
-    -> Result<TenantRestore, Error>;
+    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
-    async fn tenant_claim_purge(
-        &self,
-        now: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<TenantId>, Error>;
+    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
 
     // Auth
     async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
-    async fn login_verify(
-        &self,
-        id: &LoginId,
-        code_hmac: &[u8; 32],
-    ) -> Result<LoginVerify, Error>;
+    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
     async fn session_refresh(
         &self,
@@ -86,10 +76,7 @@ pub trait Depot: Send + Sync {
     ) -> Result<Option<Caller>, Error>;
     /// Token metadata for any kind, regardless of expiry or revocation.
     async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error>;
-    async fn personal_token_create(
-        &self,
-        token: NewPersonalToken,
-    ) -> Result<ApiTokenInfo, Error>;
+    async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error>;
     async fn personal_token_list(&self, email: &Email) -> Result<Vec<ApiTokenInfo>, Error>;
     async fn personal_token_delete(&self, email: &Email, id: &TokenId) -> Result<bool, Error>;
 
@@ -110,11 +97,8 @@ pub trait Depot: Send + Sync {
         deployment: NewDeployment,
         created_by: &Actor,
     ) -> Result<DeploymentCreate, Error>;
-    async fn deployment_list(
-        &self,
-        tenant: &TenantId,
-        page: Page,
-    ) -> Result<DeploymentPage, Error>;
+    async fn deployment_list(&self, tenant: &TenantId, page: Page)
+    -> Result<DeploymentPage, Error>;
     async fn deployment_get(
         &self,
         tenant: &TenantId,

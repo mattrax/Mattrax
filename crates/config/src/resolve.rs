@@ -9,7 +9,7 @@ use serde::de::IntoDeserializer;
 use serde_json::Value;
 
 use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
-use crate::node::{parse_document, MapEntry, Node, NodeKind};
+use crate::node::{MapEntry, Node, NodeKind, parse_document};
 use crate::schema::{AssetFile, ResolvedConfig};
 
 /// A secret reference found while resolving, with the location it appeared at.
@@ -57,10 +57,7 @@ impl Resolved {
                         format!("secret `{}` does not exist", site.name),
                         site.span.clone(),
                     )
-                    .with_help(format!(
-                        "create it with `mttx secret create {}`",
-                        site.name
-                    )),
+                    .with_help(format!("create it with `mttx secret create {}`", site.name)),
                 );
             }
         }
@@ -222,8 +219,7 @@ impl Resolver {
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
             Err(error) => {
-                let span = include_span
-                    .unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
+                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
                 self.diagnostics.push(Diagnostic::new(
                     "io",
                     format!("could not read `{}`: {error}", path.display()),
@@ -243,8 +239,7 @@ impl Resolver {
                 .map(|(_, display)| display.display().to_string())
                 .collect();
             chain.push(path.display().to_string());
-            let span = include_span
-                .unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
+            let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
             self.diagnostics.push(
                 Diagnostic::new(
                     "extends-cycle",
@@ -263,8 +258,7 @@ impl Resolver {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                let span = include_span
-                    .unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
+                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
                 self.diagnostics.push(Diagnostic::new(
                     "io",
                     format!("could not read `{}`: {error}", path.display()),
@@ -278,12 +272,15 @@ impl Resolver {
         let source = match String::from_utf8(bytes) {
             Ok(source) => source,
             Err(error) => {
-                let span = include_span
-                    .unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
+                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
                 self.diagnostics.push(
                     Diagnostic::new(
                         "non-utf8",
-                        format!("`{}` is not valid UTF-8: {}", path.display(), error.utf8_error()),
+                        format!(
+                            "`{}` is not valid UTF-8: {}",
+                            path.display(),
+                            error.utf8_error()
+                        ),
                         span,
                     )
                     .with_help("configuration files must be UTF-8 text"),
@@ -312,8 +309,7 @@ impl Resolver {
         let mut merged = root;
         for (relative_path, span) in extends {
             let parent = display.parent().unwrap_or_else(|| Path::new(""));
-            let joined = if Path::new(&relative_path).is_absolute()
-                || parent.as_os_str().is_empty()
+            let joined = if Path::new(&relative_path).is_absolute() || parent.as_os_str().is_empty()
             {
                 PathBuf::from(&relative_path)
             } else {
@@ -347,19 +343,15 @@ impl Resolver {
             (NodeKind::Map(mut previous_entries), NodeKind::Map(current_entries)) => {
                 for current_entry in current_entries {
                     let key = current_entry.key.clone();
-                    if let Some(existing) = previous_entries
-                        .iter_mut()
-                        .find(|entry| entry.key == key)
+                    if let Some(existing) =
+                        previous_entries.iter_mut().find(|entry| entry.key == key)
                     {
                         if existing.value.same_origin(&current_entry.value) {
                             continue;
                         }
                         path.push(key);
-                        let merged = self.merge_nodes(
-                            existing.value.clone(),
-                            current_entry.value,
-                            path,
-                        );
+                        let merged =
+                            self.merge_nodes(existing.value.clone(), current_entry.value, path);
                         path.pop();
                         existing.value = merged;
                     } else {
@@ -424,12 +416,7 @@ impl Resolver {
         }
     }
 
-    fn resolve_dollar(
-        &mut self,
-        entry: MapEntry,
-        node_span: Span,
-        path: &mut Vec<String>,
-    ) -> Node {
+    fn resolve_dollar(&mut self, entry: MapEntry, node_span: Span, path: &mut Vec<String>) -> Node {
         match entry.key.as_str() {
             "$secret" => match entry.value.as_string() {
                 Some(raw) => {
@@ -521,24 +508,16 @@ impl Resolver {
                 }
                 None => {
                     self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`!File` expects a file path",
-                            span.clone(),
-                        )
-                        .with_help("write !File ./path, for example !File ./logo.png"),
+                        Diagnostic::new("invalid-tag", "`!File` expects a file path", span.clone())
+                            .with_help("write !File ./path, for example !File ./logo.png"),
                     );
                     Node::new(NodeKind::Null, span)
                 }
             },
             _ => {
                 self.diagnostics.push(
-                    Diagnostic::new(
-                        "unknown-tag",
-                        format!("unknown tag `{tag}`"),
-                        span,
-                    )
-                    .with_help("supported tags are `!Secret` and `!File`"),
+                    Diagnostic::new("unknown-tag", format!("unknown tag `{tag}`"), span)
+                        .with_help("supported tags are `!Secret` and `!File`"),
                 );
                 self.resolve_tags(value, path)
             }
@@ -588,28 +567,18 @@ impl Resolver {
             Ok(metadata) => metadata,
             Err(error) => {
                 let (code, message) = if error.kind() == std::io::ErrorKind::NotFound {
-                    (
-                        "missing-file",
-                        format!("file `{raw}` does not exist"),
-                    )
+                    ("missing-file", format!("file `{raw}` does not exist"))
                 } else {
-                    (
-                        "io",
-                        format!("could not read `{raw}`: {error}"),
-                    )
+                    ("io", format!("could not read `{raw}`: {error}"))
                 };
                 let help = if parent.as_os_str().is_empty() {
                     "relative paths resolve from the directory containing the configuration file"
                         .to_owned()
                 } else {
-                    format!(
-                        "relative paths resolve from `{}`",
-                        parent.display()
-                    )
+                    format!("relative paths resolve from `{}`", parent.display())
                 };
-                self.diagnostics.push(
-                    Diagnostic::new(code, message, span.clone()).with_help(help),
-                );
+                self.diagnostics
+                    .push(Diagnostic::new(code, message, span.clone()).with_help(help));
                 return Node::new(NodeKind::Null, span);
             }
         };

@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, NewApiToken, NewSession, PartUpload, SecretInfo, SecretName, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo, TokenPair, UploadTarget,
+    FileInfo, LoginId, NewApiToken, NewSession, PartUpload, SecretInfo, SecretName, Sha256, Tenant,
+    TenantId, Timestamp, TokenId, TokenInfo, TokenPair, UploadTarget,
 };
 use ruse::{Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, StatusCode, response};
 use ruse_openapi::OpenAPI;
@@ -226,7 +226,8 @@ impl<'de> Deserialize<'de> for Version {
         D: serde::Deserializer<'de>,
     {
         let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("invalid version '{text}'")))
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid version '{text}'")))
     }
 }
 
@@ -346,9 +347,12 @@ pub struct TokenPath {
 }
 
 /// `POST /auth/login`.
-pub const START_LOGIN: Endpoint<Json<StartLoginRequest>, response::Accepted<StartLoginResponse>, (), Auth> =
-    Endpoint::post("startLogin", "/auth/login")
-        .annotate(OpenAPI::Summary("Start email sign-in"));
+pub const START_LOGIN: Endpoint<
+    Json<StartLoginRequest>,
+    response::Accepted<StartLoginResponse>,
+    (),
+    Auth,
+> = Endpoint::post("startLogin", "/auth/login").annotate(OpenAPI::Summary("Start email sign-in"));
 
 /// `POST /auth/login/{login_id}/verify`.
 pub const VERIFY_LOGIN: Endpoint<
@@ -370,15 +374,21 @@ pub const LOGOUT: Endpoint<Json<LogoutRequest>, response::NoContent<()>, (), Aut
 
 /// `GET /auth/session`.
 pub const GET_SESSION: Endpoint<(), response::Ok<SessionInfo>, (), Auth> =
-    Endpoint::get("getSession", "/auth/session").annotate(OpenAPI::Summary("Get the current session"));
+    Endpoint::get("getSession", "/auth/session")
+        .annotate(OpenAPI::Summary("Get the current session"));
 
 /// `GET /auth/tokens`.
 pub const LIST_TOKENS: Endpoint<(), response::Ok<TokenList>, (), Auth> =
     Endpoint::get("listTokens", "/auth/tokens").annotate(OpenAPI::Summary("List personal tokens"));
 
 /// `POST /auth/tokens`.
-pub const CREATE_TOKEN: Endpoint<Json<CreateTokenRequest>, response::Created<NewApiToken>, (), Auth> =
-    Endpoint::post("createToken", "/auth/tokens").annotate(OpenAPI::Summary("Create a personal token"));
+pub const CREATE_TOKEN: Endpoint<
+    Json<CreateTokenRequest>,
+    response::Created<NewApiToken>,
+    (),
+    Auth,
+> = Endpoint::post("createToken", "/auth/tokens")
+    .annotate(OpenAPI::Summary("Create a personal token"));
 
 /// `DELETE /auth/tokens/{id}`.
 pub const DELETE_TOKEN: Endpoint<Path<TokenPath>, response::NoContent<()>, (), Auth> =
@@ -426,8 +436,12 @@ pub const LIST_TENANTS: Endpoint<Query<ListTenantsQuery>, response::Ok<TenantLis
     Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List accessible tenants"));
 
 /// `POST /tenants`.
-pub const CREATE_TENANT: Endpoint<Json<CreateTenantRequest>, response::Created<CreateTenantResponse>, (), Tenants> =
-    Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"));
+pub const CREATE_TENANT: Endpoint<
+    Json<CreateTenantRequest>,
+    response::Created<CreateTenantResponse>,
+    (),
+    Tenants,
+> = Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"));
 
 /// `GET /tenants/{tenant}`.
 pub const GET_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
@@ -435,7 +449,8 @@ pub const GET_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenan
 
 /// `DELETE /tenants/{tenant}`.
 pub const DELETE_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
-    Endpoint::delete("deleteTenant", "/tenants/:tenant").annotate(OpenAPI::Summary("Delete a tenant"));
+    Endpoint::delete("deleteTenant", "/tenants/:tenant")
+        .annotate(OpenAPI::Summary("Delete a tenant"));
 
 /// `POST /tenants/{tenant}/restore`.
 pub const RESTORE_TENANT: Endpoint<Path<TenantPath>, response::Ok<Tenant>, (), Tenants> =
@@ -530,8 +545,11 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
     response::Ok<CreateFileUploadPartsResponse>,
     (),
     Files,
-> = Endpoint::post("createFileUploadParts", "/tenants/:tenant/files/uploads/:upload_id/parts")
-    .annotate(OpenAPI::Summary("Create multipart upload part URLs"));
+> = Endpoint::post(
+    "createFileUploadParts",
+    "/tenants/:tenant/files/uploads/:upload_id/parts",
+)
+.annotate(OpenAPI::Summary("Create multipart upload part URLs"));
 
 /// `POST /tenants/{tenant}/files/uploads/{upload_id}/complete`.
 pub const COMPLETE_FILE_UPLOAD: Endpoint<
@@ -539,13 +557,19 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
     response::Ok<FileInfo>,
     (),
     Files,
-> = Endpoint::post("completeFileUpload", "/tenants/:tenant/files/uploads/:upload_id/complete")
-    .annotate(OpenAPI::Summary("Complete a multipart upload"));
+> = Endpoint::post(
+    "completeFileUpload",
+    "/tenants/:tenant/files/uploads/:upload_id/complete",
+)
+.annotate(OpenAPI::Summary("Complete a multipart upload"));
 
 /// `DELETE /tenants/{tenant}/files/uploads/{upload_id}`.
 pub const ABORT_FILE_UPLOAD: Endpoint<Path<UploadPath>, response::NoContent<()>, (), Files> =
-    Endpoint::delete("abortFileUpload", "/tenants/:tenant/files/uploads/:upload_id")
-        .annotate(OpenAPI::Summary("Abort a multipart upload"));
+    Endpoint::delete(
+        "abortFileUpload",
+        "/tenants/:tenant/files/uploads/:upload_id",
+    )
+    .annotate(OpenAPI::Summary("Abort a multipart upload"));
 
 /// `POST /tenants/{tenant}/files/downloads`.
 pub const CREATE_FILE_DOWNLOADS: Endpoint<
@@ -558,8 +582,7 @@ pub const CREATE_FILE_DOWNLOADS: Endpoint<
 
 /// `PUT /blobs/{token}` (filesystem storage only).
 pub const UPLOAD_BLOB: Endpoint<(Path<BlobPath>, Body), response::NoContent<()>, (), Files> =
-    Endpoint::put("uploadBlob", "/blobs/:token")
-        .annotate(OpenAPI::Summary("Upload a signed blob"));
+    Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Summary("Upload a signed blob"));
 
 /// `GET /blobs/{token}` (filesystem storage only).
 pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), Files> =
@@ -633,9 +656,13 @@ pub const LIST_DEPLOYMENTS: Endpoint<
     .annotate(OpenAPI::Summary("List deployments"));
 
 /// `GET /tenants/{tenant}/deployments/{version}`.
-pub const GET_DEPLOYMENT: Endpoint<Path<DeploymentPath>, response::Ok<DeploymentDetail>, (), Deployments> =
-    Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version")
-        .annotate(OpenAPI::Summary("Get a deployment"));
+pub const GET_DEPLOYMENT: Endpoint<
+    Path<DeploymentPath>,
+    response::Ok<DeploymentDetail>,
+    (),
+    Deployments,
+> = Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version")
+    .annotate(OpenAPI::Summary("Get a deployment"));
 
 /// `GET /tenants/{tenant}/deployments/{version}/config`.
 pub const GET_DEPLOYMENT_CONFIG: Endpoint<
@@ -643,8 +670,13 @@ pub const GET_DEPLOYMENT_CONFIG: Endpoint<
     response::Ok<ResolvedConfig>,
     (),
     Deployments,
-> = Endpoint::get("getDeploymentConfig", "/tenants/:tenant/deployments/:version/config")
-    .annotate(OpenAPI::Summary("Get a deployment's resolved configuration"));
+> = Endpoint::get(
+    "getDeploymentConfig",
+    "/tenants/:tenant/deployments/:version/config",
+)
+.annotate(OpenAPI::Summary(
+    "Get a deployment's resolved configuration",
+));
 
 /// `POST /tenants/{tenant}/deployments/{version}/approve`.
 pub const APPROVE_DEPLOYMENT: Endpoint<
@@ -652,13 +684,23 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
     response::Ok<Deployment>,
     (),
     Deployments,
-> = Endpoint::post("approveDeployment", "/tenants/:tenant/deployments/:version/approve")
-    .annotate(OpenAPI::Summary("Approve a pending deployment"));
+> = Endpoint::post(
+    "approveDeployment",
+    "/tenants/:tenant/deployments/:version/approve",
+)
+.annotate(OpenAPI::Summary("Approve a pending deployment"));
 
 /// `POST /tenants/{tenant}/deployments/{version}/promote`.
-pub const PROMOTE_DEPLOYMENT: Endpoint<Path<DeploymentPath>, response::Ok<Deployment>, (), Deployments> =
-    Endpoint::post("promoteDeployment", "/tenants/:tenant/deployments/:version/promote")
-        .annotate(OpenAPI::Summary("Promote an approved deployment"));
+pub const PROMOTE_DEPLOYMENT: Endpoint<
+    Path<DeploymentPath>,
+    response::Ok<Deployment>,
+    (),
+    Deployments,
+> = Endpoint::post(
+    "promoteDeployment",
+    "/tenants/:tenant/deployments/:version/promote",
+)
+.annotate(OpenAPI::Summary("Promote an approved deployment"));
 
 /// `POST /tenants/{tenant}/deployments/{version}/redeploy`.
 pub const REDEPLOY_DEPLOYMENT: Endpoint<
@@ -666,8 +708,13 @@ pub const REDEPLOY_DEPLOYMENT: Endpoint<
     response::Created<Deployment>,
     (),
     Deployments,
-> = Endpoint::post("redeployDeployment", "/tenants/:tenant/deployments/:version/redeploy")
-    .annotate(OpenAPI::Summary("Create a new deployment from an existing one"));
+> = Endpoint::post(
+    "redeployDeployment",
+    "/tenants/:tenant/deployments/:version/redeploy",
+)
+.annotate(OpenAPI::Summary(
+    "Create a new deployment from an existing one",
+));
 
 // ---------------------------------------------------------------------------
 // Secret DTOs and endpoints
@@ -711,10 +758,10 @@ pub const DELETE_SECRET: Endpoint<Path<SecretPath>, response::NoContent<()>, (),
     Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
         .annotate(OpenAPI::Summary("Delete a secret"));
 
-/// Convenience alias for a path/query-free request body type.
-pub use ruse::NoPayload;
 /// Re-export domain types used by the CLI.
 pub use mttx_domain as domain;
+/// Convenience alias for a path/query-free request body type.
+pub use ruse::NoPayload;
 /// Keep imports used by downstream crates explicit.
 #[allow(unused_imports)]
 use {Actor as _Actor, Bytes as _Bytes};

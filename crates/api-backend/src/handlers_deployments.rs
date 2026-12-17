@@ -5,15 +5,13 @@ use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    Deployments, DeploymentList, DeploymentPath, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
+    DeploymentList, DeploymentPath, Deployments, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
     LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, REDEPLOY_DEPLOYMENT,
     RedeployDeploymentRequest,
 };
 use mttx_config::ResolvedConfig;
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
-use mttx_domain::{
-    Email, FileInfo, SecretName, Sha256, TenantId,
-};
+use mttx_domain::{Email, FileInfo, SecretName, Sha256, TenantId};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
@@ -23,7 +21,9 @@ use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
-        .annotate(OpenAPI::Description("Deployment creation, approval and promotion."))
+        .annotate(OpenAPI::Description(
+            "Deployment creation, approval and promotion.",
+        ))
         .with(create_deployment(Arc::clone(&state)))
         .with(list_deployments(Arc::clone(&state)))
         .with(get_deployment(Arc::clone(&state)))
@@ -115,7 +115,11 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
                 if let Some(Value::String(name)) = map.get("$secret") {
                     match SecretName::parse(name) {
                         Ok(name) => {
-                            if !collected.secrets.iter().any(|(existing, _)| existing == &name) {
+                            if !collected
+                                .secrets
+                                .iter()
+                                .any(|(existing, _)| existing == &name)
+                            {
                                 collected.secrets.push((name, pointer));
                             }
                         }
@@ -207,7 +211,11 @@ async fn ensure_files_present(
             .await
             .map_err(|error| internal(format!("check stored file: {error}")))?;
         if head == Some(file.size) {
-            state.depot.file_record(tenant, file).await.map_err(internal)?;
+            state
+                .depot
+                .file_record(tenant, file)
+                .await
+                .map_err(internal)?;
         } else {
             unresolved.push(file.clone());
         }
@@ -281,7 +289,10 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     .map(|file| Issue {
                         code: "missing-file".to_owned(),
                         pointer: String::new(),
-                        message: format!("file {} ({} bytes) has not been uploaded", file.sha256, file.size),
+                        message: format!(
+                            "file {} ({} bytes) has not been uploaded",
+                            file.sha256, file.size
+                        ),
                     })
                     .collect();
                 let list = unresolved
@@ -310,8 +321,11 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(|error| internal(format!("store configuration: {error}")))?;
 
-            let secrets: Vec<SecretName> =
-                collected.secrets.into_iter().map(|(name, _)| name).collect();
+            let secrets: Vec<SecretName> = collected
+                .secrets
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
             let files: Vec<Sha256> = collected
                 .files
                 .into_iter()
@@ -651,4 +665,3 @@ fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
         }
     })
 }
-

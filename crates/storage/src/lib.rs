@@ -71,11 +71,8 @@ pub trait Storage: Send + Sync {
     fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
 
     /// Start a multipart upload. Unsupported on filesystem storage.
-    async fn multipart_create(
-        &self,
-        key: &str,
-        expect: Expected,
-    ) -> Result<MultipartUpload, Error>;
+    async fn multipart_create(&self, key: &str, expect: Expected)
+    -> Result<MultipartUpload, Error>;
 
     /// Presign one part of a multipart upload.
     fn presign_part(

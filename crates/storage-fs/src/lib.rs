@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
+use futures_util::stream::BoxStream;
 use mttx_storage::{
     Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest, Storage,
     UploadedPart, validate_expected, validate_expires_in, validate_key, validate_part_number,
@@ -179,9 +179,12 @@ impl Storage for FsStorage {
         validate_expected(&expect)?;
 
         let path = self.path_for(key);
-        let parent = path
-            .parent()
-            .ok_or_else(|| Error::backend("write to filesystem storage", invalid_input("key has no parent directory")))?;
+        let parent = path.parent().ok_or_else(|| {
+            Error::backend(
+                "write to filesystem storage",
+                invalid_input("key has no parent directory"),
+            )
+        })?;
 
         fs::create_dir_all(parent)
             .await
@@ -261,7 +264,10 @@ impl Storage for FsStorage {
 
         if let Err(error) = fs::rename(&temp_path, &path).await {
             let _ = fs::remove_file(&temp_path).await;
-            return Err(Error::backend("move filesystem storage file into place", error));
+            return Err(Error::backend(
+                "move filesystem storage file into place",
+                error,
+            ));
         }
 
         Ok(())
@@ -420,10 +426,7 @@ const TEMP_PREFIX: &str = ".mttx-tmp-";
 async fn create_temp_file(directory: &Path) -> io::Result<(PathBuf, fs::File)> {
     for _ in 0..100 {
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = directory.join(format!(
-            "{TEMP_PREFIX}{}-{counter}",
-            std::process::id()
-        ));
+        let path = directory.join(format!("{TEMP_PREFIX}{}-{counter}", std::process::id()));
 
         match fs::OpenOptions::new()
             .write(true)
@@ -656,7 +659,10 @@ mod tests {
             .await
             .expect_err("short body should fail");
         assert!(matches!(error, Error::SizeMismatch { .. }));
-        assert_eq!(storage.get(short_key).await.expect("get should succeed"), None);
+        assert_eq!(
+            storage.get(short_key).await.expect("get should succeed"),
+            None
+        );
 
         let long_key = "tenants/t1/files/sha256/long";
         let error = storage
@@ -671,7 +677,10 @@ mod tests {
             .await
             .expect_err("long body should fail");
         assert!(matches!(error, Error::SizeMismatch { .. }));
-        assert_eq!(storage.get(long_key).await.expect("get should succeed"), None);
+        assert_eq!(
+            storage.get(long_key).await.expect("get should succeed"),
+            None
+        );
         assert!(!has_temp_files(root.path.as_path()));
     }
 
@@ -759,7 +768,9 @@ mod tests {
         );
 
         assert!(matches!(
-            storage.multipart_create("tenants/t1/files/sha256/x", expected.clone()).await,
+            storage
+                .multipart_create("tenants/t1/files/sha256/x", expected.clone())
+                .await,
             Err(Error::Unsupported { .. })
         ));
 
@@ -780,10 +791,15 @@ mod tests {
             Err(Error::Unsupported { .. })
         ));
         assert!(matches!(
-            storage.multipart_complete(&upload, &[UploadedPart {
-                part_number: 1,
-                etag: "etag".to_owned(),
-            }]).await,
+            storage
+                .multipart_complete(
+                    &upload,
+                    &[UploadedPart {
+                        part_number: 1,
+                        etag: "etag".to_owned(),
+                    }]
+                )
+                .await,
             Err(Error::Unsupported { .. })
         ));
         assert!(matches!(

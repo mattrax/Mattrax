@@ -10,10 +10,8 @@ mod node;
 mod resolve;
 mod schema;
 
-pub use diagnostic::{
-    Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span,
-};
-pub use resolve::{AssetPath, resolve, Resolved, SecretRefSite};
+pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
+pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};
 pub use schema::{
-    Asset, ConfigAccount, AssetFile, Ci, GithubRule, ResolvedConfig, Support, TenantConfig, Text,
+    Asset, AssetFile, Ci, ConfigAccount, GithubRule, ResolvedConfig, Support, TenantConfig, Text,
 };

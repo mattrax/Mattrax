@@ -40,7 +40,10 @@ pub fn ask_hidden(prompt: &str) -> Result<String, String> {
 
 /// Run `git config --get <key>`, returning None when unset or unavailable.
 pub fn git_config(key: &str) -> Option<String> {
-    let output = Command::new("git").args(["config", "--get", key]).output().ok()?;
+    let output = Command::new("git")
+        .args(["config", "--get", key])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }

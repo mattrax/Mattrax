@@ -178,7 +178,11 @@ impl Diagnostics {
     pub fn extend(&mut self, other: Diagnostics) {
         self.diagnostics.extend(other.diagnostics);
         for source in other.sources {
-            if !self.sources.iter().any(|existing| existing.path == source.path) {
+            if !self
+                .sources
+                .iter()
+                .any(|existing| existing.path == source.path)
+            {
                 self.sources.push(source);
             }
         }
@@ -241,8 +245,8 @@ impl Diagnostics {
                 continue;
             }
 
-            let mut snippet = Snippet::source(source.source.as_str())
-                .path(file.display().to_string());
+            let mut snippet =
+                Snippet::source(source.source.as_str()).path(file.display().to_string());
 
             if diagnostic.primary.file == *file {
                 let range = byte_range(&diagnostic.primary, source.source.len(), &source.source);
@@ -250,8 +254,7 @@ impl Diagnostics {
             }
             for secondary in &diagnostic.secondary {
                 if secondary.span.file == *file {
-                    let range =
-                        byte_range(&secondary.span, source.source.len(), &source.source);
+                    let range = byte_range(&secondary.span, source.source.len(), &source.source);
                     snippet = snippet.annotation(
                         AnnotationKind::Context
                             .span(range)

@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mttx_depot::{
-    ApiTokenInfo, Caller, Depot, DeploymentApprove, DeploymentCreate, DeploymentPage,
-    DeploymentPromote, Error, LoginVerify, NewDeployment, NewLogin, NewPersonalToken, NewSession,
-    NewTenant, NextSessionTokens, Page, RefreshProof, SecretPut, SessionRefresh, TenantCreate,
-    TenantDelete, TenantRestore,
+    ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
+    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewPersonalToken, NewSession, NewTenant,
+    NextSessionTokens, Page, RefreshProof, SecretPut, SessionRefresh, TenantCreate, TenantDelete,
+    TenantRestore,
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
@@ -131,8 +131,7 @@ fn decode_sha256(value: &str, operation: &'static str) -> Result<Sha256, Error> 
 }
 
 fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
-    u64::try_from(value)
-        .map_err(|_| data_error(operation, format!("invalid file size {value}")))
+    u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
 fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
@@ -157,16 +156,7 @@ fn deployment_from_row(
     active_version: Option<DeploymentVersion>,
     operation: &'static str,
 ) -> Result<Deployment, Error> {
-    let (
-        version,
-        status,
-        base,
-        message,
-        created_at,
-        created_by,
-        approved_at,
-        approved_by,
-    ) = row;
+    let (version, status, base, message, created_at, created_by, approved_at, approved_by) = row;
     let version = parse_version(version, operation)?;
     let status = decode_status(&status, operation)?;
     let base = opt_version(base, operation)?;
@@ -230,9 +220,8 @@ impl SqliteDepot {
             std::fs::create_dir_all(parent).db("create SQLite depot directory")?;
         }
 
-        let is_memory = url == "sqlite::memory:"
-            || url.contains(":memory:")
-            || url.contains("mode=memory");
+        let is_memory =
+            url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
         let max_connections = if is_memory { 1 } else { 5 };
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections)
@@ -422,11 +411,7 @@ impl Depot for SqliteDepot {
             .collect()
     }
 
-    async fn tenant_get_for(
-        &self,
-        email: &Email,
-        id: &TenantId,
-    ) -> Result<Option<Tenant>, Error> {
+    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant";
         let row: Option<TenantRow> = sqlx::query_as(
             "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
@@ -491,29 +476,31 @@ impl Depot for SqliteDepot {
         Ok(TenantDelete::Deleted(tenant))
     }
 
-    async fn tenant_restore(
-        &self,
-        id: &TenantId,
-        email: &Email,
-    ) -> Result<TenantRestore, Error> {
+    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error> {
         const OP: &str = "restore tenant";
         let now = Timestamp::now();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-        let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>)> =
-            sqlx::query_as(
-                "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at, t.purge_started_at
+        let row: Option<(
+            String,
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at, t.purge_started_at
                  FROM tenants t
                  WHERE t.id = ?
                    AND EXISTS (
                        SELECT 1 FROM tenant_accounts ta
                        WHERE ta.tenant_id = t.id AND ta.email = ?
                    )",
-            )
-            .bind(id.as_str())
-            .bind(email.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
+        )
+        .bind(id.as_str())
+        .bind(email.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
         let Some((row_id, name, created_at, active_version, deleted_at, purge_started_at)) = row
         else {
             tx.rollback().await.db(OP)?;
@@ -559,11 +546,7 @@ impl Depot for SqliteDepot {
         Ok(TenantRestore::Restored(tenant))
     }
 
-    async fn tenant_claim_purge(
-        &self,
-        now: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<TenantId>, Error> {
+    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error> {
         const OP: &str = "claim tenant purge";
         let due_before = encode_ts(now.add_days(-30));
         let stale_before = encode_ts(now.add_seconds(-3600));
@@ -661,11 +644,7 @@ impl Depot for SqliteDepot {
         Ok(id)
     }
 
-    async fn login_verify(
-        &self,
-        id: &LoginId,
-        code_hmac: &[u8; 32],
-    ) -> Result<LoginVerify, Error> {
+    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error> {
         const OP: &str = "verify login";
         let now = Timestamp::now();
         let now_text = encode_ts(now);
@@ -704,10 +683,7 @@ impl Depot for SqliteDepot {
             tx.rollback().await.db(OP)?;
             return Ok(LoginVerify::Gone);
         };
-        if used_at.is_some()
-            || decode_ts(&expires_at, OP)? <= now
-            || attempts >= 5
-        {
+        if used_at.is_some() || decode_ts(&expires_at, OP)? <= now || attempts >= 5 {
             tx.rollback().await.db(OP)?;
             return Ok(LoginVerify::Gone);
         }
@@ -1066,10 +1042,7 @@ impl Depot for SqliteDepot {
         }
     }
 
-    async fn personal_token_create(
-        &self,
-        token: NewPersonalToken,
-    ) -> Result<ApiTokenInfo, Error> {
+    async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error> {
         const OP: &str = "create personal token";
         let NewPersonalToken {
             id,
@@ -1248,8 +1221,16 @@ impl Depot for SqliteDepot {
         } = deployment;
         let created_at = Timestamp::now();
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
-        let secret_names: Vec<SecretName> = secrets.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-        let file_hashes: Vec<Sha256> = files.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+        let secret_names: Vec<SecretName> = secrets
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let file_hashes: Vec<Sha256> = files
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let account_emails: Vec<String> = accounts
             .into_iter()
             .map(|email| email.as_str().to_owned())
@@ -1258,11 +1239,12 @@ impl Depot for SqliteDepot {
             .collect();
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-        let updated = sqlx::query("UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?")
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
+        let updated =
+            sqlx::query("UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?")
+                .bind(tenant.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
         if updated.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentCreate::TenantNotFound);
@@ -1294,13 +1276,15 @@ impl Depot for SqliteDepot {
         .db(OP)?;
 
         for email in &account_emails {
-            sqlx::query("INSERT INTO deployment_accounts (tenant_id, version, email) VALUES (?, ?, ?)")
-                .bind(tenant.as_str())
-                .bind(latest_version)
-                .bind(email.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
+            sqlx::query(
+                "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES (?, ?, ?)",
+            )
+            .bind(tenant.as_str())
+            .bind(latest_version)
+            .bind(email.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
         }
 
         if !secret_names.is_empty() {
@@ -1403,37 +1387,33 @@ impl Depot for SqliteDepot {
         };
 
         let rows: Vec<DeploymentRow> = match page.cursor {
-            Some(cursor) => {
-                sqlx::query_as(
-                    "SELECT version, status, base_version, message, created_at, created_by,
+            Some(cursor) => sqlx::query_as(
+                "SELECT version, status, base_version, message, created_at, created_by,
                             approved_at, approved_by
                      FROM deployments
                      WHERE tenant_id = ? AND version < ?
                      ORDER BY version DESC
                      LIMIT ?",
-                )
-                .bind(tenant.as_str())
-                .bind(i64::from(cursor.get()))
-                .bind(fetch_limit)
-                .fetch_all(&self.pool)
-                .await
-                .db(OP)?
-            }
-            None => {
-                sqlx::query_as(
-                    "SELECT version, status, base_version, message, created_at, created_by,
+            )
+            .bind(tenant.as_str())
+            .bind(i64::from(cursor.get()))
+            .bind(fetch_limit)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?,
+            None => sqlx::query_as(
+                "SELECT version, status, base_version, message, created_at, created_by,
                             approved_at, approved_by
                      FROM deployments
                      WHERE tenant_id = ?
                      ORDER BY version DESC
                      LIMIT ?",
-                )
-                .bind(tenant.as_str())
-                .bind(fetch_limit)
-                .fetch_all(&self.pool)
-                .await
-                .db(OP)?
-            }
+            )
+            .bind(tenant.as_str())
+            .bind(fetch_limit)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?,
         };
 
         let mut items = Vec::new();
@@ -1726,15 +1706,8 @@ impl Depot for SqliteDepot {
         .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
-        let Some((
-            status,
-            base_version,
-            message,
-            created_at,
-            created_by,
-            approved_at,
-            approved_by,
-        )) = row
+        let Some((status, base_version, message, created_at, created_by, approved_at, approved_by)) =
+            row
         else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentPromote::NotFound);

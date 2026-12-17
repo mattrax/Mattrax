@@ -44,8 +44,7 @@ impl TenantCaller {
 
 /// Build a raw problem error response.
 pub fn problem_with(problem: Problem, headers: &[(&str, &str)]) -> Errors<()> {
-    let status =
-        StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
     let mut builder = http::Response::builder()
         .status(status)

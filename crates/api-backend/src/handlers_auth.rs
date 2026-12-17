@@ -23,7 +23,9 @@ use crate::state::{ApiState, RATE_WINDOW};
 
 pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
     Group::<Auth>::new()
-        .annotate(OpenAPI::Description("Sign-in, sessions and personal tokens."))
+        .annotate(OpenAPI::Description(
+            "Sign-in, sessions and personal tokens.",
+        ))
         .with(start_login(Arc::clone(&state)))
         .with(verify_login(Arc::clone(&state)))
         .with(refresh_session(Arc::clone(&state)))
@@ -54,7 +56,10 @@ fn start_login(state: Arc<ApiState>) -> Handled<Auth> {
             };
             let email = req.payload.email.clone();
 
-            if let Err(retry) = state.limits.check(&format!("email:{}", email.as_str()), 5, RATE_WINDOW)
+            if let Err(retry) =
+                state
+                    .limits
+                    .check(&format!("email:{}", email.as_str()), 5, RATE_WINDOW)
             {
                 let retry = retry.to_string();
                 return Err(problem_with(
@@ -142,11 +147,8 @@ fn verify_login(state: Arc<ApiState>) -> Handled<Auth> {
                     let access_id = TokenId::generate();
                     let refresh_secret = crypto::generate_secret();
                     let access_secret = crypto::generate_secret();
-                    let refresh_token = crypto::format_token(
-                        TokenPrefix::Refresh,
-                        &refresh_id,
-                        &refresh_secret,
-                    );
+                    let refresh_token =
+                        crypto::format_token(TokenPrefix::Refresh, &refresh_id, &refresh_secret);
                     let access_token =
                         crypto::format_token(TokenPrefix::Access, &access_id, &access_secret);
                     let session_expires_at = now.add_days(30);
@@ -222,16 +224,10 @@ fn refresh_session(state: Arc<ApiState>) -> Handled<Auth> {
             let next_access_id = TokenId::generate();
             let next_refresh_secret = crypto::generate_secret();
             let next_access_secret = crypto::generate_secret();
-            let refresh_token = crypto::format_token(
-                TokenPrefix::Refresh,
-                &next_refresh_id,
-                &next_refresh_secret,
-            );
-            let access_token = crypto::format_token(
-                TokenPrefix::Access,
-                &next_access_id,
-                &next_access_secret,
-            );
+            let refresh_token =
+                crypto::format_token(TokenPrefix::Refresh, &next_refresh_id, &next_refresh_secret);
+            let access_token =
+                crypto::format_token(TokenPrefix::Access, &next_access_id, &next_access_secret);
             let access_expires_at = now.add_minutes(15);
             let refresh_expires_at = now.add_days(30);
 
@@ -405,4 +401,3 @@ fn delete_token(state: Arc<ApiState>) -> Handled<Auth> {
         }
     })
 }
-

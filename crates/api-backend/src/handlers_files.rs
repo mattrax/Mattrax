@@ -7,11 +7,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use mttx_api::{
-    ABORT_FILE_UPLOAD, COMPLETE_FILE_UPLOAD, CREATE_FILE_DOWNLOADS, CREATE_FILE_UPLOADS,
-    CREATE_FILE_UPLOAD_PARTS, CompleteFileUploadRequest, CreateFileDownloadsRequest,
+    ABORT_FILE_UPLOAD, COMPLETE_FILE_UPLOAD, CREATE_FILE_DOWNLOADS, CREATE_FILE_UPLOAD_PARTS,
+    CREATE_FILE_UPLOADS, CompleteFileUploadRequest, CreateFileDownloadsRequest,
     CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsResponse, DOWNLOAD_BLOB, Files,
-    UPLOAD_BLOB,
+    CreateFileUploadsResponse, DOWNLOAD_BLOB, Files, UPLOAD_BLOB,
 };
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
@@ -35,7 +34,9 @@ const MAX_PARTS: u64 = 10_000;
 
 pub fn files(state: Arc<ApiState>) -> Group<Files> {
     Group::<Files>::new()
-        .annotate(OpenAPI::Description("File uploads, downloads and signed blob routes."))
+        .annotate(OpenAPI::Description(
+            "File uploads, downloads and signed blob routes.",
+        ))
         .with(create_file_uploads(Arc::clone(&state)))
         .with(create_file_upload_parts(Arc::clone(&state)))
         .with(complete_file_upload(Arc::clone(&state)))
@@ -475,10 +476,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
             let bridge = futures_util::stream::unfold(req.payload, |mut body| async move {
                 match body.chunk().await {
                     Some(Ok(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), body)),
-                    Some(Err(error)) => Some((
-                        Err(std::io::Error::other(error.to_string())),
-                        body,
-                    )),
+                    Some(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), body)),
                     None => None,
                 }
             });
@@ -550,4 +548,3 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
         }
     })
 }
-
