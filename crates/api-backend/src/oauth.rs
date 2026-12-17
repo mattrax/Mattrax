@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -26,6 +26,7 @@ use url::Url;
 
 use crate::auth::{PublicLayer, append_query, client_ip, percent_encode};
 use crate::crypto::{self, TokenPrefix};
+use crate::expiring::ExpiringMap;
 use crate::state::{ApiState, RATE_WINDOW};
 
 const CLIENT_WEB: &str = "mttx-web";
@@ -43,9 +44,9 @@ const SESSION_DAYS: i64 = 30;
 
 pub struct OAuthService {
     pub(crate) public_client: reqwest::Client,
-    pub(crate) cache: Mutex<HashMap<String, (Instant, ClientInfo)>>,
-    pub(crate) passkey_challenges: Mutex<HashMap<String, (Instant, PasskeyChallenge)>>,
-    pub(crate) sso_replays: Mutex<HashMap<String, Instant>>,
+    pub(crate) cache: ExpiringMap<String, ClientInfo>,
+    pub(crate) passkey_challenges: ExpiringMap<String, PasskeyChallenge>,
+    pub(crate) sso_replays: ExpiringMap<String, ()>,
 }
 
 pub(crate) enum PasskeyChallenge {
@@ -72,9 +73,9 @@ impl OAuthService {
             .unwrap_or(false);
         Self {
             public_client: build_client(allow_private),
-            cache: Mutex::new(HashMap::new()),
-            passkey_challenges: Mutex::new(HashMap::new()),
-            sso_replays: Mutex::new(HashMap::new()),
+            cache: ExpiringMap::new(1024),
+            passkey_challenges: ExpiringMap::new(4096),
+            sso_replays: ExpiringMap::new(8192),
         }
     }
 }
@@ -425,15 +426,8 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
 async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, String> {
     let url = validate_client_id_cimd(client_id)?;
     {
-        let cache = state
-            .oauth
-            .cache
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some((stored_at, info)) = cache.get(client_id)
-            && stored_at.elapsed() < CIMD_CACHE_TTL
-        {
-            return Ok(info.clone());
+        if let Some(info) = state.oauth.cache.get(&client_id.to_owned(), state.now()) {
+            return Ok(info);
         }
     }
     let mut response = state
@@ -506,12 +500,13 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
         native_loopback: false,
         is_builtin: false,
     };
-    let mut cache = state
-        .oauth
-        .cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    cache.insert(client_id.to_owned(), (Instant::now(), info.clone()));
+    let now = state.now();
+    state.oauth.cache.insert(
+        client_id.to_owned(),
+        info.clone(),
+        now.add_seconds(CIMD_CACHE_TTL.as_secs() as i64),
+        now,
+    );
     Ok(info)
 }
 

@@ -1,7 +1,7 @@
 //! Authorization-server UI API: browser sessions, email codes, passkeys and consent.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,8 +13,8 @@ use mttx_api::{
 };
 use mttx_depot::{LoginVerify, NewLogin, NewSession, SessionRecord};
 use mttx_domain::{
-    Email, LoginId, NewPasskey, OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus,
-    SessionId, SessionKind, SessionPrincipal,
+    Email, LoginId, NewPasskey, OAuthClientSource, OAuthRequestRecord, SessionId, SessionKind,
+    SessionPrincipal,
 };
 use passkey_auth::{
     AuthenticationResponse, CosePublicKey, CredentialId, PasskeyCredential, RegistrationResponse,
@@ -494,14 +494,13 @@ fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
                     )
                 }
             };
-            {
-                let mut challenges = state
-                    .oauth
-                    .passkey_challenges
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                challenges.insert(challenge_id, (Instant::now(), challenge));
-            }
+            let now = state.now();
+            state.oauth.passkey_challenges.insert(
+                challenge_id,
+                challenge,
+                now.add_seconds(PASSKEY_TTL_SECONDS as i64),
+                now,
+            );
             Ok::<_, Errors<()>>(Responses::raw(raw_json(StatusCode::OK, &response, &[])))
         }
     })
@@ -557,22 +556,16 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                 .map_err(|_| bad_request("invalid-request", "request body must be JSON"))?;
             let (challenge_id, response_value) = parse_passkey_verify(&value)
                 .map_err(|message| bad_request("invalid-request", message))?;
-            let challenge = {
-                let mut challenges = state
-                    .oauth
-                    .passkey_challenges
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                challenges
-                    .remove(&challenge_id)
-                    .map(|(_, challenge)| challenge)
-            }
-            .ok_or_else(|| {
-                bad_request(
-                    "invalid-challenge",
-                    "the passkey challenge is missing or already used",
-                )
-            })?;
+            let challenge = state
+                .oauth
+                .passkey_challenges
+                .remove(&challenge_id, state.now())
+                .ok_or_else(|| {
+                    bad_request(
+                        "invalid-challenge",
+                        "the passkey challenge is missing or already used",
+                    )
+                })?;
             let webauthn = webauthn_for(&state, &headers)?;
             match challenge {
                 PasskeyChallenge::Register {

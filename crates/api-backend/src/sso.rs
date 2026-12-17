@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,7 +13,7 @@ use mttx_api::{
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
 use mttx_config_schema::{SsoProtocol, Text};
-use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId};
+use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
@@ -33,6 +33,15 @@ use crate::oauth::{parse_form, redirect_response};
 use crate::state::ApiState;
 
 const STATE_TTL_SECONDS: i64 = 600;
+
+fn system_time(timestamp: Timestamp) -> SystemTime {
+    let seconds = timestamp.unix_timestamp();
+    if seconds >= 0 {
+        UNIX_EPOCH + Duration::from_secs(seconds as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs())
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ResolvedSaml {
@@ -759,7 +768,7 @@ async fn acs_inner(
             relay_state: Some(relay_state),
             tracker: None,
             expected_destination: &acs_url,
-            now: SystemTime::now(),
+            now: system_time(state.now()),
             clock_skew: Duration::from_secs(60),
             replay_cache: None,
             replay_mode: ReplayMode::All,
@@ -768,15 +777,14 @@ async fn acs_inner(
         .map_err(|error| error.to_string())?;
     {
         let assertion_id = identity.assertion_id().to_owned();
-        let mut replays = state
-            .oauth
-            .sso_replays
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if replays.contains_key(&assertion_id) {
+        let now = state.now();
+        if !state.oauth.sso_replays.insert_if_absent(
+            assertion_id,
+            now.add_seconds(STATE_TTL_SECONDS),
+            now,
+        ) {
             return Err("SAML assertion replay detected".to_owned());
         }
-        replays.insert(assertion_id, Instant::now());
     }
     let attr = |name: &str| -> Option<String> {
         identity
