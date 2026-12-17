@@ -7,29 +7,6 @@
 #[macro_export]
 macro_rules! oauth_depot_sql {
     ($pool:ty, $row:ty) => {
-        async fn token_session_id_sql(
-            pool: &$pool,
-            table: &str,
-            id: &TokenId,
-            secret_sha256: &[u8; 32],
-        ) -> Result<Option<SessionId>, Error> {
-            const OP: &str = "find session for token";
-            let row: Option<(String, Vec<u8>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT session_id, secret_sha256 FROM {table} WHERE id = ?"
-            )))
-            .bind(id.as_str())
-            .fetch_optional(pool)
-            .await
-            .db(OP)?;
-            let Some((session_id, stored)) = row else {
-                return Ok(None);
-            };
-            if !constant_time_eq(&stored, secret_sha256) {
-                return Ok(None);
-            }
-            SessionId::parse(&session_id).db(OP).map(Some)
-        }
-
         async fn token_session_sql(
             pool: &$pool,
             table: &str,
