@@ -431,7 +431,7 @@ where
     E: sqlx::Executor<'e, Database = MySql>,
 {
     let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND id = ?");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -454,7 +454,7 @@ where
     let sql = format!(
         "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -474,7 +474,7 @@ where
     E: sqlx::Executor<'e, Database = MySql>,
 {
     let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id.as_str())
         .fetch_optional(executor)
         .await
@@ -1042,7 +1042,7 @@ where
 {
     let sql =
         format!("SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND id = ?");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -1065,7 +1065,7 @@ where
     let sql = format!(
         "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND udid = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(udid)
         .fetch_optional(executor)
@@ -1090,7 +1090,7 @@ where
         "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
          WHERE tenant_id = ? AND device_id = ? AND user_id = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(device_id)
         .bind(user_id)
@@ -1115,7 +1115,7 @@ where
         "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
          WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -1138,7 +1138,7 @@ where
     let sql = format!(
         "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -1161,7 +1161,7 @@ where
     let sql = format!(
         "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -1217,7 +1217,7 @@ impl MysqlDepot {
                 continue;
             }
             let mut tx = self.pool.begin().await.db(OP)?;
-            sqlx::raw_sql(sql).execute(&mut *tx).await.db(OP)?;
+            sqlx::raw_sql(*sql).execute(&mut *tx).await.db(OP)?;
             sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
                 .bind(*version)
                 .bind(encode_ts(Timestamp::now()))
@@ -1551,7 +1551,7 @@ impl Depot for MysqlDepot {
             "tenant_accounts",
         ] {
             let sql = format!("DELETE FROM {table} WHERE tenant_id = ?");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id.as_str())
                 .execute(&mut *tx)
                 .await
@@ -2293,7 +2293,9 @@ impl Depot for MysqlDepot {
                  WHERE tenant_id = ? AND sha256 IN ({})",
                 placeholders(file_hashes.len())
             );
-            let mut query = sqlx::query(&sql).bind(latest_version).bind(tenant.as_str());
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(latest_version)
+                .bind(tenant.as_str());
             for hash in &file_hashes {
                 query = query.bind(hash.as_hex());
             }
@@ -2786,7 +2788,8 @@ impl Depot for MysqlDepot {
             "SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN ({})",
             placeholders(hashes.len())
         );
-        let mut query = sqlx::query_scalar::<_, Text>(&sql).bind(tenant.as_str());
+        let mut query =
+            sqlx::query_scalar::<_, Text>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
         for hash in hashes {
             query = query.bind(hash.as_hex());
         }
@@ -3124,7 +3127,7 @@ impl Depot for MysqlDepot {
              WHERE token_sha256 = ? AND csr_public_key_sha256 = ?
              ORDER BY created_at DESC, id DESC LIMIT 1"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(token_sha256.to_vec())
             .bind(csr_key)
             .fetch_optional(&self.pool)
@@ -3323,7 +3326,7 @@ impl Depot for MysqlDepot {
             sql.push_str(" AND id > ?");
         }
         sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = sqlx::query(&sql).bind(tenant.as_str());
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
         if let Some(mode) = filter.mode {
             query = query.bind(mode.as_str());
         }
@@ -3787,7 +3790,7 @@ impl Depot for MysqlDepot {
             "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates
              WHERE issuer_id = ? AND serial = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(issuer_id)
             .bind(serial)
             .fetch_optional(&self.pool)
@@ -4370,7 +4373,7 @@ impl Depot for MysqlDepot {
         let sql = format!(
             "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE certificate_id = ? LIMIT 1"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(certificate_id)
             .fetch_optional(&self.pool)
             .await
@@ -4405,7 +4408,7 @@ impl Depot for MysqlDepot {
             sql.push_str(" AND id > ?");
         }
         sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = sqlx::query(&sql).bind(tenant.as_str());
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
         if let Some(state) = filter.state {
             query = query.bind(state.as_str());
         }
@@ -4791,7 +4794,7 @@ impl Depot for MysqlDepot {
             "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
              WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
             .bind(device_id)
             .fetch_all(&self.pool)
@@ -4870,7 +4873,7 @@ impl Depot for MysqlDepot {
         let sql = format!(
             "SELECT {APPLE_ENROLLMENT_COLUMNS} FROM apple_enrollments WHERE token_sha256 = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(token_sha256.as_slice())
             .fetch_optional(&self.pool)
             .await
@@ -4938,7 +4941,7 @@ impl Depot for MysqlDepot {
         let sql = format!(
             "SELECT {APPLE_SCEP_COLUMNS} FROM apple_scep_challenges WHERE challenge_sha256 = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(challenge_sha256.as_slice())
             .fetch_one(&mut *tx)
             .await
@@ -4955,7 +4958,7 @@ impl Depot for MysqlDepot {
              WHERE tenant_id = ? AND is_current = 1
              ORDER BY generation DESC LIMIT 1"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -4971,7 +4974,7 @@ impl Depot for MysqlDepot {
             "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
              WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
             .fetch_all(&self.pool)
             .await
@@ -5067,7 +5070,7 @@ impl Depot for MysqlDepot {
         let sql = format!(
             "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates WHERE serial = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(serial)
             .fetch_optional(&self.pool)
             .await
@@ -5241,7 +5244,7 @@ impl Depot for MysqlDepot {
              WHERE tenant_id = ? AND device_id = ?
              ORDER BY created_at ASC, id ASC"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
             .bind(device_id)
             .fetch_all(&self.pool)
@@ -5327,7 +5330,7 @@ impl Depot for MysqlDepot {
             "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests
              WHERE tenant_id = ? ORDER BY created_at DESC, id DESC"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
             .fetch_all(&self.pool)
             .await

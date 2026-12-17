@@ -763,13 +763,13 @@ fn normalize_email(raw: &str) -> Result<String, ServiceError> {
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], ServiceError> {
     let mut out = [0u8; N];
-    getrandom::getrandom(&mut out).map_err(|_| internal_error())?;
+    getrandom::fill(&mut out).map_err(|_| internal_error())?;
     Ok(out)
 }
 
 fn random_token(len: usize) -> Result<String, ServiceError> {
     let mut bytes = vec![0u8; len];
-    getrandom::getrandom(&mut bytes).map_err(|_| internal_error())?;
+    getrandom::fill(&mut bytes).map_err(|_| internal_error())?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

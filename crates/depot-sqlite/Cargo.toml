@@ -16,7 +16,7 @@ android-dm-declarations = { path = "../android-dm-declarations" }
 android-dm-policy = { path = "../android-dm-policy" }
 android-dm-protocol = { path = "../android-dm-protocol" }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

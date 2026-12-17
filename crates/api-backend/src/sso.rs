@@ -653,9 +653,9 @@ fn start(state: Arc<ApiState>) -> Handled<Sso> {
 }
 
 fn rand_bytes(len: usize) -> Vec<u8> {
-    use rand::RngCore as _;
+    use rand::Rng as _;
     let mut bytes = vec![0u8; len];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes
 }
 

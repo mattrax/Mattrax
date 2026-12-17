@@ -5,13 +5,12 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chacha20poly1305::aead::{Aead, AeadCore, Payload};
+use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use mttx_domain::{Envelope, LoginId, SecretName, TenantId, TokenId};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 use sha2::{Digest, Sha256};
 
 const KEY_LEN: usize = 32;
@@ -118,7 +117,7 @@ impl SecretCrypto {
                 })?;
             }
             let mut key = [0u8; KEY_LEN];
-            OsRng.fill_bytes(&mut key);
+            rand::rng().fill_bytes(&mut key);
             let encoded = STANDARD.encode(key);
             std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
                 path: path.clone(),
@@ -162,7 +161,7 @@ impl SecretCrypto {
         name: &SecretName,
         plaintext: &str,
     ) -> Result<Envelope, CryptoError> {
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let nonce = random_nonce();
         let aad = format!("{tenant}\0{name}");
         let ciphertext = self
             .cipher()
@@ -205,11 +204,8 @@ impl SecretCrypto {
         let nonce = STANDARD
             .decode(&envelope.nonce)
             .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
-        if nonce.len() != NONCE_LEN {
-            return Err(CryptoError::InvalidEnvelope(
-                "nonce has the wrong length".to_owned(),
-            ));
-        }
+        let nonce = XNonce::try_from(nonce.as_slice())
+            .map_err(|_| CryptoError::InvalidEnvelope("nonce has the wrong length".to_owned()))?;
         let ciphertext = STANDARD
             .decode(&envelope.ciphertext)
             .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
@@ -217,7 +213,7 @@ impl SecretCrypto {
         let plaintext = self
             .cipher()
             .decrypt(
-                XNonce::from_slice(&nonce),
+                &nonce,
                 Payload {
                     msg: &ciphertext,
                     aad: aad.as_bytes(),
@@ -230,7 +226,7 @@ impl SecretCrypto {
 
     /// Encrypt arbitrary bytes under a purpose string (used for PKI private keys).
     pub fn encrypt_bytes(&self, purpose: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let nonce = random_nonce();
         let ciphertext = self
             .cipher()
             .encrypt(
@@ -258,9 +254,11 @@ impl SecretCrypto {
             ));
         }
         let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
+        let nonce = XNonce::try_from(nonce)
+            .map_err(|_| CryptoError::InvalidEnvelope("nonce has the wrong length".to_owned()))?;
         self.cipher()
             .decrypt(
-                XNonce::from_slice(nonce),
+                &nonce,
                 Payload {
                     msg: ciphertext,
                     aad: purpose.as_bytes(),
@@ -272,8 +270,8 @@ impl SecretCrypto {
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
         let key = self.derive_key(b"mattrax login code v1");
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
+        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
+            .expect("HMAC accepts keys of any length");
         mac.update(login_id.as_str().as_bytes());
         mac.update(&[0]);
         mac.update(code.as_bytes());
@@ -295,8 +293,8 @@ impl SecretCrypto {
     /// Sign arbitrary bytes with an HMAC key derived for `purpose`.
     pub fn hmac(&self, purpose: &[u8], message: &[u8]) -> [u8; 32] {
         let key = self.derive_key(purpose);
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
+        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
+            .expect("HMAC accepts keys of any length");
         mac.update(message);
         mac.finalize().into_bytes().into()
     }
@@ -304,8 +302,8 @@ impl SecretCrypto {
     /// Verify an HMAC using constant-time comparison.
     pub fn hmac_verify(&self, purpose: &[u8], message: &[u8], expected: &[u8]) -> bool {
         let key = self.derive_key(purpose);
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts keys of any length");
+        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
+            .expect("HMAC accepts keys of any length");
         mac.update(message);
         mac.verify_slice(expected).is_ok()
     }
@@ -349,7 +347,7 @@ impl TokenPrefix {
 /// Generate a random 32-byte secret encoded as lowercase base32.
 pub fn generate_secret() -> String {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     base32_encode(&bytes)
 }
 
@@ -382,7 +380,7 @@ pub fn hash_secret(secret: &str) -> [u8; 32] {
 
 /// Generate a six-digit login code.
 pub fn generate_login_code() -> String {
-    let value = OsRng.next_u32() % 1_000_000;
+    let value = rand::random::<u32>() % 1_000_000;
     format!("{value:06}")
 }
 
@@ -405,8 +403,14 @@ pub fn encode_standard(bytes: &[u8]) -> String {
 /// Generate a random 32-byte key (used in tests and tooling).
 pub fn random_key() -> [u8; KEY_LEN] {
     let mut key = [0u8; KEY_LEN];
-    OsRng.fill_bytes(&mut key);
+    rand::rng().fill_bytes(&mut key);
     key
+}
+
+fn random_nonce() -> XNonce {
+    let mut bytes = [0u8; NONCE_LEN];
+    rand::rng().fill_bytes(&mut bytes);
+    XNonce::from(bytes)
 }
 
 fn base32_encode(bytes: &[u8]) -> String {

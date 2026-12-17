@@ -309,8 +309,8 @@ fn cert_rep(
     inner_content: &[u8],
 ) -> Result<Vec<u8>> {
     let mut server_nonce = [0u8; 16];
-    use rand::RngCore as _;
-    rand::rngs::OsRng.fill_bytes(&mut server_nonce);
+    use rand::Rng as _;
+    rand::rng().fill_bytes(&mut server_nonce);
     let encrypted = apple_certs::cms_enveloped_encrypt(inner_content, recipient_cert)
         .map_err(|error| ScepError::new(format!("could not encrypt SCEP response: {error}")))?;
     let mut attributes = vec![

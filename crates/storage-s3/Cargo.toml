@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 futures-channel = { version = "0.3", features = ["sink", "std"] }
 futures-core = "0.3"
@@ -21,5 +21,5 @@ jiff = "1"
 mttx-storage.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
-sha2 = "0.10"
+sha2 = "0.11"
 url = "2"

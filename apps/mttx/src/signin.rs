@@ -4,8 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_client::{Client, DeviceTokenOutcome, StoredCredential};
 use mttx_domain::Timestamp;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -16,7 +15,7 @@ const CLIENT_ID: &str = "mttx-cli";
 
 fn random_b64(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buffer);
+    rand::rng().fill_bytes(&mut buffer);
     URL_SAFE_NO_PAD.encode(buffer)
 }
 

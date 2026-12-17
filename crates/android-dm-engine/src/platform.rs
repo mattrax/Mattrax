@@ -701,8 +701,9 @@ impl Platform for FakePlatform {
         } else {
             KeyBacking::Software
         };
+        use p256::elliptic_curve::Generate as _;
         use p256::pkcs8::EncodePublicKey as _;
-        let signing_key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let signing_key = p256::ecdsa::SigningKey::generate();
         let public_key_spki = signing_key
             .verifying_key()
             .to_public_key_der()

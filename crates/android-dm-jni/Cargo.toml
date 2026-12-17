@@ -19,7 +19,7 @@ unwrap_used = "warn"
 [dependencies]
 async-trait = "0.1"
 android-dm-engine = { path = "../android-dm-engine" }
-base64 = "0.22"
+base64 = "0.23"
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

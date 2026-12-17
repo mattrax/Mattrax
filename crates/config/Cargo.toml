@@ -12,8 +12,7 @@ workspace = true
 annotate-snippets = "0.12"
 android-dm-policy = { path = "../android-dm-policy" }
 apple-dm-policy = { path = "../apple-dm-policy" }
-base64 = "0.22"
-serde_norway = "0.9"
+base64 = "0.23"
 mttx-domain = { workspace = true }
 saphyr = "0.4"
 serde = { version = "1", features = ["derive"] }

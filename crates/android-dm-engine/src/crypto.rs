@@ -8,8 +8,7 @@ use std::io::Cursor;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 use rustls::pki_types::CertificateDer;
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::FromDer;
@@ -30,7 +29,7 @@ pub fn b64_encode(bytes: &[u8]) -> String {
 /// Random bytes encoded as unpadded base64url.
 pub fn random_token(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buffer);
+    rand::rng().fill_bytes(&mut buffer);
     b64url_encode(&buffer)
 }
 

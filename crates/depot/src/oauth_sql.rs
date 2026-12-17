@@ -14,9 +14,9 @@ macro_rules! oauth_depot_sql {
             secret_sha256: &[u8; 32],
         ) -> Result<Option<SessionId>, Error> {
             const OP: &str = "find session for token";
-            let row: Option<(String, Vec<u8>)> = sqlx::query_as(&format!(
+            let row: Option<(String, Vec<u8>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT session_id, secret_sha256 FROM {table} WHERE id = ?"
-            ))
+            )))
             .bind(id.as_str())
             .fetch_optional(pool)
             .await
@@ -36,9 +36,9 @@ macro_rules! oauth_depot_sql {
             value: &str,
         ) -> Result<Option<OAuthRequestRecord>, Error> {
             const OP: &str = "find oauth request";
-            let row = sqlx::query(&format!(
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
-            ))
+            )))
             .bind(value)
             .fetch_optional(pool)
             .await
@@ -52,9 +52,9 @@ macro_rules! oauth_depot_sql {
             hash: &[u8; 32],
         ) -> Result<Option<OAuthRequestRecord>, Error> {
             const OP: &str = "find oauth request";
-            let row = sqlx::query(&format!(
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
-            ))
+            )))
             .bind(hash.to_vec())
             .fetch_optional(pool)
             .await

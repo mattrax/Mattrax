@@ -17,8 +17,7 @@ use mttx_domain::{
     NewOAuthClient, NewOAuthRequest, OAuthClientRecord, OAuthClientSource, OAuthRequestRecord,
     OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId,
 };
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng as _;
 use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -628,7 +627,7 @@ fn valid_pkce_challenge(value: &str) -> bool {
 fn issue_user_code() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes
         .iter()
         .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)

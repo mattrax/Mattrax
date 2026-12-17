@@ -9,9 +9,9 @@ publish = false
 workspace = true
 
 [dependencies]
-aes = "0.8"
-base64 = "0.22"
-cbc = { version = "0.1", features = ["alloc"] }
+aes = "0.9"
+base64 = "0.23"
+cbc = { version = "0.2", features = ["alloc"] }
 der = { version = "0.8", features = ["alloc", "pem", "std"] }
 getrandom = { version = "0.4", features = ["std", "sys_rng", "wasm_js"] }
 pkcs1 = { version = "0.8", features = ["alloc", "pem"] }

@@ -1,6 +1,5 @@
 use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::generic_array::GenericArray;
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 
 use crate::ber::{self, Tlv};
 use crate::crypto::{self, DigestAlg};
@@ -800,39 +799,27 @@ pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -
 }
 
 fn aes128_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    let encryptor = cbc::Encryptor::<aes::Aes128>::new(
-        GenericArray::from_slice(key),
-        GenericArray::from_slice(iv),
-    );
-    encryptor.encrypt_padded_vec_mut::<Pkcs7>(data)
+    let encryptor = cbc::Encryptor::<aes::Aes128>::new(key.into(), iv.into());
+    encryptor.encrypt_padded_vec::<Pkcs7>(data)
 }
 
 fn aes128_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
-    let decryptor = cbc::Decryptor::<aes::Aes128>::new(
-        GenericArray::from_slice(key),
-        GenericArray::from_slice(iv),
-    );
+    let decryptor = cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into());
     decryptor
-        .decrypt_padded_vec_mut::<Pkcs7>(data)
+        .decrypt_padded_vec::<Pkcs7>(data)
         .map_err(|_| Error::Crypto("AES-128-CBC padding error".into()))
 }
 
 fn aes192_decrypt(key: &[u8; 24], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
-    let decryptor = cbc::Decryptor::<aes::Aes192>::new(
-        GenericArray::from_slice(key),
-        GenericArray::from_slice(iv),
-    );
+    let decryptor = cbc::Decryptor::<aes::Aes192>::new(key.into(), iv.into());
     decryptor
-        .decrypt_padded_vec_mut::<Pkcs7>(data)
+        .decrypt_padded_vec::<Pkcs7>(data)
         .map_err(|_| Error::Crypto("AES-192-CBC padding error".into()))
 }
 
 fn aes256_decrypt(key: &[u8; 32], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>> {
-    let decryptor = cbc::Decryptor::<aes::Aes256>::new(
-        GenericArray::from_slice(key),
-        GenericArray::from_slice(iv),
-    );
+    let decryptor = cbc::Decryptor::<aes::Aes256>::new(key.into(), iv.into());
     decryptor
-        .decrypt_padded_vec_mut::<Pkcs7>(data)
+        .decrypt_padded_vec::<Pkcs7>(data)
         .map_err(|_| Error::Crypto("AES-256-CBC padding error".into()))
 }
