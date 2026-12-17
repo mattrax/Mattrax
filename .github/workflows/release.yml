@@ -14,15 +14,16 @@ name: Build and release
 # - Google Play: the signed AAB is uploaded on pushes to main (internal track)
 #   or when workflow_dispatch sets publish_play_store=true (choose a track).
 #
-# The five Rust targets and the Android JNI library are cross-compiled
-# concurrently in the "Build binaries" job using GitHub Actions parallel steps:
+# Each Rust target and the Android JNI library are cross-compiled concurrently
+# on its own Linux runner:
 #   Linux x86_64/aarch64   cargo-zigbuild (glibc 2.17 baseline)
 #   macOS x86_64/aarch64   cargo-zigbuild (zig's libSystem stubs, no Apple SDK)
 #   Windows x86_64 (MSVC)  cargo-xwin
 #   Android arm64/armv7/x86_64  cargo-ndk `android-dm-jni`
 #
-# The APK job consumes those prebuilt JNI libraries from the binaries
-# artifact, just like the Docker image job bundles the prebuilt Linux binary.
+# The Android job builds the JNI libraries and then the signed APK in the same
+# workspace, so it does not wait for the other target builds. The package job
+# only gathers the target artifacts for the Docker image and release jobs.
 #
 # Required repository setup: make the ghcr.io/mattrax/mattrax package public
 # once after its first publish.
@@ -60,8 +61,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Five target builds run concurrently on a 4-core runner.
-  CARGO_BUILD_JOBS: "2"
+  # Each build/check job gets its own 4-core runner.
+  CARGO_BUILD_JOBS: "4"
   RUST_BACKTRACE: "1"
   # Pin the release toolchain so published binaries come from a known compiler.
   RUST_TOOLCHAIN: "1.100.1"
@@ -131,18 +132,77 @@ jobs:
         run: cargo test --workspace --locked
 
   build:
-    name: Build binaries
+    name: Build ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       # Only x86_64 Windows is released; downloading the arm64 CRT/SDK too
       # roughly doubles the cargo-xwin cache size and download time.
       XWIN_ARCH: x86_64
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag_version: ${{ steps.version.outputs.tag_version }}
-      short: ${{ steps.version.outputs.short }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            slug: linux-x86_64
+            kind: linux
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: clang lld python3-venv
+            zig: true
+            web: true
+            macos: false
+            windows: false
+            docker_arch: linux-amd64
+          - name: Linux aarch64
+            slug: linux-aarch64
+            kind: linux
+            target: aarch64-unknown-linux-gnu
+            rust_targets: aarch64-unknown-linux-gnu
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: clang lld python3-venv
+            zig: true
+            web: true
+            macos: false
+            windows: false
+            docker_arch: linux-arm64
+          - name: macOS x86_64
+            slug: macos-x86_64
+            kind: macos
+            target: x86_64-apple-darwin
+            rust_targets: x86_64-apple-darwin
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: clang lld python3-venv
+            zig: true
+            web: false
+            macos: true
+            windows: false
+            docker_arch: ""
+          - name: macOS aarch64
+            slug: macos-aarch64
+            kind: macos
+            target: aarch64-apple-darwin
+            rust_targets: aarch64-apple-darwin
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: clang lld python3-venv
+            zig: true
+            web: false
+            macos: true
+            windows: false
+            docker_arch: ""
+          - name: Windows x86_64
+            slug: windows-x86_64
+            kind: windows
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            tools: cargo-xwin@0.25.0
+            apt_packages: clang lld zip
+            zig: false
+            web: false
+            macos: false
+            windows: true
+            docker_arch: ""
     steps:
       # Runs before checkout so git gets parallel checkout; apt-update also
       # primes the package index for the cross-compilation tool install below.
@@ -155,254 +215,168 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Resolve version
+        run: bash .github/scripts/resolve-version.sh
+
+      - if: matrix.web
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.21.0
           run_install: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: matrix.web
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: pnpm
 
-      - name: Install web dependencies
+      - if: matrix.web
+        name: Install web dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build web UI
+      - if: matrix.web
+        name: Build web UI
         run: pnpm build
-
-      - name: Resolve version
-        id: version
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-
-          workspace_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [ -z "$workspace_version" ]; then
-            echo "::error::Could not read [workspace.package] version from Cargo.toml"
-            exit 1
-          fi
-
-          short="$(printf '%s' "$SHA" | cut -c1-7)"
-          tag_version="$workspace_version"
-          prerelease=false
-
-          if [ "$REF_TYPE" = "tag" ]; then
-            case "$REF_NAME" in
-              v*) ;;
-              *)
-                echo "::error::Release tags must start with 'v' (got '$REF_NAME')"
-                exit 1
-                ;;
-            esac
-            tag_version="${REF_NAME#v}"
-            if [ "$tag_version" != "$workspace_version" ]; then
-              echo "::error::Tag '$REF_NAME' does not match [workspace.package] version '$workspace_version' in Cargo.toml"
-              exit 1
-            fi
-            version="$tag_version"
-            case "$version" in
-              *-*) prerelease=true ;;
-            esac
-          else
-            version="${workspace_version}+sha.${short}"
-          fi
-
-          {
-            echo "version=$version"
-            echo "tag_version=$tag_version"
-            echo "short=$short"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
-          echo "MATTRAX_VERSION=$version" >> "$GITHUB_ENV"
-          echo "Building version $version (tag version: $tag_version, prerelease: $prerelease)"
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-
-      - name: Install Android NDK
-        run: |
-          set -euo pipefail
-          sdkmanager --install "ndk;$ANDROID_NDK_VERSION"
-          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          if [ -z "$sdk_root" ]; then
-            echo "::error::Android SDK root is not set"
-            exit 1
-          fi
-          echo "ANDROID_NDK_HOME=$sdk_root/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$sdk_root/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Install Rust targets and cross-compilation tools
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools
           rustup default "$RUST_TOOLCHAIN"
-          rustup target add \
-            x86_64-unknown-linux-gnu \
-            aarch64-unknown-linux-gnu \
-            x86_64-apple-darwin \
-            aarch64-apple-darwin \
-            x86_64-pc-windows-msvc \
-            aarch64-linux-android \
-            armv7-linux-androideabi \
-            x86_64-linux-android
+          rustup target add ${{ matrix.rust_targets }}
 
-          sudo apt-get install -y --no-install-recommends clang lld zip python3-venv
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt_packages }}
 
-          python3 -m venv "$RUNNER_TEMP/zig-venv"
-          printf 'ziglang==%s --hash=sha256:%s\n' "$ZIGLANG_VERSION" "$ZIGLANG_SHA256" > "$RUNNER_TEMP/ziglang-requirements.txt"
-          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet --no-cache-dir --no-deps --require-hashes -r "$RUNNER_TEMP/ziglang-requirements.txt"
-          echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
+          if [ "${{ matrix.zig }}" = "true" ]; then
+            python3 -m venv "$RUNNER_TEMP/zig-venv"
+            printf 'ziglang==%s --hash=sha256:%s\n' "$ZIGLANG_VERSION" "$ZIGLANG_SHA256" > "$RUNNER_TEMP/ziglang-requirements.txt"
+            "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet --no-cache-dir --no-deps --require-hashes -r "$RUNNER_TEMP/ziglang-requirements.txt"
+            echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
+          fi
 
           # rustc otherwise invokes xcrun to find the Apple SDK when linking
           # macOS targets from Linux. Point SDKROOT at an existing empty
           # directory so it skips xcrun; cargo-zigbuild links with zig's
           # bundled libSystem stubs and ignores SDKROOT.
-          mkdir -p "$RUNNER_TEMP/empty-macos-sdk"
+          if [ "${{ matrix.macos }}" = "true" ]; then
+            mkdir -p "$RUNNER_TEMP/empty-macos-sdk"
+          fi
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
-          tool: cargo-zigbuild@0.25.0,cargo-xwin@0.25.0,cargo-ndk@4.1.2
+          tool: ${{ matrix.tools }}
 
       - name: Cache cargo-xwin MSVC CRT and SDK
+        if: matrix.windows
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/cargo-xwin
           key: cargo-xwin-${{ runner.os }}-x86_64-v1
 
-      - name: Fetch Cargo dependencies
-        run: cargo fetch --locked
-
-      # Start the (cached) CRT/SDK download before the Rust cache restore so it
-      # overlaps with that step and the Linux/macOS builds. The Windows build
-      # waits on the status marker before invoking cargo-xwin.
       - name: Warm cargo-xwin MSVC cache
-        id: xwin-cache
-        background: true
-        run: |
-          set -euo pipefail
-          result=ok
-          if ! cargo xwin cache xwin; then
-            result=failed
-          fi
-          printf '%s\n' "$result" > "$RUNNER_TEMP/xwin-cache.status.tmp"
-          mv "$RUNNER_TEMP/xwin-cache.status.tmp" "$RUNNER_TEMP/xwin-cache.status"
-          [ "$result" = ok ]
+        if: matrix.windows
+        run: cargo xwin cache xwin
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: build
+          shared-key: build-${{ matrix.slug }}
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      # Each target gets its own CARGO_TARGET_DIR: Cargo's build-directory lock
-      # is per target directory, so sharing one would serialize the builds.
-      - parallel:
-          - name: Build Linux x86_64
-            env:
-              TARGET: x86_64-unknown-linux-gnu
-              CARGO_TARGET_DIR: target/ci/x86_64-unknown-linux-gnu
-            run: cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.17 -p mttx -p mattraxd -p mattrax
+      - name: Build Linux binaries
+        if: matrix.kind == 'linux'
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.17 -p mttx -p mattraxd -p mattrax
 
-          - name: Build Linux aarch64
-            env:
-              TARGET: aarch64-unknown-linux-gnu
-              CARGO_TARGET_DIR: target/ci/aarch64-unknown-linux-gnu
-            run: cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.17 -p mttx -p mattraxd -p mattrax
-
-          - name: Build macOS x86_64
-            env:
-              TARGET: x86_64-apple-darwin
-              CARGO_TARGET_DIR: target/ci/x86_64-apple-darwin
-              CARGO_BUILD_JOBS: "1"
-              MACOSX_DEPLOYMENT_TARGET: "13.0"
-              SDKROOT: ${{ runner.temp }}/empty-macos-sdk
-            run: cargo zigbuild --release --locked --target x86_64-apple-darwin -p mttx -p mattraxd
-
-          - name: Build macOS aarch64
-            env:
-              TARGET: aarch64-apple-darwin
-              CARGO_TARGET_DIR: target/ci/aarch64-apple-darwin
-              CARGO_BUILD_JOBS: "1"
-              MACOSX_DEPLOYMENT_TARGET: "13.0"
-              SDKROOT: ${{ runner.temp }}/empty-macos-sdk
-            run: cargo zigbuild --release --locked --target aarch64-apple-darwin -p mttx -p mattraxd
-
-          - name: Build Windows x86_64
-            env:
-              TARGET: x86_64-pc-windows-msvc
-              CARGO_TARGET_DIR: target/ci/x86_64-pc-windows-msvc
-              CARGO_BUILD_JOBS: "4"
-            run: |
-              set -euo pipefail
-              for _ in $(seq 1 1800); do
-                if [ -f "$RUNNER_TEMP/xwin-cache.status" ]; then
-                  break
-                fi
-                sleep 1
-              done
-              status="$(cat "$RUNNER_TEMP/xwin-cache.status" 2>/dev/null || echo missing)"
-              if [ "$status" != "ok" ]; then
-                echo "::error::cargo-xwin cache warm-up failed or timed out (status: $status)"
-                exit 1
-              fi
-              cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p mttx -p mattraxd
-
-          - name: Build Android JNI
-            env:
-              CARGO_TARGET_DIR: target/ci/android
-            run: |
-              set -euo pipefail
-              cargo ndk --platform 30 \
-                -t arm64-v8a -t armeabi-v7a -t x86_64 \
-                -o "$PWD/dist/android/jniLibs" \
-                build --release --locked -p android-dm-jni
-
-      - name: Package artifacts
+      - name: Build macOS binaries
+        if: matrix.kind == 'macos'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          SDKROOT: ${{ runner.temp }}/empty-macos-sdk
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
+
+      - name: Build Windows binaries
+        if: matrix.kind == 'windows'
+        run: cargo xwin build --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
+
+      - name: Package Linux artifacts
+        if: matrix.kind == 'linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          DOCKER_ARCH: ${{ matrix.docker_arch }}
         run: |
           set -euo pipefail
-
           dist="$PWD/dist"
-          mkdir -p "$dist/docker/linux-amd64" "$dist/docker/linux-arm64" "$dist/docker/data"
+          bin_dir="$PWD/target/$TARGET/release"
+          mkdir -p "$dist/docker/$DOCKER_ARCH"
+          for bin in mttx mattraxd mattrax; do
+            tar -czf "$dist/${bin}-${MATTRAX_VERSION}-${TARGET}.tar.gz" -C "$bin_dir" "$bin"
+          done
+          cp "$bin_dir/mattrax" "$dist/docker/$DOCKER_ARCH/mattrax"
+
+      - name: Package macOS artifacts
+        if: matrix.kind == 'macos'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dist="$PWD/dist"
+          bin_dir="$PWD/target/$TARGET/release"
+          mkdir -p "$dist"
+          for bin in mttx mattraxd; do
+            tar -czf "$dist/${bin}-${MATTRAX_VERSION}-${TARGET}.tar.gz" -C "$bin_dir" "$bin"
+          done
+
+      - name: Package Windows artifacts
+        if: matrix.kind == 'windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          dist="$PWD/dist"
+          bin_dir="$PWD/target/$TARGET/release"
+          mkdir -p "$dist"
+          for bin in mttx mattraxd; do
+            (cd "$bin_dir" && zip -q -j "$dist/${bin}-${MATTRAX_VERSION}-${TARGET}.zip" "${bin}.exe")
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.slug }}
+          path: dist
+          retention-days: 1
+
+  package:
+    name: Package binaries
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag_version: ${{ steps.version.outputs.tag_version }}
+      short: ${{ steps.version.outputs.short }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        run: bash .github/scripts/resolve-version.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          path: dist
+
+      - name: Finalize binaries artifact
+        run: |
+          set -euo pipefail
+          dist="$PWD/dist"
+          mkdir -p "$dist/docker/data"
           # Non-hidden marker file: upload-artifact drops dotfiles by default,
           # and the Docker context needs the directory to exist for COPY --chown.
           printf 'Mattrax data volume mount point.\n' > "$dist/docker/data/README.md"
-
-          linux_x64="$PWD/target/ci/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/release"
-          linux_arm="$PWD/target/ci/aarch64-unknown-linux-gnu/aarch64-unknown-linux-gnu/release"
-          mac_x64="$PWD/target/ci/x86_64-apple-darwin/x86_64-apple-darwin/release"
-          mac_arm="$PWD/target/ci/aarch64-apple-darwin/aarch64-apple-darwin/release"
-          win_x64="$PWD/target/ci/x86_64-pc-windows-msvc/x86_64-pc-windows-msvc/release"
-
-          package_tar() {
-            local target="$1" bin_dir="$2"
-            shift 2
-            for bin in "$@"; do
-              tar -czf "$dist/${bin}-${VERSION}-${target}.tar.gz" -C "$bin_dir" "$bin"
-            done
-          }
-
-          package_tar x86_64-unknown-linux-gnu "$linux_x64" mttx mattraxd mattrax
-          package_tar aarch64-unknown-linux-gnu "$linux_arm" mttx mattraxd mattrax
-          package_tar x86_64-apple-darwin "$mac_x64" mttx mattraxd
-          package_tar aarch64-apple-darwin "$mac_arm" mttx mattraxd
-
-          for bin in mttx mattraxd; do
-            (cd "$win_x64" && zip -q -j "$dist/${bin}-${VERSION}-x86_64-pc-windows-msvc.zip" "${bin}.exe")
-          done
-
-          cp "$linux_x64/mattrax" "$dist/docker/linux-amd64/mattrax"
-          cp "$linux_arm/mattrax" "$dist/docker/linux-arm64/mattrax"
-
           (cd "$dist" && for f in *.tar.gz *.zip; do sha256sum "$f"; done > SHA256SUMS)
           cat "$dist/SHA256SUMS"
 
@@ -414,7 +388,6 @@ jobs:
 
   android:
     name: Android APK
-    needs: [build]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -423,6 +396,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Resolve version
+        run: bash .github/scripts/resolve-version.sh
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -449,30 +425,42 @@ jobs:
           echo "ANDROID_NDK_HOME=$sdk_root/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$sdk_root/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: binaries
-          path: dist
-
-      - name: Install prebuilt JNI libraries
+      - name: Install Rust Android targets and cargo-ndk
         run: |
           set -euo pipefail
-          test -d dist/android/jniLibs
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build-android
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Build Android JNI
+        run: |
+          set -euo pipefail
           rm -rf apps/android/app/src/main/jniLibs
           mkdir -p apps/android/app/src/main/jniLibs
-          cp -R dist/android/jniLibs/. apps/android/app/src/main/jniLibs/
-          find apps/android/app/src/main/jniLibs -type f -maxdepth 3 -exec ls -lh {} \;
+          cargo ndk --platform 30 \
+            -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o "$PWD/apps/android/app/src/main/jniLibs" \
+            build --release --locked -p android-dm-jni
 
       - name: Build signed APK
         id: build-apk
         env:
-          VERSION: ${{ needs.build.outputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          VERSION="$MATTRAX_VERSION"
           signing=debug
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
             for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
@@ -573,7 +561,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [check, build]
+    needs: [check, package]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
       (github.ref == 'refs/heads/main' ||
@@ -611,7 +599,7 @@ jobs:
 
       - name: Smoke test the image
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -658,10 +646,10 @@ jobs:
       - name: Build and push multi-arch image
         env:
           IMAGE: ghcr.io/mattrax/mattrax
-          VERSION: ${{ needs.build.outputs.version }}
-          TAG_VERSION: ${{ needs.build.outputs.tag_version }}
-          SHORT: ${{ needs.build.outputs.short }}
-          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          VERSION: ${{ needs.package.outputs.version }}
+          TAG_VERSION: ${{ needs.package.outputs.tag_version }}
+          SHORT: ${{ needs.package.outputs.short }}
+          PRERELEASE: ${{ needs.package.outputs.prerelease }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
@@ -693,7 +681,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [check, build, android]
+    needs: [check, package, android]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
       github.ref_type == 'tag' &&
@@ -732,7 +720,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
-          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          PRERELEASE: ${{ needs.package.outputs.prerelease }}
         run: |
           set -euo pipefail
           cd dist
