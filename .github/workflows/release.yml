@@ -6,10 +6,12 @@ name: Build and release
 # - pushes to main: archives + ghcr.io/mattrax/mattrax:main and :sha-<short>;
 # - tags v*: GitHub Release (archives + SHA256SUMS) and the versioned image
 #   (version, major.minor, latest for stable tags, sha-<short>);
-# - workflow_dispatch on any branch: archives + the image tagged with the
-#   branch name (or main/version tags when dispatched on main/a v* tag).
+# - workflow_dispatch on main: archives + main/sha-<short> image tags;
+#   workflow_dispatch on any other branch builds archives only. Image
+#   publishing is restricted to main and v* tags so branch builds can never
+#   move a published tag.
 #
-# The five Rust targets are cross-compiled concurrently on one ubuntu-latest
+# The five Rust targets are cross-compiled concurrently on one ubuntu-24.04
 # runner using GitHub Actions parallel steps:
 #   Linux x86_64/aarch64   cargo-zigbuild (glibc 2.17 baseline)
 #   macOS x86_64/aarch64   cargo-zigbuild (zig's libSystem stubs, no Apple SDK)
@@ -40,11 +42,16 @@ env:
   # Five target builds run concurrently on a 4-core runner.
   CARGO_BUILD_JOBS: "2"
   RUST_BACKTRACE: "1"
+  # Pin the release toolchain so published binaries come from a known compiler.
+  RUST_TOOLCHAIN: "1.100.1"
+  # Pin ziglang to a specific wheel and hash instead of resolving from PyPI.
+  ZIGLANG_VERSION: "0.17.1"
+  ZIGLANG_SHA256: "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54"
 
 jobs:
   check:
     name: Check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
@@ -59,8 +66,8 @@ jobs:
       - name: Install Rust
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -81,7 +88,7 @@ jobs:
 
   build:
     name: Build binaries
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       # Only x86_64 Windows is released; downloading the arm64 CRT/SDK too
@@ -157,8 +164,8 @@ jobs:
       - name: Install Rust targets and cross-compilation tools
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy,llvm-tools
-          rustup default stable
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools
+          rustup default "$RUST_TOOLCHAIN"
           rustup target add \
             x86_64-unknown-linux-gnu \
             aarch64-unknown-linux-gnu \
@@ -169,7 +176,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld zip python3-venv
 
           python3 -m venv "$RUNNER_TEMP/zig-venv"
-          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet ziglang
+          printf 'ziglang==%s --hash=sha256:%s\n' "$ZIGLANG_VERSION" "$ZIGLANG_SHA256" > "$RUNNER_TEMP/ziglang-requirements.txt"
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet --no-cache-dir --no-deps --require-hashes -r "$RUNNER_TEMP/ziglang-requirements.txt"
           echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
 
           # rustc otherwise invokes xcrun to find the Apple SDK when linking
@@ -180,7 +188,7 @@ jobs:
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
-          tool: cargo-zigbuild,cargo-xwin
+          tool: cargo-zigbuild@0.25.0,cargo-xwin@0.25.0
 
       - name: Cache cargo-xwin MSVC CRT and SDK
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -300,7 +308,7 @@ jobs:
           cp "$linux_x64/mattrax" "$dist/docker/linux-amd64/mattrax"
           cp "$linux_arm/mattrax" "$dist/docker/linux-arm64/mattrax"
 
-          (cd "$dist" && sha256sum ./*.tar.gz ./*.zip > SHA256SUMS)
+          (cd "$dist" && for f in *.tar.gz *.zip; do sha256sum "$f"; done > SHA256SUMS)
           cat "$dist/SHA256SUMS"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -314,11 +322,11 @@ jobs:
     needs: [check, build]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
-      (github.event_name == 'workflow_dispatch' ||
-       github.ref == 'refs/heads/main' ||
+      (github.ref == 'refs/heads/main' ||
        (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -401,7 +409,6 @@ jobs:
           SHORT: ${{ needs.build.outputs.short }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
           REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
@@ -413,18 +420,8 @@ jobs:
               tags+=(--tag "$IMAGE:${TAG_VERSION%.*}")
               tags+=(--tag "$IMAGE:latest")
             fi
-          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            tags+=(--tag "$IMAGE:main")
-            tags+=(--tag "$IMAGE:sha-$SHORT")
           else
-            # Manual dispatch on a feature branch: publish a branch tag plus
-            # the immutable commit tag, never moving main/latest.
-            branch_tag="$(printf '%s' "$REF_NAME" | tr '/' '-' | tr -cd 'A-Za-z0-9_.-' | cut -c1-120)"
-            case "$branch_tag" in
-              ""|.*|-*) branch_tag="branch-${branch_tag#.}" ;;
-            esac
-            branch_tag="${branch_tag#-}"
-            tags+=(--tag "$IMAGE:$branch_tag")
+            tags+=(--tag "$IMAGE:main")
             tags+=(--tag "$IMAGE:sha-$SHORT")
           fi
 
@@ -447,15 +444,23 @@ jobs:
       github.repository == 'mattrax/Mattrax' &&
       github.ref_type == 'tag' &&
       startsWith(github.ref_name, 'v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: binaries
           path: dist
+
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
 
       - name: Create GitHub Release
         env:
