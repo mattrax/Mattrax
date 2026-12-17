@@ -67,7 +67,8 @@ fun MdmApp(model: MdmViewModel) {
             .joinToString("|")
     }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // Keep content clear of the status bar, display cutout and navigation bar.
+        Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
             when {
                 snapshot.enrolled -> EnrolledScreen(snapshot, model::submitSyncNow, model::submitUnenroll)
