@@ -21,11 +21,6 @@ const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 #[cfg(not(debug_assertions))]
 const DEFAULT_DATA_DIR: &str = "/opt/mattrax";
 
-#[cfg(not(debug_assertions))]
-mod embedded_web {
-    include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
-}
-
 pub const COMMAND: Command = Command {
     name: "serve",
     about: "Serve the HTTP API backed by file storage",
@@ -36,13 +31,7 @@ pub const COMMAND: Command = Command {
 /// The built auth UI, served from disk in debug builds and embedded in release
 /// builds.
 fn static_assets() -> StaticAssets {
-    #[cfg(debug_assertions)]
-    let assets = StaticAssets::disk(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web/dist"));
-
-    #[cfg(not(debug_assertions))]
-    let assets = StaticAssets::embedded(embedded_web::WEB_ASSETS);
-
-    assets
+    ruse_static::bundled_assets!()
         .exclude_prefix("/oauth")
         .exclude_prefix("/auth")
         .exclude_prefix("/mdm")
