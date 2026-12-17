@@ -1,6 +1,6 @@
 //! Server-rendered HTML for the verification page.
 
-use services_backend::{LINK_STATE_DENIED, LINK_STATE_EXPIRED, LinkRecord};
+use services_backend::{LinkRecord, LinkState};
 
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -78,8 +78,8 @@ pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
     let fingerprint = escape_html(&link.csr_sha256);
     let site_key = escape_html(turnstile_site_key);
 
-    let state_section = match link.state.as_str() {
-        services_backend::LINK_STATE_PENDING => {
+    let state_section = match link.state {
+        LinkState::Pending => {
             let widget = if turnstile_site_key.is_empty() {
                 "<p class=\"notice error\">Human verification is not configured for this service.</p>"
                     .to_string()
@@ -118,7 +118,7 @@ pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
                 widget = widget
             )
         }
-        services_backend::LINK_STATE_SIGNED => {
+        LinkState::Signed => {
             let email = link
                 .verified_email
                 .as_deref()
@@ -128,16 +128,12 @@ pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
                 "<div class=\"notice success\"><strong>This request has been signed.</strong>{email} You can close this page and return to your Mattrax command.</div>"
             )
         }
-        LINK_STATE_EXPIRED => {
+        LinkState::Expired => {
             "<div class=\"notice error\"><strong>This request has expired.</strong> Run the setup command again to create a new request.</div>".to_string()
         }
-        LINK_STATE_DENIED => {
+        LinkState::Denied => {
             "<div class=\"notice error\"><strong>This request was denied.</strong></div>".to_string()
         }
-        other => format!(
-            "<div class=\"notice\">This request is {}.</div>",
-            escape_html(other)
-        ),
     };
 
     let body = format!(
@@ -260,7 +256,7 @@ pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
 </script>\n",
         link_id = link_id,
         site_key = site_key,
-        state = escape_html(&link.state),
+        state = escape_html(link.state.as_str()),
         title = escape_html(title),
         tenant = tenant,
         origin = origin,

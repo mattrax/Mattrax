@@ -11,9 +11,7 @@ use services_api::{
     ApproveRequest, CF_CONNECTING_IP_HEADER, CreateLinkRequest, ErrorResponse, POLL_TOKEN_QUERY,
     SendEmailRequest, VerifyCodeRequest,
 };
-use services_backend::{
-    ApnsLinkStore, ApnsService, Clock, LINK_STATE_EXPIRED, LINK_STATE_PENDING, ServiceError,
-};
+use services_backend::{ApnsLinkStore, ApnsService, Clock, LinkState, ServiceError};
 use worker::{Context, Env, Headers, Method, Request, Response, event};
 
 mod d1;
@@ -223,11 +221,11 @@ async fn link_page(link_id: &str, env: &Env) -> worker::Result<Response> {
             ));
         }
     };
-    if link.state == LINK_STATE_PENDING && now >= link.expires_at {
+    if link.state == LinkState::Pending && now >= link.expires_at {
         let _ = store
-            .link_set_state(&link.id, LINK_STATE_EXPIRED, None, now)
+            .link_set_state(&link.id, LinkState::Expired, None, now)
             .await;
-        link.state = LINK_STATE_EXPIRED.to_string();
+        link.state = LinkState::Expired;
     }
     let site_key = env
         .var("TURNSTILE_SITE_KEY")

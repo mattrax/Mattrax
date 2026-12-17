@@ -4,10 +4,54 @@ use std::fmt;
 
 use async_trait::async_trait;
 
-pub const LINK_STATE_PENDING: &str = "pending";
-pub const LINK_STATE_SIGNED: &str = "signed";
-pub const LINK_STATE_EXPIRED: &str = "expired";
-pub const LINK_STATE_DENIED: &str = "denied";
+/// Lifecycle state of an APNs CSR signing link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    Pending,
+    Signed,
+    Expired,
+    Denied,
+}
+
+impl LinkState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Signed => "signed",
+            Self::Expired => "expired",
+            Self::Denied => "denied",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "signed" => Some(Self::Signed),
+            "expired" => Some(Self::Expired),
+            "denied" => Some(Self::Denied),
+            _ => None,
+        }
+    }
+
+    /// Terminal states never return to pending or change state again.
+    pub fn is_terminal(self) -> bool {
+        self != Self::Pending
+    }
+
+    /// Legal transitions: pending may become signed, expired or denied.
+    pub fn can_transition(self, next: Self) -> bool {
+        match (self, next) {
+            (Self::Pending, Self::Signed | Self::Expired | Self::Denied) => true,
+            (current, target) => current == target,
+        }
+    }
+}
+
+impl fmt::Display for LinkState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Maximum number of wrong code submissions before a code is unusable.
 pub const MAX_CODE_ATTEMPTS: u32 = 5;
@@ -37,7 +81,7 @@ pub struct NewLink {
     pub tenant_name: String,
     pub server_origin: String,
     pub poll_token_hash: String,
-    pub state: String,
+    pub state: LinkState,
     pub created_at: i64,
     pub expires_at: i64,
 }
@@ -50,7 +94,7 @@ pub struct LinkRecord {
     pub tenant_name: String,
     pub server_origin: String,
     pub poll_token_hash: String,
-    pub state: String,
+    pub state: LinkState,
     pub plist: Option<Vec<u8>>,
     pub verified_email: Option<String>,
     pub created_at: i64,
@@ -120,7 +164,7 @@ pub trait ApnsLinkStore: Send + Sync {
     async fn link_set_state(
         &self,
         id: &str,
-        state: &str,
+        state: LinkState,
         plist: Option<&[u8]>,
         now: i64,
     ) -> StoreResult<()>;

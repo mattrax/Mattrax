@@ -5,8 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use services_backend::{
-    ApnsLinkStore, LinkRecord, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession, SessionRecord,
-    StoreError, StoreResult, VerifyOutcome, constant_time_eq,
+    ApnsLinkStore, LinkRecord, LinkState, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession,
+    SessionRecord, StoreError, StoreResult, VerifyOutcome, constant_time_eq,
 };
 use worker::D1Database;
 use worker::wasm_bindgen::JsValue;
@@ -94,7 +94,8 @@ impl LinkRow {
             tenant_name: self.tenant_name,
             server_origin: self.server_origin,
             poll_token_hash: self.poll_token_hash,
-            state: self.state,
+            state: LinkState::parse(&self.state)
+                .ok_or_else(|| StoreError::new(format!("invalid link state '{}'", self.state)))?,
             plist,
             verified_email: self.verified_email,
             created_at: self.created_at,
@@ -157,7 +158,7 @@ impl ApnsLinkStore for D1Store {
                 text(&link.tenant_name),
                 text(&link.server_origin),
                 text(&link.poll_token_hash),
-                text(&link.state),
+                text(link.state.as_str()),
                 integer(link.created_at),
                 integer(link.expires_at),
             ],
@@ -182,7 +183,7 @@ impl ApnsLinkStore for D1Store {
     async fn link_set_state(
         &self,
         id: &str,
-        state: &str,
+        state: LinkState,
         plist: Option<&[u8]>,
         now: i64,
     ) -> StoreResult<()> {
@@ -190,7 +191,7 @@ impl ApnsLinkStore for D1Store {
         let statement = self.stmt(
             "UPDATE services_apns_links SET state = ?1, plist = COALESCE(?2, plist), signed_at = CASE WHEN ?1 = 'signed' THEN COALESCE(signed_at, ?3) ELSE signed_at END WHERE id = ?4",
             &[
-                text(state),
+                text(state.as_str()),
                 nullable_text(plist.as_deref()),
                 integer(now),
                 text(id),
