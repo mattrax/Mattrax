@@ -135,6 +135,8 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || octets[0] == 0
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
         || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
         || octets[0] >= 240)
 }
 
@@ -143,13 +145,73 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         return false;
     }
     let segments = ip.segments();
-    if (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80 {
+    if (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xffc0) == 0xfec0
+    {
         return false;
     }
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_v4(v4);
     }
+    // IPv4-compatible (::a.b.c.d), NAT64, discard-only, 6to4, Teredo,
+    // documentation and benchmarking prefixes are not routable public
+    // destinations for metadata fetches.
+    if segments[..6] == [0, 0, 0, 0, 0, 0] {
+        return false;
+    }
+    if segments[0] == 0x0064 && segments[1] == 0xff9b {
+        return false;
+    }
+    if segments[0] == 0x0100 && segments[1..4] == [0, 0, 0] {
+        return false;
+    }
+    if segments[0] == 0x2002
+        || (segments[0] == 0x2001 && matches!(segments[1], 0x0000 | 0x0002 | 0x0db8))
+    {
+        return false;
+    }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_ip;
+    use std::net::IpAddr;
+
+    #[test]
+    fn cimd_resolver_rejects_non_public_destinations() {
+        for address in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "192.88.99.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
+            "2001:db8::1",
+            "2001::1",
+            "2002:a00:1::1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = address.parse().expect("valid test address");
+            assert!(!is_public_ip(ip), "{address} should not be public");
+        }
+        for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            let ip: IpAddr = address.parse().expect("valid test address");
+            assert!(is_public_ip(ip), "{address} should be public");
+        }
+    }
 }
 
 impl std::fmt::Debug for OAuthService {
