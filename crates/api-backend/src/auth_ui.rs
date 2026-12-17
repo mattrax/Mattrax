@@ -721,7 +721,7 @@ async fn load_pending_request(
             "authorization request not found",
         ));
     };
-    if request.status != OAuthRequestStatus::Pending || request.expires_at <= state.now() {
+    if !request.status.can_be_approved() || request.expires_at <= state.now() {
         return Err(gone(
             "request-expired",
             "this authorization request has expired or was already handled",

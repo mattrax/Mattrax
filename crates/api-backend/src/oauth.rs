@@ -991,7 +991,7 @@ async fn exchange_authorization_code(
     else {
         return bad("invalid_grant", "invalid authorization code");
     };
-    if request.status == OAuthRequestStatus::Consumed {
+    if request.status.is_terminal() {
         if let Some(session_id) = request.issued_session_id.clone() {
             let _ = state
                 .depot
@@ -1000,7 +1000,7 @@ async fn exchange_authorization_code(
         }
         return bad("invalid_grant", "authorization code was already used");
     }
-    if request.status != OAuthRequestStatus::CodeIssued {
+    if !request.status.accepts_authorization_code() {
         return bad("invalid_grant", "authorization code is not valid");
     }
     let now = state.now();

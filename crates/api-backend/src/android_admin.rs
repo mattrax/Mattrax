@@ -464,10 +464,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                             "device not found",
                         ));
                     };
-                    if !matches!(
-                        apple.state,
-                        AppleDeviceState::Enrolling | AppleDeviceState::Enrolled
-                    ) {
+                    if !apple.state.is_active() {
                         return Err(problem(
                             StatusCode::CONFLICT,
                             "invalid-device-state",
