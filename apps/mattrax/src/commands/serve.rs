@@ -7,7 +7,7 @@ use lexopt::prelude::*;
 use mttx_api_backend::system;
 use mttx_depot::Depot;
 use mttx_storage::Storage;
-use ruse::{Endpoint, ErasedEndpoint, Response, Responses, Router, status};
+use ruse::{Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use super::{Command, print_command_help, print_version};
@@ -19,12 +19,24 @@ const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 #[cfg(not(debug_assertions))]
 const DEFAULT_DATA_DIR: &str = "/opt/mattrax";
 
+const FAVICON: &[u8] = include_bytes!("../../assets/favicon.ico");
+
 pub const COMMAND: Command = Command {
     name: "serve",
     about: "Serve the HTTP API backed by file storage",
     usage: "mattrax serve [--listen <addr>] [<storage-url>]",
     run,
 };
+
+/// GET /favicon.ico: serve the Mattrax icon.
+///
+/// Registered after the document is generated, so it is not part of the API
+/// contract.
+fn favicon() -> ErasedEndpoint {
+    Endpoint::<(), Response<status::Code<200>, Bytes>>::get("getFavicon", "/favicon.ico")
+        .responses(Response::<status::Code<200>, Bytes>::new().content_type("image/x-icon"))
+        .handle(|_request| async { Ok(Responses::new(ruse::bytes::Bytes::from_static(FAVICON))) })
+}
 
 /// GET /: send visitors to the API reference until there is a landing page.
 ///
@@ -214,6 +226,7 @@ async fn serve(
     let router = router
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
+        .with(favicon())
         .with(root());
 
     // Bind first so a bad address fails before the startup banner.
