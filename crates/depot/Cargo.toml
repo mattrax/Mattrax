@@ -1,6 +1,6 @@
 [package]
 name = "mttx-depot"
-description = "Storage depot definition"
+description = "Typed metadata depot contract for Mattrax"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+mttx-domain.workspace = true

@@ -1,0 +1,143 @@
+//! The resolved configuration schema.
+//!
+//! These types are shared by the CLI and the server: the CLI validates against
+//! them to produce source diagnostics, and the server validates the resolved
+//! JSON document before storing a deployment.
+
+use mttx_domain::{SecretName, Sha256, TenantId};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// The root of a resolved tenant configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedConfig {
+    /// The tenant's organisation settings.
+    pub tenant: TenantConfig,
+    /// People who can administer the tenant.
+    #[serde(default)]
+    pub accounts: Vec<ConfigAccount>,
+}
+
+/// The `tenant:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct TenantConfig {
+    /// The Mattrax tenant identifier. Optional while a repository is being set up.
+    #[serde(default)]
+    pub id: Option<TenantId>,
+    /// The Mattrax server URL. Omitted for Mattrax Cloud.
+    #[serde(default)]
+    pub server: Option<String>,
+    /// Display name for the tenant.
+    pub name: String,
+    /// Image used for branding.
+    #[serde(default)]
+    pub icon: Option<Asset>,
+    /// Domain associated with the tenant.
+    #[serde(default)]
+    pub domain: Option<Text>,
+    /// Who users are told to contact.
+    #[serde(default)]
+    pub support: Option<Support>,
+    /// Continuous integration settings.
+    #[serde(default)]
+    pub ci: Option<Ci>,
+}
+
+/// The `tenant.support:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct Support {
+    /// Name shown to users who need help.
+    pub name: Text,
+    /// Address users can write to.
+    pub email: Text,
+}
+
+/// The `tenant.ci:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct Ci {
+    /// GitHub Actions rules that may act as this tenant.
+    #[serde(default)]
+    pub github: Vec<GithubRule>,
+}
+
+/// One GitHub Actions rule in `tenant.ci.github`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct GithubRule {
+    /// Repository in `owner/name` form.
+    pub repository: String,
+    /// Only match tokens whose `ref` claim equals this value.
+    #[serde(rename = "ref", default)]
+    pub git_ref: Option<String>,
+    /// Only match tokens whose `environment` claim equals this value.
+    #[serde(default)]
+    pub environment: Option<String>,
+}
+
+/// One administrator in `accounts:`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigAccount {
+    /// Display name for the account.
+    #[serde(default)]
+    pub name: Option<Text>,
+    /// Email address used to sign in.
+    pub email: Text,
+}
+
+/// A string field, which may be written inline or reference a secret.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(untagged)]
+pub enum Text {
+    /// A value written directly in the configuration.
+    Plain(String),
+    /// A reference to a secret stored on the server.
+    Secret {
+        /// The secret's name.
+        #[serde(rename = "$secret")]
+        name: SecretName,
+    },
+}
+
+impl Text {
+    /// The inline string, if this value is not a secret reference.
+    pub fn as_plain(&self) -> Option<&str> {
+        match self {
+            Self::Plain(value) => Some(value),
+            Self::Secret { .. } => None,
+        }
+    }
+
+    /// The referenced secret's name, if this value is a secret reference.
+    pub fn secret_name(&self) -> Option<&SecretName> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Secret { name } => Some(name),
+        }
+    }
+}
+
+/// A binary asset referenced by the configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct Asset {
+    /// The file metadata, stored under the reserved `$file` key.
+    #[serde(rename = "$file")]
+    pub file: AssetFile,
+}
+
+/// Metadata for an uploaded asset.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AssetFile {
+    /// Content hash of the asset.
+    pub sha256: Sha256,
+    /// Size of the asset in bytes.
+    pub size: u64,
+    /// Original file name, used for display.
+    pub name: String,
+}

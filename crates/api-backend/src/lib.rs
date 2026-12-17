@@ -2,57 +2,33 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, System, Unhealthy, Version};
-use mttx_depot::Depot;
-use mttx_storage::Storage;
-use ruse::{Errors, Group, Handled, Responses};
-use ruse_openapi::OpenAPI;
+use ruse::Router;
 
-/// The System tag and everything mounted under it.
-pub fn system(storage: Arc<dyn Storage>, depot: Arc<dyn Depot>) -> Group<System> {
-    Group::<System>::new()
-        .annotate(OpenAPI::Description("Health and status endpoints."))
-        .with(health(storage, depot))
-}
+pub mod auth;
+pub mod blob_token;
+pub mod crypto;
+pub mod handlers_auth;
+pub mod handlers_deployments;
+pub mod handlers_files;
+pub mod handlers_secrets;
+pub mod handlers_tenants;
+pub mod login;
+pub mod mail;
+pub mod oidc;
+pub mod purge;
+pub mod state;
+pub mod system;
 
-/// GET /health: report that the server, its storage and its depot are healthy.
-fn health(storage: Arc<dyn Storage>, depot: Arc<dyn Depot>) -> Handled<System> {
-    GET_HEALTH.handle(move |_request| {
-        let storage = Arc::clone(&storage);
-        let depot = Arc::clone(&depot);
-        async move {
-            let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default();
-            let mut errors = Vec::new();
+pub use crypto::SecretCrypto;
+pub use state::ApiState;
 
-            let storage_status = match storage.health().await {
-                Ok(()) => HealthStatus::Ok,
-                Err(error) => {
-                    errors.push(format!("storage: {error}"));
-                    HealthStatus::Unavailable
-                }
-            };
-            let depot_status = match depot.health().await {
-                Ok(()) => HealthStatus::Ok,
-                Err(error) => {
-                    errors.push(format!("depot: {error}"));
-                    HealthStatus::Unavailable
-                }
-            };
-
-            if errors.is_empty() {
-                Ok(Responses::new(Health {
-                    version,
-                    storage: storage_status,
-                    depot: depot_status,
-                }))
-            } else {
-                Err(Errors::new(Unhealthy {
-                    version,
-                    storage: storage_status,
-                    depot: depot_status,
-                    error: errors.join("; "),
-                }))
-            }
-        }
-    })
+/// Build the API router containing every resource group.
+pub fn router(state: Arc<ApiState>) -> Router {
+    Router::new()
+        .group(system::system(Arc::clone(&state)))
+        .group(handlers_auth::auth(Arc::clone(&state)))
+        .group(handlers_tenants::tenants(Arc::clone(&state)))
+        .group(handlers_secrets::secrets(Arc::clone(&state)))
+        .group(handlers_files::files(Arc::clone(&state)))
+        .group(handlers_deployments::deployments(state))
 }

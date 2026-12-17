@@ -10,6 +10,7 @@ members = [
     "crates/depot",
     "crates/depot-mysql",
     "crates/depot-sqlite",
+    "crates/domain",
     "crates/storage",
     "crates/storage-fs",
     "crates/storage-s3",
@@ -24,7 +25,9 @@ async-trait = "0.1"
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
+mttx-config = { path = "crates/config" }
 mttx-depot = { path = "crates/depot" }
+mttx-domain = { path = "crates/domain" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }
 mttx-depot-sqlite = { path = "crates/depot-sqlite" }
 mttx-storage = { path = "crates/storage" }

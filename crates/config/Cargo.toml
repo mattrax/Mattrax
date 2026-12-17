@@ -9,6 +9,10 @@ publish = false
 workspace = true
 
 [dependencies]
+annotate-snippets = "0.12"
+mttx-domain = { workspace = true }
+saphyr = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_norway = "0.9"
-zeroize = { version = "1", features = ["alloc"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }

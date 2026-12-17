@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+bytes = "1"
+futures-core = "0.3"

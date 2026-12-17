@@ -5,15 +5,25 @@
 //! Mattrax needs; filesystem and S3 implementations live in mttx-storage-fs and
 //! mttx-storage-s3.
 
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_core::stream::BoxStream;
 
 /// Maximum key length in bytes, shared by every backend.
 ///
 /// Matches S3's 1024-byte object key limit.
 pub const MAX_KEY_BYTES: usize = 1024;
+
+/// Maximum number of parts in a multipart upload.
+pub const MAX_PART_NUMBER: u32 = 10_000;
+
+/// Maximum lifetime S3 accepts for a presigned URL (7 days).
+pub const MAX_PRESIGN_SECONDS: u64 = 604_800;
 
 /// A file storage backend for Mattrax assets.
 ///
@@ -29,7 +39,10 @@ pub trait Storage: Send + Sync {
     /// Read a file, returning None when the key does not exist.
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
 
-    /// Store a file, replacing any existing file at the same key.
+    /// Store a small file, replacing any existing file at the same key.
+    ///
+    /// This is intended for server-written metadata blobs such as resolved
+    /// configuration JSON. Use [`Storage::put_verified`] for uploaded content.
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error>;
 
     /// Delete a file, returning whether a file existed.
@@ -37,6 +50,54 @@ pub trait Storage: Send + Sync {
 
     /// List files whose keys start with prefix, sorted by key.
     async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error>;
+
+    /// Size of a stored file, or None when it doesn't exist.
+    async fn head(&self, key: &str) -> Result<Option<u64>, Error>;
+
+    /// Stream a body into key, verifying its size and sha256.
+    ///
+    /// The body is hashed while it is written. On a mismatch the operation
+    /// fails and nothing is left at key. Atomic on filesystem storage (write to
+    /// a temporary file in the destination directory, then rename).
+    async fn put_verified(
+        &self,
+        key: &str,
+        body: BoxStream<'_, std::io::Result<Bytes>>,
+        expect: Expected,
+    ) -> Result<(), Error>;
+
+    /// Presign a request, or None when the backend signs its own URLs
+    /// (filesystem storage).
+    fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
+
+    /// Start a multipart upload. Unsupported on filesystem storage.
+    async fn multipart_create(
+        &self,
+        key: &str,
+        expect: Expected,
+    ) -> Result<MultipartUpload, Error>;
+
+    /// Presign one part of a multipart upload.
+    fn presign_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+    ) -> Result<PresignedRequest, Error>;
+
+    /// Complete a multipart upload, verify the full object's size and sha256,
+    /// and delete it on mismatch.
+    async fn multipart_complete(
+        &self,
+        upload: &MultipartUpload,
+        parts: &[UploadedPart],
+    ) -> Result<(), Error>;
+
+    /// Abort a multipart upload. Idempotent.
+    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error>;
+
+    /// Delete every object under prefix, including aborting incomplete
+    /// multipart uploads. Idempotent.
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
 }
 
 /// Metadata for one stored file returned by Storage::list.
@@ -46,6 +107,94 @@ pub struct FileInfo {
     pub key: String,
     /// The file's size in bytes.
     pub size: u64,
+}
+
+/// The expected size and content hash of an upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expected {
+    /// Exact size of the file in bytes.
+    pub size: u64,
+    /// Lowercase hex SHA-256 digest of the file (64 characters).
+    pub sha256: String,
+}
+
+/// A request to presign for a client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Presign {
+    /// A single PutObject request.
+    Put {
+        /// Destination key.
+        key: String,
+        /// Exact body size in bytes; signed as Content-Length.
+        size: u64,
+        /// Lowercase hex SHA-256; sent base64-encoded as x-amz-checksum-sha256.
+        sha256: String,
+        /// How long the URL stays valid.
+        expires_in: Duration,
+    },
+    /// A GetObject request.
+    Get {
+        /// Source key.
+        key: String,
+        /// How long the URL stays valid.
+        expires_in: Duration,
+    },
+    /// One UploadPart request for a multipart upload.
+    UploadPart {
+        /// The upload this part belongs to.
+        upload: MultipartUpload,
+        /// Part number, 1-based.
+        part_number: u32,
+        /// Exact part size in bytes; signed as Content-Length.
+        size: u64,
+        /// Lowercase hex SHA-256 of the part; sent base64-encoded.
+        sha256: String,
+        /// How long the URL stays valid.
+        expires_in: Duration,
+    },
+}
+
+/// A signed HTTP request the client must send exactly as described.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresignedRequest {
+    /// Absolute URL to send the request to.
+    pub url: String,
+    /// HTTP method, uppercase (for example "PUT" or "GET").
+    pub method: &'static str,
+    /// Headers covered by the signature that must be sent unchanged.
+    pub headers: BTreeMap<String, String>,
+}
+
+/// An in-progress multipart upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultipartUpload {
+    /// Destination key.
+    pub key: String,
+    /// Backend upload identifier.
+    pub upload_id: String,
+    /// Expected final object size and hash, retained for verification on
+    /// completion.
+    pub expected: Expected,
+}
+
+/// Description of one part to presign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartSpec {
+    /// Part number, 1-based.
+    pub part_number: u32,
+    /// Exact size of the part in bytes.
+    pub size: u64,
+    /// Lowercase hex SHA-256 of the part.
+    pub sha256: String,
+}
+
+/// A part that was uploaded, with the ETag the backend returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadedPart {
+    /// Part number, 1-based.
+    pub part_number: u32,
+    /// ETag returned by the storage backend for this part.
+    pub etag: String,
 }
 
 /// Check that a file key is a safe, relative slash-separated path within bounds.
@@ -85,14 +234,98 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Check that a prefix is within bounds and contains no NUL bytes.
+/// Check that a prefix is within bounds and is a safe relative path.
+///
+/// The empty prefix is allowed (it matches every key). A single trailing slash
+/// and normal slash-separated segments are allowed; leading slashes, backslashes,
+/// NUL bytes, empty segments, and `.` or `..` segments are rejected.
 pub fn validate_prefix(prefix: &str) -> Result<(), Error> {
     check_length("prefix", prefix)?;
 
-    if prefix.contains('\0') {
+    if prefix.is_empty() {
+        return Ok(());
+    }
+
+    if prefix.starts_with('/') {
         return Err(Error::InvalidKey {
             field: "prefix",
-            reason: "must not contain NUL bytes",
+            reason: "must be a relative path without a leading slash",
+        });
+    }
+
+    if prefix.contains('\\') || prefix.contains('\0') {
+        return Err(Error::InvalidKey {
+            field: "prefix",
+            reason: "must not contain backslashes or NUL bytes",
+        });
+    }
+
+    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            return Err(Error::InvalidKey {
+                field: "prefix",
+                reason: "must not contain empty path segments",
+            });
+        }
+
+        if segment == "." || segment == ".." {
+            return Err(Error::InvalidKey {
+                field: "prefix",
+                reason: "must not contain '.' or '..' path segments",
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Check that a sha256 string is 64 lowercase hex characters.
+pub fn validate_sha256(sha256: &str) -> Result<(), Error> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(Error::InvalidArgument {
+            field: "sha256",
+            reason: "must be 64 lowercase hexadecimal characters",
+        });
+    }
+
+    Ok(())
+}
+
+/// Check an upload's expected size and hash shape.
+pub fn validate_expected(expect: &Expected) -> Result<(), Error> {
+    validate_sha256(&expect.sha256)
+}
+
+/// Check that a multipart part number is in the valid S3 range.
+pub fn validate_part_number(part_number: u32) -> Result<(), Error> {
+    if !(1..=MAX_PART_NUMBER).contains(&part_number) {
+        return Err(Error::InvalidArgument {
+            field: "part_number",
+            reason: "must be between 1 and 10000",
+        });
+    }
+
+    Ok(())
+}
+
+/// Check that a signed URL lifetime is acceptable to S3.
+pub fn validate_expires_in(expires_in: Duration) -> Result<(), Error> {
+    let seconds = expires_in.as_secs();
+    if seconds == 0 {
+        return Err(Error::InvalidArgument {
+            field: "expires_in",
+            reason: "must be at least one second",
+        });
+    }
+    if seconds > MAX_PRESIGN_SECONDS {
+        return Err(Error::InvalidArgument {
+            field: "expires_in",
+            reason: "must be at most 7 days",
         });
     }
 
@@ -135,6 +368,37 @@ pub enum Error {
         /// Why it was rejected.
         reason: &'static str,
     },
+    /// An argument was malformed.
+    InvalidArgument {
+        /// The field that was invalid.
+        field: &'static str,
+        /// Why it was rejected.
+        reason: &'static str,
+    },
+    /// The uploaded bytes had a different size than expected.
+    SizeMismatch {
+        /// The expected number of bytes.
+        expected: u64,
+        /// The number of bytes actually received.
+        actual: u64,
+    },
+    /// The uploaded bytes had a different SHA-256 than expected.
+    HashMismatch {
+        /// The expected lowercase hex digest.
+        expected: String,
+        /// The actual lowercase hex digest.
+        actual: String,
+    },
+    /// The backend cannot perform this operation.
+    Unsupported {
+        /// What was attempted, e.g. "multipart upload".
+        operation: &'static str,
+    },
+    /// The requested object or resource does not exist.
+    NotFound {
+        /// The key that was missing.
+        key: String,
+    },
     /// The backend failed to configure or execute an operation.
     Backend {
         /// What was being attempted, e.g. "check S3 storage".
@@ -162,6 +426,17 @@ impl fmt::Display for Error {
                 write!(f, "{field} is {bytes} bytes; the maximum is {max}")
             }
             Self::InvalidKey { field, reason } => write!(f, "{field} {reason}"),
+            Self::InvalidArgument { field, reason } => write!(f, "{field} {reason}"),
+            Self::SizeMismatch { expected, actual } => {
+                write!(f, "size mismatch: expected {expected} bytes, got {actual}")
+            }
+            Self::HashMismatch { expected, actual } => {
+                write!(f, "sha256 mismatch: expected {expected}, got {actual}")
+            }
+            Self::Unsupported { operation } => {
+                write!(f, "storage backend does not support {operation}")
+            }
+            Self::NotFound { key } => write!(f, "storage object '{key}' does not exist"),
             Self::Backend { operation, source } => write!(f, "{operation}: {source}"),
         }
     }
@@ -171,7 +446,14 @@ impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Backend { source, .. } => Some(source.as_ref()),
-            Self::EmptyKey { .. } | Self::KeyTooLong { .. } | Self::InvalidKey { .. } => None,
+            Self::EmptyKey { .. }
+            | Self::KeyTooLong { .. }
+            | Self::InvalidKey { .. }
+            | Self::InvalidArgument { .. }
+            | Self::SizeMismatch { .. }
+            | Self::HashMismatch { .. }
+            | Self::Unsupported { .. }
+            | Self::NotFound { .. } => None,
         }
     }
 }

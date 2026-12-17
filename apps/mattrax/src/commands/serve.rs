@@ -4,13 +4,13 @@ use std::env;
 use std::sync::Arc;
 
 use lexopt::prelude::*;
-use mttx_api_backend::system;
+use mttx_api_backend::{ApiState, purge, router};
 use mttx_depot::Depot;
 use mttx_storage::Storage;
 use ruse::{Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
-use super::{Command, print_command_help, print_version};
+use super::{Command, print_command_help};
 use crate::error::{Error, Usage};
 
 /// Base directory for default local data paths.
@@ -132,7 +132,10 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
             };
 
-            serve(storage, depot, &listen).await
+            let state = ApiState::from_env(storage, depot)
+                .map_err(|error| format!("server configuration error: {error}"))?;
+            tokio::spawn(purge::run(Arc::clone(&state)));
+            serve(state, &listen).await
         })?;
 
     // Flush any queued spans before the process exits.
@@ -183,32 +186,26 @@ fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
     }
 }
 
-async fn serve(
-    storage: Arc<dyn Storage>,
-    depot: Arc<dyn Depot>,
-    listen: &str,
-) -> Result<(), Error> {
+async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
-    storage
+    state
+        .storage
         .health()
         .await
         .map_err(|error| format!("storage health check failed: {error}"))?;
-    depot
+    state
+        .depot
         .health()
         .await
         .map_err(|error| format!("depot health check failed: {error}"))?;
 
     let router = Router::new()
-        .nest(
-            "/api/v1",
-            Router::new().group(system(Arc::clone(&storage), Arc::clone(&depot))),
-        )
+        .nest("/api/v1", router(Arc::clone(&state)))
         .annotate(OpenAPI::Summary(
             "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
         ))
         .annotate(OpenAPI::Description(
-            "The HTTP API for managing a Mattrax deployment: organisation settings, devices, policies and enrollment.\n\n\
-             See https://mattrax.app for documentation.",
+            "The HTTP API for managing a Mattrax deployment: organisation settings, devices, policies and enrollment."
         ))
         .annotate(OpenAPI::ExternalDocs(&ExternalDocs {
             url: "https://mattrax.app",
@@ -234,11 +231,14 @@ async fn serve(
         .await
         .map_err(|error| format!("could not listen on '{listen}': {error}"))?;
 
-    print_version();
-    println!("storage: {}", storage.kind());
-    println!("database: {}", depot.kind());
+    println!(
+        "Started Mattrax({}) using {} {}, listening at http://{listen}",
+        env!("CARGO_PKG_VERSION"),
+        state.storage.kind(),
+        state.depot.kind(),
+    );
+
     println!("listening on http://{listen}");
-    println!("openapi: http://{listen}/api/openapi.json");
     println!("docs: http://{listen}/api/docs");
 
     tokio::select! {

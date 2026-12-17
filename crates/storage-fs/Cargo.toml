@@ -10,5 +10,12 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+bytes = "1"
+futures-util = "0.3"
+hex = "0.4"
 mttx-storage.workspace = true
-tokio = { version = "1", features = ["fs", "rt"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

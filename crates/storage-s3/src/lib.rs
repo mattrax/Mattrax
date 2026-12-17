@@ -4,24 +4,49 @@
 //! proc macros, and sent with reqwest. Only the operations Mattrax needs are
 //! implemented, so the dependency tree stays small.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mttx_storage::{Error as StorageError, FileInfo, Storage, validate_key, validate_prefix};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use bytes::Bytes;
+use futures_channel::mpsc;
+use futures_core::stream::BoxStream;
+use futures_util::{SinkExt, StreamExt};
+use instant_xml::FromXml;
+use jiff::Timestamp;
+use mttx_storage::{
+    Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
+    PresignedRequest, Storage, UploadedPart, validate_expected, validate_expires_in, validate_key,
+    validate_part_number, validate_prefix, validate_sha256,
+};
 use reqwest::StatusCode;
-use rusty_s3::actions::ListObjectsV2;
-use rusty_s3::{Bucket as S3Bucket, Credentials, S3Action, UrlStyle};
+use rusty_s3::actions::{
+    AbortMultipartUpload, CompleteMultipartUpload, CompleteMultipartUploadResponse,
+    CreateMultipartUpload, ListObjectsV2,
+};
+use rusty_s3::signing::sign;
+use rusty_s3::{Bucket as S3Bucket, Credentials, Method, S3Action, UrlStyle};
+use sha2::{Digest, Sha256};
 use url::Url;
 
-/// How long a signed request stays valid.
+/// How long a signed server-to-server request stays valid.
 const SIGNED_FOR: Duration = Duration::from_secs(60);
 
-/// How long to wait for S3 before giving up.
+/// How long multipart part URLs stay valid when presigned via presign_part.
+const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(15 * 60);
+
+/// How long to wait for S3 before giving up on regular requests.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// S3 XML namespace.
+const S3_XML_NS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 
 /// File storage backed by an S3-compatible bucket.
 #[derive(Clone, Debug)]
@@ -30,7 +55,10 @@ pub struct S3Storage {
     credentials: Credentials,
     /// The URL as configured, used in error messages.
     url: String,
+    /// Client for small control requests with a total timeout.
     http: reqwest::Client,
+    /// Client for streaming uploads/downloads; only connection setup times out.
+    stream_http: reqwest::Client,
 }
 
 impl S3Storage {
@@ -121,11 +149,17 @@ impl S3Storage {
             .build()
             .map_err(S3Error::Client)?;
 
+        let stream_http = reqwest::Client::builder()
+            .connect_timeout(TIMEOUT)
+            .build()
+            .map_err(S3Error::Client)?;
+
         Ok(Self {
             bucket,
             credentials,
             url: url.to_owned(),
             http,
+            stream_http,
         })
     }
 
@@ -152,6 +186,229 @@ impl S3Storage {
             url,
             source,
         }
+    }
+
+    async fn delete_object_best_effort(&self, key: &str) {
+        let action = self.bucket.delete_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let _ = self.http.delete(signed).send().await;
+    }
+
+    async fn verify_object(&self, key: &str, expect: &Expected) -> Result<(), StorageError> {
+        let action = self.bucket.get_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self
+            .stream_http
+            .get(signed)
+            .send()
+            .await
+            .map_err(|source| {
+                StorageError::backend(
+                    "verify S3 storage object",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(StorageError::NotFound {
+                key: key.to_owned(),
+            });
+        }
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "verify S3 storage object",
+                self.response_error(&response),
+            ));
+        }
+
+        let mut hasher = Sha256::new();
+        let mut total: u64 = 0;
+        let mut stream = response.bytes_stream();
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|source| {
+                StorageError::backend(
+                    "read S3 storage object",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+            total = match total.checked_add(chunk.len() as u64) {
+                Some(total) => total,
+                None => {
+                    return Err(StorageError::SizeMismatch {
+                        expected: expect.size,
+                        actual: u64::MAX,
+                    });
+                }
+            };
+
+            if total > expect.size {
+                return Err(StorageError::SizeMismatch {
+                    expected: expect.size,
+                    actual: total,
+                });
+            }
+
+            hasher.update(&chunk);
+        }
+
+        if total != expect.size {
+            return Err(StorageError::SizeMismatch {
+                expected: expect.size,
+                actual: total,
+            });
+        }
+
+        let actual = hex::encode(hasher.finalize());
+        if actual != expect.sha256 {
+            return Err(StorageError::HashMismatch {
+                expected: expect.sha256.clone(),
+                actual,
+            });
+        }
+
+        Ok(())
+    }
+
+    async fn abort_multipart_raw(&self, key: &str, upload_id: &str) -> Result<(), StorageError> {
+        let action =
+            AbortMultipartUpload::new(&self.bucket, Some(&self.credentials), key, upload_id);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self.http.delete(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "abort S3 multipart upload",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(StorageError::backend(
+                "abort S3 multipart upload",
+                self.response_error(&response),
+            ))
+        }
+    }
+
+    async fn list_multipart_uploads_page(
+        &self,
+        prefix: &str,
+        key_marker: Option<&str>,
+        upload_id_marker: Option<&str>,
+    ) -> Result<ListMultipartUploadsResponse, StorageError> {
+        let mut params: Vec<(&str, String)> = vec![
+            ("uploads", String::new()),
+            ("prefix", prefix.to_owned()),
+        ];
+        if let Some(key_marker) = key_marker {
+            params.push(("key-marker", key_marker.to_owned()));
+        }
+        if let Some(upload_id_marker) = upload_id_marker {
+            params.push(("upload-id-marker", upload_id_marker.to_owned()));
+        }
+        params.sort_by(|left, right| {
+            left.0
+                .cmp(right.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+
+        let url = self.bucket.base_url().clone();
+        let query = params.iter().map(|(key, value)| (*key, value.as_str()));
+        let signed = sign(
+            &Timestamp::now(),
+            Method::Get,
+            url,
+            self.credentials.key(),
+            self.credentials.secret(),
+            self.credentials.token(),
+            self.bucket.region(),
+            SIGNED_FOR.as_secs(),
+            query,
+            std::iter::empty::<(&str, &str)>(),
+        );
+        let signed_url = signed.to_string();
+
+        let response = self.http.get(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "list S3 multipart uploads",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "list S3 multipart uploads",
+                self.response_error(&response),
+            ));
+        }
+
+        let text = response.text().await.map_err(|source| {
+            StorageError::backend(
+                "read S3 storage response",
+                self.request_error(signed_url, source),
+            )
+        })?;
+
+        instant_xml::from_str(&text).map_err(|error| {
+            StorageError::backend(
+                "parse S3 multipart upload listing",
+                S3Error::ResponseFormat {
+                    message: error.to_string(),
+                },
+            )
+        })
+    }
+
+    async fn abort_multipart_uploads_under(&self, prefix: &str) -> Result<(), StorageError> {
+        let mut key_marker: Option<String> = None;
+        let mut upload_id_marker: Option<String> = None;
+
+        loop {
+            let page = self
+                .list_multipart_uploads_page(
+                    prefix,
+                    key_marker.as_deref(),
+                    upload_id_marker.as_deref(),
+                )
+                .await?;
+
+            for upload in page.uploads {
+                let _ = self
+                    .abort_multipart_raw(&upload.key, &upload.upload_id)
+                    .await;
+            }
+
+            if !page.is_truncated.unwrap_or(false) {
+                break;
+            }
+
+            let Some(next_key) = page.next_key_marker.filter(|marker| !marker.is_empty()) else {
+                break;
+            };
+            let next_upload_id = page
+                .next_upload_id_marker
+                .filter(|marker| !marker.is_empty());
+
+            if key_marker.as_deref() == Some(next_key.as_str())
+                && upload_id_marker.as_deref() == next_upload_id.as_deref()
+            {
+                break;
+            }
+
+            key_marker = Some(next_key);
+            upload_id_marker = next_upload_id;
+        }
+
+        Ok(())
     }
 }
 
@@ -360,6 +617,566 @@ impl Storage for S3Storage {
         files.sort_by(|left, right| left.key.cmp(&right.key));
         Ok(files)
     }
+
+    async fn head(&self, key: &str) -> Result<Option<u64>, StorageError> {
+        validate_key(key)?;
+
+        let action = self.bucket.head_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self.http.head(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "inspect S3 storage object",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "inspect S3 storage object",
+                self.response_error(&response),
+            ));
+        }
+
+        let length = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| {
+                StorageError::backend(
+                    "inspect S3 storage object",
+                    S3Error::ResponseFormat {
+                        message: "missing or invalid content-length header".to_owned(),
+                    },
+                )
+            })?;
+
+        Ok(Some(length))
+    }
+
+    async fn put_verified(
+        &self,
+        key: &str,
+        body: BoxStream<'_, io::Result<Bytes>>,
+        expect: Expected,
+    ) -> Result<(), StorageError> {
+        validate_key(key)?;
+        validate_expected(&expect)?;
+
+        let length = expect.size.to_string();
+        let checksum = checksum_base64(&expect.sha256)?;
+
+        let mut action = self.bucket.put_object(Some(&self.credentials), key);
+        action
+            .headers_mut()
+            .insert("content-length", length.clone());
+        action
+            .headers_mut()
+            .insert("x-amz-checksum-sha256", checksum.clone());
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        struct StreamState {
+            hasher: Sha256,
+            total: u64,
+            max: u64,
+        }
+
+        let state = Arc::new(Mutex::new(StreamState {
+            hasher: Sha256::new(),
+            total: 0,
+            max: expect.size,
+        }));
+        let stream_state = Arc::clone(&state);
+
+        // reqwest::Body::wrap_stream requires a 'static stream, while the trait
+        // body borrows for '_'. Forward chunks through a bounded channel from a
+        // producer future joined with the request, preserving streaming and
+        // backpressure without buffering the whole body.
+        let (mut sender, receiver) = mpsc::channel::<io::Result<Bytes>>(4);
+        let produce = async move {
+            let mut body = body;
+            while let Some(chunk) = body.next().await {
+                let item = match chunk {
+                    Ok(chunk) => {
+                        let mut state = match stream_state.lock() {
+                            Ok(state) => state,
+                            Err(_) => {
+                                break;
+                            }
+                        };
+
+                        let next_total = state.total.saturating_add(chunk.len() as u64);
+                        if next_total > state.max {
+                            Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "upload body exceeds expected size",
+                            ))
+                        } else {
+                            state.total = next_total;
+                            state.hasher.update(&chunk);
+                            Ok(chunk)
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+
+                let failed = item.is_err();
+                if sender.send(item).await.is_err() {
+                    break;
+                }
+                if failed {
+                    break;
+                }
+            }
+        };
+
+        let send = self
+            .stream_http
+            .put(signed)
+            .header("content-length", length)
+            .header("x-amz-checksum-sha256", checksum)
+            .body(reqwest::Body::wrap_stream(receiver))
+            .send();
+
+        let (response, ()) = futures_util::future::join(send, produce).await;
+        let response = response.map_err(|source| {
+            StorageError::backend(
+                "upload to S3 storage",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "upload to S3 storage",
+                self.response_error(&response),
+            ));
+        }
+
+        let (actual_size, actual_hash) = {
+            let mut state = state.lock().map_err(|_| {
+                StorageError::backend(
+                    "upload to S3 storage",
+                    S3Error::ResponseFormat {
+                        message: "upload hash state lock poisoned".to_owned(),
+                    },
+                )
+            })?;
+            let hasher = std::mem::replace(&mut state.hasher, Sha256::new());
+            (state.total, hex::encode(hasher.finalize()))
+        };
+
+        if actual_size != expect.size {
+            self.delete_object_best_effort(key).await;
+            return Err(StorageError::SizeMismatch {
+                expected: expect.size,
+                actual: actual_size,
+            });
+        }
+
+        if actual_hash != expect.sha256 {
+            self.delete_object_best_effort(key).await;
+            return Err(StorageError::HashMismatch {
+                expected: expect.sha256,
+                actual: actual_hash,
+            });
+        }
+
+        Ok(())
+    }
+
+    fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, StorageError> {
+        let request = match request {
+            Presign::Put {
+                key,
+                size,
+                sha256,
+                expires_in,
+            } => {
+                validate_key(&key)?;
+                validate_sha256(&sha256)?;
+                validate_expires_in(expires_in)?;
+
+                let checksum = checksum_base64(&sha256)?;
+                let length = size.to_string();
+                let mut headers = BTreeMap::new();
+                headers.insert("content-length".to_owned(), length.clone());
+                headers.insert("x-amz-checksum-sha256".to_owned(), checksum.clone());
+
+                let mut action = self.bucket.put_object(Some(&self.credentials), &key);
+                action
+                    .headers_mut()
+                    .insert("content-length", length);
+                action
+                    .headers_mut()
+                    .insert("x-amz-checksum-sha256", checksum);
+                let url = action.sign(expires_in).to_string();
+
+                PresignedRequest {
+                    url,
+                    method: "PUT",
+                    headers,
+                }
+            }
+            Presign::Get { key, expires_in } => {
+                validate_key(&key)?;
+                validate_expires_in(expires_in)?;
+
+                let action = self.bucket.get_object(Some(&self.credentials), &key);
+                let url = action.sign(expires_in).to_string();
+
+                PresignedRequest {
+                    url,
+                    method: "GET",
+                    headers: BTreeMap::new(),
+                }
+            }
+            Presign::UploadPart {
+                upload,
+                part_number,
+                size,
+                sha256,
+                expires_in,
+            } => {
+                validate_key(&upload.key)?;
+                if upload.upload_id.is_empty() {
+                    return Err(StorageError::InvalidArgument {
+                        field: "upload_id",
+                        reason: "must not be empty",
+                    });
+                }
+                validate_part_number(part_number)?;
+                if !sha256.is_empty() {
+                    validate_sha256(&sha256)?;
+                }
+                validate_expires_in(expires_in)?;
+
+                let part_number = u16::try_from(part_number).map_err(|_| {
+                    StorageError::InvalidArgument {
+                        field: "part_number",
+                        reason: "must fit in 16 bits",
+                    }
+                })?;
+                let checksum = if sha256.is_empty() {
+                    None
+                } else {
+                    Some(checksum_base64(&sha256)?)
+                };
+                let length = size.to_string();
+                let mut headers = BTreeMap::new();
+                headers.insert("content-length".to_owned(), length.clone());
+                if let Some(checksum) = &checksum {
+                    headers.insert("x-amz-checksum-sha256".to_owned(), checksum.clone());
+                }
+
+                let mut action = self.bucket.upload_part(
+                    Some(&self.credentials),
+                    &upload.key,
+                    part_number,
+                    &upload.upload_id,
+                );
+                action
+                    .headers_mut()
+                    .insert("content-length", length);
+                if let Some(checksum) = checksum {
+                    action
+                        .headers_mut()
+                        .insert("x-amz-checksum-sha256", checksum);
+                }
+                let url = action.sign(expires_in).to_string();
+
+                PresignedRequest {
+                    url,
+                    method: "PUT",
+                    headers,
+                }
+            }
+        };
+
+        Ok(Some(request))
+    }
+
+    async fn multipart_create(
+        &self,
+        key: &str,
+        expect: Expected,
+    ) -> Result<MultipartUpload, StorageError> {
+        validate_key(key)?;
+        validate_expected(&expect)?;
+
+        let mut action = CreateMultipartUpload::new(&self.bucket, Some(&self.credentials), key);
+        action.headers_mut().insert("content-length", "0");
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self
+            .http
+            .post(signed)
+            .header("content-length", "0")
+            .send()
+            .await
+            .map_err(|source| {
+                StorageError::backend(
+                    "create S3 multipart upload",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "create S3 multipart upload",
+                self.response_error(&response),
+            ));
+        }
+
+        let text = response.text().await.map_err(|source| {
+            StorageError::backend(
+                "read S3 storage response",
+                self.request_error(signed_url, source),
+            )
+        })?;
+
+        let parsed = CreateMultipartUpload::parse_response(&text).map_err(|error| {
+            StorageError::backend(
+                "parse S3 multipart upload response",
+                S3Error::ResponseFormat {
+                    message: error.to_string(),
+                },
+            )
+        })?;
+
+        let upload_id = parsed.upload_id().to_owned();
+        if upload_id.is_empty() {
+            return Err(StorageError::backend(
+                "create S3 multipart upload",
+                S3Error::ResponseFormat {
+                    message: "S3 returned an empty upload id".to_owned(),
+                },
+            ));
+        }
+
+        Ok(MultipartUpload {
+            key: key.to_owned(),
+            upload_id,
+            expected: expect,
+        })
+    }
+
+    fn presign_part(
+        &self,
+        upload: &MultipartUpload,
+        part: PartSpec,
+    ) -> Result<PresignedRequest, StorageError> {
+        self.presign(Presign::UploadPart {
+            upload: upload.clone(),
+            part_number: part.part_number,
+            size: part.size,
+            sha256: part.sha256,
+            expires_in: PART_PRESIGN_EXPIRES_IN,
+        })?
+        .ok_or(StorageError::Unsupported {
+            operation: "presigned multipart upload",
+        })
+    }
+
+    async fn multipart_complete(
+        &self,
+        upload: &MultipartUpload,
+        parts: &[UploadedPart],
+    ) -> Result<(), StorageError> {
+        validate_key(&upload.key)?;
+        validate_expected(&upload.expected)?;
+        if upload.upload_id.is_empty() {
+            return Err(StorageError::InvalidArgument {
+                field: "upload_id",
+                reason: "must not be empty",
+            });
+        }
+        if parts.is_empty() {
+            return Err(StorageError::InvalidArgument {
+                field: "parts",
+                reason: "must contain at least one part",
+            });
+        }
+
+        let mut sorted: Vec<&UploadedPart> = parts.iter().collect();
+        sorted.sort_by_key(|part| part.part_number);
+        for (index, part) in sorted.iter().enumerate() {
+            let expected_number = u32::try_from(index + 1).map_err(|_| {
+                StorageError::InvalidArgument {
+                    field: "parts",
+                    reason: "too many parts",
+                }
+            })?;
+            if part.part_number != expected_number {
+                return Err(StorageError::InvalidArgument {
+                    field: "parts",
+                    reason: "part numbers must form a contiguous sequence starting at 1",
+                });
+            }
+            if part.etag.is_empty() {
+                return Err(StorageError::InvalidArgument {
+                    field: "etag",
+                    reason: "must not be empty",
+                });
+            }
+        }
+
+        let etags = sorted
+            .iter()
+            .map(|part| part.etag.as_str())
+            .collect::<Vec<_>>();
+        let mut action = CompleteMultipartUpload::new(
+            &self.bucket,
+            Some(&self.credentials),
+            &upload.key,
+            &upload.upload_id,
+            etags.iter().copied(),
+        );
+        action
+            .headers_mut()
+            .insert("content-type", "application/xml");
+        let body = CompleteMultipartUpload::new(
+            &self.bucket,
+            Some(&self.credentials),
+            &upload.key,
+            &upload.upload_id,
+            etags.iter().copied(),
+        )
+        .body();
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self
+            .http
+            .post(signed)
+            .header("content-type", "application/xml")
+            .body(body)
+            .send()
+            .await
+            .map_err(|source| {
+                StorageError::backend(
+                    "complete S3 multipart upload",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "complete S3 multipart upload",
+                self.response_error(&response),
+            ));
+        }
+
+        let text = response.text().await.map_err(|source| {
+            StorageError::backend(
+                "read S3 storage response",
+                self.request_error(signed_url, source),
+            )
+        })?;
+
+        CompleteMultipartUploadResponse::parse(&text).map_err(|error| {
+            StorageError::backend(
+                "complete S3 multipart upload",
+                S3Error::ResponseFormat {
+                    message: error.to_string(),
+                },
+            )
+        })?;
+
+        match self.verify_object(&upload.key, &upload.expected).await {
+            Ok(()) => Ok(()),
+            Err(error @ StorageError::SizeMismatch { .. })
+            | Err(error @ StorageError::HashMismatch { .. }) => {
+                self.delete_object_best_effort(&upload.key).await;
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), StorageError> {
+        validate_key(&upload.key)?;
+        if upload.upload_id.is_empty() {
+            return Err(StorageError::InvalidArgument {
+                field: "upload_id",
+                reason: "must not be empty",
+            });
+        }
+
+        self.abort_multipart_raw(&upload.key, &upload.upload_id)
+            .await
+    }
+
+    async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
+        validate_prefix(prefix)?;
+
+        let files = self.list(prefix).await?;
+        for file in files {
+            let action = self
+                .bucket
+                .delete_object(Some(&self.credentials), &file.key);
+            let signed = action.sign(SIGNED_FOR);
+            let signed_url = signed.to_string();
+
+            let response = self.http.delete(signed).send().await.map_err(|source| {
+                StorageError::backend(
+                    "delete from S3 storage",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+            let status = response.status();
+            if !status.is_success() && status != StatusCode::NOT_FOUND {
+                return Err(StorageError::backend(
+                    "delete from S3 storage",
+                    self.response_error(&response),
+                ));
+            }
+        }
+
+        let _ = self.abort_multipart_uploads_under(prefix).await;
+        Ok(())
+    }
+}
+
+fn checksum_base64(sha256_hex: &str) -> Result<String, StorageError> {
+    validate_sha256(sha256_hex)?;
+    let bytes = hex::decode(sha256_hex)
+        .map_err(|error| StorageError::backend("encode sha256 checksum", error))?;
+    Ok(BASE64.encode(bytes))
+}
+
+#[derive(Debug, FromXml)]
+#[xml(rename = "ListMultipartUploadsResult", ns(S3_XML_NS))]
+struct ListMultipartUploadsResponse {
+    #[xml(rename = "IsTruncated")]
+    is_truncated: Option<bool>,
+    #[xml(rename = "NextKeyMarker")]
+    next_key_marker: Option<String>,
+    #[xml(rename = "NextUploadIdMarker")]
+    next_upload_id_marker: Option<String>,
+    #[xml(rename = "Upload")]
+    uploads: Vec<ListedMultipartUpload>,
+}
+
+#[derive(Debug, FromXml)]
+#[xml(rename = "Upload", ns(S3_XML_NS))]
+struct ListedMultipartUpload {
+    #[xml(rename = "Key")]
+    key: String,
+    #[xml(rename = "UploadId")]
+    upload_id: String,
 }
 
 /// Reads the region from the standard AWS variables.
@@ -446,6 +1263,11 @@ enum S3Error {
         /// The x-amz-bucket-region header, when present.
         region: Option<String>,
     },
+    /// S3 returned a response that could not be understood.
+    ResponseFormat {
+        /// What was wrong with it.
+        message: String,
+    },
 }
 
 impl fmt::Display for S3Error {
@@ -508,6 +1330,7 @@ impl fmt::Display for S3Error {
 
                 Ok(())
             }
+            Self::ResponseFormat { message } => write!(f, "invalid S3 response: {message}"),
         }
     }
 }
@@ -523,7 +1346,55 @@ impl StdError for S3Error {
             | Self::BucketPath { .. }
             | Self::BucketUrl { .. }
             | Self::MissingCredentials
-            | Self::Response { .. } => None,
+            | Self::Response { .. }
+            | Self::ResponseFormat { .. } => None,
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_list_multipart_uploads_response() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <Bucket>bucket</Bucket>
+            <KeyMarker></KeyMarker>
+            <UploadIdMarker></UploadIdMarker>
+            <NextKeyMarker>tenants/t1/files/b</NextKeyMarker>
+            <NextUploadIdMarker>upload-2</NextUploadIdMarker>
+            <MaxUploads>1000</MaxUploads>
+            <IsTruncated>true</IsTruncated>
+            <Upload>
+                <Key>tenants/t1/files/a</Key>
+                <UploadId>upload-1</UploadId>
+            </Upload>
+        </ListMultipartUploadsResult>
+        "#;
+
+        let parsed: ListMultipartUploadsResponse =
+            instant_xml::from_str(xml).expect("sample response should parse");
+        assert_eq!(parsed.is_truncated, Some(true));
+        assert_eq!(
+            parsed.next_key_marker.as_deref(),
+            Some("tenants/t1/files/b")
+        );
+        assert_eq!(
+            parsed.next_upload_id_marker.as_deref(),
+            Some("upload-2")
+        );
+        assert_eq!(parsed.uploads.len(), 1);
+        assert_eq!(parsed.uploads[0].key, "tenants/t1/files/a");
+        assert_eq!(parsed.uploads[0].upload_id, "upload-1");
+    }
+
+    #[test]
+    fn encodes_sha256_checksum_as_base64() {
+        let checksum = checksum_base64(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        )
+        .expect("valid sha256 should encode");
+        assert_eq!(checksum, "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
     }
 }

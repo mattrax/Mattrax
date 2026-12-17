@@ -16,6 +16,11 @@ use lexopt::Arg;
 /// to add context, or just let `main` report it.
 pub type Error = Box<dyn StdError + Send + Sync + 'static>;
 
+/// Build an opaque runtime error from a plain message.
+pub fn msg(message: impl Into<String>) -> Error {
+    Box::new(Reported(message.into()))
+}
+
 /// The command line itself was wrong: unknown command, missing value, extra
 /// argument. Carrying a marker type means no command has to declare an error
 /// enum just to distinguish usage mistakes from runtime failures.
@@ -47,6 +52,19 @@ impl fmt::Display for Usage {
 
 impl StdError for Usage {}
 
+/// An error whose message is already formatted for the terminal (for
+/// example, source diagnostics rendered like rustc errors).
+#[derive(Debug)]
+pub struct Reported(pub String);
+
+impl fmt::Display for Reported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl StdError for Reported {}
+
 /// A placeholder for commands that are wired into the CLI but not built yet.
 pub fn not_implemented(command: &str) -> Error {
     format!("'{command}' is not implemented yet").into()
@@ -62,6 +80,11 @@ pub fn is_usage(error: &Error) -> bool {
 /// 2 for usage mistakes, 1 for runtime failures, so shell scripts can react to
 /// the difference without parsing stderr.
 pub fn report(error: &Error) -> ExitCode {
+    if let Some(reported) = error.downcast_ref::<Reported>() {
+        eprintln!("{}", reported.0);
+        return ExitCode::FAILURE;
+    }
+
     eprintln!("error: {error}");
 
     if is_usage(error) {

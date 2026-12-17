@@ -14,10 +14,16 @@ use lexopt::prelude::*;
 use crate::error::{Error, Usage, not_implemented};
 
 mod auth;
+mod deployment;
 mod devices;
 mod enrollment;
 mod groups;
+mod init;
 mod policies;
+mod secret;
+mod tenant;
+mod token;
+mod validate;
 mod version;
 
 pub use version::print_version;
@@ -45,6 +51,12 @@ pub struct Command {
 /// Every top-level command, in help order.
 const COMMANDS: &[Command] = &[
     auth::COMMAND,
+    init::COMMAND,
+    validate::COMMAND,
+    deployment::COMMAND,
+    secret::COMMAND,
+    tenant::COMMAND,
+    token::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
     groups::COMMAND,
