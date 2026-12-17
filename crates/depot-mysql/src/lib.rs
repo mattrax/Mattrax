@@ -26,9 +26,10 @@ use mttx_depot::apple::{
     NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{
-    CommandState, apply_cancelled_unenroll, apply_command_acknowledgement, apply_command_delivery,
-    apply_queued_unenroll, apply_sync_metadata, apply_unenrolled, cancel_outcome, queue_outcome,
-    validate_cancel_unenroll, validate_queue_unenroll,
+    CommandState, EnrollmentCompleteCheck, apply_cancelled_unenroll, apply_command_acknowledgement,
+    apply_command_delivery, apply_queued_unenroll, apply_sync_metadata, apply_unenrolled,
+    cancel_outcome, check_enrollment_completion, queue_outcome, validate_cancel_unenroll,
+    validate_queue_unenroll,
 };
 use mttx_depot::{
     ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,

@@ -8,7 +8,8 @@ use android_dm_protocol::{CommandAck, CommandId, CommandOutcome};
 use mttx_domain::Timestamp;
 
 use crate::android::{
-    DeviceRecord, DeviceState, DeviceSyncUpdate, UnenrollCancelOutcome, UnenrollQueueOutcome,
+    DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
+    EnrollmentSessionRecord, UnenrollCancelOutcome, UnenrollQueueOutcome,
 };
 
 /// The lifecycle state of an unenroll command row.
@@ -253,6 +254,70 @@ pub fn apply_sync_metadata(device: &mut DeviceRecord, update: &DeviceSyncUpdate)
     device.last_check_in_at = Some(update.now);
 }
 
+/// The phase of an enrollment session derived from its nullable lifecycle columns.
+///
+/// Keeping this derivation in one place prevents the SQL backends and handlers
+/// from disagreeing about illegal combinations such as a consumed session
+/// without a device identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnrollmentSessionPhase {
+    Pending,
+    Approved,
+    Consumed,
+}
+
+impl EnrollmentSessionPhase {
+    pub fn of(session: &EnrollmentSessionRecord) -> Self {
+        if session.consumed_at.is_some() {
+            Self::Consumed
+        } else if session.approved_at.is_some() {
+            Self::Approved
+        } else {
+            Self::Pending
+        }
+    }
+}
+
+/// The pure outcome of validating an enrollment completion against a session.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnrollmentCompleteCheck {
+    /// The session is ready to be claimed and the device created.
+    Ready,
+    /// This exact session and device already completed; return the stored result.
+    AlreadyEnrolled,
+    /// Completion is rejected with the given public outcome.
+    Reject(EnrollmentCompleteOutcome),
+}
+
+/// Decide whether a completion request may claim the session, without I/O.
+pub fn check_enrollment_completion(
+    session: &EnrollmentSessionRecord,
+    completion: &EnrollmentCompletion,
+) -> EnrollmentCompleteCheck {
+    if session.csr_public_key_sha256 != completion.csr_public_key_sha256 {
+        return EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch);
+    }
+    if session.mode != completion.mode {
+        return EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::ModeMismatch);
+    }
+    match EnrollmentSessionPhase::of(session) {
+        EnrollmentSessionPhase::Consumed => {
+            if session.device_id.as_ref() == Some(&completion.device_id) {
+                EnrollmentCompleteCheck::AlreadyEnrolled
+            } else {
+                EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionConsumed)
+            }
+        }
+        EnrollmentSessionPhase::Pending | EnrollmentSessionPhase::Approved => {
+            if session.expires_at <= completion.now {
+                EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionExpired)
+            } else {
+                EnrollmentCompleteCheck::Ready
+            }
+        }
+    }
+}
+
 /// Map a queue rejection into the depot outcome shared by both backends.
 pub fn queue_outcome(rejection: QueueUnenrollBlock, device: DeviceRecord) -> UnenrollQueueOutcome {
     match rejection {
@@ -456,5 +521,97 @@ mod tests {
         );
         assert_eq!(device.state, DeviceState::Enrolled);
         assert!(validate_queue_unenroll(&device, false).is_ok());
+    }
+
+    #[test]
+    fn enrollment_completion_follows_session_phase_and_identity() {
+        use crate::android::{CertificateKind, NewIssuedCertificate};
+        use android_dm_protocol::EnrollmentSessionId;
+
+        let tenant = TenantId::generate();
+        let session_id = EnrollmentSessionId::generate();
+        let device_id = DeviceId::generate();
+        let now = Timestamp::UNIX_EPOCH.add_seconds(100);
+        let certificate = |device_id: &DeviceId| NewIssuedCertificate {
+            id: CertificateId::generate(),
+            tenant_id: tenant.clone(),
+            device_id: Some(device_id.clone()),
+            serial: "serial".to_owned(),
+            issuer_id: "issuer".to_owned(),
+            kind: CertificateKind::Device,
+            certificate_chain_pem: "chain".to_owned(),
+            csr_public_key_sha256: Some("csr".to_owned()),
+            issued_at: now,
+            expires_at: now.add_days(90),
+            activated_at: Some(now),
+        };
+        let session = |consumed: bool| EnrollmentSessionRecord {
+            id: session_id.clone(),
+            tenant_id: tenant.clone(),
+            mode: ManagementMode::DeviceOwner,
+            csr_public_key_sha256: "csr".to_owned(),
+            pkce_challenge: "challenge".to_owned(),
+            state: "state".to_owned(),
+            token_sha256: None,
+            email: None,
+            code_sha256: None,
+            approver: None,
+            expires_at: now.add_minutes(10),
+            approved_at: None,
+            consumed_at: consumed.then_some(now),
+            device_id: consumed.then(|| device_id.clone()),
+            certificate_id: consumed.then(CertificateId::generate),
+            created_at: Timestamp::UNIX_EPOCH,
+        };
+        let completion = |device: &DeviceId| EnrollmentCompletion {
+            session_id: session_id.clone(),
+            device_id: device.clone(),
+            mode: ManagementMode::DeviceOwner,
+            csr_public_key_sha256: "csr".to_owned(),
+            certificate: certificate(device),
+            approved_by: None,
+            token_sha256: None,
+            now,
+        };
+
+        assert_eq!(
+            EnrollmentSessionPhase::of(&session(false)),
+            EnrollmentSessionPhase::Pending
+        );
+        assert_eq!(
+            EnrollmentSessionPhase::of(&session(true)),
+            EnrollmentSessionPhase::Consumed
+        );
+        assert_eq!(
+            check_enrollment_completion(&session(false), &completion(&device_id)),
+            EnrollmentCompleteCheck::Ready
+        );
+        assert_eq!(
+            check_enrollment_completion(&session(true), &completion(&device_id)),
+            EnrollmentCompleteCheck::AlreadyEnrolled
+        );
+        assert_eq!(
+            check_enrollment_completion(&session(true), &completion(&DeviceId::generate())),
+            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionConsumed)
+        );
+
+        let mut wrong_csr = completion(&device_id);
+        wrong_csr.csr_public_key_sha256 = "other".to_owned();
+        assert_eq!(
+            check_enrollment_completion(&session(false), &wrong_csr),
+            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch)
+        );
+        let mut wrong_mode = completion(&device_id);
+        wrong_mode.mode = ManagementMode::WorkProfile;
+        assert_eq!(
+            check_enrollment_completion(&session(false), &wrong_mode),
+            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::ModeMismatch)
+        );
+        let mut late = completion(&device_id);
+        late.now = now.add_seconds(3_600);
+        assert_eq!(
+            check_enrollment_completion(&session(false), &late),
+            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionExpired)
+        );
     }
 }

@@ -2736,16 +2736,12 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(EnrollmentCompleteOutcome::SessionNotFound);
         };
-        if session.csr_public_key_sha256 != completion.csr_public_key_sha256 {
-            tx.rollback().await.db(OP)?;
-            return Ok(EnrollmentCompleteOutcome::CsrMismatch);
-        }
-        if session.mode != completion.mode {
-            tx.rollback().await.db(OP)?;
-            return Ok(EnrollmentCompleteOutcome::ModeMismatch);
-        }
-        if session.consumed_at.is_some() {
-            if session.device_id.as_ref() == Some(&completion.device_id) {
+        match check_enrollment_completion(&session, &completion) {
+            EnrollmentCompleteCheck::Reject(outcome) => {
+                tx.rollback().await.db(OP)?;
+                return Ok(outcome);
+            }
+            EnrollmentCompleteCheck::AlreadyEnrolled => {
                 if let (Some(device_id), Some(certificate_id)) =
                     (session.device_id.clone(), session.certificate_id.clone())
                 {
@@ -2762,13 +2758,91 @@ impl Depot for $depot {
                         });
                     }
                 }
+                tx.rollback().await.db(OP)?;
+                return Ok(EnrollmentCompleteOutcome::SessionConsumed);
             }
-            tx.rollback().await.db(OP)?;
-            return Ok(EnrollmentCompleteOutcome::SessionConsumed);
+            EnrollmentCompleteCheck::Ready => {}
         }
-        if session.expires_at <= completion.now {
+
+        // Claim the session with a compare-and-swap so concurrent completions
+        // cannot both mint a device from one enrollment grant.
+        let now_text = encode_ts(completion.now);
+        let claimed = sqlx::query(
+            "UPDATE enrollment_sessions
+             SET consumed_at = ?, device_id = ?, certificate_id = ?
+             WHERE id = ? AND consumed_at IS NULL AND expires_at > ?
+               AND csr_public_key_sha256 = ? AND mode = ?",
+        )
+        .bind(&now_text)
+        .bind(completion.device_id.as_str())
+        .bind(completion.certificate.id.as_str())
+        .bind(completion.session_id.as_str())
+        .bind(&now_text)
+        .bind(completion.csr_public_key_sha256.as_str())
+        .bind(completion.mode.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if claimed.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
-            return Ok(EnrollmentCompleteOutcome::SessionExpired);
+            let fresh = load_session(&self.pool, &completion.session_id, OP).await?;
+            let Some(fresh) = fresh else {
+                return Ok(EnrollmentCompleteOutcome::SessionNotFound);
+            };
+            return match check_enrollment_completion(&fresh, &completion) {
+                EnrollmentCompleteCheck::Reject(outcome) => Ok(outcome),
+                EnrollmentCompleteCheck::AlreadyEnrolled => {
+                    let mut read_tx = begin_tx(&self.pool, OP).await?;
+                    let result = match (fresh.device_id.clone(), fresh.certificate_id.clone()) {
+                        (Some(device_id), Some(certificate_id)) => {
+                            let device =
+                                load_device(&mut *read_tx, &fresh.tenant_id, &device_id, OP)
+                                    .await?;
+                            let certificate = load_certificate(
+                                &mut *read_tx,
+                                &fresh.tenant_id,
+                                &certificate_id,
+                                OP,
+                            )
+                            .await?;
+                            match (device, certificate) {
+                                (Some(device), Some(certificate)) => {
+                                    Some((device, certificate))
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    read_tx.commit().await.db(OP)?;
+                    match result {
+                        Some((device, certificate)) => {
+                            Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
+                                device,
+                                certificate,
+                            })
+                        }
+                        None => Ok(EnrollmentCompleteOutcome::SessionConsumed),
+                    }
+                }
+                EnrollmentCompleteCheck::Ready => Ok(EnrollmentCompleteOutcome::SessionConsumed),
+            };
+        }
+
+        if let Some(token_sha256) = completion.token_sha256 {
+            let consumed = sqlx::query(
+                "UPDATE enrollment_tokens SET consumed_at = ?
+                 WHERE token_sha256 = ? AND consumed_at IS NULL",
+            )
+            .bind(&now_text)
+            .bind(token_sha256.to_vec())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if consumed.rows_affected() == 0 {
+                tx.rollback().await.db(OP)?;
+                return Ok(EnrollmentCompleteOutcome::SessionConsumed);
+            }
         }
 
         let device = DeviceRecord {
@@ -2816,32 +2890,6 @@ impl Depot for $depot {
             revoked_at: None,
         };
         insert_certificate(&mut *tx, &certificate, OP).await?;
-
-        let now_text = encode_ts(completion.now);
-        sqlx::query(
-            "UPDATE enrollment_sessions
-             SET consumed_at = ?, device_id = ?, certificate_id = ?
-             WHERE id = ?",
-        )
-        .bind(&now_text)
-        .bind(completion.device_id.as_str())
-        .bind(completion.certificate.id.as_str())
-        .bind(completion.session_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-
-        if let Some(token_sha256) = completion.token_sha256 {
-            sqlx::query(
-                "UPDATE enrollment_tokens SET consumed_at = ?
-                 WHERE token_sha256 = ? AND consumed_at IS NULL",
-            )
-            .bind(&now_text)
-            .bind(token_sha256.to_vec())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
 
         tx.commit().await.db(OP)?;
         Ok(EnrollmentCompleteOutcome::Enrolled {

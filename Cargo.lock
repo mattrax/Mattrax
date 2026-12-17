@@ -1938,6 +1938,7 @@ dependencies = [
  "android-dm-policy",
  "android-dm-protocol",
  "async-trait",
+ "futures-util",
  "mttx-domain",
  "serde",
  "serde_json",

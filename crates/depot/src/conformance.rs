@@ -126,6 +126,7 @@ pub async fn run(depot: &dyn Depot) {
     test_deployments(depot).await;
     test_android_policies_and_domains(depot).await;
     test_android_enrollment(depot).await;
+    test_android_enrollment_concurrency(depot).await;
     test_android_devices(depot).await;
     test_android_unenroll(depot).await;
     test_android_certificates(depot).await;
@@ -1649,6 +1650,124 @@ async fn test_android_enrollment(depot: &dyn Depot) {
         ok(depot.enrollment_complete(unknown_session).await),
         EnrollmentCompleteOutcome::SessionNotFound
     );
+}
+
+async fn test_android_enrollment_concurrency(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Android Enrollment Concurrency").await;
+    let now = Timestamp::now();
+
+    // Two completions racing for the same browser session with different keys
+    // must produce exactly one device.
+    let session_id = EnrollmentSessionId::generate();
+    let csr = format!("csr-{}", EnrollmentSessionId::generate());
+    ok(depot
+        .enrollment_session_create(NewEnrollmentSession {
+            id: session_id.clone(),
+            tenant_id: tenant.clone(),
+            mode: ManagementMode::DeviceOwner,
+            csr_public_key_sha256: csr.clone(),
+            pkce_challenge: "challenge".to_owned(),
+            state: "state".to_owned(),
+            token_sha256: None,
+            email: None,
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
+    let completion_for = |device_id: DeviceId| EnrollmentCompletion {
+        session_id: session_id.clone(),
+        device_id: device_id.clone(),
+        mode: ManagementMode::DeviceOwner,
+        csr_public_key_sha256: csr.clone(),
+        certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+        approved_by: None,
+        token_sha256: None,
+        now,
+    };
+    let first_device = DeviceId::generate();
+    let second_device = DeviceId::generate();
+    let (first, second) = futures_util::future::join(
+        depot.enrollment_complete(completion_for(first_device.clone())),
+        depot.enrollment_complete(completion_for(second_device.clone())),
+    )
+    .await;
+    let outcomes = [ok(first), ok(second)];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, EnrollmentCompleteOutcome::Enrolled { .. }))
+            .count(),
+        1,
+        "exactly one completion should win: {outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, EnrollmentCompleteOutcome::SessionConsumed))
+            .count(),
+        1,
+        "the losing completion should report a consumed session: {outcomes:?}"
+    );
+    assert!(ok(depot.device_get(&tenant, &first_device).await).is_some());
+    assert_eq!(ok(depot.device_get(&tenant, &second_device).await), None);
+
+    // A one-time enrollment token can only complete one session even if two
+    // distinct keys started sessions with it before completion.
+    let token = unique_bytes();
+    ok(depot
+        .enrollment_token_create(NewEnrollmentToken {
+            token_sha256: token,
+            tenant_id: tenant.clone(),
+            mode: Some(ManagementMode::DeviceOwner),
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
+    let mut completions = Vec::new();
+    for _ in 0..2 {
+        let id = EnrollmentSessionId::generate();
+        let csr = format!("csr-{}", EnrollmentSessionId::generate());
+        ok(depot
+            .enrollment_session_create(NewEnrollmentSession {
+                id: id.clone(),
+                tenant_id: tenant.clone(),
+                mode: ManagementMode::DeviceOwner,
+                csr_public_key_sha256: csr.clone(),
+                pkce_challenge: "challenge".to_owned(),
+                state: "state".to_owned(),
+                token_sha256: Some(token),
+                email: None,
+                expires_at: now.add_minutes(10),
+                created_at: now,
+            })
+            .await);
+        let device_id = DeviceId::generate();
+        completions.push((
+            device_id.clone(),
+            EnrollmentCompletion {
+                session_id: id,
+                device_id: device_id.clone(),
+                mode: ManagementMode::DeviceOwner,
+                csr_public_key_sha256: csr.clone(),
+                certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+                approved_by: None,
+                token_sha256: Some(token),
+                now,
+            },
+        ));
+    }
+    let (first_device, first_completion) = completions.remove(0);
+    let (second_device, second_completion) = completions.remove(0);
+    assert!(matches!(
+        ok(depot.enrollment_complete(first_completion).await),
+        EnrollmentCompleteOutcome::Enrolled { .. }
+    ));
+    assert_eq!(
+        ok(depot.enrollment_complete(second_completion).await),
+        EnrollmentCompleteOutcome::SessionConsumed
+    );
+    assert!(ok(depot.device_get(&tenant, &first_device).await).is_some());
+    assert_eq!(ok(depot.device_get(&tenant, &second_device).await), None);
 }
 
 async fn test_android_devices(depot: &dyn Depot) {
