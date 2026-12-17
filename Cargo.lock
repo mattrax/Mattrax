@@ -1556,6 +1556,8 @@ dependencies = [
  "ruse",
  "ruse-hyper",
  "ruse-openapi",
+ "ruse-static",
+ "ruse-static-build",
  "ruse-tracing",
  "serde_json",
  "tokio",
@@ -2575,9 +2577,9 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c164404c7edf7c08e33cac9cd0e9e07938b90549a83ebca35bfb8cd9362244d"
+checksum = "9d487b1405077f8588301d0dc5577698ace522d26fb21f9e63022253d2e29610"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2595,9 +2597,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c17efd8de3076d09bd4d8ad4078433be41d75f309cdb89834b63605ce77545"
+checksum = "5628b13585cdb0018410c8ddd66ec0c580fc99b0334e971ab0600c53475b6124"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -2610,11 +2612,12 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d7d88c517dc3490a1c13276a73eed1df201dd0556527bcf478c6e852374a2b4"
+checksum = "a34364ecd359b60a76a6b8a81d2f55e2efae35cdb54138704b05d0bb5b9b208a"
 dependencies = [
  "ruse",
+ "ruse-static",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2624,10 +2627,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "ruse-tracing"
-version = "0.2.1"
+name = "ruse-static"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1c4677de5010f53520edfabb2f9fce669c3c151845741711fd8e19a7d98b61b"
+checksum = "a80dd1f0d387e0fb670657e518c6e106747ac48d0f92301fce0a24c0b5fa6dfc"
+dependencies = [
+ "http",
+ "ruse",
+ "serde",
+ "sha2 0.10.9",
+ "specta",
+]
+
+[[package]]
+name = "ruse-static-build"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b98db2ca43a1346e8fe368c46b0b2b4f79a20efea3e13d30b0578f4efe0c1fe"
+
+[[package]]
+name = "ruse-tracing"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17b54ea533d731a05152f5218d432c5fc05c3e377d4d75cc3c1f75d750ead2f6"
 dependencies = [
  "http",
  "ruse",
@@ -3006,7 +3028,7 @@ dependencies = [
 [[package]]
 name = "specta"
 version = "2.0.0-rc.29"
-source = "git+https://github.com/specta-rs/specta?rev=65646f1936ab45ffec24d882c383b4caac7a51a6#65646f1936ab45ffec24d882c383b4caac7a51a6"
+source = "git+https://github.com/specta-rs/specta?rev=a7c1f61bcca19677383aa9efaed244bbd9eeb5fe#a7c1f61bcca19677383aa9efaed244bbd9eeb5fe"
 dependencies = [
  "bytes",
  "rustc_version",
@@ -3029,7 +3051,7 @@ dependencies = [
 [[package]]
 name = "specta-macros"
 version = "2.0.0-rc.29"
-source = "git+https://github.com/specta-rs/specta?rev=65646f1936ab45ffec24d882c383b4caac7a51a6#65646f1936ab45ffec24d882c383b4caac7a51a6"
+source = "git+https://github.com/specta-rs/specta?rev=a7c1f61bcca19677383aa9efaed244bbd9eeb5fe#a7c1f61bcca19677383aa9efaed244bbd9eeb5fe"
 dependencies = [
  "proc-macro2",
  "quote",

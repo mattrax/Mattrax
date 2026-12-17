@@ -35,7 +35,11 @@ opentelemetry_sdk = { version = "0.31", default-features = false, features = [
 ruse.workspace = true
 ruse-hyper.workspace = true
 ruse-openapi.workspace = true
+ruse-static.workspace = true
 ruse-tracing.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing-opentelemetry = "0.32"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[build-dependencies]
+ruse-static-build.workspace = true
