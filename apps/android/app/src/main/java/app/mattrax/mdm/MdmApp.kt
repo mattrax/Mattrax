@@ -1,12 +1,16 @@
 package app.mattrax.mdm
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -21,6 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -423,6 +430,7 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
     val declarations = snapshot.declarations.ifEmpty { snapshot.desired }
     ScrollScreen {
         Text("Device enrolled", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        NotificationPermissionCard()
         SectionCard {
             InfoRow("Server", snapshot.serverUrl ?: "Unknown")
             TenantInfo(snapshot.tenantName, snapshot.tenantId)
@@ -477,6 +485,36 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
             },
             dismissButton = { TextButton(onClick = { showUnenrollConfirm = false }) { Text("Cancel") } },
         )
+    }
+}
+@Composable
+private fun NotificationPermissionCard() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var granted by remember { mutableStateOf(NotificationAdapter.canPostNotifications(context)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = NotificationAdapter.canPostNotifications(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    if (granted) return
+    SectionCard {
+        Text("Turn on notifications", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Mattrax shows its ongoing device management status and messages from your administrator as notifications. " +
+                "You can change this later in Android settings.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ActionButton("Allow notifications", { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) })
     }
 }
 @Composable

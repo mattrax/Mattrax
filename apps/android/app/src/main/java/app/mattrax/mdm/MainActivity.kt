@@ -1,10 +1,7 @@
 package app.mattrax.mdm
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -27,9 +24,6 @@ class MainActivity : ComponentActivity() {
         NotificationAdapter.ensureChannels(this)
         model = ViewModelProvider(this)[MdmViewModel::class.java]
         MdmService.start(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
         processIntent(intent)
         setContent { MattraxTheme { MdmApp(model) } }
     }
@@ -60,7 +54,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object {
-        private const val NOTIFICATION_PERMISSION_REQUEST = 1001
-    }
 }

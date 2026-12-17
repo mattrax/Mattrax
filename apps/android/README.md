@@ -59,6 +59,9 @@ app/src/main/res/xml/           device admin, backup and network config
 - `installPackage` accepts app-private `apk_path` or HTTPS `url` verified
   against `checksum`, staged through `PackageInstaller`.
 - `PeriodicSyncWorker` and `CertificateTickWorker` forward ticks to Rust.
+- On Android 13+, notification permission is requested from an in-app card
+  after enrollment rather than on startup; the foreground service still runs
+  without it.
 - Backup is disabled, cleartext traffic is blocked, and no token, verifier,
   key or enrollment code is logged or persisted in UI state.
 - Enrollment links are inspected without exposing tokens, confirmed locally,
