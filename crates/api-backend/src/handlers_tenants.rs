@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    AccountCaller, AdminOrScopeCaller, CREATE_TENANT, CreateTenantRequest, CreateTenantResponse,
-    DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, Problem, RESTORE_TENANT, TenantCaller,
-    TenantList, TenantPath, Tenants, TenantsRead, TenantsWrite,
+    ALL_SCOPES, AccountCaller, AdminOrScopeCaller, CREATE_TENANT, CreateTenantRequest,
+    CreateTenantResponse, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, OAuthTokenGrant, Problem,
+    RESTORE_TENANT, TenantCaller, TenantList, TenantPath, Tenants, TenantsRead, TenantsWrite,
 };
-use mttx_depot::{NewPersonalToken, NewTenant, TenantCreate, TenantDelete, TenantRestore};
-use mttx_domain::{NewApiToken, TenantId, Timestamp};
+use mttx_depot::{NewTenant, TenantCreate, TenantDelete, TenantRestore};
+use mttx_domain::{TenantId, Timestamp};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -16,7 +16,6 @@ use crate::auth::{
     AccountScopeLayer, AdminOrScopeLayer, TenantScopeLayer, account_required, internal, problem,
     problem_with, tenant_not_found, unauthorized,
 };
-use crate::crypto::{self, TokenPrefix};
 use crate::state::ApiState;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
@@ -70,7 +69,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 ));
             }
 
-            let (owner, owner_token) = match state.registration {
+            let (owner, issue_grant) = match state.registration {
                 mttx_api::Registration::Disabled => {
                     return Err(problem(
                         StatusCode::FORBIDDEN,
@@ -97,31 +96,18 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                             &[],
                         ));
                     };
-                    let id = mttx_domain::TokenId::generate();
-                    let secret = crypto::generate_secret();
-                    let plaintext = crypto::format_token(TokenPrefix::Personal, &id, &secret);
-                    let now = Timestamp::now();
-                    let token = NewPersonalToken {
-                        id,
-                        email: owner_email.clone(),
-                        name: "owner".to_owned(),
-                        secret_sha256: crypto::hash_secret(&secret),
-                        created_at: now,
-                        expires_at: now.add_days(365),
-                    };
-                    (owner_email, Some((token, plaintext)))
+                    (owner_email, true)
                 }
                 mttx_api::Registration::Open => {
                     let AdminOrScopeCaller::Account(account) = caller else {
                         return Err(unauthorized("missing bearer token"));
                     };
-                    (account.email().clone(), None)
+                    (account.email().clone(), false)
                 }
             };
 
             let id = TenantId::generate();
             let now = Timestamp::now();
-            let token_input = owner_token.as_ref().map(|(token, _)| token.clone());
             let result = state
                 .depot
                 .tenant_create(
@@ -131,26 +117,33 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                         created_at: now,
                     },
                     &owner,
-                    token_input,
                 )
                 .await
                 .map_err(internal)?;
 
             match result {
-                TenantCreate::Created {
-                    tenant,
-                    owner_token: info,
-                } => {
-                    let owner_token = match (info, owner_token) {
-                        (Some(info), Some((_, plaintext))) => Some(NewApiToken {
-                            info,
-                            token: plaintext,
-                        }),
-                        _ => None,
+                TenantCreate::Created { tenant } => {
+                    let owner_grant = if issue_grant {
+                        let issued = crate::oauth::issue_cli_grant(&state, &owner)
+                            .await
+                            .map_err(internal)?;
+                        Some(OAuthTokenGrant {
+                            access_token: issued.access_token,
+                            token_type: "Bearer".to_owned(),
+                            expires_in: 900,
+                            refresh_token: issued.refresh_token,
+                            scope: ALL_SCOPES
+                                .iter()
+                                .map(|scope| scope.name)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        })
+                    } else {
+                        None
                     };
                     Ok(Responses::new(CreateTenantResponse {
                         tenant,
-                        owner_token,
+                        owner_grant,
                     }))
                 }
                 TenantCreate::EmailLimitReached { max } => Err(problem(

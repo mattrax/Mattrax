@@ -61,7 +61,6 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
                 created_at: Timestamp::now(),
             },
             &owner,
-            None,
         )
         .await
         .unwrap();
@@ -104,6 +103,7 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
             domain: Some(mttx_config::Text::Plain("acme.example".to_owned())),
             support: None,
             ci: None,
+            sso: None,
         },
         accounts: vec![],
         policies: vec![mttx_config::AndroidPolicy {
@@ -705,7 +705,7 @@ async fn email_discovery_enrollment_requires_approval_and_browser_code() {
     assert!(response.authorization_url.is_some());
     assert!(response.code.is_none());
     let session_id = response.session_id.clone();
-    let code = mttx_api_backend::android_pages::enrollment_code(&state, &session_id);
+    let code = mttx_api_backend::enrollment::enrollment_code(&state, &session_id);
 
     // Completing before approval is refused.
     let complete = EnrollmentCompleteRequest {
@@ -725,7 +725,7 @@ async fn email_discovery_enrollment_requires_approval_and_browser_code() {
 
     // The browser approval page records the approver and code hash.
     let approver = Email::parse("admin@acme.example").unwrap();
-    let hash = mttx_api_backend::android_pages::enrollment_code_hash(&state, &code);
+    let hash = mttx_api_backend::enrollment::enrollment_code_hash(&code);
     let authorized = state
         .depot
         .enrollment_session_authorize(&session_id, hash, &approver, Timestamp::now())

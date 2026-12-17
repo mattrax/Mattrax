@@ -17,7 +17,8 @@ use android_dm_protocol::{
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    SecretName, SessionId, Sha256, TenantId, Timestamp, TokenId, TokenInfo, TokenKind,
+    OAuthClientSource, SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId,
+    Timestamp, TokenId, TokenKind,
 };
 
 use crate::{
@@ -25,9 +26,9 @@ use crate::{
     DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceFilter, DeviceRecord,
     DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
     IssuedCertificateRecord, LoginVerify, NewDeployment, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, NewLogin, NewPersonalToken, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SecretPut, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
-    UnenrollCancelOutcome, UnenrollQueueOutcome,
+    NewIssuedCertificate, NewLogin, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof,
+    SecretPut, SessionRefresh, TenantCreate, TenantDelete, TenantRestore, UnenrollCancelOutcome,
+    UnenrollQueueOutcome,
 };
 
 fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
@@ -93,10 +94,9 @@ pub async fn run(depot: &dyn Depot) {
     test_tenants(depot).await;
     test_tenant_list_active(depot).await;
     test_tenant_lifecycle(depot).await;
-    test_tenant_email_limit_and_owner_token(depot).await;
+    test_tenant_email_limit(depot).await;
     test_login(depot).await;
     test_sessions(depot).await;
-    test_personal_tokens(depot).await;
     test_deployments(depot).await;
     test_android_policies_and_domains(depot).await;
     test_android_enrollment(depot).await;
@@ -126,17 +126,10 @@ async fn test_tenants(depot: &dyn Depot) {
                 created_at,
             },
             &owner,
-            None,
         )
         .await);
     let tenant = match created {
-        TenantCreate::Created {
-            tenant,
-            owner_token,
-        } => {
-            assert!(owner_token.is_none());
-            tenant
-        }
+        TenantCreate::Created { tenant } => tenant,
         TenantCreate::EmailLimitReached { max } => panic!("unexpected limit: {max}"),
     };
     assert_eq!(tenant.id, id);
@@ -166,7 +159,6 @@ async fn test_tenant_list_active(depot: &dyn Depot) {
                 created_at: Timestamp::now(),
             },
             &owner,
-            None,
         )
         .await);
     let listed = ok(depot.tenant_list_active().await);
@@ -189,7 +181,6 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
                 created_at: now,
             },
             &owner,
-            None,
         )
         .await);
 
@@ -268,7 +259,7 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     );
 }
 
-async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
+async fn test_tenant_email_limit(depot: &dyn Depot) {
     let owner = email("limit-owner");
     let now = Timestamp::now();
     let mut created_ids = Vec::new();
@@ -282,7 +273,6 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
                     created_at: now,
                 },
                 &owner,
-                None,
             )
             .await);
         assert!(matches!(outcome, TenantCreate::Created { .. }));
@@ -297,8 +287,7 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
                     name: "Limit 5".to_owned(),
                     created_at: now,
                 },
-                &owner,
-                None,
+                &owner
             )
             .await),
         TenantCreate::EmailLimitReached { max: 5 }
@@ -318,68 +307,13 @@ async fn test_tenant_email_limit_and_owner_token(depot: &dyn Depot) {
                     name: "Limit 6".to_owned(),
                     created_at: now,
                 },
-                &owner,
-                None,
+                &owner
             )
             .await),
         TenantCreate::Created { .. }
     ));
     assert_eq!(ok(depot.tenant_list_for(&owner, false).await).len(), 5);
     assert_eq!(ok(depot.tenant_list_for(&owner, true).await).len(), 6);
-
-    // tenant_create creates a personal token in the same transaction.
-    let token_owner = email("owner-token");
-    let tenant_id = TenantId::generate();
-    let token_id = TokenId::generate();
-    let expires_at = now.add_days(1);
-    let outcome = ok(depot
-        .tenant_create(
-            NewTenant {
-                id: tenant_id.clone(),
-                name: "With token".to_owned(),
-                created_at: now,
-            },
-            &token_owner,
-            Some(NewPersonalToken {
-                id: token_id.clone(),
-                email: token_owner.clone(),
-                name: "setup".to_owned(),
-                secret_sha256: [7; 32],
-                created_at: now,
-                expires_at,
-            }),
-        )
-        .await);
-    let token = match outcome {
-        TenantCreate::Created {
-            tenant,
-            owner_token: Some(token),
-        } => {
-            assert_eq!(tenant.id, tenant_id);
-            token
-        }
-        other => panic!("unexpected tenant_create outcome: {other:?}"),
-    };
-    assert_eq!(
-        token,
-        TokenInfo {
-            id: token_id.clone(),
-            kind: TokenKind::Personal,
-            name: Some("setup".to_owned()),
-            expires_at,
-            last_used_at: None,
-        }
-    );
-    assert_eq!(
-        some(
-            ok(depot.token_authenticate(&token_id, &[7; 32]).await),
-            "owner token"
-        ),
-        Caller {
-            email: token_owner.clone(),
-            session: None,
-        }
-    );
 }
 
 async fn test_login(depot: &dyn Depot) {
@@ -467,14 +401,21 @@ async fn test_sessions(depot: &dyn Depot) {
     ok(depot
         .session_create(NewSession {
             email: address.clone(),
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            client_source: OAuthClientSource::BuiltIn,
+            client_snapshot: None,
+            scopes: String::new(),
+            idp: None,
             session_id: session_id.clone(),
-            refresh_id: refresh_id.clone(),
-            refresh_secret_sha256: refresh_secret,
-            access_id: access_id.clone(),
-            access_secret_sha256: access_secret,
+            refresh_id: Some(refresh_id.clone()),
+            refresh_secret_sha256: Some(refresh_secret),
+            access_id: Some(access_id.clone()),
+            access_secret_sha256: Some(access_secret),
             created_at: now,
             session_expires_at: session_expires,
-            access_expires_at: now.add_minutes(15),
+            access_expires_at: Some(now.add_minutes(15)),
         })
         .await);
     let access_info = some(ok(depot.token_get(&access_id).await), "access token info");
@@ -488,6 +429,7 @@ async fn test_sessions(depot: &dyn Depot) {
         Caller {
             email: address.clone(),
             session: Some(session_id.clone()),
+            scopes: Vec::new(),
         }
     );
     assert_eq!(
@@ -531,6 +473,7 @@ async fn test_sessions(depot: &dyn Depot) {
         Caller {
             email: address.clone(),
             session: Some(session_id.clone()),
+            scopes: Vec::new(),
         }
     );
 
@@ -586,14 +529,21 @@ async fn test_sessions(depot: &dyn Depot) {
     ok(depot
         .session_create(NewSession {
             email: address.clone(),
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            client_source: OAuthClientSource::BuiltIn,
+            client_snapshot: None,
+            scopes: String::new(),
+            idp: None,
             session_id: revoke_session.clone(),
-            refresh_id: revoke_refresh.clone(),
-            refresh_secret_sha256: [20; 32],
-            access_id: revoke_access.clone(),
-            access_secret_sha256: [21; 32],
+            refresh_id: Some(revoke_refresh.clone()),
+            refresh_secret_sha256: Some([20; 32]),
+            access_id: Some(revoke_access.clone()),
+            access_secret_sha256: Some([21; 32]),
             created_at: now,
             session_expires_at: session_expires,
-            access_expires_at: now.add_minutes(15),
+            access_expires_at: Some(now.add_minutes(15)),
         })
         .await);
     assert!(!ok(depot
@@ -629,14 +579,21 @@ async fn test_sessions(depot: &dyn Depot) {
     ok(depot
         .session_create(NewSession {
             email: address.clone(),
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            client_source: OAuthClientSource::BuiltIn,
+            client_snapshot: None,
+            scopes: String::new(),
+            idp: None,
             session_id: bad_secret_session,
-            refresh_id: bad_secret_id.clone(),
-            refresh_secret_sha256: [30; 32],
-            access_id: TokenId::generate(),
-            access_secret_sha256: [31; 32],
+            refresh_id: Some(bad_secret_id.clone()),
+            refresh_secret_sha256: Some([30; 32]),
+            access_id: Some(TokenId::generate()),
+            access_secret_sha256: Some([31; 32]),
             created_at: now,
             session_expires_at: session_expires,
-            access_expires_at: now.add_minutes(15),
+            access_expires_at: Some(now.add_minutes(15)),
         })
         .await);
     assert_eq!(
@@ -656,14 +613,21 @@ async fn test_sessions(depot: &dyn Depot) {
     ok(depot
         .session_create(NewSession {
             email: address.clone(),
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            client_source: OAuthClientSource::BuiltIn,
+            client_snapshot: None,
+            scopes: String::new(),
+            idp: None,
             session_id: SessionId::generate(),
-            refresh_id: expired_id.clone(),
-            refresh_secret_sha256: [33; 32],
-            access_id: TokenId::generate(),
-            access_secret_sha256: [34; 32],
+            refresh_id: Some(expired_id.clone()),
+            refresh_secret_sha256: Some([33; 32]),
+            access_id: Some(TokenId::generate()),
+            access_secret_sha256: Some([34; 32]),
             created_at: now.add_days(-31),
             session_expires_at: now.add_days(-1),
-            access_expires_at: now.add_days(-31),
+            access_expires_at: Some(now.add_days(-31)),
         })
         .await);
     assert_eq!(
@@ -681,89 +645,6 @@ async fn test_sessions(depot: &dyn Depot) {
     );
 }
 
-async fn test_personal_tokens(depot: &dyn Depot) {
-    let now = Timestamp::now();
-    let address = email("personal-token");
-    let other = email("personal-token-other");
-    let token1 = TokenId::generate();
-    let token2 = TokenId::generate();
-    let expires1 = now.add_days(30);
-    let expires2 = now.add_days(60);
-    let info = ok(depot
-        .personal_token_create(NewPersonalToken {
-            id: token1.clone(),
-            email: address.clone(),
-            name: "ci".to_owned(),
-            secret_sha256: [40; 32],
-            created_at: now,
-            expires_at: expires1,
-        })
-        .await);
-    assert_eq!(
-        info,
-        TokenInfo {
-            id: token1.clone(),
-            kind: TokenKind::Personal,
-            name: Some("ci".to_owned()),
-            expires_at: expires1,
-            last_used_at: None,
-        }
-    );
-    assert_eq!(ok(depot.token_get(&token1).await), Some(info));
-    assert_eq!(ok(depot.token_get(&TokenId::generate()).await), None);
-    ok(depot
-        .personal_token_create(NewPersonalToken {
-            id: token2.clone(),
-            email: address.clone(),
-            name: "laptop".to_owned(),
-            secret_sha256: [41; 32],
-            created_at: now.add_seconds(1),
-            expires_at: expires2,
-        })
-        .await);
-
-    assert_eq!(
-        some(
-            ok(depot.token_authenticate(&token1, &[40; 32]).await),
-            "personal token"
-        ),
-        Caller {
-            email: address.clone(),
-            session: None,
-        }
-    );
-    assert_eq!(ok(depot.token_authenticate(&token1, &[42; 32]).await), None);
-
-    let listed = ok(depot.personal_token_list(&address).await);
-    assert_eq!(listed.len(), 2);
-    assert!(listed.iter().any(|token| token.id == token1));
-    assert!(listed.iter().any(|token| token.id == token2));
-    assert!(ok(depot.personal_token_list(&other).await).is_empty());
-
-    assert!(!ok(depot.personal_token_delete(&other, &token1).await));
-    assert!(ok(depot.personal_token_delete(&address, &token1).await));
-    assert!(!ok(depot.personal_token_delete(&address, &token1).await));
-    assert_eq!(ok(depot.token_authenticate(&token1, &[40; 32]).await), None);
-    assert_eq!(ok(depot.personal_token_list(&address).await).len(), 1);
-
-    // Expired personal tokens do not authenticate.
-    let expired = TokenId::generate();
-    ok(depot
-        .personal_token_create(NewPersonalToken {
-            id: expired.clone(),
-            email: address.clone(),
-            name: "expired".to_owned(),
-            secret_sha256: [43; 32],
-            created_at: now.add_days(-2),
-            expires_at: now.add_days(-1),
-        })
-        .await);
-    assert_eq!(
-        ok(depot.token_authenticate(&expired, &[43; 32]).await),
-        None
-    );
-}
-
 async fn test_deployments(depot: &dyn Depot) {
     let owner = email("deploy-owner");
     let other = email("deploy-other");
@@ -777,7 +658,6 @@ async fn test_deployments(depot: &dyn Depot) {
                 created_at: now,
             },
             &owner,
-            None,
         )
         .await);
 
@@ -1220,7 +1100,6 @@ async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
                 created_at: Timestamp::now(),
             },
             &owner,
-            None,
         )
         .await);
     id

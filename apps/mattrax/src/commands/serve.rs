@@ -6,11 +6,15 @@ use std::sync::Arc;
 
 use lexopt::prelude::*;
 use mttx_api_backend::{
-    ApiState, android_admin, management, purge, router, validate_access_control, worker,
+    ApiState, android_admin, auth_ui, enrollment, management, oauth, purge, router, sso,
+    validate_access_control, worker,
 };
 use mttx_depot::Depot;
 use mttx_storage::Storage;
-use ruse::{Body, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status};
+use ruse::{
+    Body, Endpoint, ErasedEndpoint, Response, Responses, Router, ServerFuture, ServerLayer,
+    ServerRequest, StatusCode, status,
+};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 use ruse_static::StaticAssets;
 
@@ -32,6 +36,54 @@ pub const COMMAND: Command = Command {
 
 /// The built auth UI, served from disk in debug builds and embedded in release
 /// builds.
+
+/// Adds baseline security and cache headers to every response.
+struct SecurityHeaders;
+
+impl ServerLayer for SecurityHeaders {
+    fn wrap(
+        &self,
+        _endpoint: Option<&ErasedEndpoint>,
+        request: &ServerRequest,
+        next: ServerFuture,
+    ) -> ServerFuture {
+        let path = request.uri().path().to_owned();
+        Box::pin(async move {
+            let mut response = next.await;
+            let headers = response.headers_mut();
+            headers
+                .entry(http::header::X_CONTENT_TYPE_OPTIONS)
+                .or_insert_with(|| http::HeaderValue::from_static("nosniff"));
+            headers
+                .entry(http::header::REFERRER_POLICY)
+                .or_insert_with(|| http::HeaderValue::from_static("no-referrer"));
+            headers
+                .entry(http::HeaderName::from_static("x-frame-options"))
+                .or_insert_with(|| http::HeaderValue::from_static("DENY"));
+            headers
+                .entry(http::header::CONTENT_SECURITY_POLICY)
+                .or_insert_with(|| {
+                    http::HeaderValue::from_static(
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+                    )
+                });
+            if path.starts_with("/auth")
+                || path.starts_with("/oauth")
+                || path == "/enroll"
+                || path.starts_with("/enroll/")
+            {
+                if !headers.contains_key(http::header::CACHE_CONTROL) {
+                    headers.insert(
+                        http::header::CACHE_CONTROL,
+                        http::HeaderValue::from_static("no-store"),
+                    );
+                }
+            }
+            response
+        })
+    }
+}
+
 fn static_assets() -> StaticAssets {
     ruse_static::bundled!(web)
         .exclude_prefix("/oauth")
@@ -289,6 +341,10 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     validate_access_control(&api)
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = Router::new()
+        .group(auth_ui::auth_ui(Arc::clone(&state)))
+        .group(enrollment::enrollment(Arc::clone(&state)))
+        .group(sso::sso(Arc::clone(&state)))
+        .group(oauth::oauth(Arc::clone(&state)))
         .nest("/api/v1", api)
         .annotate(OpenAPI::Summary(
             "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
@@ -301,7 +357,8 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
             description: Some("Mattrax website"),
         }))
         // One span per request, with OpenTelemetry's HTTP attributes.
-        .layer(ruse_tracing::Tracing::new());
+        .layer(ruse_tracing::Tracing::new())
+        .layer(SecurityHeaders);
 
     let spec = ruse_openapi::generate(
         &router,
@@ -310,6 +367,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
 
     let router = router
+        .layer(SecurityHeaders)
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(well_known(Arc::clone(&state)))

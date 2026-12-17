@@ -21,14 +21,12 @@ pub enum StoredCredential {
         access_expires_at: Timestamp,
         refresh_expires_at: Timestamp,
     },
-    /// A personal token.
-    Personal { email: Email, token: String },
 }
 
 impl StoredCredential {
     pub fn email(&self) -> &Email {
         match self {
-            Self::Session { email, .. } | Self::Personal { email, .. } => email,
+            Self::Session { email, .. } => email,
         }
     }
 

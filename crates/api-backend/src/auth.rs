@@ -56,6 +56,23 @@ pub fn internal<L>(error: impl std::fmt::Display) -> Errors<L> {
     )
 }
 
+/// A 401 problem with the protected-resource metadata header.
+pub fn unauthorized_protected<L>(
+    detail: impl Into<String>,
+    state: &ApiState,
+    headers: &http::HeaderMap,
+) -> Errors<L> {
+    let resource = format!(
+        "{}/.well-known/oauth-protected-resource",
+        state.base_url(headers).trim_end_matches('/')
+    );
+    let challenge = format!("Bearer resource_metadata=\"{resource}\"");
+    problem_with(
+        Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
+        &[("www-authenticate", challenge.as_str())],
+    )
+}
+
 /// A 403 problem for an action that needs a signed-in account.
 pub fn account_required<L>() -> Errors<L> {
     problem(
@@ -125,11 +142,9 @@ pub fn github_role_allows(scope: &str) -> bool {
         && scope != TenantsWrite::NAME
 }
 
-/// Scopes granted to a token. Legacy access and personal tokens were issued
-/// before token scopes existed, so they hold every scope; the role still
-/// limits what they can do.
-fn token_allows(_token: &TokenInfo, scope: &str) -> bool {
-    ALL_SCOPES.iter().any(|candidate| candidate.name == scope)
+/// Scopes granted to a token by its session.
+fn token_allows(scopes: &[String], scope: &str) -> bool {
+    scopes.iter().any(|candidate| candidate == scope)
 }
 
 impl ApiState {
@@ -152,13 +167,31 @@ impl ApiState {
     async fn bearer_account(
         &self,
         headers: &http::HeaderMap,
-    ) -> Result<(Email, TokenInfo, Option<SessionId>), Errors<()>> {
-        let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
+    ) -> Result<
+        (
+            Email,
+            TokenInfo,
+            Option<SessionId>,
+            Vec<String>,
+            Option<String>,
+        ),
+        Errors<()>,
+    > {
+        let token = bearer(headers)
+            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
         let Some(parsed) = crypto::parse_token(&token) else {
-            return Err(unauthorized("invalid bearer token"));
+            return Err(unauthorized_protected(
+                "invalid bearer token",
+                self,
+                headers,
+            ));
         };
         if parsed.kind == TokenPrefix::Refresh {
-            return Err(unauthorized("refresh tokens are not accepted here"));
+            return Err(unauthorized_protected(
+                "refresh tokens are not accepted here",
+                self,
+                headers,
+            ));
         }
         let hash = crypto::hash_secret(&parsed.secret);
         let caller = self
@@ -166,7 +199,7 @@ impl ApiState {
             .token_authenticate(&parsed.id, &hash)
             .await
             .map_err(internal)?
-            .ok_or_else(|| unauthorized("invalid or expired token"))?;
+            .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
         let session = match (parsed.kind, caller.session) {
             (TokenPrefix::Access, Some(session)) => Some(session),
             (TokenPrefix::Personal, None) => None,
@@ -176,7 +209,17 @@ impl ApiState {
             _ => return Err(unauthorized("invalid token kind")),
         };
         let info = self.token_info(&parsed.id).await;
-        Ok((caller.email, info, session))
+        let idp = match session.as_ref() {
+            Some(session_id) => self
+                .depot
+                .session_get(session_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|session| session.idp),
+            None => None,
+        };
+        Ok((caller.email, info, session, caller.scopes, idp))
     }
 
     /// Authenticate an account token and check its role and token scope.
@@ -184,8 +227,8 @@ impl ApiState {
         &self,
         headers: &http::HeaderMap,
     ) -> Result<AccountCaller<S>, Errors<()>> {
-        let (email, token, session) = self.bearer_account(headers).await?;
-        if !account_role_allows(&email, S::NAME) || !token_allows(&token, S::NAME) {
+        let (email, token, session, scopes, _idp) = self.bearer_account(headers).await?;
+        if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
             return Err(insufficient_scope(S::NAME));
         }
         Ok(AccountCaller::__from_auth(email, token, session))
@@ -198,10 +241,11 @@ impl ApiState {
         headers: &http::HeaderMap,
         tenant: &TenantId,
     ) -> Result<TenantCaller<S>, Errors<()>> {
-        let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
+        let token = bearer(headers)
+            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
 
         if token.starts_with("mttx_") {
-            let (email, info, session) = self.bearer_account(headers).await?;
+            let (email, info, session, scopes, idp) = self.bearer_account(headers).await?;
             let Some(_tenant) = self
                 .depot
                 .tenant_get_for(&email, tenant)
@@ -210,7 +254,12 @@ impl ApiState {
             else {
                 return Err(tenant_not_found());
             };
-            if !account_role_allows(&email, S::NAME) || !token_allows(&info, S::NAME) {
+            if let Some(idp) = idp.as_deref()
+                && !crate::sso::idp_allowed_for_tenant(self, tenant, idp).await
+            {
+                return Err(tenant_not_found());
+            }
+            if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
                 return Err(insufficient_scope(S::NAME));
             }
             Ok(TenantCaller::__from_account(email, info, session))

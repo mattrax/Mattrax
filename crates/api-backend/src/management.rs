@@ -33,8 +33,8 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-use crate::android_pages::{enrollment_code, verify_browser_code};
 use crate::crypto;
+use crate::enrollment::{enrollment_code, verify_browser_code};
 use crate::pki::{EXPIRED_GRACE_DAYS, certificate_identity};
 use crate::state::ApiState;
 
@@ -711,12 +711,8 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                 .public_url
                 .clone()
                 .unwrap_or_else(|| state.mdm.server_url.clone());
-            let authorization_url = format!(
-                "{}/api/v1/android/enroll/authorize?session={}&state={}",
-                public.trim_end_matches('/'),
-                session_id,
-                percent_encode(&request.state),
-            );
+            let authorization_url =
+                format!("{}/enroll/{}", public.trim_end_matches('/'), session_id,);
             Ok(created(&EnrollmentStartResponse {
                 session_id,
                 state: request.state,
@@ -741,19 +737,6 @@ fn verify_csr(csr_der: &[u8]) -> Result<Option<String>, Response<RespBody>> {
         Ok(pin) => Ok(Some(pin)),
         Err(error) => Err(bad_request("invalid-csr", error.to_string())),
     }
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 async fn store_csr(

@@ -13,6 +13,6 @@ mod schema;
 pub use diagnostic::{Diagnostic, Diagnostics, Position, SecondarySpan, SourceFile, Span};
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};
 pub use schema::{
-    AndroidPolicy, Asset, AssetFile, Ci, ConfigAccount, GithubRule, ResolvedConfig, Support,
-    TenantConfig, Text,
+    AndroidPolicy, Asset, AssetFile, Ci, ConfigAccount, GithubRule, OidcConfig, ResolvedConfig,
+    SamlConfig, SsoConfig, SsoProtocol, SsoProvider, Support, TenantConfig, Text,
 };

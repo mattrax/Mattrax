@@ -7,6 +7,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub mod oauth;
+pub use oauth::*;
+
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specta::Type;

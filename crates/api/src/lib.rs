@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, NewApiToken, NewSession, PartUpload, SecretInfo, SecretName, Sha256, Tenant,
-    TenantId, Timestamp, TokenId, TokenInfo, TokenPair, UploadTarget,
+    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, Sha256, Tenant, TenantId, Timestamp,
+    TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, StatusCode, With, response,
@@ -101,16 +101,6 @@ impl HttpStatus for Problem {
 pub struct System;
 impl GroupDef for System {
     const ID: &'static str = "System";
-    const TOP_LEVEL: bool = true;
-    type Api = V1;
-    type Middleware = ();
-}
-
-/// The `Auth` tag: email sign-in, sessions and personal tokens.
-#[derive(Debug)]
-pub struct Auth;
-impl GroupDef for Auth {
-    const ID: &'static str = "Auth";
     const TOP_LEVEL: bool = true;
     type Api = V1;
     type Middleware = ();
@@ -329,100 +319,28 @@ pub struct LogoutRequest {
     pub refresh_token: String,
 }
 
-/// The signed-in account and current token metadata.
+/// The `Me` tag: the signed-in account and token information.
+#[derive(Debug)]
+pub struct Me;
+impl GroupDef for Me {
+    const ID: &'static str = "Me";
+    const TOP_LEVEL: bool = true;
+    type Api = V1;
+    type Middleware = ();
+}
+
+/// The signed-in identity and token metadata returned by `GET /me`.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct SessionInfo {
+pub struct MeInfo {
     pub account: Account,
     pub token: TokenInfo,
+    pub scopes: Vec<String>,
+    pub client_id: Option<String>,
 }
 
-/// A list of API tokens.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct TokenList {
-    pub items: Vec<TokenInfo>,
-}
-
-/// Request a new personal API token.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateTokenRequest {
-    pub name: String,
-    pub expires_at: Option<Timestamp>,
-}
-
-/// Path for deleting a token.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct TokenPath {
-    pub id: TokenId,
-}
-
-/// `POST /auth/login`.
-pub const START_LOGIN: Endpoint<
-    Json<StartLoginRequest>,
-    response::Accepted<StartLoginResponse>,
-    (),
-    With<Auth, (Public,)>,
-> = Endpoint::post("startLogin", "/auth/login").annotate(OpenAPI::Summary("Start email sign-in"));
-
-/// `POST /auth/login/{login_id}/verify`.
-pub const VERIFY_LOGIN: Endpoint<
-    (Path<LoginPath>, Json<VerifyLoginRequest>),
-    response::Created<NewSession>,
-    (),
-    With<Auth, (Public,)>,
-> = Endpoint::post("verifyLogin", "/auth/login/:login_id/verify")
-    .annotate(OpenAPI::Summary("Verify a sign-in code"));
-
-/// `POST /auth/refresh`.
-pub const REFRESH_SESSION: Endpoint<
-    Json<RefreshRequest>,
-    response::Ok<TokenPair>,
-    (),
-    With<Auth, (Public,)>,
-> = Endpoint::post("refreshSession", "/auth/refresh")
-    .annotate(OpenAPI::Summary("Refresh a session"));
-
-/// `POST /auth/logout`.
-pub const LOGOUT: Endpoint<
-    Json<LogoutRequest>,
-    response::NoContent<()>,
-    (),
-    With<Auth, (Public,)>,
-> = Endpoint::post("logout", "/auth/logout").annotate(OpenAPI::Summary("Log out"));
-
-/// `GET /auth/session`.
-pub const GET_SESSION: Endpoint<
-    (),
-    response::Ok<SessionInfo>,
-    (),
-    With<Auth, (AccountScope<AccountRead>,)>,
-> = Endpoint::get("getSession", "/auth/session")
-    .annotate(OpenAPI::Summary("Get the current session"));
-
-/// `GET /auth/tokens`.
-pub const LIST_TOKENS: Endpoint<
-    (),
-    response::Ok<TokenList>,
-    (),
-    With<Auth, (AccountScope<AccountRead>,)>,
-> = Endpoint::get("listTokens", "/auth/tokens").annotate(OpenAPI::Summary("List personal tokens"));
-
-/// `POST /auth/tokens`.
-pub const CREATE_TOKEN: Endpoint<
-    Json<CreateTokenRequest>,
-    response::Created<NewApiToken>,
-    (),
-    With<Auth, (AccountScope<AccountRead>,)>,
-> = Endpoint::post("createToken", "/auth/tokens")
-    .annotate(OpenAPI::Summary("Create a personal token"));
-
-/// `DELETE /auth/tokens/{id}`.
-pub const DELETE_TOKEN: Endpoint<
-    Path<TokenPath>,
-    response::NoContent<()>,
-    (),
-    With<Auth, (AccountScope<AccountRead>,)>,
-> = Endpoint::delete("deleteToken", "/auth/tokens/:id")
-    .annotate(OpenAPI::Summary("Delete a personal token"));
+/// `GET /me`.
+pub const GET_ME: Endpoint<(), response::Ok<MeInfo>, (), With<Me, (AccountScope<AccountRead>,)>> =
+    Endpoint::get("getMe", "/me").annotate(OpenAPI::Summary("Get the current account and token"));
 
 // ---------------------------------------------------------------------------
 // Tenant DTOs and endpoints
@@ -453,11 +371,21 @@ pub struct CreateTenantRequest {
     pub owner_email: Option<Email>,
 }
 
+/// An OAuth token grant returned to a client.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct OAuthTokenGrant {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in: u64,
+    pub refresh_token: Option<String>,
+    pub scope: String,
+}
+
 /// Response to creating a tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateTenantResponse {
     pub tenant: Tenant,
-    pub owner_token: Option<NewApiToken>,
+    pub owner_grant: Option<OAuthTokenGrant>,
 }
 
 /// `GET /tenants`.
@@ -1070,58 +998,418 @@ pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
 )
 .annotate(OpenAPI::Summary("Create an Android enrollment token"));
 
-/// The `EnrollPages` tag: browser-based enrollment authorization pages.
+/// Re-export Android policy types for clients.
+pub use android_dm_policy::{DeviceFacts, ManagementMode};
+
+// ---------------------------------------------------------------------------
+// OAuth 2.1 authorization server protocol
+// ---------------------------------------------------------------------------
+
+/// The `OAuth` tag: RFC 8414/9728 metadata and OAuth protocol endpoints.
 #[derive(Debug)]
-pub struct EnrollPages;
-impl GroupDef for EnrollPages {
-    const ID: &'static str = "EnrollPages";
+pub struct OAuth;
+impl GroupDef for OAuth {
+    const ID: &'static str = "OAuth";
     const TOP_LEVEL: bool = true;
-    type Api = V1;
+    type Api = ();
     type Middleware = ();
 }
 
-/// Query for the browser enrollment authorization page.
+/// Query parameters for `GET /oauth/authorize`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct AuthorizeQuery {
-    pub session: Option<String>,
+pub struct OAuthAuthorizeQuery {
+    pub response_type: Option<String>,
+    pub client_id: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub scope: Option<String>,
     pub state: Option<String>,
+    pub code_challenge: Option<String>,
+    pub code_challenge_method: Option<String>,
+    pub login_hint: Option<String>,
+    pub prompt: Option<String>,
 }
 
-/// `GET /android/enroll/authorize`.
-pub const GET_ANDROID_ENROLL_AUTHORIZE: Endpoint<
-    Query<AuthorizeQuery>,
+/// `GET /.well-known/oauth-authorization-server`.
+pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
+    (),
     response::Ok<Body>,
     (),
-    With<EnrollPages, (Public,)>,
-> = Endpoint::get("getAndroidEnrollAuthorize", "/android/enroll/authorize")
-    .annotate(OpenAPI::Summary("Enrollment browser authorization page"));
+    With<OAuth, (Public,)>,
+> = Endpoint::get(
+    "getOAuthAuthorizationServerMetadata",
+    "/.well-known/oauth-authorization-server",
+)
+.annotate(OpenAPI::Summary("OAuth authorization server metadata"));
 
-/// `POST /android/enroll/authorize`.
-pub const POST_ANDROID_ENROLL_AUTHORIZE: Endpoint<
+/// `GET /.well-known/oauth-protected-resource`.
+pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
+    (),
+    response::Ok<Body>,
+    (),
+    With<OAuth, (Public,)>,
+> = Endpoint::get(
+    "getOAuthProtectedResourceMetadata",
+    "/.well-known/oauth-protected-resource",
+)
+.annotate(OpenAPI::Summary("OAuth protected resource metadata"));
+
+/// `GET /oauth/authorize`.
+pub const GET_OAUTH_AUTHORIZE: Endpoint<
+    Query<OAuthAuthorizeQuery>,
+    response::Ok<Body>,
+    (),
+    With<OAuth, (Public,)>,
+> = Endpoint::get("oauthAuthorize", "/oauth/authorize")
+    .annotate(OpenAPI::Summary("Start an OAuth authorization request"));
+
+/// `POST /oauth/token`.
+pub const POST_OAUTH_TOKEN: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
+    Endpoint::post("oauthToken", "/oauth/token")
+        .annotate(OpenAPI::Summary("Exchange an OAuth grant for tokens"));
+
+/// `POST /oauth/revoke`.
+pub const POST_OAUTH_REVOKE: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
+    Endpoint::post("oauthRevoke", "/oauth/revoke")
+        .annotate(OpenAPI::Summary("Revoke an OAuth token"));
+
+/// `POST /oauth/device_authorization`.
+pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
     Body,
     response::Ok<Body>,
     (),
-    With<EnrollPages, (Public,)>,
-> = Endpoint::post("postAndroidEnrollAuthorize", "/android/enroll/authorize")
-    .annotate(OpenAPI::Summary("Start email sign-in for enrollment"));
+    With<OAuth, (Public,)>,
+> = Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization").annotate(
+    OpenAPI::Summary("Start the OAuth device authorization grant"),
+);
 
-/// `POST /android/enroll/verify`.
-pub const POST_ANDROID_ENROLL_VERIFY: Endpoint<
-    Body,
+/// `POST /oauth/register`.
+pub const POST_OAUTH_REGISTER: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
+    Endpoint::post("oauthRegister", "/oauth/register")
+        .annotate(OpenAPI::Summary("Register a public OAuth client"));
+
+// ---------------------------------------------------------------------------
+// Authorization-server UI API (cookie session)
+// ---------------------------------------------------------------------------
+
+/// The `AuthUi` tag: cookie-authenticated browser endpoints for the auth SPA.
+#[derive(Debug)]
+pub struct AuthUi;
+impl GroupDef for AuthUi {
+    const ID: &'static str = "AuthUi";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// The current browser session and CSRF token.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct BrowserSessionInfo {
+    pub account: Option<Account>,
+    pub expires_at: Option<Timestamp>,
+    pub csrf_token: String,
+}
+
+/// Email sign-in code verification.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EmailVerifyRequest {
+    pub login_id: LoginId,
+    pub code: String,
+}
+
+/// Whether to start a passkey login or registration ceremony.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum PasskeyMode {
+    Login,
+    Register,
+}
+
+/// Passkey ceremony options request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct PasskeyOptionsRequest {
+    pub mode: PasskeyMode,
+    pub email: Option<Email>,
+}
+
+/// Path for a pending authorization request or device user code.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AuthRequestPath {
+    pub id: String,
+}
+
+/// Approve or deny a pending authorization or device request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthDecision {
+    Approve,
+    Deny,
+}
+
+/// Consent decision body.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AuthRequestDecision {
+    pub decision: AuthDecision,
+}
+
+/// A scope as shown to the user on the consent screen.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ScopeInfo {
+    pub name: String,
+    pub description: String,
+}
+
+/// Pending authorization request context for the consent or device screen.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AuthRequestContext {
+    pub id: String,
+    /// `consent` for an authorization-code request, `device` for a device grant.
+    pub kind: String,
+    pub client_id: String,
+    pub client_name: String,
+    pub logo_uri: Option<String>,
+    pub client_source: String,
+    pub is_builtin: bool,
+    pub redirect_uri: Option<String>,
+    pub redirect_origin: Option<String>,
+    pub scopes: Vec<ScopeInfo>,
+    pub state: Option<String>,
+    pub user_code: Option<String>,
+    pub expires_at: Timestamp,
+    pub signed_in: Option<Account>,
+}
+
+/// Result of approving or denying a request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AuthRequestDecisionResponse {
+    /// Where the browser should navigate next, for authorization-code flows.
+    pub redirect_to: Option<String>,
+    /// `approved` or `denied`.
+    pub status: String,
+}
+
+/// `GET /auth/session`.
+pub const GET_AUTH_UI_SESSION: Endpoint<(), response::Ok<BrowserSessionInfo>, (), AuthUi> =
+    Endpoint::get("getAuthUiSession", "/auth/session")
+        .annotate(OpenAPI::Summary("Get the current browser session"));
+
+/// `DELETE /auth/session`.
+pub const DELETE_AUTH_UI_SESSION: Endpoint<(), response::NoContent<()>, (), AuthUi> =
+    Endpoint::delete("deleteAuthUiSession", "/auth/session")
+        .annotate(OpenAPI::Summary("Log out of the browser session"));
+
+/// `POST /auth/email/start`.
+pub const START_AUTH_UI_EMAIL: Endpoint<
+    Json<StartLoginRequest>,
+    response::Accepted<StartLoginResponse>,
+    (),
+    AuthUi,
+> = Endpoint::post("startAuthUiEmail", "/auth/email/start")
+    .annotate(OpenAPI::Summary("Send a sign-in code"));
+
+/// `POST /auth/email/verify`.
+pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
+    Json<EmailVerifyRequest>,
+    response::Ok<BrowserSessionInfo>,
+    (),
+    AuthUi,
+> = Endpoint::post("verifyAuthUiEmail", "/auth/email/verify")
+    .annotate(OpenAPI::Summary("Verify a sign-in code"));
+
+/// `POST /auth/passkey/options`.
+pub const PASSKEY_UI_OPTIONS: Endpoint<
+    Json<PasskeyOptionsRequest>,
     response::Ok<Body>,
     (),
-    With<EnrollPages, (Public,)>,
-> = Endpoint::post("postAndroidEnrollVerify", "/android/enroll/verify")
-    .annotate(OpenAPI::Summary("Verify the enrollment sign-in code"));
+    AuthUi,
+> = Endpoint::post("passkeyUiOptions", "/auth/passkey/options")
+    .annotate(OpenAPI::Summary("Start a passkey ceremony"));
 
-/// `POST /android/enroll/approve`.
-pub const POST_ANDROID_ENROLL_APPROVE: Endpoint<
-    Body,
+/// `POST /auth/passkey/verify`.
+pub const PASSKEY_UI_VERIFY: Endpoint<Body, response::Ok<Body>, (), AuthUi> =
+    Endpoint::post("passkeyUiVerify", "/auth/passkey/verify")
+        .annotate(OpenAPI::Summary("Finish a passkey ceremony"));
+
+/// `GET /auth/requests/{id}`.
+pub const GET_AUTH_UI_REQUEST: Endpoint<
+    Path<AuthRequestPath>,
+    response::Ok<AuthRequestContext>,
+    (),
+    AuthUi,
+> = Endpoint::get("getAuthUiRequest", "/auth/requests/:id")
+    .annotate(OpenAPI::Summary("Get a pending authorization request"));
+
+/// `POST /auth/requests/{id}`.
+pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
+    (Path<AuthRequestPath>, Json<AuthRequestDecision>),
+    response::Ok<AuthRequestDecisionResponse>,
+    (),
+    AuthUi,
+> = Endpoint::post("decideAuthUiRequest", "/auth/requests/:id").annotate(OpenAPI::Summary(
+    "Approve or deny a pending authorization request",
+));
+
+// ---------------------------------------------------------------------------
+// Enrollment authorization screen API
+// ---------------------------------------------------------------------------
+
+/// The `Enroll` tag: browser approval of a device enrollment session.
+#[derive(Debug)]
+pub struct Enroll;
+impl GroupDef for Enroll {
+    const ID: &'static str = "Enroll";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// Path for an enrollment session.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentSessionPath {
+    pub session: String,
+}
+
+/// Context shown on the enrollment approval screen.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentContext {
+    pub tenant_id: TenantId,
+    pub tenant_name: String,
+    pub platform: String,
+    pub mode: String,
+    pub key_fingerprint: String,
+    pub expires_at: Timestamp,
+    pub signed_in: Account,
+    pub assigned_user_email: Option<Email>,
+}
+
+/// A user chosen to own an enrolled device.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AssignedUserInput {
+    pub email: Email,
+}
+
+/// Approve or deny an enrollment session.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentDecision {
+    pub decision: AuthDecision,
+    #[serde(default)]
+    pub assigned_user: Option<AssignedUserInput>,
+}
+
+/// Result of approving or denying enrollment.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentDecisionResponse {
+    /// Callback URL to open so the device can finish enrollment.
+    pub redirect_to: String,
+    pub status: String,
+}
+
+/// `GET /enroll/{session}/context`.
+pub const GET_ENROLL_CONTEXT: Endpoint<
+    Path<EnrollmentSessionPath>,
+    response::Ok<EnrollmentContext>,
+    (),
+    Enroll,
+> = Endpoint::get("getEnrollContext", "/enroll/:session/context").annotate(OpenAPI::Summary(
+    "Get the enrollment approval screen context",
+));
+
+/// `POST /enroll/{session}`.
+pub const DECIDE_ENROLL: Endpoint<
+    (Path<EnrollmentSessionPath>, Json<EnrollmentDecision>),
+    response::Ok<EnrollmentDecisionResponse>,
+    (),
+    Enroll,
+> = Endpoint::post("decideEnroll", "/enroll/:session")
+    .annotate(OpenAPI::Summary("Approve or deny a device enrollment"));
+
+// ---------------------------------------------------------------------------
+// SSO discovery and protocol endpoints
+// ---------------------------------------------------------------------------
+
+/// The `Sso` tag: tenant identity provider sign-in.
+#[derive(Debug)]
+pub struct Sso;
+impl GroupDef for Sso {
+    const ID: &'static str = "Sso";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// Query for provider discovery by email.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct SsoProvidersQuery {
+    pub email: Option<String>,
+}
+
+/// One configured identity provider discovered for an email address.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct SsoProviderInfo {
+    /// Opaque provider key used in SSO URLs.
+    pub key: String,
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub tenant_id: Option<TenantId>,
+    pub tenant_name: Option<String>,
+}
+
+/// Providers offered for an email address.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct SsoProvidersResponse {
+    pub providers: Vec<SsoProviderInfo>,
+}
+
+/// Path for a provider-scoped SSO request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct SsoProviderPath {
+    pub provider: String,
+}
+
+/// Query for starting SSO.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct SsoStartQuery {
+    pub next: Option<String>,
+    pub enrollment: Option<String>,
+}
+
+/// Query on the OIDC callback.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct SsoCallbackQuery {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub error_description: Option<String>,
+}
+
+/// `GET /auth/sso/providers`.
+pub const GET_SSO_PROVIDERS: Endpoint<
+    Query<SsoProvidersQuery>,
+    response::Ok<SsoProvidersResponse>,
+    (),
+    Sso,
+> = Endpoint::get("getSsoProviders", "/auth/sso/providers")
+    .annotate(OpenAPI::Summary("Discover SSO providers for an email"));
+
+/// `GET /auth/sso/{provider}/start`.
+pub const GET_SSO_START: Endpoint<
+    (Path<SsoProviderPath>, Query<SsoStartQuery>),
     response::Ok<Body>,
     (),
-    With<EnrollPages, (Public,)>,
-> = Endpoint::post("postAndroidEnrollApprove", "/android/enroll/approve")
-    .annotate(OpenAPI::Summary("Approve or deny an enrollment session"));
+    Sso,
+> = Endpoint::get("getSsoStart", "/auth/sso/:provider/start")
+    .annotate(OpenAPI::Summary("Start SSO sign-in"));
 
-/// Re-export Android policy types for clients.
-pub use android_dm_policy::{DeviceFacts, ManagementMode};
+/// `POST /auth/sso/{provider}/acs`.
+pub const POST_SSO_ACS: Endpoint<(Path<SsoProviderPath>, Body), response::Ok<Body>, (), Sso> =
+    Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs")
+        .annotate(OpenAPI::Summary("SAML assertion consumer service"));
+
+/// `GET /auth/sso/{provider}/callback`.
+pub const GET_SSO_CALLBACK: Endpoint<
+    (Path<SsoProviderPath>, Query<SsoCallbackQuery>),
+    response::Ok<Body>,
+    (),
+    Sso,
+> = Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback")
+    .annotate(OpenAPI::Summary("OIDC authorization callback"));

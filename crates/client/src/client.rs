@@ -6,18 +6,18 @@ use mttx_api::{
     ApproveDeploymentRequest, CompleteFileUploadRequest, CreateDeploymentRequest,
     CreateEnrollmentRequest, CreateFileDownloadsRequest, CreateFileDownloadsResponse,
     CreateFileUploadPartsRequest, CreateFileUploadPartsResponse, CreateFileUploadsRequest,
-    CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse, CreateTokenRequest,
-    DeploymentList, DeviceDetail, DeviceList, DeviceMode, DeviceStatus, EnrollmentTokenCreated,
-    Health, ListDeploymentsQuery, ListTenantsQuery, LogoutRequest, Problem, PutSecretRequest,
-    RedeployDeploymentRequest, RefreshRequest, SecretList, SessionInfo, StartLoginRequest,
-    StartLoginResponse, TenantList, TokenList, Unhealthy, UploadedPartInput, VerifyLoginRequest,
+    CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse, DeploymentList,
+    DeviceDetail, DeviceList, DeviceMode, DeviceStatus, EnrollmentTokenCreated, Health,
+    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
+    RedeployDeploymentRequest, SecretList, TenantList, Unhealthy, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
-    Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, LoginId, NewApiToken,
-    NewSession, SecretInfo, SecretName, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenPair,
+    Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, SecretInfo, SecretName,
+    Sha256, Tenant, TenantId, Timestamp,
 };
 use reqwest::{Method, StatusCode};
+use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -99,7 +99,6 @@ impl Client {
             .get(&self.server)
             .map(|credential| match credential {
                 StoredCredential::Session { access_token, .. } => access_token.clone(),
-                StoredCredential::Personal { token, .. } => token.clone(),
             })
     }
 
@@ -115,7 +114,6 @@ impl Client {
 
         if let Some(stored) = self.credentials.get(&self.server).cloned() {
             match stored {
-                StoredCredential::Personal { token, .. } => return Ok(token),
                 StoredCredential::Session { .. } => {
                     self.ensure_session_fresh(false).await?;
                     if let Some(token) = self.stored_token() {
@@ -206,16 +204,19 @@ impl Client {
 
         let response = self
             .http
-            .post(self.api_url("/auth/refresh"))
-            .json(&RefreshRequest {
-                refresh_token: refresh_token.clone(),
-            })
+            .post(self.oauth_url("/oauth/token"))
+            .header("accept", "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token.as_str()),
+                ("client_id", "mttx-cli"),
+            ])
             .send()
             .await?;
         let status = response.status();
         if !status.is_success() {
-            let problem = parse_problem(response).await?;
-            if problem.code == "refresh-token-reused" {
+            let error = parse_oauth_error(response).await;
+            if error.contains("invalid_grant") {
                 disk.remove(&self.server);
                 let _ = disk.save();
                 self.credentials = disk;
@@ -224,21 +225,25 @@ impl Client {
                     self.server
                 )));
             }
-            return Err(Error::Api(Box::new(ApiError { status, problem })));
+            return Err(Error::Other(error));
         }
-        let tokens: TokenPair = response.json().await?;
+        let tokens: OAuthTokenGrant = response.json().await?;
+        let refresh_token = tokens
+            .refresh_token
+            .ok_or_else(|| Error::Other("the server did not return a refresh token".to_owned()))?;
         let email = match disk.get(&self.server) {
             Some(credential) => credential.email().clone(),
             None => Email::parse("unknown@invalid").map_err(|e| Error::Other(e.to_string()))?,
         };
+        let now = Timestamp::now();
         disk.insert(
             self.server.clone(),
             StoredCredential::Session {
                 email,
                 access_token: tokens.access_token,
-                refresh_token: tokens.refresh_token,
-                access_expires_at: tokens.access_expires_at,
-                refresh_expires_at: tokens.refresh_expires_at,
+                refresh_token,
+                access_expires_at: now.add_seconds(i64::try_from(tokens.expires_in).unwrap_or(900)),
+                refresh_expires_at: now.add_days(30),
             },
         );
         disk.save().map_err(Error::Credentials)?;
@@ -345,78 +350,109 @@ impl Client {
         Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
-    // ----- Auth -----------------------------------------------------------
+    // ----- OAuth ----------------------------------------------------------
 
-    pub async fn start_login(&mut self, email: Email) -> Result<StartLoginResponse, Error> {
-        self.send_json(
-            Method::POST,
-            "/auth/login",
-            Some(&StartLoginRequest { email }),
-            Auth::None,
-        )
-        .await
+    pub fn oauth_url(&self, path: &str) -> String {
+        format!("{}{path}", self.server)
     }
 
-    pub async fn verify_login(
+    pub async fn oauth_device_authorize(
         &mut self,
-        login_id: &LoginId,
+        client_id: &str,
+        scope: &str,
+    ) -> Result<DeviceAuthorization, Error> {
+        let response = self
+            .http
+            .post(self.oauth_url("/oauth/device_authorization"))
+            .header("accept", "application/json")
+            .form(&[("client_id", client_id), ("scope", scope)])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::Other(parse_oauth_error(response).await));
+        }
+        Ok(response.json().await?)
+    }
+
+    pub async fn oauth_device_token(
+        &mut self,
+        client_id: &str,
+        device_code: &str,
+    ) -> Result<DeviceTokenOutcome, Error> {
+        let response = self
+            .http
+            .post(self.oauth_url("/oauth/token"))
+            .header("accept", "application/json")
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", device_code),
+                ("client_id", client_id),
+            ])
+            .send()
+            .await?;
+        if response.status().is_success() {
+            return Ok(DeviceTokenOutcome::Granted(response.json().await?));
+        }
+        let value: serde_json::Value = response.json().await.unwrap_or_default();
+        match value.get("error").and_then(|v| v.as_str()) {
+            Some("authorization_pending") => Ok(DeviceTokenOutcome::Pending),
+            Some("slow_down") => Ok(DeviceTokenOutcome::SlowDown),
+            Some("access_denied") => Ok(DeviceTokenOutcome::Denied),
+            Some("expired_token") => Ok(DeviceTokenOutcome::Expired),
+            Some(other) => Err(Error::Other(format!(
+                "{}: {}",
+                other,
+                value
+                    .get("error_description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("OAuth error")
+            ))),
+            None => Err(Error::Other("invalid OAuth token response".to_owned())),
+        }
+    }
+
+    pub async fn oauth_exchange_code(
+        &mut self,
+        client_id: &str,
         code: &str,
-    ) -> Result<NewSession, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/auth/login/{login_id}/verify"),
-            Some(&VerifyLoginRequest {
-                code: code.to_owned(),
-            }),
-            Auth::None,
-        )
-        .await
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<OAuthTokenGrant, Error> {
+        let response = self
+            .http
+            .post(self.oauth_url("/oauth/token"))
+            .header("accept", "application/json")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("code_verifier", code_verifier),
+            ])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::Other(parse_oauth_error(response).await));
+        }
+        Ok(response.json().await?)
     }
 
-    pub async fn logout(&mut self, refresh_token: &str) -> Result<(), Error> {
-        self.send_empty(
-            Method::POST,
-            "/auth/logout",
-            Some(&LogoutRequest {
-                refresh_token: refresh_token.to_owned(),
-            }),
-            Auth::None,
-        )
-        .await
+    pub async fn oauth_revoke(&mut self, client_id: &str, token: &str) -> Result<(), Error> {
+        let response = self
+            .http
+            .post(self.oauth_url("/oauth/revoke"))
+            .form(&[("token", token), ("client_id", client_id)])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::Other(parse_oauth_error(response).await));
+        }
+        Ok(())
     }
 
-    pub async fn get_session(&mut self) -> Result<SessionInfo, Error> {
-        self.send_json::<SessionInfo, ()>(Method::GET, "/auth/session", None, Auth::Required)
+    pub async fn get_me(&mut self) -> Result<MeInfo, Error> {
+        self.send_json::<MeInfo, ()>(Method::GET, "/me", None, Auth::Required)
             .await
-    }
-
-    pub async fn list_tokens(&mut self) -> Result<TokenList, Error> {
-        self.send_json::<TokenList, ()>(Method::GET, "/auth/tokens", None, Auth::Required)
-            .await
-    }
-
-    pub async fn create_token(
-        &mut self,
-        name: String,
-        expires_at: Option<Timestamp>,
-    ) -> Result<NewApiToken, Error> {
-        self.send_json(
-            Method::POST,
-            "/auth/tokens",
-            Some(&CreateTokenRequest { name, expires_at }),
-            Auth::Required,
-        )
-        .await
-    }
-
-    pub async fn delete_token(&mut self, id: &TokenId) -> Result<(), Error> {
-        self.send_empty::<()>(
-            Method::DELETE,
-            &format!("/auth/tokens/{id}"),
-            None,
-            Auth::Required,
-        )
-        .await
     }
 
     // ----- Tenants --------------------------------------------------------
@@ -845,6 +881,45 @@ fn url_escape(input: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeviceAuthorization {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    #[serde(default)]
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug)]
+pub enum DeviceTokenOutcome {
+    Granted(OAuthTokenGrant),
+    Pending,
+    SlowDown,
+    Denied,
+    Expired,
+}
+
+async fn parse_oauth_error(response: reqwest::Response) -> String {
+    let status = response.status();
+    match response.json::<serde_json::Value>().await {
+        Ok(value) => {
+            let error = value
+                .get("error")
+                .and_then(|value| value.as_str())
+                .unwrap_or("oauth_error");
+            let detail = value
+                .get("error_description")
+                .or_else(|| value.get("detail"))
+                .and_then(|value| value.as_str())
+                .unwrap_or(status.canonical_reason().unwrap_or("request failed"));
+            format!("oauth:{error}:{detail}")
+        }
+        Err(_) => format!("oauth:http-error:{status}"),
+    }
 }
 
 pub fn normalise_server(server: &str) -> String {
