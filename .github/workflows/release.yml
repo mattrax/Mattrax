@@ -5,7 +5,9 @@ name: Build and release
 # - pull requests: archives + checksums as run artifacts (no registry access);
 # - pushes to main: archives + ghcr.io/mattrax/mattrax:main and :sha-<short>;
 # - tags v*: GitHub Release (archives + SHA256SUMS) and the versioned image
-#   (version, major.minor, latest for stable tags, sha-<short>).
+#   (version, major.minor, latest for stable tags, sha-<short>);
+# - workflow_dispatch on any branch: archives + the image tagged with the
+#   branch name (or main/version tags when dispatched on main/a v* tag).
 #
 # The five Rust targets are cross-compiled concurrently on one ubuntu-latest
 # runner using GitHub Actions parallel steps:
@@ -266,7 +268,9 @@ jobs:
     needs: [check, build]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
-      (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+      (github.event_name == 'workflow_dispatch' ||
+       github.ref == 'refs/heads/main' ||
+       (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -346,6 +350,7 @@ jobs:
           SHORT: ${{ needs.build.outputs.short }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
           REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
@@ -357,8 +362,18 @@ jobs:
               tags+=(--tag "$IMAGE:${TAG_VERSION%.*}")
               tags+=(--tag "$IMAGE:latest")
             fi
-          else
+          elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
             tags+=(--tag "$IMAGE:main")
+            tags+=(--tag "$IMAGE:sha-$SHORT")
+          else
+            # Manual dispatch on a feature branch: publish a branch tag plus
+            # the immutable commit tag, never moving main/latest.
+            branch_tag="$(printf '%s' "$REF_NAME" | tr '/' '-' | tr -cd 'A-Za-z0-9_.-' | cut -c1-120)"
+            case "$branch_tag" in
+              ""|.*|-*) branch_tag="branch-${branch_tag#.}" ;;
+            esac
+            branch_tag="${branch_tag#-}"
+            tags+=(--tag "$IMAGE:$branch_tag")
             tags+=(--tag "$IMAGE:sha-$SHORT")
           fi
 
