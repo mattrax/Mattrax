@@ -647,3 +647,110 @@ async fn enrollment_rejects_mismatched_keys_and_bad_pkce() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn email_discovery_enrollment_requires_approval_and_browser_code() {
+    let (state, tenant) = setup().await;
+    let (csr_der, csr_pin) = make_csr();
+    let verifier = "email-flow-pkce-verifier-long-enough";
+    let start = EnrollmentStartRequest {
+        mode: android_dm_policy::ManagementMode::WorkProfile,
+        csr_der_b64: base64::engine::general_purpose::STANDARD.encode(&csr_der),
+        csr_public_key_sha256: csr_pin,
+        pkce_challenge: pkce(verifier),
+        state: "email-state".to_owned(),
+        token: None,
+        email: Some(Email::parse("alice@acme.example").unwrap()),
+    };
+    let (status, response): (StatusCode, EnrollmentStartResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(response.authorization_url.is_some());
+    assert!(response.code.is_none());
+    let session_id = response.session_id.clone();
+    let code = mttx_api_backend::android_pages::enrollment_code(&state, &session_id);
+
+    // Completing before approval is refused.
+    let complete = EnrollmentCompleteRequest {
+        code: code.clone(),
+        pkce_verifier: verifier.to_owned(),
+    };
+    let early = call_status(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+        &complete,
+    )
+    .await;
+    assert_eq!(early, StatusCode::FORBIDDEN);
+
+    // The browser approval page records the approver and code hash.
+    let approver = Email::parse("admin@acme.example").unwrap();
+    let hash = mttx_api_backend::android_pages::enrollment_code_hash(&state, &code);
+    let authorized = state
+        .depot
+        .enrollment_session_authorize(&session_id, hash, &approver, Timestamp::now())
+        .await
+        .unwrap();
+    assert!(authorized.is_some());
+
+    // A wrong PKCE verifier is refused even after approval.
+    let bad = EnrollmentCompleteRequest {
+        code: code.clone(),
+        pkce_verifier: "wrong-verifier".to_owned(),
+    };
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            None,
+            Method::POST,
+            &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+            &bad,
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (status, enrolled): (StatusCode, EnrollmentCompleteResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+        &complete,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(enrolled.tenant_id, tenant);
+    assert_eq!(enrolled.mode, android_dm_policy::ManagementMode::WorkProfile);
+
+    // A second email start for an unknown domain is refused.
+    let mut unknown = start;
+    let (other_csr, other_pin) = make_csr();
+    unknown.csr_der_b64 = base64::engine::general_purpose::STANDARD.encode(&other_csr);
+    unknown.csr_public_key_sha256 = other_pin;
+    unknown.pkce_challenge = pkce("other-verifier");
+    unknown.email = Some(Email::parse("alice@unknown.example").unwrap());
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            None,
+            Method::POST,
+            "/mdm/v1/enroll/sessions",
+            &unknown,
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+}

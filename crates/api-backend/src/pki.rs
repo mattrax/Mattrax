@@ -642,6 +642,7 @@ impl Pki {
     /// certificate expiry. The renewal listener accepts an expired client
     /// certificate at the TLS layer so the application can check the issuance
     /// record and the 90-day grace window; every other route is rejected.
+    #[allow(deprecated)]
     pub async fn server_tls_configs(
         &self,
     ) -> PkiResult<(Arc<rustls::ServerConfig>, Arc<rustls::ServerConfig>)> {
