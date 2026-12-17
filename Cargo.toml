@@ -41,12 +41,12 @@ mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
 
-ruse = "0.2.2"
-ruse-hyper = "0.2.2"
-ruse-openapi = { version = "0.2.2", features = ["scalar-bundled"] }
-ruse-static = "0.2.2"
-ruse-static-build = "0.2.2"
-ruse-tracing = "0.2.2"
+ruse = "0.2.3"
+ruse-hyper = "0.2.3"
+ruse-openapi = { version = "0.2.3", features = ["scalar-bundled"] }
+ruse-static = "0.2.3"
+ruse-static-build = "0.2.3"
+ruse-tracing = "0.2.3"
 
 [patch.crates-io]
 # Specta should have better compile time on `main`
