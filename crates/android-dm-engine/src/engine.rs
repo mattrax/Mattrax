@@ -754,19 +754,8 @@ impl Inner {
             state.last_error_detail = None;
         })?;
 
-        let mut manifest_changed = false;
         match &response.manifest {
-            WireManifestChange::Unchanged { token } => {
-                let state = self.state_clone()?;
-                if state
-                    .manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.token != *token)
-                {
-                    // The server says unchanged for the token we reported; keep
-                    // the cached manifest.
-                }
-            }
+            WireManifestChange::Unchanged { .. } => {}
             WireManifestChange::Changed {
                 manifest,
                 declarations,
@@ -812,10 +801,8 @@ impl Inner {
                     current.manifest = Some(manifest.clone());
                     current.declarations = new_cache;
                 })?;
-                manifest_changed = true;
             }
         }
-        let _ = manifest_changed;
 
         // Server-initiated commands take priority over applying new policy.
         if let Some(command) = response.commands.first() {
@@ -904,10 +891,7 @@ impl Inner {
 
         // Release settings that are no longer desired.
         for (key, entry) in &previous_ledger {
-            if outcome.merged.contains_key(key) && !key.starts_with("management.") {
-                continue;
-            }
-            if key.starts_with("management.") {
+            if outcome.merged.contains_key(key) || key.starts_with("management.") {
                 continue;
             }
             let Some(spec) = setting(key) else {
@@ -1022,17 +1006,6 @@ impl Inner {
             };
             let scope = command_scope(spec, mode);
             let existing = previous_ledger.get(key);
-            if let Some(existing) = existing
-                && existing.applied
-                && existing.value == *value
-                && existing.scope == scope
-                && existing
-                    .declaration_id
-                    .as_deref()
-                    .is_none_or(|id| declaration_id.as_deref() == Some(id))
-            {
-                continue;
-            }
             if existing
                 .is_some_and(|entry| entry.applied && entry.value == *value && entry.scope == scope)
             {
@@ -1935,9 +1908,9 @@ impl Inner {
                 restore: None,
             };
             let _ = self.platform.dpm_release(&command).await;
-            let _ = self.update_state(|state| {
+            self.update_state(|state| {
                 state.ledger.remove(&setting_key);
-            });
+            })?;
         }
         Ok(())
     }
@@ -2534,13 +2507,12 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
 }
 
 fn renewal_time(issued_at: Timestamp, expires_at: Timestamp) -> Timestamp {
-    let lifetime = expires_at
-        .unix_timestamp()
-        .saturating_sub(issued_at.unix_timestamp());
+    let lifetime = i128::from(expires_at.unix_timestamp()) - i128::from(issued_at.unix_timestamp());
     if lifetime <= 0 {
         return issued_at;
     }
-    let offset = lifetime * RENEWAL_NUMERATOR / RENEWAL_DENOMINATOR;
+    let offset = lifetime * i128::from(RENEWAL_NUMERATOR) / i128::from(RENEWAL_DENOMINATOR);
+    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
     issued_at.add_seconds(offset)
 }
 
