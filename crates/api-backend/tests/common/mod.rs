@@ -114,6 +114,10 @@ pub struct TempDir {
 }
 
 impl TempDir {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     fn new(tag: &str) -> Self {
         let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
@@ -140,11 +144,37 @@ pub struct TestApp {
     _dir: TempDir,
 }
 
+impl TestApp {
+    /// Filesystem directory backing the app's temp storage.
+    pub fn path(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+}
+
 pub async fn setup(
     registration: Registration,
     admin_token: Option<&str>,
     mailer: bool,
     initial_time: Timestamp,
+) -> TestApp {
+    setup_with_urls(
+        registration,
+        admin_token,
+        mailer,
+        initial_time,
+        "https://services.mattrax.app".to_owned(),
+        "https://api.push.apple.com".to_owned(),
+    )
+    .await
+}
+
+pub async fn setup_with_urls(
+    registration: Registration,
+    admin_token: Option<&str>,
+    mailer: bool,
+    initial_time: Timestamp,
+    services_url: String,
+    apns_url: String,
 ) -> TestApp {
     let dir = TempDir::new("test");
     let storage: Arc<dyn Storage> = Arc::new(
@@ -168,16 +198,19 @@ pub async fn setup(
         Some("http://mattrax.test".to_owned()),
         admin_token.map(str::to_owned),
         registration,
-        "https://services.mattrax.app".to_owned(),
-        "https://api.push.apple.com".to_owned(),
+        services_url,
+        apns_url,
         clock.clone(),
     );
-    let router = Router::new()
+    let mut router = Router::new()
         .group(auth_ui::auth_ui(Arc::clone(&state)))
         .group(enrollment::enrollment(Arc::clone(&state)))
         .group(sso::sso(Arc::clone(&state)))
         .group(oauth::oauth(Arc::clone(&state)))
         .nest("/api/v1", mttx_api_backend::router(Arc::clone(&state)));
+    for endpoint in mttx_api_backend::apple_device::routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
     TestApp {
         state,
         router,
@@ -187,13 +220,13 @@ pub async fn setup(
     }
 }
 
-pub async fn send(
+pub async fn send_raw(
     app: &TestApp,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
-    body: Option<String>,
-) -> (StatusCode, HeaderMap, String) {
+    body: Option<Vec<u8>>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut builder = Request::builder()
         .method(method)
         .uri(format!("http://mattrax.test{path}"));
@@ -211,6 +244,24 @@ pub async fn send(
         .collect()
         .await
         .expect("collect response body");
+    (status, headers, body.to_vec())
+}
+
+pub async fn send(
+    app: &TestApp,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<String>,
+) -> (StatusCode, HeaderMap, String) {
+    let (status, headers, body) = send_raw(
+        app,
+        method,
+        path,
+        headers,
+        body.map(|body| body.into_bytes()),
+    )
+    .await;
     (status, headers, String::from_utf8_lossy(&body).into_owned())
 }
 
