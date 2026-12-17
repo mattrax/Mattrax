@@ -1,0 +1,21 @@
+[package]
+name = "mttx-client"
+description = "Client library and shared operations for Mattrax clients"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1"
+futures-util = "0.3"
+mttx-api.workspace = true
+mttx-config.workspace = true
+mttx-domain.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+tokio = { version = "1", features = ["fs", "io-util", "time"] }

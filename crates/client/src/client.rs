@@ -1,17 +1,15 @@
 //! Typed-ish HTTP client for the Mattrax API with credential handling.
 
-use std::fmt;
 use std::time::Duration;
 
 use mttx_api::{
     ApproveDeploymentRequest, CompleteFileUploadRequest, CreateDeploymentRequest,
     CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
     CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
-    CreateTenantRequest, CreateTenantResponse, CreateTokenRequest, DeploymentList,
-    Health, ListDeploymentsQuery, ListTenantsQuery, LogoutRequest, Problem,
-    PutSecretRequest, RedeployDeploymentRequest, RefreshRequest, SecretList, SessionInfo,
-    StartLoginRequest, StartLoginResponse, TenantList, TokenList, Unhealthy, UploadedPartInput,
-    VerifyLoginRequest,
+    CreateTenantRequest, CreateTenantResponse, CreateTokenRequest, DeploymentList, Health,
+    ListDeploymentsQuery, ListTenantsQuery, LogoutRequest, Problem, PutSecretRequest,
+    RedeployDeploymentRequest, RefreshRequest, SecretList, SessionInfo, StartLoginRequest,
+    StartLoginResponse, TenantList, TokenList, Unhealthy, UploadedPartInput, VerifyLoginRequest,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -23,71 +21,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::credentials::{Credentials, LockGuard, StoredCredential};
+use crate::error::{ApiError, Error};
 
 /// Default server URL used when a config omits `tenant.server` (Mattrax Cloud).
 pub const CLOUD_URL: &str = "https://api.mattrax.app";
-
-/// An API error response.
-#[derive(Debug, Clone)]
-pub struct ApiError {
-    pub status: StatusCode,
-    pub problem: Problem,
-}
-
-impl fmt::Display for ApiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.problem.code, self.problem.detail)
-    }
-}
-
-impl std::error::Error for ApiError {}
-
-/// Anything that can go wrong in a client call.
-#[derive(Debug)]
-pub enum Error {
-    Http(reqwest::Error),
-    Json(serde_json::Error),
-    Api(ApiError),
-    Credentials(String),
-    NotLoggedIn(String),
-    Other(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Http(error) => write!(f, "request failed: {error}"),
-            Self::Json(error) => write!(f, "could not parse response: {error}"),
-            Self::Api(error) => write!(f, "{error}"),
-            Self::Credentials(message) | Self::NotLoggedIn(message) | Self::Other(message) => {
-                f.write_str(message)
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Http(error) => Some(error),
-            Self::Json(error) => Some(error),
-            Self::Api(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Http(error)
-    }
-}
-
-impl From<serde_json::Error> for Error {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
-    }
-}
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
@@ -157,10 +94,12 @@ impl Client {
     }
 
     fn stored_token(&self) -> Option<String> {
-        self.credentials.get(&self.server).map(|credential| match credential {
-            StoredCredential::Session { access_token, .. } => access_token.clone(),
-            StoredCredential::Personal { token, .. } => token.clone(),
-        })
+        self.credentials
+            .get(&self.server)
+            .map(|credential| match credential {
+                StoredCredential::Session { access_token, .. } => access_token.clone(),
+                StoredCredential::Personal { token, .. } => token.clone(),
+            })
     }
 
     async fn current_token(&mut self) -> Result<String, Error> {
@@ -267,7 +206,9 @@ impl Client {
         let response = self
             .http
             .post(self.api_url("/auth/refresh"))
-            .json(&RefreshRequest { refresh_token: refresh_token.clone() })
+            .json(&RefreshRequest {
+                refresh_token: refresh_token.clone(),
+            })
             .send()
             .await?;
         let status = response.status();
@@ -282,7 +223,7 @@ impl Client {
                     self.server
                 )));
             }
-            return Err(Error::Api(ApiError { status, problem }));
+            return Err(Error::Api(Box::new(ApiError { status, problem })));
         }
         let tokens: TokenPair = response.json().await?;
         let email = match disk.get(&self.server) {
@@ -362,7 +303,7 @@ impl Client {
             }
             let status = response.status();
             let problem = parse_problem(response).await?;
-            return Err(Error::Api(ApiError { status, problem }));
+            return Err(Error::Api(Box::new(ApiError { status, problem })));
         }
     }
 
@@ -391,16 +332,16 @@ impl Client {
         }
         let status = response.status();
         let bytes = response.bytes().await?;
-        if status == StatusCode::SERVICE_UNAVAILABLE {
-            if let Ok(unhealthy) = serde_json::from_slice::<Unhealthy>(&bytes) {
-                return Err(Error::Api(ApiError {
-                    status,
-                    problem: Problem::new(status, "unhealthy", unhealthy.error),
-                }));
-            }
+        if status == StatusCode::SERVICE_UNAVAILABLE
+            && let Ok(unhealthy) = serde_json::from_slice::<Unhealthy>(&bytes)
+        {
+            return Err(Error::Api(Box::new(ApiError {
+                status,
+                problem: Problem::new(status, "unhealthy", unhealthy.error),
+            })));
         }
         let problem = parse_problem_bytes(status, &bytes)?;
-        Err(Error::Api(ApiError { status, problem }))
+        Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
     // ----- Auth -----------------------------------------------------------
@@ -507,13 +448,8 @@ impl Client {
     }
 
     pub async fn get_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(
-            Method::GET,
-            &format!("/tenants/{id}"),
-            None,
-            Auth::Required,
-        )
-        .await
+        self.send_json::<Tenant, ()>(Method::GET, &format!("/tenants/{id}"), None, Auth::Required)
+            .await
     }
 
     pub async fn delete_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
@@ -569,7 +505,11 @@ impl Client {
         Ok((created, info))
     }
 
-    pub async fn delete_secret(&mut self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
+    pub async fn delete_secret(
+        &mut self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<(), Error> {
         self.send_empty::<()>(
             Method::DELETE,
             &format!("/tenants/{tenant}/secrets/{name}"),
@@ -739,7 +679,11 @@ impl Client {
         .await
     }
 
-    pub async fn abort_file_upload(&mut self, tenant: &TenantId, upload_id: &str) -> Result<(), Error> {
+    pub async fn abort_file_upload(
+        &mut self,
+        tenant: &TenantId,
+        upload_id: &str,
+    ) -> Result<(), Error> {
         self.send_empty::<()>(
             Method::DELETE,
             &format!("/tenants/{tenant}/files/uploads/{upload_id}"),
@@ -785,10 +729,12 @@ fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Erro
         status,
         "http-error",
         if detail.is_empty() {
-            status.canonical_reason().unwrap_or("request failed").to_owned()
+            status
+                .canonical_reason()
+                .unwrap_or("request failed")
+                .to_owned()
         } else {
             detail
         },
     ))
 }
-

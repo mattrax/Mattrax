@@ -4,13 +4,12 @@ use std::env;
 use std::path::PathBuf;
 
 use lexopt::prelude::*;
-use mttx_domain::SecretName;
 
 use super::{Action, Command};
-use crate::client::{CLOUD_URL, Client};
-use crate::config_file;
-use crate::credentials::Credentials;
 use crate::error::{Error, Reported, Usage};
+use mttx_client::config as config_file;
+use mttx_client::deployment;
+use mttx_client::{CLOUD_URL, Client, Credentials};
 
 pub const COMMAND: Command = Command {
     name: "validate",
@@ -58,7 +57,8 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         Some(path) => path,
         None => config_file::load_path().map_err(crate::error::msg)?,
     };
-    let resolved = mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
+    let resolved =
+        mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
 
     if offline {
         println!("warning: --offline: skipping secret checks");
@@ -69,33 +69,24 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
             .server
             .clone()
             .unwrap_or_else(|| CLOUD_URL.to_owned());
-        let credentials = Credentials::load().map_err(|error| crate::error::msg(error))?;
+        let credentials = Credentials::load().map_err(crate::error::msg)?;
         let has_env = env::var("MTTX_TOKEN")
             .map(|token| !token.trim().is_empty())
             .unwrap_or(false);
-        let has_credentials = has_env
-            || credentials
-                .get(&crate::client::normalise_server(&server))
-                .is_some();
+        let normalised = mttx_client::normalise_server(&server);
+        let has_credentials = has_env || credentials.get(&normalised).is_some();
 
         if !has_credentials {
-            println!(
-                "warning: not signed in to {}: skipping secret checks",
-                crate::client::normalise_server(&server)
-            );
+            println!("warning: not signed in to {normalised}: skipping secret checks");
         } else if let Some(tenant_id) = resolved.config.tenant.id.clone() {
-            let secret_names: Vec<SecretName> = tokio::runtime::Builder::new_current_thread()
+            let diagnostics = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|error| format!("could not start async runtime: {error}"))?
                 .block_on(async {
                     let mut client = Client::new(&server)?;
-                    let list = client.list_secrets(&tenant_id).await?;
-                    Ok::<Vec<SecretName>, Error>(
-                        list.items.into_iter().map(|secret| secret.name).collect(),
-                    )
+                    deployment::check_secrets(&mut client, &tenant_id, &resolved).await
                 })?;
-            let diagnostics = resolved.check_secrets(&secret_names);
             if !diagnostics.is_empty() {
                 return Err(Reported(diagnostics.render()).into());
             }

@@ -1242,21 +1242,13 @@ dependencies = [
 name = "mttx"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "bytes",
- "futures-util",
  "lexopt",
  "mttx-api",
+ "mttx-client",
  "mttx-config",
  "mttx-domain",
- "reqwest",
  "rpassword",
- "ruse",
- "serde",
  "serde_json",
- "serde_norway",
- "sha2 0.10.9",
- "time",
  "tokio",
 ]
 
@@ -1301,6 +1293,22 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "time",
+ "tokio",
+]
+
+[[package]]
+name = "mttx-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "mttx-api",
+ "mttx-config",
+ "mttx-domain",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_norway",
  "tokio",
 ]
 

@@ -4,10 +4,10 @@ use lexopt::prelude::*;
 use mttx_domain::{Timestamp, TokenId};
 
 use super::{Action, Command, print_action_help};
-use crate::client::Client;
-use crate::config_file;
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_client::config as config_file;
+use mttx_client::{Client, auth};
 
 pub const COMMAND: Command = Command {
     name: "token",
@@ -64,30 +64,6 @@ fn server() -> Result<String, Error> {
     Ok(config_file::load_metadata()?.server_url())
 }
 
-fn parse_duration(value: &str) -> Result<std::time::Duration, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Err("duration is empty".to_owned());
-    }
-    let (number, unit) = value.split_at(value.len() - 1);
-    let amount: u64 = number
-        .parse()
-        .map_err(|_| format!("invalid duration '{value}'; try 7d, 12h or 30m"))?;
-    let seconds = match unit {
-        "s" => amount,
-        "m" => amount * 60,
-        "h" => amount * 60 * 60,
-        "d" => amount * 24 * 60 * 60,
-        "w" => amount * 7 * 24 * 60 * 60,
-        "y" => amount * 365 * 24 * 60 * 60,
-        _ => return Err(format!("invalid duration unit in '{value}'; use s, m, h, d, w or y")),
-    };
-    if seconds == 0 {
-        return Err("duration must be positive".to_owned());
-    }
-    Ok(std::time::Duration::from_secs(seconds))
-}
-
 fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut name = None;
     let mut expires = None;
@@ -108,7 +84,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
     let expires_at = match expires {
         Some(value) => {
-            let duration = parse_duration(&value).map_err(Usage::new)?;
+            let duration = auth::parse_duration(&value).map_err(Usage::new)?;
             let seconds = i64::try_from(duration.as_secs()).unwrap_or(365 * 24 * 60 * 60);
             Some(Timestamp::now().add_seconds(seconds))
         }
@@ -118,7 +94,11 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
         let token = client.create_token(name, expires_at).await?;
-        println!("Created token {} ({})", token.info.id, token.info.name.unwrap_or_default());
+        println!(
+            "Created token {} ({})",
+            token.info.id,
+            token.info.name.unwrap_or_default()
+        );
         println!("Token: {}", token.token);
         println!("Store this token now; it will not be shown again.");
         Ok::<(), Error>(())
@@ -143,7 +123,10 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             println!("No tokens.");
             return Ok(());
         }
-        println!("{:<32} {:<20} {:<20} {}", "ID", "NAME", "EXPIRES", "LAST USED");
+        println!(
+            "{:<32} {:<20} {:<20} {}",
+            "ID", "NAME", "EXPIRES", "LAST USED"
+        );
         for token in list.items {
             println!(
                 "{:<32} {:<20} {:<20} {}",

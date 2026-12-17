@@ -1,9 +1,8 @@
-//! Shared email and token sign-in flow.
+//! Interactive terminal sign-in flow.
 
+use mttx_client::{Client, StoredCredential};
 use mttx_domain::Email;
 
-use crate::client::Client;
-use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
 use crate::prompt;
 
@@ -43,7 +42,7 @@ pub async fn sign_in_email(
                     refresh_expires_at: session.tokens.refresh_expires_at,
                 });
             }
-            Err(crate::client::Error::Api(api)) if api.problem.code == "wrong-code" => {
+            Err(mttx_client::Error::Api(api)) if api.problem.code == "wrong-code" => {
                 if let Some(left) = api.problem.attempts_left {
                     eprintln!("Incorrect code; {left} attempt(s) left.");
                 } else {
@@ -53,23 +52,4 @@ pub async fn sign_in_email(
             Err(error) => return Err(error.into()),
         }
     }
-}
-
-/// Sign in with a personal token, verifying it with `getSession`.
-pub async fn sign_in_token(server: &str, token: &str) -> Result<StoredCredential, Error> {
-    let mut client = Client::with_token(server, token.to_owned())?;
-    let session = client.get_session().await?;
-    Ok(StoredCredential::Personal {
-        email: session.account.email,
-        token: token.to_owned(),
-    })
-}
-
-/// Store a credential for the normalised server URL.
-pub fn save_credential(server: &str, credential: StoredCredential) -> Result<String, Error> {
-    let key = crate::client::normalise_server(server);
-    let mut credentials = Credentials::load().map_err(|error| crate::error::msg(error))?;
-    credentials.insert(key.clone(), credential);
-    credentials.save().map_err(|error| crate::error::msg(error))?;
-    Ok(key)
 }

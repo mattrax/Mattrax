@@ -65,6 +65,15 @@ impl fmt::Display for Reported {
 
 impl StdError for Reported {}
 
+/// Convert a client error, rendering configuration diagnostics without the
+/// generic error prefix used for runtime failures.
+pub fn client(error: mttx_client::Error) -> Error {
+    match error {
+        mttx_client::Error::Config(diagnostics) => Reported(diagnostics.render()).into(),
+        other => other.into(),
+    }
+}
+
 /// A placeholder for commands that are wired into the CLI but not built yet.
 pub fn not_implemented(command: &str) -> Error {
     format!("'{command}' is not implemented yet").into()

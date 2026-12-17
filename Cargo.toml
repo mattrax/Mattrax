@@ -5,6 +5,7 @@ members = [
     "apps/mattraxd",
     "apps/mttx",
     "crates/api",
+    "crates/client",
     "crates/config",
     "crates/api-backend",
     "crates/depot",
@@ -25,6 +26,7 @@ async-trait = "0.1"
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
+mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }

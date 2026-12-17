@@ -1,14 +1,14 @@
 //! `mttx secret ...`: manage encrypted tenant secrets.
 
 use lexopt::prelude::*;
-use mttx_config::ResolvedConfig;
-use mttx_domain::{SecretName, TenantId};
+use mttx_domain::SecretName;
 
 use super::{Action, Command, print_action_help};
-use crate::client::Client;
-use crate::config_file;
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_client::Client;
+use mttx_client::config as config_file;
+use mttx_client::secret;
 
 pub const COMMAND: Command = Command {
     name: "secret",
@@ -103,13 +103,17 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             }
             Long("redeploy") => {
                 if redeploy == Some(false) {
-                    return Err(Usage::new("--redeploy and --no-redeploy cannot be used together").into());
+                    return Err(
+                        Usage::new("--redeploy and --no-redeploy cannot be used together").into(),
+                    );
                 }
                 redeploy = Some(true);
             }
             Long("no-redeploy") => {
                 if redeploy == Some(true) {
-                    return Err(Usage::new("--redeploy and --no-redeploy cannot be used together").into());
+                    return Err(
+                        Usage::new("--redeploy and --no-redeploy cannot be used together").into(),
+                    );
                 }
                 redeploy = Some(false);
             }
@@ -121,11 +125,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                     ))
                     .into());
                 }
-                name_arg = Some(
-                    value
-                        .into_string()
-                        .map_err(|v| Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy())))?,
-                );
+                name_arg = Some(value.into_string().map_err(|v| {
+                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
+                })?);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
@@ -156,36 +158,21 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             println!("Replaced secret {}", info.name);
         }
 
-        let active = client
-            .list_deployments(&tenant, Some(1), None)
-            .await
-            .map(|list| list.active)
-            .unwrap_or(None);
-        let Some(active) = active else {
-            return Ok(());
-        };
-        let referenced = match client.get_deployment_config(&tenant, active).await {
-            Ok(config) => references_secret(&config, &name),
-            Err(_) => false,
-        };
-        let should_redeploy = match redeploy {
-            Some(value) => value && (referenced || value),
-            None if referenced => prompt::confirm(
+        let usage = secret::active_usage(&mut client, &tenant, &name).await?;
+        let should_redeploy = match (redeploy, &usage) {
+            (Some(value), Some(_)) => value,
+            (None, Some(usage)) if usage.referenced => prompt::confirm(
                 &format!(
-                    "The active deployment v{active} references {name}. Create a new deployment with the updated secret?"
+                    "The active deployment v{} references {name}. Create a new deployment with the updated secret?",
+                    usage.version
                 ),
                 true,
             )?,
-            None => false,
+            _ => false,
         };
-        if should_redeploy {
-            let deployment = client
-                .redeploy_deployment(
-                    &tenant,
-                    active,
-                    Some(format!("Update secret {name}")),
-                )
-                .await?;
+        if should_redeploy && let Some(usage) = usage {
+            let deployment =
+                secret::redeploy_for_secret(&mut client, &tenant, usage.version, &name).await?;
             println!(
                 "Created deployment v{} (pending approval)",
                 deployment.version
@@ -211,11 +198,9 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                     ))
                     .into());
                 }
-                name_arg = Some(
-                    value
-                        .into_string()
-                        .map_err(|v| Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy())))?,
-                );
+                name_arg = Some(value.into_string().map_err(|v| {
+                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
+                })?);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
@@ -231,17 +216,12 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let active = client
-            .list_deployments(&tenant, Some(1), None)
-            .await
-            .map(|list| list.active)
-            .unwrap_or(None);
-        if let Some(active) = active
-            && let Ok(config) = client.get_deployment_config(&tenant, active).await
-            && references_secret(&config, &name)
+        if let Some(usage) = secret::active_usage(&mut client, &tenant, &name).await?
+            && usage.referenced
         {
             eprintln!(
-                "warning: active deployment v{active} references {name}; its snapshot keeps working"
+                "warning: active deployment v{} references {name}; its snapshot keeps working",
+                usage.version
             );
         }
         client.delete_secret(&tenant, &name).await?;
@@ -249,24 +229,3 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         Ok::<(), Error>(())
     })
 }
-
-pub fn references_secret(config: &ResolvedConfig, name: &SecretName) -> bool {
-    fn walk(value: &serde_json::Value, name: &SecretName) -> bool {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(serde_json::Value::String(found)) = map.get("$secret") {
-                    return found == name.as_str();
-                }
-                map.values().any(|child| walk(child, name))
-            }
-            serde_json::Value::Array(items) => items.iter().any(|item| walk(item, name)),
-            _ => false,
-        }
-    }
-    serde_json::to_value(config)
-        .map(|value| walk(&value, name))
-        .unwrap_or(false)
-}
-
-#[allow(unused_imports)]
-use TenantId as _TenantId;

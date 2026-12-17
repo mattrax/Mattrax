@@ -1,23 +1,18 @@
 //! `mttx deployment ...`: create, inspect, approve and export deployments.
 
-use std::collections::BTreeMap;
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use lexopt::prelude::*;
-use mttx_config::AssetFile;
-use mttx_domain::{
-    DeploymentDetail, DeploymentStatus, DeploymentVersion, SecretName, Sha256, TenantId,
-};
+use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion, TenantId};
 
 use super::{Action, Command, print_action_help};
-use crate::client::{CLOUD_URL, Client};
-use crate::config_file;
 use crate::error::{Error, Reported, Usage};
 use crate::prompt;
-use crate::transfer;
+use mttx_client::config as config_file;
+use mttx_client::deployment;
+use mttx_client::{CLOUD_URL, Client};
 
 pub const COMMAND: Command = Command {
     name: "deployment",
@@ -78,7 +73,11 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 
 fn default_jobs(value: Option<usize>) -> usize {
     value
-        .or_else(|| env::var("MTTX_UPLOAD_JOBS").ok().and_then(|v| v.parse().ok()))
+        .or_else(|| {
+            env::var("MTTX_UPLOAD_JOBS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+        })
         .unwrap_or(8)
         .clamp(1, 64)
 }
@@ -124,23 +123,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        // Validate secrets before uploading anything.
-        let known = client
-            .list_secrets(&tenant)
-            .await?
-            .items
-            .into_iter()
-            .map(|secret| secret.name)
-            .collect::<Vec<SecretName>>();
-        let diagnostics = resolved.check_secrets(&known);
-        if !diagnostics.is_empty() {
-            return Err(Reported(diagnostics.render()).into());
-        }
-
-        transfer::upload_assets(&mut client, &tenant, &resolved.asset_paths, jobs).await?;
-        let deployment = client
-            .create_deployment(&tenant, resolved.config, message)
-            .await?;
+        let deployment = deployment::create(&mut client, &tenant, &resolved, message, jobs)
+            .await
+            .map_err(crate::error::client)?;
         println!(
             "Created deployment v{} (pending approval)",
             deployment.version
@@ -164,19 +149,9 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let mut cursor = None;
-        let mut active = None;
-        let mut rows = Vec::new();
-        #[allow(unused_assignments)]
-        loop {
-            let page = client.list_deployments(&tenant, Some(100), cursor).await?;
-            active = page.active;
-            rows.extend(page.items);
-            match page.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
-        }
+        let page = deployment::list(&mut client, &tenant).await?;
+        let active = page.active;
+        let rows = page.items;
         if rows.is_empty() {
             println!("No deployments.");
             return Ok(());
@@ -185,21 +160,20 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
             "VERSION", "STATUS", "ACTIVE", "CREATED", "BY", "MESSAGE"
         );
-        for deployment in rows {
-            let status = match deployment.status {
-                DeploymentStatus::Pending
-                    if deployment.base != active => "stale".to_owned(),
+        for at in rows {
+            let status = match at.status {
+                DeploymentStatus::Pending if at.base != active => "stale".to_owned(),
                 DeploymentStatus::Pending => "pending".to_owned(),
                 DeploymentStatus::Approved => "approved".to_owned(),
             };
             println!(
                 "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
-                deployment.version,
+                at.version,
                 status,
-                if deployment.active { "*" } else { "" },
-                deployment.created_at.to_string(),
-                deployment.created_by.to_string(),
-                deployment.message.unwrap_or_default()
+                if at.active { "*" } else { "" },
+                at.created_at.to_string(),
+                at.created_by.to_string(),
+                at.message.unwrap_or_default()
             );
         }
         Ok::<(), Error>(())
@@ -241,7 +215,10 @@ fn print_detail(detail: &DeploymentDetail) {
             DeploymentStatus::Approved => "approved",
         }
     );
-    println!("Active:     {}", if deployment.active { "yes" } else { "no" });
+    println!(
+        "Active:     {}",
+        if deployment.active { "yes" } else { "no" }
+    );
     println!(
         "Base:       {}",
         deployment
@@ -249,7 +226,10 @@ fn print_detail(detail: &DeploymentDetail) {
             .map(|version| version.to_string())
             .unwrap_or_else(|| "none".to_owned())
     );
-    println!("Created:    {} by {}", deployment.created_at, deployment.created_by);
+    println!(
+        "Created:    {} by {}",
+        deployment.created_at, deployment.created_by
+    );
     if let Some(approved_at) = deployment.approved_at {
         println!(
             "Approved:   {} by {}",
@@ -301,15 +281,9 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
         let mut client = Client::new(&server)?;
         let version = match version {
             Some(version) => version,
-            None => {
-                let list = client.list_deployments(&tenant, Some(100), None).await?;
-                list.items
-                    .into_iter()
-                    .filter(|deployment| deployment.status == DeploymentStatus::Pending)
-                    .map(|deployment| deployment.version)
-                    .max()
-                    .ok_or_else(|| crate::error::msg("no pending deployment to approve".to_owned()))?
-            }
+            None => deployment::latest_pending(&mut client, &tenant)
+                .await?
+                .ok_or_else(|| crate::error::msg("no pending deployment to approve".to_owned()))?,
         };
         if !yes {
             let question = if force {
@@ -380,10 +354,9 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     if positionals.len() != 2 {
-        return Err(Usage::new(
-            "usage: mttx deployment export [--tenant <id>] <version> <dir>",
-        )
-        .into());
+        return Err(
+            Usage::new("usage: mttx deployment export [--tenant <id>] <version> <dir>").into(),
+        );
     }
     let version =
         DeploymentVersion::from_str(&positionals[0]).map_err(|error| error.to_string())?;
@@ -395,7 +368,9 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         Some(tenant) => tenant,
         None => metadata
             .as_ref()
-            .ok_or_else(|| crate::error::msg("no configuration found; pass --tenant <id>".to_owned()))?
+            .ok_or_else(|| {
+                crate::error::msg("no configuration found; pass --tenant <id>".to_owned())
+            })?
             .tenant_id()?,
     };
     let server = metadata
@@ -405,122 +380,8 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let config = client.get_deployment_config(&tenant, version).await?;
-        let value = serde_json::to_value(&config)
-            .map_err(|error| crate::error::msg(format!("could not encode config: {error}")))?;
-        let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
-        collect_assets(&value, &mut assets);
-
-        fs::create_dir_all(&directory).map_err(|error| {
-            crate::error::msg(format!(
-                "could not create '{}': {error}",
-                directory.display()
-            ))
-        })?;
-
-        let hashes: Vec<Sha256> = assets.keys().cloned().collect();
-        let downloads = if hashes.is_empty() {
-            BTreeMap::new()
-        } else {
-            let response = client.create_file_downloads(&tenant, hashes).await?;
-            response
-                .downloads
-                .into_iter()
-                .map(|download| (download.sha256, download.url))
-                .collect::<BTreeMap<_, _>>()
-        };
-
-        let http = client.http().clone();
-        let mut relative_paths: BTreeMap<Sha256, String> = BTreeMap::new();
-        for (sha, file) in &assets {
-            let extension = Path::new(&file.name)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .filter(|ext| !ext.is_empty());
-            let filename = match extension {
-                Some(ext) => format!("{sha}.{ext}"),
-                None => sha.to_string(),
-            };
-            let relative = format!("files/{filename}");
-            let destination = directory.join(&relative);
-            let url = downloads.get(sha).ok_or_else(|| {
-                crate::error::msg(format!("server did not return a download URL for {sha}"))
-            })?;
-            transfer::download_file(&http, url, &destination, sha).await?;
-            relative_paths.insert(sha.clone(), relative);
-        }
-
-        let rewritten = rewrite_asset_refs(value, &relative_paths);
-        let config_path = directory.join("mattrax.json");
-        let text = serde_json::to_string_pretty(&rewritten)
-            .map_err(|error| crate::error::msg(format!("could not encode config: {error}")))?;
-        fs::write(&config_path, format!("{text}\n")).map_err(|error| {
-            crate::error::msg(format!(
-                "could not write '{}': {error}",
-                config_path.display()
-            ))
-        })?;
+        deployment::export(&mut client, &tenant, version, &directory).await?;
         println!("Exported deployment v{version} to {}", directory.display());
         Ok::<(), Error>(())
     })
 }
-
-fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, AssetFile>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::Object(file)) = map.get("$file")
-                && let Ok(asset) = serde_json::from_value::<AssetFile>(
-                    serde_json::Value::Object(file.clone()),
-                )
-                && !assets.contains_key(&asset.sha256)
-            {
-                assets.insert(asset.sha256.clone(), asset);
-            }
-            for child in map.values() {
-                collect_assets(child, assets);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_assets(item, assets);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn rewrite_asset_refs(
-    value: serde_json::Value,
-    paths: &BTreeMap<Sha256, String>,
-) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            if map.len() == 1
-                && let Some(serde_json::Value::Object(file)) = map.get("$file")
-                && let Some(sha) = file.get("sha256").and_then(serde_json::Value::as_str)
-                && let Ok(sha) = Sha256::from_hex(sha)
-                && let Some(relative) = paths.get(&sha)
-            {
-                let mut rewritten = serde_json::Map::new();
-                rewritten.insert(
-                    "$file".to_owned(),
-                    serde_json::Value::String(relative.clone()),
-                );
-                return serde_json::Value::Object(rewritten);
-            }
-            serde_json::Value::Object(
-                map.into_iter()
-                    .map(|(key, value)| (key, rewrite_asset_refs(value, paths)))
-                    .collect(),
-            )
-        }
-        serde_json::Value::Array(items) => serde_json::Value::Array(
-            items
-                .into_iter()
-                .map(|item| rewrite_asset_refs(item, paths))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-

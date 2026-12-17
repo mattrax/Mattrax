@@ -9,19 +9,11 @@ publish = false
 workspace = true
 
 [dependencies]
-base64 = "0.22"
-bytes = "1"
-futures-util = "0.3"
 lexopt.workspace = true
 mttx-api.workspace = true
+mttx-client.workspace = true
 mttx-config.workspace = true
 mttx-domain.workspace = true
 rpassword = "7"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }
-ruse.workspace = true
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_norway = "0.9"
-sha2 = "0.10"
-time = "0.3"
 tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "time"] }

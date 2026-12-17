@@ -22,9 +22,7 @@ pub struct Metadata {
 impl Metadata {
     /// The server URL, defaulting to Mattrax Cloud when omitted.
     pub fn server_url(&self) -> String {
-        self.server
-            .clone()
-            .unwrap_or_else(|| CLOUD_URL.to_owned())
+        self.server.clone().unwrap_or_else(|| CLOUD_URL.to_owned())
     }
 
     /// The tenant id, if configured.
@@ -57,9 +55,9 @@ pub fn find() -> Option<PathBuf> {
 
 /// Read the entry file in the current directory or an ancestor.
 pub fn load_metadata() -> Result<Metadata, String> {
-    let path = find().ok_or_else(|| {
-        "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)"
-    })?;
+    let path = find().ok_or(
+        "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)",
+    )?;
     read_metadata(&path)
 }
 
@@ -91,10 +89,10 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
         if metadata.tenant_id.is_none()
             && let Some(id) = tenant.get("id").and_then(serde_json::Value::as_str)
         {
-            metadata.tenant_id = Some(
-                TenantId::parse(id)
-                    .map_err(|error| format!("invalid tenant.id in '{}': {error}", path.display()))?,
-            );
+            metadata.tenant_id =
+                Some(TenantId::parse(id).map_err(|error| {
+                    format!("invalid tenant.id in '{}': {error}", path.display())
+                })?);
         }
         if metadata.tenant_name.is_none()
             && let Some(name) = tenant.get("name").and_then(serde_json::Value::as_str)
@@ -107,10 +105,9 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         let paths: Vec<&str> = match extends {
             serde_json::Value::String(path) => vec![path.as_str()],
-            serde_json::Value::Array(items) => items
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect(),
+            serde_json::Value::Array(items) => {
+                items.iter().filter_map(serde_json::Value::as_str).collect()
+            }
             _ => Vec::new(),
         };
         for relative in paths {

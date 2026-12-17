@@ -3,12 +3,11 @@
 use lexopt::prelude::*;
 
 use super::{Action, Command, print_action_help};
-use crate::client::Client;
-use crate::config_file;
-use crate::credentials::{Credentials, StoredCredential};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
+use mttx_client::config as config_file;
+use mttx_client::{Client, auth};
 
 pub const COMMAND: Command = Command {
     name: "auth",
@@ -69,13 +68,17 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
         if !piped.is_empty() && !piped.chars().any(char::is_whitespace) {
             token = Some(piped);
         } else if !piped.is_empty() {
-            return Err("stdin did not contain a single token; pass --token <token> or set MTTX_TOKEN"
-                .to_owned()
-                .into());
+            return Err(
+                "stdin did not contain a single token; pass --token <token> or set MTTX_TOKEN"
+                    .to_owned()
+                    .into(),
+            );
         } else {
-            return Err("no token was provided on stdin; pass --token <token> or set MTTX_TOKEN"
-                .to_owned()
-                .into());
+            return Err(
+                "no token was provided on stdin; pass --token <token> or set MTTX_TOKEN"
+                    .to_owned()
+                    .into(),
+            );
         }
     }
 
@@ -86,12 +89,12 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
         .map_err(|error| format!("could not start async runtime: {error}"))?
         .block_on(async {
             let credential = if let Some(token) = token {
-                signin::sign_in_token(&server, &token).await?
+                auth::sign_in_token(&server, &token).await?
             } else {
                 signin::sign_in_email(&server, email).await?
             };
             let email = credential.email().clone();
-            let key = signin::save_credential(&server, credential)?;
+            let key = auth::save_credential(&server, credential)?;
             println!("Signed in to {key} as {email}");
 
             if let Ok(metadata) = config_file::load_metadata()
@@ -128,29 +131,22 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     let server = server_from(server_arg)?;
-    let key = crate::client::normalise_server(&server);
-    let mut credentials = Credentials::load().map_err(|error| crate::error::msg(error))?;
-    let Some(credential) = credentials.remove(&key) else {
-        println!("Not signed in to {key}");
-        return Ok(());
-    };
-
-    if let StoredCredential::Session { refresh_token, .. } = &credential {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("could not start async runtime: {error}"))?
-            .block_on(async {
-                let mut client = Client::new(&key)?;
-                if let Err(error) = client.logout(refresh_token).await {
-                    eprintln!("warning: server logout failed: {error}");
-                }
-                Ok::<(), Error>(())
-            })?;
-    }
-    credentials.save().map_err(|error| crate::error::msg(error))?;
-    println!("Signed out of {key}");
-    Ok(())
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not start async runtime: {error}"))?
+        .block_on(async {
+            let outcome = auth::sign_out(&server).await?;
+            if !outcome.was_signed_in {
+                println!("Not signed in to {}", outcome.server);
+                return Ok::<(), Error>(());
+            }
+            if let Some(error) = outcome.logout_error {
+                eprintln!("warning: server logout failed: {error}");
+            }
+            println!("Signed out of {}", outcome.server);
+            Ok::<(), Error>(())
+        })
 }
 
 fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {

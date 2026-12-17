@@ -5,14 +5,10 @@
 //! command never means touching error types or this file.
 
 mod cli;
-mod client;
 mod commands;
-mod config_file;
-mod credentials;
 mod error;
 mod prompt;
 mod signin;
-mod transfer;
 
 use std::process::ExitCode;
 

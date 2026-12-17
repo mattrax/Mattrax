@@ -11,7 +11,8 @@ use mttx_config::AssetPath;
 use mttx_domain::{MultipartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
-use crate::client::{Client, Error};
+use crate::client::Client;
+use crate::error::Error;
 
 const CHUNK_SIZE: usize = 1024 * 1024;
 
@@ -103,7 +104,9 @@ async fn upload_single(
     }
     Err(Error::Other(format!(
         "upload failed: {}",
-        last_error.map(|e| e.to_string()).unwrap_or_else(|| "unknown error".to_owned())
+        last_error
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".to_owned())
     )))
 }
 
@@ -129,7 +132,10 @@ async fn send_single_once(
             Ok(0) => None,
             Ok(read) => {
                 buffer.truncate(read);
-                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buffer)), (file, sent + read as u64)))
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(buffer)),
+                    (file, sent + read as u64),
+                ))
             }
             Err(error) => Some((Err(error), (file, sent))),
         }
@@ -288,6 +294,11 @@ pub async fn download_file(
     }
     tokio::fs::write(destination, &bytes)
         .await
-        .map_err(|error| Error::Other(format!("could not write '{}': {error}", destination.display())))?;
+        .map_err(|error| {
+            Error::Other(format!(
+                "could not write '{}': {error}",
+                destination.display()
+            ))
+        })?;
     Ok(())
 }

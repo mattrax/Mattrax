@@ -4,10 +4,10 @@ use lexopt::prelude::*;
 use mttx_domain::TenantId;
 
 use super::{Action, Command, print_action_help};
-use crate::client::Client;
-use crate::config_file;
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_client::Client;
+use mttx_client::config as config_file;
 
 pub const COMMAND: Command = Command {
     name: "tenant",
@@ -72,7 +72,10 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             println!("No tenants.");
             return Ok(());
         }
-        println!("{:<32} {:<24} {:<10} {}", "ID", "NAME", "ACTIVE", "DELETED/RESTORE BY");
+        println!(
+            "{:<32} {:<24} {:<10} {}",
+            "ID", "NAME", "ACTIVE", "DELETED/RESTORE BY"
+        );
         for tenant in list.items {
             let active = tenant
                 .active_deployment
@@ -126,13 +129,18 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 record.name
             ))?;
             if typed != record.name {
-                return Err("tenant name did not match; deletion cancelled".to_owned().into());
+                return Err("tenant name did not match; deletion cancelled"
+                    .to_owned()
+                    .into());
             }
         }
         let deleted = client.delete_tenant(&tenant).await?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
         if let Some(restore_by) = deleted.restore_by {
-            println!("It can be restored until {restore_by} with `mttx tenant restore {}`", deleted.id);
+            println!(
+                "It can be restored until {restore_by} with `mttx tenant restore {}`",
+                deleted.id
+            );
         }
         Ok::<(), Error>(())
     })
