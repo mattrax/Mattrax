@@ -25,9 +25,7 @@ object ProvisioningAdapter {
             ?: return unsupported("provisioning_unavailable")
         val allowed = try {
             dpm.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)
-        } catch (_: Throwable) {
-            false
-        }
+        } catch (_: Throwable) { false }
         if (!allowed) return unsupported("provisioning_not_allowed")
         val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
         val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
@@ -48,20 +46,13 @@ object ProvisioningAdapter {
         return try {
             context.startActivity(intent)
             result(true, "mode" to "work_profile", "launched" to true)
-        } catch (_: ActivityNotFoundException) {
-            unsupported("provisioning_activity_unavailable")
-        } catch (_: SecurityException) {
-            unsupported("provisioning_not_allowed")
-        } catch (_: Throwable) {
-            unsupported("provisioning_launch_failed")
-        }
+        } catch (_: ActivityNotFoundException) { unsupported("provisioning_activity_unavailable") }
+        catch (_: SecurityException) { unsupported("provisioning_not_allowed") }
+        catch (_: Throwable) { unsupported("provisioning_launch_failed") }
     }
 
     private fun result(ok: Boolean, vararg values: Pair<String, Any?>): String =
-        JSONObject().put("ok", ok).apply {
-            for ((key, value) in values) put(key, value)
-        }.toString()
+        JSONObject().put("ok", ok).apply { for ((key, value) in values) put(key, value) }.toString()
 
-    private fun unsupported(reason: String): String =
-        result(false, "unsupported" to true, "reason" to reason)
+    private fun unsupported(reason: String): String = result(false, "unsupported" to true, "reason" to reason)
 }

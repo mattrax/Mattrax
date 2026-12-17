@@ -1,15 +1,12 @@
 package app.mattrax.mdm
-
 import android.app.admin.DevicePolicyManager
 import java.time.MonthDay
-
 /** Pure value parsing and validation used by the DPM adapter; unit-testable. */
 object DpmPureParsers {
     private val PACKAGE_PATTERN = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private val TIME_PATTERN = Regex("^(\\d{1,2}):(\\d{2})$")
     private val LONG_DATE_PATTERN = Regex("^\\d{4}-(\\d{2})-(\\d{2})$")
     private val SHORT_DATE_PATTERN = Regex("^(\\d{2})-(\\d{2})$")
-
     private val PASSWORD_QUALITIES = mapOf(
         "UNSPECIFIED" to DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED,
         "SOMETHING" to DevicePolicyManager.PASSWORD_QUALITY_SOMETHING,
@@ -18,7 +15,6 @@ object DpmPureParsers {
         "ALPHANUMERIC" to DevicePolicyManager.PASSWORD_QUALITY_ALPHANUMERIC,
         "COMPLEX" to DevicePolicyManager.PASSWORD_QUALITY_COMPLEX,
     )
-
     private val DELEGATION_SCOPES = mapOf(
         "app_restrictions" to DevicePolicyManager.DELEGATION_APP_RESTRICTIONS,
         "block_uninstall" to DevicePolicyManager.DELEGATION_BLOCK_UNINSTALL,
@@ -32,9 +28,7 @@ object DpmPureParsers {
         "security_logging" to DevicePolicyManager.DELEGATION_SECURITY_LOGGING,
         "package_access" to DevicePolicyManager.DELEGATION_PACKAGE_ACCESS,
     )
-
     fun validPackageName(name: String): Boolean = PACKAGE_PATTERN.matches(name)
-
     /**
      * Splits a permission entry in one of the accepted forms:
      * package:permission, package|permission, package/permission,
@@ -43,19 +37,19 @@ object DpmPureParsers {
     fun splitPackagePermission(entry: String): Pair<String, String>? {
         val text = entry.trim()
         if (text.isEmpty()) return null
-        fun splitAt(index: Int, separatorLength: Int, trim: Boolean): Pair<String, String>? {
-            val pkg = text.substring(0, index).let { if (trim) it.trim() else it }
-            val permission = text.substring(index + separatorLength).let { if (trim) it.trim() else it }
-            return if (validPackageName(pkg) && permission.contains(".")) pkg to permission else null
-        }
-        for (separator in listOf("::", ":", "|", "/")) {
+        for (separator in listOf("::", ":", "|", "/", " ")) {
             val index = text.indexOf(separator)
-            if (index > 0) splitAt(index, separator.length, trim = true)?.let { return it }
+            if (index <= 0) continue
+            val pkg = text.substring(0, index).trim()
+            val permission = text.substring(index + separator.length).trim()
+            if (validPackageName(pkg) && permission.contains(".")) return pkg to permission
         }
-        val space = text.indexOf(' ')
-        if (space > 0) splitAt(space, 1, trim = true)?.let { return it }
         val androidPermission = text.indexOf(".android.permission.")
-        if (androidPermission > 0) splitAt(androidPermission, 1, trim = false)?.let { return it }
+        if (androidPermission > 0) {
+            val pkg = text.substring(0, androidPermission)
+            val permission = text.substring(androidPermission + 1)
+            if (validPackageName(pkg) && permission.contains(".")) return pkg to permission
+        }
         val customPermission = text.indexOf(".permission.")
         if (customPermission > 0) {
             val pkg = text.substring(0, customPermission)
@@ -63,7 +57,6 @@ object DpmPureParsers {
         }
         return null
     }
-
     /** Splits an arbitrary app restriction entry in package:key or package.key form. */
     fun splitPackageKey(entry: String): Pair<String, String>? {
         val text = entry.trim()
@@ -72,12 +65,9 @@ object DpmPureParsers {
         val colon = text.indexOf(':')
         if (colon > 0) pair(text.substring(0, colon).trim(), text.substring(colon + 1).trim())?.let { return it }
         val lastDot = text.lastIndexOf('.')
-        if (lastDot > 0 && lastDot < text.length - 1) {
-            pair(text.substring(0, lastDot), text.substring(lastDot + 1))?.let { return it }
-        }
+        if (lastDot > 0 && lastDot < text.length - 1) pair(text.substring(0, lastDot), text.substring(lastDot + 1))?.let { return it }
         return null
     }
-
     /** Normalises a registry Wi-Fi security label to a builder strategy. */
     fun normalizeWifiSecurity(security: String): String? {
         val normalized = security.lowercase().filter { it.isLetterOrDigit() }
@@ -90,23 +80,18 @@ object DpmPureParsers {
             else -> null
         }
     }
-
     fun parseTimeOfDay(text: String): Int? {
         val match = TIME_PATTERN.matchEntire(text.trim()) ?: return null
         val hour = match.groupValues[1].toIntOrNull() ?: return null
         val minute = match.groupValues[2].toIntOrNull() ?: return null
-        if (hour !in 0..23 || minute !in 0..59) return null
-        return hour * 60 + minute
+        return if (hour in 0..23 && minute in 0..59) hour * 60 + minute else null
     }
-
     fun parseMonthDay(text: String): MonthDay? {
-        val trimmed = text.trim()
-        val match = LONG_DATE_PATTERN.matchEntire(trimmed) ?: SHORT_DATE_PATTERN.matchEntire(trimmed) ?: return null
+        val match = LONG_DATE_PATTERN.matchEntire(text.trim()) ?: SHORT_DATE_PATTERN.matchEntire(text.trim()) ?: return null
         val month = match.groupValues[1].toIntOrNull() ?: return null
         val day = match.groupValues[2].toIntOrNull() ?: return null
         return try { MonthDay.of(month, day) } catch (_: Exception) { null }
     }
-
     fun keyguardFeatureMask(tokens: List<String>): Int? {
         var mask = 0
         for (raw in tokens) {
@@ -133,17 +118,13 @@ object DpmPureParsers {
         }
         return mask
     }
-
     fun passwordQuality(value: String): Int? = PASSWORD_QUALITIES[value.uppercase()]
-
     fun delegationScope(value: String): String? {
         val trimmed = value.trim()
         if (trimmed.startsWith("delegation-")) return trimmed
         return DELEGATION_SCOPES[trimmed.lowercase().replace('-', '_')]
     }
-
     fun keyguardBiometricMask(): Int =
-        DevicePolicyManager.KEYGUARD_DISABLE_FINGERPRINT or
-            DevicePolicyManager.KEYGUARD_DISABLE_FACE or
+        DevicePolicyManager.KEYGUARD_DISABLE_FINGERPRINT or DevicePolicyManager.KEYGUARD_DISABLE_FACE or
             DevicePolicyManager.KEYGUARD_DISABLE_IRIS
 }

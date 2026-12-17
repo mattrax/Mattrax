@@ -11,22 +11,14 @@ object DnsMessage {
     fun buildQuery(name: String, type: Int = TYPE_CNAME): ByteArray {
         val labels = name.trimEnd('.').split('.').filter { it.isNotEmpty() }
         val out = ByteArrayOutputStream()
-        fun u16(value: Int) {
-            out.write(value shr 8)
-            out.write(value)
-        }
-        u16(0x4d54)
-        u16(0x0100)
-        u16(1)
-        repeat(3) { u16(0) }
+        // ID 0x4d54, recursion desired, one question, no answer/authority/additional records.
+        out.write(byteArrayOf(0x4d, 0x54, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
         for (label in labels) {
             val bytes = label.toByteArray(StandardCharsets.US_ASCII)
             out.write(bytes.size and 0xff)
             out.write(bytes)
         }
-        out.write(0)
-        u16(type)
-        u16(CLASS_IN)
+        out.write(byteArrayOf(0, (type shr 8).toByte(), type.toByte(), 0, CLASS_IN.toByte()))
         return out.toByteArray()
     }
 
