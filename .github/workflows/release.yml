@@ -531,7 +531,7 @@ jobs:
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJson: ${{ runner.temp }}/play-service-account.json
-          packageName: app.mattrax.mdm
+          packageName: app.mattrax.android
           releaseFiles: dist-android/*.aab
           track: ${{ github.event_name == 'workflow_dispatch' && inputs.play_track || 'internal' }}
           status: completed

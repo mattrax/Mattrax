@@ -1,7 +1,7 @@
 //! JNI bridge for the Android device management engine.
 //!
-//! Kotlin's `app.mattrax.mdm.Engine` forwards lifecycle calls, intents and OS
-//! events here. Rust calls the static `app.mattrax.mdm.PlatformBridge` methods
+//! Kotlin's `app.mattrax.android.Engine` forwards lifecycle calls, intents and OS
+//! events here. Rust calls the static `app.mattrax.android.PlatformBridge` methods
 //! from its own threads, caching the `JavaVM` and attaching worker threads as
 //! daemon threads through the `jni` crate.
 
@@ -22,7 +22,7 @@ use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jstring};
 use serde::Deserialize;
 
-const PLATFORM_BRIDGE_CLASS: &str = "app/mattrax/mdm/PlatformBridge";
+const PLATFORM_BRIDGE_CLASS: &str = "app/mattrax/android/PlatformBridge";
 
 fn bridge_error(message: impl Into<String>) -> PlatformError {
     PlatformError::new("platform_bridge", message)

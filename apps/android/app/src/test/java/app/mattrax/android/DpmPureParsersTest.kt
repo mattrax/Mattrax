@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 import android.app.admin.DevicePolicyManager
 import java.time.MonthDay
 /** Pure value parsing and validation used by the DPM adapter; unit-testable. */

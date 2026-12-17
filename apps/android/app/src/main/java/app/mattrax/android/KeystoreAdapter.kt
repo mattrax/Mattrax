@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec

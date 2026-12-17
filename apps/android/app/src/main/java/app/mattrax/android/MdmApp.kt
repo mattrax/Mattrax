@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 import android.Manifest
 import android.content.Context
 import android.content.Intent

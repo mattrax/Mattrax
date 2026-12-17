@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -103,8 +103,8 @@ class MdmService : Service() {
     }
     companion object {
         private const val NOTIFICATION_ID = 0x4d44
-        private const val ACTION_EVENT = "app.mattrax.mdm.action.EVENT"
-        private const val ACTION_INTENT = "app.mattrax.mdm.action.INTENT"
+        private const val ACTION_EVENT = "app.mattrax.android.action.EVENT"
+        private const val ACTION_INTENT = "app.mattrax.android.action.INTENT"
         private const val EXTRA_EVENT_KIND = "event_kind"
         private const val EXTRA_PACKAGE = "package"
         private const val EXTRA_INTENT_JSON = "intent_json"

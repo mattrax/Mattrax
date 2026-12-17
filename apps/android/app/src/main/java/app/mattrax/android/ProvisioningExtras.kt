@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 
 import android.app.admin.DeviceAdminReceiver
 import android.app.admin.DevicePolicyManager

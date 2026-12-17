@@ -28,7 +28,7 @@ Google Play uploads use `ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64`.
 ## Layout
 
 ```
-app/src/main/java/app/mattrax/mdm/
+app/src/main/java/app/mattrax/android/
   EngineHost.kt                 Engine, JNI, AppContext, MdmApplication, lifecycle
   Support.kt                    JSON/error helpers, ManagementRole, EffectLedger
   PlatformBridge.kt             @JvmStatic methods called by Rust

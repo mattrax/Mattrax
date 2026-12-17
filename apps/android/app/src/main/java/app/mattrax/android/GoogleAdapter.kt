@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 
 import android.content.Context
 
@@ -29,7 +29,7 @@ object GoogleAdapter {
             return errorJson("managed_google_play_unavailable", "Managed Google Play integration is not configured and enabled")
         }
         // Touch the optional isolated backend only after capability and configuration checks.
-        val backend = try { Class.forName("app.mattrax.mdm.google.PlayEmmBackend") } catch (_: Throwable) { null }
+        val backend = try { Class.forName("app.mattrax.android.google.PlayEmmBackend") } catch (_: Throwable) { null }
             ?: return errorJson("unsupported_api", "Google EMM backend is not packaged in this build")
         return try {
             val method = backend.getMethod("handle", Context::class.java, String::class.java)

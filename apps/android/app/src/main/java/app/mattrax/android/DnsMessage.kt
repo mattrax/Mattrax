@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets

@@ -1,4 +1,4 @@
-package app.mattrax.mdm
+package app.mattrax.android
 
 import android.app.PendingIntent
 import android.content.Context
@@ -21,8 +21,8 @@ import java.util.Base64
  * explicitly when Play Services or the integration is unavailable.
  */
 object PackageInstallerAdapter {
-    const val ACTION_INSTALL_STATUS = "app.mattrax.mdm.action.INSTALL_STATUS"
-    const val EXTRA_PACKAGE_NAME = "app.mattrax.mdm.extra.PACKAGE_NAME"
+    const val ACTION_INSTALL_STATUS = "app.mattrax.android.action.INSTALL_STATUS"
+    const val EXTRA_PACKAGE_NAME = "app.mattrax.android.extra.PACKAGE_NAME"
     private const val MAX_APK_BYTES = 512L * 1024L * 1024L
     private val HEX = "0123456789abcdef".toCharArray()
 

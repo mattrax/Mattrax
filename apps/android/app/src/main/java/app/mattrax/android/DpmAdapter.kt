@@ -1,7 +1,7 @@
 // Legacy DPM password/cross-profile/encryption APIs remain required for API 30
 // compatibility and preserve the registry's per-setting semantics.
 @file:Suppress("DEPRECATION")
-package app.mattrax.mdm
+package app.mattrax.android
 import android.app.admin.*
 import android.content.*
 import android.content.pm.PackageManager

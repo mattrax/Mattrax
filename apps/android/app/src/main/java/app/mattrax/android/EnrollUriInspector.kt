@@ -1,5 +1,5 @@
-package app.mattrax.mdm
-import app.mattrax.mdm.EnrollUriSummary.Kind
+package app.mattrax.android
+import app.mattrax.android.EnrollUriSummary.Kind
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction

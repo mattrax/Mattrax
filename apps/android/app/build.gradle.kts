@@ -9,11 +9,11 @@ val signing = listOf("ANDROID_KEYSTORE_FILE", "ANDROID_KEYSTORE_PASSWORD", "ANDR
 val hasReleaseSigning = signing.values.all { it.isNotBlank() }
 
 android {
-    namespace = "app.mattrax.mdm"
+    namespace = "app.mattrax.android"
     compileSdk = 35
     ndkVersion = "27.2.12479018"
     defaultConfig {
-        applicationId = "app.mattrax.mdm"
+        applicationId = "app.mattrax.android"
         minSdk = 30
         targetSdk = 35
         versionCode = (findProperty("mattraxVersionCode") as String?)?.toIntOrNull() ?: 1

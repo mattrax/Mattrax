@@ -5,7 +5,7 @@ and `apps/android`. Update all three together if it changes.
 
 ## Kotlin -> Rust JNI surface
 
-Kotlin declares `object Engine` in package `app.mattrax.mdm` with these native methods:
+Kotlin declares `object Engine` in package `app.mattrax.android` with these native methods:
 
 ```kotlin
 external fun nativeStart(dataDir: String): Int
@@ -86,9 +86,9 @@ code or reason.
 
 ## Rust -> Kotlin PlatformBridge
 
-Kotlin declares `object PlatformBridge` in package `app.mattrax.mdm` with
+Kotlin declares `object PlatformBridge` in package `app.mattrax.android` with
 `@JvmStatic` methods. Rust calls the static methods on class
-`app/mattrax/mdm/PlatformBridge` through the cached `JavaVM` from its own
+`app/mattrax/android/PlatformBridge` through the cached `JavaVM` from its own
 threads (attaching as daemon threads as needed). Each method is short and
 never calls back into the engine.
 
