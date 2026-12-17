@@ -172,6 +172,12 @@ jobs:
           "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet ziglang
           echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
 
+          # rustc otherwise invokes xcrun to find the Apple SDK when linking
+          # macOS targets from Linux. Point SDKROOT at an existing empty
+          # directory so it skips xcrun; cargo-zigbuild links with zig's
+          # bundled libSystem stubs and ignores SDKROOT.
+          mkdir -p "$RUNNER_TEMP/empty-macos-sdk"
+
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-zigbuild,cargo-xwin
@@ -224,6 +230,7 @@ jobs:
               CARGO_TARGET_DIR: target/ci/x86_64-apple-darwin
               CARGO_BUILD_JOBS: "1"
               MACOSX_DEPLOYMENT_TARGET: "13.0"
+              SDKROOT: ${{ runner.temp }}/empty-macos-sdk
             run: cargo zigbuild --release --locked --target x86_64-apple-darwin -p mttx -p mattraxd
 
           - name: Build macOS aarch64
@@ -232,6 +239,7 @@ jobs:
               CARGO_TARGET_DIR: target/ci/aarch64-apple-darwin
               CARGO_BUILD_JOBS: "1"
               MACOSX_DEPLOYMENT_TARGET: "13.0"
+              SDKROOT: ${{ runner.temp }}/empty-macos-sdk
             run: cargo zigbuild --release --locked --target aarch64-apple-darwin -p mttx -p mattraxd
 
           - name: Build Windows x86_64
