@@ -4190,26 +4190,46 @@ impl Depot for $depot {
         device_id: &str,
         state: AppleDeviceState,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
+    ) -> Result<AppleDeviceStateUpdate, Error> {
         const OP: &str = "set Apple device state";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query(
+        let Some(existing) = load_apple_device(&mut *tx, tenant, device_id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(AppleDeviceStateUpdate::NotFound);
+        };
+        if !existing.state.can_transition_to(state) {
+            tx.rollback().await.db(OP)?;
+            return Ok(AppleDeviceStateUpdate::InvalidTransition(existing));
+        }
+        let updated = sqlx::query(
             "UPDATE apple_devices SET
                 state = ?,
                 unenrolled_at = CASE WHEN ? = 'unenrolled' THEN ? ELSE unenrolled_at END
-             WHERE tenant_id = ? AND id = ?",
+             WHERE tenant_id = ? AND id = ? AND state = ?",
         )
         .bind(state.as_str())
         .bind(state.as_str())
         .bind(encode_ts(now))
         .bind(tenant.as_str())
         .bind(device_id)
+        .bind(existing.state.as_str())
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_device(&mut *tx, tenant, device_id, OP).await?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            let fresh = load_apple_device(&self.pool, tenant, device_id, OP).await?;
+            return Ok(match fresh {
+                None => AppleDeviceStateUpdate::NotFound,
+                Some(record) if record.state == state => AppleDeviceStateUpdate::Updated(record),
+                Some(record) => AppleDeviceStateUpdate::InvalidTransition(record),
+            });
+        }
+        let record = load_apple_device(&mut *tx, tenant, device_id, OP)
+            .await?
+            .ok_or_else(|| data_error(OP, "Apple device disappeared".to_owned()))?;
         tx.commit().await.db(OP)?;
-        Ok(record)
+        Ok(AppleDeviceStateUpdate::Updated(record))
     }
 
         async fn apple_user_channel_list(

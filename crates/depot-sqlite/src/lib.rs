@@ -20,10 +20,11 @@ use mttx_depot::android::{
 };
 use mttx_depot::apple::{
     AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
+    AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
+    NewAppleCa, NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate,
+    NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{
     CommandState, EnrollmentCompleteCheck, apply_cancelled_unenroll, apply_command_acknowledgement,

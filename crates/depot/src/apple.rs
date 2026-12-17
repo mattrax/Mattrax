@@ -63,6 +63,14 @@ impl AppleDeviceState {
     }
 }
 
+/// The outcome of setting an Apple device's lifecycle state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppleDeviceStateUpdate {
+    Updated(AppleDeviceRecord),
+    NotFound,
+    InvalidTransition(AppleDeviceRecord),
+}
+
 /// A managed Apple device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleDeviceRecord {

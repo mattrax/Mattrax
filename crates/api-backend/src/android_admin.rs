@@ -484,7 +484,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                         })
                         .await
                         .map_err(internal)?;
-                    let updated = state
+                    let updated = match state
                         .depot
                         .apple_device_set_state(
                             &tenant,
@@ -494,7 +494,26 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                         )
                         .await
                         .map_err(internal)?
-                        .unwrap_or(apple);
+                    {
+                        mttx_depot::AppleDeviceStateUpdate::Updated(updated) => updated,
+                        mttx_depot::AppleDeviceStateUpdate::NotFound => {
+                            return Err(problem(
+                                StatusCode::NOT_FOUND,
+                                "device-not-found",
+                                "device not found",
+                            ));
+                        }
+                        mttx_depot::AppleDeviceStateUpdate::InvalidTransition(device) => {
+                            return Err(problem(
+                                StatusCode::CONFLICT,
+                                "invalid-device-state",
+                                format!(
+                                    "device cannot be unenrolled from state '{}'",
+                                    apple_state_to_wire(device.state).as_str()
+                                ),
+                            ));
+                        }
+                    };
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     let push_device = updated.clone();

@@ -22,8 +22,8 @@ use mttx_domain::{
 };
 
 use crate::apple::{
-    AppleAuthenticateInput, AppleDeviceFilter, AppleDeviceState, AppleTokenUpdateInput,
-    NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
+    AppleAuthenticateInput, AppleDeviceFilter, AppleDeviceState, AppleDeviceStateUpdate,
+    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
     NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use crate::{
@@ -3239,39 +3239,52 @@ async fn test_apple_devices(depot: &dyn Depot) {
 
     // State transitions and checkout.
     let now7 = now.add_minutes(7);
-    let unenrolling = some(
-        ok(depot
-            .apple_device_set_state(
-                &tenant,
-                fixture_id("apple-dev-1"),
-                AppleDeviceState::Unenrolling,
-                now7,
-            )
-            .await),
-        "unenrolling device",
-    );
+    let unenrolling = match ok(depot
+        .apple_device_set_state(
+            &tenant,
+            fixture_id("apple-dev-1"),
+            AppleDeviceState::Unenrolling,
+            now7,
+        )
+        .await)
+    {
+        AppleDeviceStateUpdate::Updated(device) => device,
+        other => panic!("expected updated device, got {other:?}"),
+    };
     assert_eq!(unenrolling.state, AppleDeviceState::Unenrolling);
     assert_eq!(unenrolling.unenrolled_at, None);
     let now8 = now.add_minutes(8);
-    let unenrolled = some(
+    let unenrolled = match ok(depot
+        .apple_device_set_state(
+            &tenant,
+            fixture_id("apple-dev-1"),
+            AppleDeviceState::Unenrolled,
+            now8,
+        )
+        .await)
+    {
+        AppleDeviceStateUpdate::Updated(device) => device,
+        other => panic!("expected updated device, got {other:?}"),
+    };
+    assert_eq!(unenrolled.state, AppleDeviceState::Unenrolled);
+    assert_eq!(unenrolled.unenrolled_at, Some(now8));
+    assert!(matches!(
+        ok(depot
+            .apple_device_set_state(&tenant, "missing", AppleDeviceState::Revoked, now8)
+            .await),
+        AppleDeviceStateUpdate::NotFound
+    ));
+    assert!(matches!(
         ok(depot
             .apple_device_set_state(
                 &tenant,
                 fixture_id("apple-dev-1"),
-                AppleDeviceState::Unenrolled,
+                AppleDeviceState::Enrolled,
                 now8,
             )
             .await),
-        "unenrolled device",
-    );
-    assert_eq!(unenrolled.state, AppleDeviceState::Unenrolled);
-    assert_eq!(unenrolled.unenrolled_at, Some(now8));
-    assert_eq!(
-        ok(depot
-            .apple_device_set_state(&tenant, "missing", AppleDeviceState::Revoked, now8)
-            .await),
-        None
-    );
+        AppleDeviceStateUpdate::InvalidTransition(device) if device.state == AppleDeviceState::Unenrolled
+    ));
 
     let checked_out = some(
         ok(depot
