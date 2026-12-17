@@ -39,7 +39,7 @@ ruse-static.workspace = true
 ruse-tracing.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing-opentelemetry = "0.34"
-tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3.24", features = ["fmt"] }
 
 [build-dependencies]
 ruse-static-build.workspace = true

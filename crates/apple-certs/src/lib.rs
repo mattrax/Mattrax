@@ -1,6 +1,7 @@
 //! Apple certificate, CSR, APNs and CMS helpers.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "cms"), allow(dead_code))]
 
 pub use apple::{
     APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY, APPLE_ROOT_CA,
@@ -9,6 +10,7 @@ pub use apple::{
     sign_apple_push_csr, validate_apns_certificate,
 };
 pub use cert::{Certificate, CertificateName};
+#[cfg(feature = "cms")]
 pub use cms::{
     CmsSignedData, cms_degenerate_certificates, cms_enveloped_decrypt, cms_enveloped_encrypt,
     cms_enveloped_encrypt_with_key, cms_parse_signed_data, cms_sign_inline,
@@ -25,6 +27,7 @@ use std::fmt;
 mod apple;
 mod ber;
 mod cert;
+#[cfg(feature = "cms")]
 mod cms;
 mod crypto;
 mod csr;

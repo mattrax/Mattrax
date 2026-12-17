@@ -9,7 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
-apple-certs = { path = "../apple-certs" }
+apple-certs = { path = "../apple-certs", default-features = false }
 async-trait = { workspace = true }
 base64 = "0.23"
 getrandom = { version = "0.4", features = ["std", "sys_rng", "wasm_js"] }
