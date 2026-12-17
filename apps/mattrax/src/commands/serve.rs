@@ -31,7 +31,7 @@ pub const COMMAND: Command = Command {
 /// The built auth UI, served from disk in debug builds and embedded in release
 /// builds.
 fn static_assets() -> StaticAssets {
-    ruse_static::bundled_assets!()
+    ruse_static::bundled_assets!(web)
         .exclude_prefix("/oauth")
         .exclude_prefix("/auth")
         .exclude_prefix("/mdm")

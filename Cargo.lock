@@ -2578,7 +2578,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2597,7 +2597,7 @@ dependencies = [
 [[package]]
 name = "ruse-hyper"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -2611,7 +2611,7 @@ dependencies = [
 [[package]]
 name = "ruse-openapi"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2626,7 +2626,7 @@ dependencies = [
 [[package]]
 name = "ruse-static"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 dependencies = [
  "http",
  "ruse",
@@ -2638,12 +2638,12 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 
 [[package]]
 name = "ruse-tracing"
 version = "0.2.1"
-source = "git+https://github.com/specta-rs/ruse.git?rev=2c7641cfbcb298bd8fb37b4752a1448e59cc43d7#2c7641cfbcb298bd8fb37b4752a1448e59cc43d7"
+source = "git+https://github.com/specta-rs/ruse.git?rev=c5c7bfe538ef2a12fdc47795e364734290711277#c5c7bfe538ef2a12fdc47795e364734290711277"
 dependencies = [
  "http",
  "ruse",
