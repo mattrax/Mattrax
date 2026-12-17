@@ -44,6 +44,11 @@ ruse-tracing = "0.2.0"
 [patch.crates-io]
 # Specta should have better compile time on `main`
 specta = { git = "https://github.com/specta-rs/specta", rev = "65646f1936ab45ffec24d882c383b4caac7a51a6" }
+# ruse `main` has ETag revalidation for the docs pages
+ruse = { git = "https://github.com/specta-rs/ruse", rev = "185da0be269b92206576187e5e69b882c098689b" }
+ruse-hyper = { git = "https://github.com/specta-rs/ruse", rev = "185da0be269b92206576187e5e69b882c098689b" }
+ruse-openapi = { git = "https://github.com/specta-rs/ruse", rev = "185da0be269b92206576187e5e69b882c098689b" }
+ruse-tracing = { git = "https://github.com/specta-rs/ruse", rev = "185da0be269b92206576187e5e69b882c098689b" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

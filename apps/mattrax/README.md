@@ -4,23 +4,26 @@ Mattrax HTTP server.
 
 ## Configuration
 
-`mattrax serve` takes the storage URL, database URL and listen address from
-arguments or the environment:
+`mattrax serve` takes the data directory, storage URL, database URL and listen
+address from arguments or the environment:
 
 | Setting | Argument | Environment variable | Default |
 | --- | --- | --- | --- |
-| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `<crate>/data/storage` (dev), `/opt/mattrax/storage` (release) |
-| Database URL | — | `MATTRAX_DATABASE_URL` | `<crate>/data/mattrax.db` (dev), `/opt/mattrax/mattrax.db` (release) |
+| Data directory | `--data-dir <path>` | `MATTRAX_DATA_DIR` | `<crate>/data` (dev), `/opt/mattrax` (release) |
+| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
+| Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
 | Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
+
+The data directory holds the development secret key (`secret.key`) and the
+default local database and storage when their URLs are not overridden.
 
 ### Depot
 
 Metadata is stored in a depot selected by the database URL scheme:
 
 - `sqlite://<path>`: a local SQLite database. This is the default and needs no
-  external service. Missing directories and files are created. Debug builds
-  default to `sqlite://<crate>/data/mattrax.db`; release builds default to
-  `sqlite:///opt/mattrax/mattrax.db`.
+  external service. Missing directories and files are created. It defaults to
+  `sqlite://<data-dir>/mattrax.db`.
 - `mysql://<user>:<password>@<host>:<port>/<database>`: a MySQL database.
 
 The depot creates its `depot_entries` table on startup when missing.
@@ -30,9 +33,8 @@ The depot creates its `depot_entries` table on startup when missing.
 Files are stored in a backend selected by the storage URL scheme:
 
 - `fs://<path>` or `file://<path>`: a local directory. This is the default and
-  needs no external service; missing directories are created. Debug builds
-  default to `fs://<crate>/data/storage` (the `data` directory inside this
-  crate); release builds default to `fs:///opt/mattrax/storage`.
+  needs no external service; missing directories are created. It defaults to
+  `fs://<data-dir>/storage` (`apps/mattrax/data/storage` in debug builds).
 - `s3://<bucket>`: AWS S3. The endpoint comes from `AWS_ENDPOINT_URL_S3` or
   `AWS_ENDPOINT_URL` when set, otherwise `https://s3.<region>.amazonaws.com`.
   The region comes from `AWS_REGION` or `AWS_DEFAULT_REGION` (`us-east-1` by

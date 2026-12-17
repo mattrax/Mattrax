@@ -126,7 +126,7 @@ Note: `config.rs` uses `org:` but `mdm/mattrax.yaml` uses `tenant:`. Use `tenant
 
 ## Encryption of secrets
 
-- Set `MATTRAX_SECRET_KEY` to 32 random bytes, base64-encoded. In release builds the server refuses to start without it. Debug builds generate `data/secret.key`.
+- Set `MATTRAX_SECRET_KEY` to 32 random bytes, base64-encoded. In release builds the server refuses to start without it. Debug builds generate `secret.key` in the server's data directory (`--data-dir`).
 - Use XChaCha20-Poly1305. Its random 24-byte nonces are safe without a counter. The envelope is `{ "v": 1, "kid": "<first 8 hex of sha256(key)>", "nonce", "ciphertext" }`. With `kid`, a wrong key produces a clear error rather than a failed decryption.
 - The associated data is `tenant_id \0 secret_name`, so a ciphertext can't be moved to another tenant or name. Snapshotting a secret into a deployment is therefore a row copy in SQL, with no re-encryption.
 - Values are UTF-8 with a 64 KiB limit. The API accepts values but never returns them. Decryption only happens when a deployment is rolled out to devices.

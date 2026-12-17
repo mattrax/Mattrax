@@ -1,5 +1,6 @@
 //! Shared server state and environment configuration.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +29,12 @@ pub struct ApiState {
 
 impl ApiState {
     /// Build the state from the process environment.
-    pub fn from_env(storage: Arc<dyn Storage>, depot: Arc<dyn Depot>) -> Result<Arc<Self>, String> {
-        let crypto = SecretCrypto::from_env().map_err(|error| error.to_string())?;
+    pub fn from_env(
+        storage: Arc<dyn Storage>,
+        depot: Arc<dyn Depot>,
+        data_dir: &Path,
+    ) -> Result<Arc<Self>, String> {
+        let crypto = SecretCrypto::from_env(data_dir).map_err(|error| error.to_string())?;
         let mailer = mail::from_env().map_err(|error| error.to_string())?;
         let public_url =
             env_trimmed("MATTRAX_PUBLIC_URL").map(|url| url.trim_end_matches('/').to_owned());

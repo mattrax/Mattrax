@@ -1,6 +1,7 @@
 //! mattrax serve: run the HTTP server against a storage backend.
 
 use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lexopt::prelude::*;
@@ -24,7 +25,7 @@ const FAVICON: &[u8] = include_bytes!("../../assets/favicon.ico");
 pub const COMMAND: Command = Command {
     name: "serve",
     about: "Serve the HTTP API backed by file storage",
-    usage: "mattrax serve [--listen <addr>] [<storage-url>]",
+    usage: "mattrax serve [--listen <addr>] [--data-dir <path>] [<storage-url>]",
     run,
 };
 
@@ -34,7 +35,11 @@ pub const COMMAND: Command = Command {
 /// contract.
 fn favicon() -> ErasedEndpoint {
     Endpoint::<(), Response<status::Code<200>, Bytes>>::get("getFavicon", "/favicon.ico")
-        .responses(Response::<status::Code<200>, Bytes>::new().content_type("image/x-icon"))
+        .responses(
+            Response::<status::Code<200>, Bytes>::new()
+                .content_type("image/x-icon")
+                .header("cache-control", "public, max-age=604800"),
+        )
         .handle(|_request| async { Ok(Responses::new(ruse::bytes::Bytes::from_static(FAVICON))) })
 }
 
@@ -55,6 +60,7 @@ fn root() -> ErasedEndpoint {
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut storage_url_arg = None;
     let mut listen = None;
+    let mut data_dir_arg = None;
 
     while let Some(arg) = parser.next()? {
         match arg {
@@ -62,15 +68,25 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 print_command_help(&COMMAND);
                 println!();
                 println!(
-                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL (default fs://{DEFAULT_DATA_DIR}/storage)."
+                    "The data directory can also be set with MATTRAX_DATA_DIR (default {DEFAULT_DATA_DIR}); it holds the secret key and the default database and storage."
+                );
+                println!(
+                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL (default fs://<data-dir>/storage)."
                 );
                 println!(
                     "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
                 );
                 println!(
-                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://{DEFAULT_DATA_DIR}/mattrax.db)."
+                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://<data-dir>/mattrax.db)."
                 );
                 return Ok(());
+            }
+            Long("data-dir") => {
+                let value = parser.value()?.string()?;
+                if value.trim().is_empty() {
+                    return Err(Usage::new("--data-dir needs a path, e.g. './data'").into());
+                }
+                data_dir_arg = Some(PathBuf::from(value));
             }
             Long("listen") => {
                 let value = parser.value()?.string()?;
@@ -100,16 +116,21 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
 
+    let data_dir = data_dir_arg
+        .or_else(|| env_value("MATTRAX_DATA_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
+
     let storage_url = storage_url_arg
         .or_else(|| env_value("MATTRAX_STORAGE_URL"))
         .or_else(|| env_value("MATTRAX_BUCKET_URL"))
-        .unwrap_or_else(default_storage_url);
+        .unwrap_or_else(|| default_storage_url(&data_dir));
 
     let listen = listen
         .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
         .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
 
-    let database_url = env_value("MATTRAX_DATABASE_URL").unwrap_or_else(default_database_url);
+    let database_url =
+        env_value("MATTRAX_DATABASE_URL").unwrap_or_else(|| default_database_url(&data_dir));
 
     let telemetry = crate::telemetry::init()?;
 
@@ -132,7 +153,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
             };
 
-            let state = ApiState::from_env(storage, depot)
+            let state = ApiState::from_env(storage, depot, &data_dir)
                 .map_err(|error| format!("server configuration error: {error}"))?;
             tokio::spawn(purge::run(Arc::clone(&state)));
             serve(state, &listen).await
@@ -144,12 +165,12 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     Ok(())
 }
 
-fn default_storage_url() -> String {
-    format!("fs://{DEFAULT_DATA_DIR}/storage")
+fn default_storage_url(data_dir: &Path) -> String {
+    format!("fs://{}/storage", data_dir.display())
 }
 
-fn default_database_url() -> String {
-    format!("sqlite://{DEFAULT_DATA_DIR}/mattrax.db")
+fn default_database_url(data_dir: &Path) -> String {
+    format!("sqlite://{}/mattrax.db", data_dir.display())
 }
 
 enum StorageBackend {

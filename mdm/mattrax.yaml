@@ -21,6 +21,9 @@ accounts:
   - name: Oscar Beaumont
     email: oscar@otbeaumont.me
 
+policies:
+  - policies/hello_android.yaml
+
 # Allow's composing other yaml configurations, these should be merged with the existing file on a per-key basis. We should fail on overlapping key, for simplicity of understand the configuration.
-extends:
-  - ./testing.yaml
+# extends:
+#   - ./android.yaml

@@ -1,7 +1,7 @@
 //! Secret encryption, key derivation and bearer token helpers.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -75,8 +75,8 @@ impl SecretCrypto {
     }
 
     /// Load the key from `MATTRAX_SECRET_KEY`, or in debug builds generate
-    /// `data/secret.key`.
-    pub fn from_env() -> Result<Self, CryptoError> {
+    /// `secret.key` in `data_dir`.
+    pub fn from_env(data_dir: &Path) -> Result<Self, CryptoError> {
         if let Ok(value) = std::env::var("MATTRAX_SECRET_KEY") {
             let value = value.trim();
             if !value.is_empty() {
@@ -92,7 +92,7 @@ impl SecretCrypto {
 
         #[cfg(debug_assertions)]
         {
-            let path = PathBuf::from("data/secret.key");
+            let path = data_dir.join("secret.key");
             if path.exists() {
                 let text = std::fs::read_to_string(&path).map_err(|source| CryptoError::Io {
                     path: path.clone(),

@@ -1,0 +1,7 @@
+type: android
+# conditions: # optional
+#   os_version: ">10"
+payload:
+  encryptionPolicy: ENABLED
+  statusBarDisabled: true
+  cameraDisabled: true
