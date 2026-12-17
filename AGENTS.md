@@ -19,7 +19,7 @@ Items marked **Open** still need a decision.
 
 - **Tenant**: one organisation managed by Mattrax. A tenant has its own configuration, devices and deployments. Each tenant is configured by one repository. Mattrax Cloud hosts many tenants, and people can create them without help. A self-hosted server usually has one tenant. A tenant is created with `mttx init`, and its repository is linked by the `tenant.id` and `tenant.server` written into `mattrax.yaml`.
 - **Configuration**: the files in a tenant's repository. They describe the desired state of the tenant, including organisation settings, accounts, policies, software and groups.
-- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account signs in with a code sent to its email. Only accounts can approve or promote deployments.
+- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account signs in once with a code sent to its email, and that login gives access to every tenant whose active configuration lists the email. Only accounts can approve or promote deployments.
 - **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant.
 - **Device**: an endpoint managed by Mattrax.
 - **Enrollment**: the process that gives a device an identity and a management channel.

@@ -147,30 +147,31 @@ pub trait Depot: Send + Sync {
     async fn health(&self) -> Result<(), Error>;
 
     // Tenants
-    async fn tenant_create(&self, tenant: NewTenant, token: NewToken) -> Result<TenantCreate, Error>;
-    async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    async fn tenant_create(&self, tenant: NewTenant, owner: &Email, owner_token: Option<NewPersonalToken>) -> Result<TenantCreate, Error>;
+    async fn tenant_list_for(&self, email: &Email) -> Result<Vec<Tenant>, Error>;
+    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
 
-    // Files (the bytes are in storage; this records that a tenant uploaded them)
-    async fn file_record(&self, tenant: &TenantId, file: FileInfo) -> Result<(), Error>;
-    async fn file_missing(&self, tenant: &TenantId, hashes: &[Sha256]) -> Result<Vec<Sha256>, Error>;
-
-    // API tokens: see "Authentication"
-    async fn token_create(&self, tenant: &TenantId, token: NewToken) -> Result<ApiTokenInfo, Error>;
-    async fn token_list(&self, tenant: &TenantId) -> Result<Vec<ApiTokenInfo>, Error>;
-    async fn token_delete(&self, tenant: &TenantId, id: &TokenId) -> Result<bool, Error>;
+    // Auth: see "Authentication"
+    async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
+    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
+    async fn session_create(&self, session: NewSession) -> Result<(), Error>;
+    async fn session_refresh(&self, proof: RefreshProof, next: NextSessionTokens) -> Result<SessionRefresh, Error>;
+    async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
     async fn token_authenticate(&self, id: &TokenId, secret_sha256: &[u8; 32]) -> Result<Option<Caller>, Error>;
-
+    async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error>;
+    async fn personal_token_list(&self, email: &Email) -> Result<Vec<ApiTokenInfo>, Error>;
+    async fn personal_token_delete(&self, email: &Email, id: &TokenId) -> Result<bool, Error>;
     // Secrets
     async fn secret_list(&self, tenant: &TenantId) -> Result<Vec<SecretInfo>, Error>;
     async fn secret_put(&self, tenant: &TenantId, name: &SecretName, envelope: &Envelope) -> Result<SecretPut, Error>;
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
 
     // Deployments
-    async fn deployment_create(&self, tenant: &TenantId, deployment: NewDeployment) -> Result<DeploymentCreate, Error>;
+    async fn deployment_create(&self, tenant: &TenantId, deployment: NewDeployment, created_by: &Actor) -> Result<DeploymentCreate, Error>;
     async fn deployment_list(&self, tenant: &TenantId, page: Page) -> Result<DeploymentPage, Error>;
     async fn deployment_get(&self, tenant: &TenantId, version: DeploymentVersion) -> Result<Option<DeploymentDetail>, Error>;
     async fn deployment_secrets(&self, tenant: &TenantId, version: DeploymentVersion) -> Result<Vec<(SecretName, Envelope)>, Error>;
-    async fn deployment_approve(&self, tenant: &TenantId, version: DeploymentVersion, force: bool) -> Result<DeploymentApprove, Error>;
+    async fn deployment_approve(&self, tenant: &TenantId, version: DeploymentVersion, force: bool, approved_by: &Actor) -> Result<DeploymentApprove, Error>;
     async fn deployment_promote(&self, tenant: &TenantId, version: DeploymentVersion) -> Result<DeploymentPromote, Error>;
 }
 ```
@@ -184,6 +185,13 @@ pub struct NewDeployment {
     pub message: Option<String>,
     pub secrets: Vec<SecretName>,
     pub files: Vec<Sha256>,
+    /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
+    pub accounts: Vec<Email>,
+}
+
+pub enum TenantCreate {
+    Created { tenant: Tenant, owner_token: Option<ApiTokenInfo> },
+    EmailLimitReached { max: u32 },
 }
 
 pub enum DeploymentCreate {
@@ -211,15 +219,15 @@ The depot's arguments and records use the types from `mttx-domain` (see below), 
 
 The types the depot, the API, the config crate and the CLI all talk about live in one small crate, so each rule is written once:
 
-- **Identifiers and values**: `TenantId`, `TokenId`, `LoginId`, `DeploymentVersion`, `SecretName`, `Sha256`, `Timestamp` and `Email`. Each has a checked constructor (`SecretName::parse`, `Sha256::from_hex`, ...) and implements `FromStr`, `Display`, `Serialize`/`Deserialize` (deserialising checks the value) and `specta::Type` (a documented string or integer). An invalid name is rejected in the same way whether it comes from YAML, a CLI argument, a request body or a database row.
-- **Records**: `Tenant`, `Deployment`, `DeploymentDetail`, `DeploymentStatus`, `Actor`, `SecretInfo`, `FileInfo`, `ApiTokenInfo` and `TokenSource`.
+- **Identifiers and values**: `TenantId`, `TokenId`, `SessionId`, `LoginId`, `DeploymentVersion`, `SecretName`, `Sha256`, `Timestamp` and `Email`. Each has a checked constructor (`SecretName::parse`, `Sha256::from_hex`, ...) and implements `FromStr`, `Display`, `Serialize`/`Deserialize` (deserialising checks the value) and `specta::Type` (a documented string or integer). An invalid name is rejected in the same way whether it comes from YAML, a CLI argument, a request body or a database row.
+- **Records**: `Tenant`, `Deployment`, `DeploymentDetail`, `DeploymentStatus`, `Actor`, `Account`, `SecretInfo`, `FileInfo`, `ApiTokenInfo`, `TokenKind` and `TokenInfo`.
 - **`Envelope`**: an encrypted secret, as opaque bytes. The crate defines the type; encrypting and decrypting stay in `mttx-api-backend`, which holds the key.
 
 What stays out of the crate:
 
 - **Behaviour and I/O**: no sqlx, HTTP or crypto. The dependencies are only `serde`, `specta`, `ulid` and `time`, so the CLI can use the crate cheaply. Database backends convert columns to these types themselves.
 - **Depot inputs and outcomes** (`NewDeployment`, `DeploymentCreate`, `LoginVerify`, ...) stay in `mttx-depot`, because they describe the depot's contract.
-- **API request and response bodies** stay in `mttx-api`. Examples are `NewApiToken`, which carries the raw token, and request structs like `{ tenant, email }`. They embed domain types instead of redefining them.
+- **API request and response bodies** stay in `mttx-api`. Examples are `NewApiToken` and `NewSession`, which carry raw tokens, and request structs like `{ email }`. They embed domain types instead of redefining them.
 
 Dependency direction: `mttx-domain` ← `mttx-config`, `mttx-depot`, `mttx-api` ← `mttx-api-backend`, `mttx`. `mttx-depot` and `mttx-api` never depend on each other.
 
@@ -242,8 +250,19 @@ CREATE TABLE deployments (
   config_sha256 TEXT NOT NULL,               -- storage key of the resolved config
   message       TEXT NULL,
   created_at    TEXT NOT NULL,
+  created_by    TEXT NOT NULL,               -- Actor, encoded
   approved_at   TEXT NULL,
+  approved_by   TEXT NULL,                   -- Actor, encoded
   PRIMARY KEY (tenant_id, version)
+);
+
+-- The `accounts:` of each deployment, recorded when it is created.
+CREATE TABLE deployment_accounts (
+  tenant_id TEXT NOT NULL,
+  version   INTEGER NOT NULL,
+  email     TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, version, email),
+  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
 );
 
 CREATE TABLE secrets (
@@ -289,7 +308,7 @@ MySQL uses the same tables with `VARCHAR`/`LONGBLOB`/`DATETIME(6)` types and `ut
 
 - **`deployment_create`**, in one transaction:
   1. `UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?`, then read back the new version and `active_version`. This locks the tenant row (MySQL) or the database (SQLite with `BEGIN IMMEDIATE`), so concurrent creates get distinct versions.
-  2. Insert the `deployments` row with `base_version = active_version`.
+  2. Insert the `deployments` row with `base_version = active_version` and `created_by`, and insert its `accounts` into `deployment_accounts`.
   3. `INSERT INTO deployment_secrets SELECT ... FROM secrets WHERE tenant_id = ? AND name IN (...)`, and do the same for `deployment_files` from `files`.
   4. If fewer rows were copied than names or hashes requested, roll back and return `MissingSecrets`/`MissingFiles` with the difference.
 
@@ -297,9 +316,12 @@ MySQL uses the same tables with `VARCHAR`/`LONGBLOB`/`DATETIME(6)` types and `ut
 - **`deployment_approve`**, in one transaction:
   1. `UPDATE deployments SET status = 'approved', approved_at = ? WHERE tenant_id = ? AND version = ? AND status = 'pending'`.
   2. `UPDATE tenants SET active_version = ? WHERE id = ? AND active_version IS ?` (`<=>` on MySQL), with the deployment's `base_version`. The `AND active_version IS ?` condition is dropped when `force` is set.
-  3. If either update affects zero rows, roll back and read the row again to work out which outcome to return.
-- **`deployment_promote`**: `UPDATE tenants SET active_version = ? WHERE id = ? AND EXISTS (SELECT 1 FROM deployments WHERE ... AND status = 'approved')`.
+  3. If the tenant update applied, `DELETE FROM tenant_accounts WHERE tenant_id = ?` then `INSERT ... SELECT email FROM deployment_accounts WHERE tenant_id = ? AND version = ?`. This is what switches a person's access when the active configuration changes.
+  4. If either update affects zero rows, roll back and read the row again to work out which outcome to return.
+- **`deployment_promote`**: updates `active_version` in the same transaction as the `tenant_accounts` replacement from the promoted deployment's `deployment_accounts`.
 - **`secret_put`**: an upsert. Comparing the `created_at` that comes back with the current time tells `Created` and `Replaced` apart, or the backend can try an insert and fall back to an update.
+- **`session_refresh`**: one transaction. If `refresh_tokens.used_at` is set, revoke the session and return `Reused`. Otherwise mark the token used and insert the next refresh token and access token. Two concurrent refreshes of the same token: one succeeds, the other sees it used and revokes the session, which is why the CLI serialises them.
+- **`token_authenticate`**: a personal token checks `api_tokens` with `kind = 'personal'`; an access token joins `sessions` and requires `revoked_at IS NULL` and `sessions.expires_at > now`.
 - **`file_missing`**: one `SELECT sha256 FROM files WHERE tenant_id = ? AND sha256 IN (...)`, with the difference computed in Rust. The upload flow then checks the remaining hashes against storage with `head` before issuing upload targets.
 
 ### Migrations
@@ -383,16 +405,73 @@ fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
 `Presign` is `Put { key, size, sha256, expires_in }` or `Get { key, expires_in }`. `put_verified` replaces whole-body `put` for uploads, which removes the 512 MiB buffering limit.
 ## Authentication
 
-Everything a client does goes through an **API token**. There are four ways to get one. Each records *who* the token acts for, so the audit trail and approval rules can tell people apart from CI.
+Signing in and access to tenants are separate. A login identifies a **person by email**. The email can then access every tenant whose active configuration lists it under `accounts:`. Tokens belong to the email, not to a tenant, so one login works across all your tenants.
 
-| How | Who it's for | Token is tied to | Lifetime |
-| --- | --- | --- | --- |
-| Email sign-in (`mttx auth login`) | A person listed under `accounts:` in configuration | That account's email | 30 days |
-| `createTenant` (`mttx init`) | Whoever created the tenant | The owner email | 30 days |
-| `createToken` (`mttx token create`) | Scripts and CI outside GitHub | The account that created it | Chosen, at most 1 year |
-| GitHub Actions OIDC | CI in an allowed repository | `github:<owner>/<repo>@<ref>` | 1 hour |
+There are two kinds of bearer credential:
 
-Creating a tenant has its own rules. See [Registration](#registration-creating-a-tenant).
+- **Mattrax tokens** (`mttx_...`): access tokens, refresh tokens and personal tokens. Issued by the login, refresh or token endpoints.
+- **GitHub Actions OIDC tokens**: verified directly on each request against the tenant's CI rules. There is no exchange step. See [GitHub Actions (OIDC)](#github-actions-oidc).
+
+Creating a tenant also accepts the **admin token** (`MATTRAX_ADMIN_TOKEN`), a server setting, in `admin` registration mode. See [Registration](#registration-creating-a-tenant).
+
+### Tenant access is configuration
+
+`accounts:` in a tenant's configuration decides which emails can access that tenant. Removing someone is a reviewed, approved change like any other:
+
+```yaml
+accounts:
+  - name: Oscar Beaumont
+    email: oscar@acme.example
+```
+
+- A login only proves the email. It grants access to nothing by itself.
+- The server keeps a `tenant_accounts` table (tenant id, email). It is filled from `deployment_accounts` when a deployment becomes active, so every request can check access with one lookup. A deployment that removes someone revokes their access to that tenant on approval or promotion. Their login stays valid for other tenants.
+- A tenant's first deployment has no accounts before approval. Until then the owner email given to `createTenant` is the only account. `tenant_accounts` is seeded with it and replaced by the first approved deployment's `accounts:`. `mttx init` writes the owner into the template's `accounts:` so it is kept.
+- A request for a tenant that doesn't exist, or that the account has no access to, returns `404 tenant-not-found` either way. An account can't use it to probe which tenants exist.
+
+### Email sign-in
+
+Sign-in happens entirely in the terminal: no browser, no redirect. It works over SSH, and an agent can relay the code from a human. The server emails a one-time code and the CLI exchanges it for a session.
+
+```
+mttx                                         server                                   mail
+ │ POST /auth/login {email}              ──▶ store HMAC(code), send in background ──▶ "Your code is 482 913"
+ │ ◀── 202 {login_id, expires_at}
+ │ (prompt for code)
+ │ POST /auth/login/{login_id}/verify    ──▶ check code, consume login, create session
+ │     {code}
+ │ ◀── 201 NewSession {account, tokens: {access_token, refresh_token, ...}}
+```
+
+- **Any valid email may start a login.** The code proves ownership. The resulting session may have access to no tenants yet, which is fine: it is enough to create a tenant in `open` mode or to be added to one later.
+- **Codes**: six digits, valid for 10 minutes, one use. Only `HMAC(server key, login_id ‖ code)` is stored, with the HMAC key derived from `MATTRAX_SECRET_KEY` by HKDF.
+- **Attempt limit**: five wrong codes consume the login, so guessing a six-digit code has odds of 5 in 1,000,000 per email sent. The wrong-code error reports how many attempts are left.
+- **No account enumeration**: `startLogin` returns the same `202` for every email and takes about the same time, because the email is sent in the background.
+- **Rate limits**: at most 5 emails per address per hour and 20 `startLogin` calls per client IP per hour. Excess calls get `429 too-many-requests` with `Retry-After`. Counters live in memory, which is enough for one server process.
+- **Email delivery**: set `MATTRAX_SMTP_URL` (`smtps://user:pass@host:465`) and `MATTRAX_EMAIL_FROM`. `MATTRAX_SMTP_URL=log:` writes the email to the server log instead, for local development. Without either setting, email login is off: `startLogin` returns `403 email-login-disabled` and `getHealth` reports `login: "token-only"`. People then use `mttx auth login --token` with a personal token. Open registration requires email login, so it is unavailable in this mode.
+- A browser-based device flow (RFC 8628) can be added beside this when SSO providers arrive (see the TODO about federation), because SSO needs a browser redirect. The session endpoints don't change when it does.
+
+### Sessions, access tokens and refresh tokens
+
+A successful email login creates a **session** and returns a token pair:
+
+- **Access token** (`mttx_at_<id>_<secret>`): valid for 15 minutes. Sent as `Authorization: Bearer`. It names a session.
+- **Refresh token** (`mttx_rt_<id>_<secret>`): valid until the session expires, 30 days after login. A session is never extended, so users sign in again every 30 days.
+
+Each refresh token can be used **once**. `POST /auth/refresh` consumes it and returns a new access token and a new refresh token in one transaction. Presenting a refresh token that was already used is treated as theft: the whole session is revoked, including its current access token and the newest refresh token, and the request gets `401 refresh-token-reused`. That way, if someone copies a refresh token, either they use it and the real client's next refresh fails, or the real client uses it and the thief's attempt fails. Both cases lock the session and force a fresh login.
+
+The CLI handles this automatically:
+
+- It stores the pair and refreshes shortly before the access token expires, or after a `401`.
+- Refreshes are serialised with a file lock on the credentials file, and concurrent requests wait for the one refresh. Otherwise two requests would spend the same single-use refresh token and revoke the session.
+- The new pair is written atomically. If the process crashes after the server rotated the token but before the file is written, the next refresh sees `refresh-token-reused` and the user signs in again. That's rare, and keeping single-use strict is worth it.
+
+Other token rules:
+
+- All tokens are random, 32-byte secrets in base32, so only `sha256(secret)` is stored. The `mttx_` prefix lets GitHub secret scanning and similar tools recognise leaked tokens. The id in the token finds the database row.
+- **Personal tokens** (`mttx_pat_<id>_<secret>`) are for scripts and CI outside GitHub. They are created with a name and an expiry of at most one year, belong to the creating email, inherit that email's tenant access, and are revoked by deleting the row. They have no refresh token.
+- **Revocation**: deleting a token row revokes that token. Logging out revokes the session, which invalidates its access and refresh tokens. Expired rows are cleaned up lazily.
+- **Tracking**: `last_used_at` is updated at most once a minute per token, so authentication doesn't write on every request.
 
 ### Registration (creating a tenant)
 
@@ -402,131 +481,70 @@ Creating a tenant has its own rules. See [Registration](#registration-creating-a
 | --- | --- | --- |
 | `disabled` (default) | Nobody | A self-hosted server whose tenant already exists |
 | `admin` | Callers with the **admin token** (`MATTRAX_ADMIN_TOKEN`, required in this mode) | Self-hosting. The operator runs `mttx init` once |
-| `open` | Anyone who proves they own an email address with an email code | Mattrax Cloud |
+| `open` | Any signed-in account | Mattrax Cloud |
 
-- **The admin token** is a server setting, not a concept. It is accepted only by `createTenant` and compared in constant time.
-- **Open registration reuses email sign-in.** The CLI calls `startLogin` with no tenant, the server emails a code, and the CLI passes `{ login_id, code }` to `createTenant` instead of an owner email. The verified address becomes the owner. Cloud needs no separate sign-up service or browser handoff. It is the same server with `MATTRAX_REGISTRATION=open`.
-- In `open` mode the server refuses to start unless email delivery is configured. That mode also adds a limit of 5 tenants per verified email, on top of the sign-in rate limits.
-- `getHealth` reports the mode, so `mttx init` picks the right prompts, or fails before asking anything when the mode is `disabled`.
+- **`open`**: the caller signs in with an email code first, then calls `POST /tenants { name }`. The tenant's owner is the caller's email. It is inserted into `tenant_accounts` and returned as `201 Tenant`. There is no separate sign-up service or browser handoff on Cloud; Cloud is the same server with `MATTRAX_REGISTRATION=open`. Open mode refuses to start unless email delivery is configured, and limits each email to 5 tenants. `getHealth` reports the mode.
+- **`admin`**: the operator sends `POST /tenants { name, owner_email }` with `Authorization: Bearer <admin token>`. The response is `201 { tenant, owner_token }`, where `owner_token` is a personal token for the owner email, so the operator can start working without email configured. It is the only place `createTenant` issues a token.
+- **`disabled`**: `createTenant` returns `403 registration-disabled`, and `getHealth` reports that, so `mttx init` fails before asking anything.
 
-```rust
-/// How the owner of a new tenant is established.
-#[serde(tag = "kind")]
-enum TenantOwner {
-    /// Trusted as given. Requires the admin token.
-    Email { email: Email },
-    /// Proven by an email code from `startLogin` without a tenant. Requires open registration.
-    VerifiedEmail { login_id: LoginId, code: String },
-}
-```
-
-The handler checks the code with `login_verify` (which consumes it) before `tenant_create`. If `tenant_create` then fails, the user starts again with a new code. That's simpler than doing both in one transaction, and it should be rare.
-
-### Three entry points, one sign-in
+### Three entry points, one login
 
 | Situation | Command | What happens |
 | --- | --- | --- |
-| New tenant | `mttx init [path]` | Fails if `mattrax.yaml` exists, suggesting `mttx auth login` instead. Otherwise it asks for Cloud or a server URL, calls `getHealth`, then follows the registration mode: **open** → name, email, code; **admin** → admin token, name, owner email. It calls `createTenant`, stores the returned token, and writes `mattrax.yaml` with `tenant.id`, `tenant.server` (omitted for Cloud) and the owner in `accounts:` |
-| Existing configuration, for example a freshly cloned repository | `mttx auth login` | Reads `tenant.server` and `tenant.id` from `mattrax.yaml` in the current directory or its parents, then does email sign-in. No questions about where the tenant lives |
-| Existing tenant, no repository | `mttx auth login --server <url> --tenant <id>`, then `mttx deployment export <version> <dir>` | Signs in, then writes out the active configuration, which is a valid starting repository |
+| New tenant | `mttx init [path]` | Fails if `mattrax.yaml` exists, suggesting `mttx auth login` instead. Otherwise it asks for Cloud or a server URL, calls `getHealth`, then follows the registration mode: **open** → if not signed in, email login; then asks the tenant name and calls `createTenant`. **admin** → admin token, tenant name and owner email; calls `createTenant` and stores `owner_token`. It writes `mattrax.yaml` with `tenant.id`, `tenant.server` (omitted for Cloud) and the owner in `accounts:` |
+| Existing configuration, for example a freshly cloned repository | `mttx auth login` | Reads `tenant.server` from `mattrax.yaml` in the current directory or its parents, signs in by email, and checks that the tenant id in the file is in the account's tenant list, warning if not |
+| Existing tenant, no repository | `mttx auth login --server <url>` (and `mttx auth status` to list accessible tenants), then `mttx deployment export --tenant <id> <version> <dir>` | Signs in, then writes out the active configuration, which is a valid starting repository |
 
-All three share one CLI module, `signin`: request a code, prompt with retries on wrong codes, and store the token. Only the final call differs: `verifyLogin` for sign-in, `createTenant` for registration.
-### Accounts are configuration
+All three use one CLI module, `signin`: request a code, prompt with retries on wrong codes, store the session. Only `mttx init` in `admin` mode uses a personal token instead.
 
-`accounts:` in configuration decides who can sign in. Removing someone is a reviewed, approved change like any other:
+### What a credential may do
 
-```yaml
-accounts:
-  - name: Oscar Beaumont
-    email: oscar@acme.example
-```
+**Only an account credential can approve or promote.** Account credentials are an access token from email login or a personal token. GitHub OIDC tokens can read, create deployments, create and update secrets, and upload files, but `approveDeployment` and `promoteDeployment` return `403 approval-requires-account`. CI can stage a change; a person has to put it live, in keeping with "humans stay in control".
 
-- Sign-in checks the email against the accounts in the **active** deployment. Matching is case-insensitive.
-- Every request made with an account-bound token checks that the account is still in the active deployment. The server keeps each tenant's set of account emails in memory and refreshes it when the active deployment changes. When a deployment that removes someone becomes active, their tokens stop working at once. Nobody has to hunt down and revoke them.
-- **Bootstrap:** a new tenant has no active deployment, so it has no accounts yet. Until the first deployment is approved, the tenant's owner email (given by the admin, or verified during open registration) counts as the only account. After that, configuration is the only source of accounts. `mttx init` writes the owner into the template's `accounts:` so the first deployment keeps them.
-
-### Email sign-in
-
-Sign-in happens entirely in the terminal: no browser, no redirect. It works over SSH, and an agent can relay the code from a human. The server emails a one-time code and the CLI exchanges it for a token.
-
-```
-mttx                                   server                                mail
- │ POST /auth/login {tenant, email}  ──▶ account in active config?
- │                                       yes → store HMAC(code), send ──────▶ "Your code is 482 913"
- │ ◀── 202 {login_id, expires_at}        no  → send nothing, same response
- │ (prompt for code)
- │ POST /auth/login/{login_id}/verify {code, token_name} ──▶ check, consume
- │ ◀── 201 NewApiToken
-```
-
-- **Codes**: six digits, valid for 10 minutes, one use. Only `HMAC(server key, login_id ‖ code)` is stored, with the HMAC key derived from `MATTRAX_SECRET_KEY` by HKDF.
-- **Attempt limit**: five wrong codes consume the login, so guessing a six-digit code has odds of 5 in 1,000,000 per email sent. The wrong-code error reports how many attempts are left.
-- **`tenant` is optional.** With a tenant, the code signs in to it. Without one, the code proves ownership of the address for open registration, and `startLogin` returns `403 registration-disabled` unless registration is open.
-- **No account enumeration**: `startLogin` returns the same `202` whether or not the tenant or account exists, and takes about the same time either way, because the email is sent in the background.
-- **Rate limits**: at most 5 emails per address per hour and 20 `startLogin` calls per client IP per hour. Excess calls get `429 too-many-requests` with `Retry-After`. Counters live in memory, which is enough for one server process.
-- **Email delivery**: set `MATTRAX_SMTP_URL` (`smtps://user:pass@host:465`) and `MATTRAX_EMAIL_FROM`. `MATTRAX_SMTP_URL=log:` writes the email to the server log instead, which is for local development. Without either setting, email sign-in is off: `startLogin` returns `403 email-login-disabled` and `getHealth` reports `login: "token-only"`, so people use `mttx auth login --token` with a token from `mttx token create` or `mttx init`. Open registration requires email, so this only happens on self-hosted servers.
-- A browser-based device flow (RFC 8628) can be added beside this when SSO providers arrive (see the TODO about federation), because SSO needs a browser redirect. The endpoints above don't change when it does.
-
-### API tokens
-
-- **Format**: `mttx_<token id>_<secret>`. The secret is 32 random bytes in base32. The `mttx_` prefix lets GitHub secret scanning and similar tools recognise leaked tokens. The id finds the row and the secret is compared against `sha256(secret)`. A slow password hash isn't needed, because the secret has full entropy.
-- The raw token is returned once and never stored.
-- **Revoked** by deleting the row, through `deleteToken`, or `deleteSession` for the calling token. Expired tokens are rejected and cleaned up lazily.
-- **Tracking**: `last_used_at` is updated at most once a minute per token, so authentication doesn't write to the database on every request.
-- **Tenant checks**: a request whose path names a different tenant from the token's returns `404 tenant-not-found`, not `403`, so a token can't be used to probe which tenants exist.
-
-### What a token may do
-
-Every token can read and can create deployments and secrets. **Only tokens tied to an account can approve or promote**, so CI can stage a change but a person has to put it live, in keeping with "humans stay in control". GitHub tokens get `403 approval-requires-account` from `approveDeployment` and `promoteDeployment`. Deployments record `created_by` and `approved_by` as an `Actor`, which is either an account email or a GitHub identity, so `mttx deployment get` shows who did what.
+Deployments record `created_by` and `approved_by` as an `Actor`. For people it is the account email. For GitHub it is the full CI context: repository, ref, environment, workflow, run id and commit sha. `mttx deployment get` shows who did what.
 
 ### GitHub Actions (OIDC)
 
-`exchangeGitHubToken` takes `{ tenant, id_token }`, where `id_token` is a GitHub Actions OIDC token whose audience is the server's public URL. The server:
+CI sends its GitHub OIDC token directly as `Authorization: Bearer <token>`. There is no exchange endpoint. On each request to a tenant route, `TenantAuth`:
 
-1. checks the token's signature against GitHub's JWKS (cached), along with `iss`, `aud` and `exp`;
-2. compares `repository` and `ref` with the rules in the **active deployment's** configuration:
+1. verifies the token's signature against GitHub's JWKS (cached) and checks `iss`, `aud` and `exp`. `aud` must equal the server's public URL (`MATTRAX_PUBLIC_URL`);
+2. checks the token's claims against the `tenant.ci.github` rules in **that tenant's active deployment**:
 
    ```yaml
    tenant:
      ci:
        github:
          - repository: acme/mdm
-           ref: refs/heads/main   # optional; any ref when omitted
+           ref: refs/heads/main    # optional: only this branch or tag
+           environment: production # optional: only jobs using this GitHub Environment
    ```
 
-3. issues a one-hour API token.
+   - `repository` is required and compared case-insensitively.
+   - `ref` and `environment`, when set, must match the token's `ref` and `environment` claims exactly. A rule with `environment` only matches jobs that target that GitHub Environment, so ordinary jobs are refused.
+   - A token can match any rule in the list; matching rules of another tenant don't count.
 
-Because the trust rules are configuration, changing them goes through review and approval like any other change. The first deployment, the one that adds these rules, has to be made by a person. The CLI exchanges a token automatically when `ACTIONS_ID_TOKEN_REQUEST_URL` is set and no other token is configured.
+Verifying directly is better than exchanging for a Mattrax token:
+
+- **No extra round trip** per job. The CLI fetches a GitHub OIDC token once, caches it in memory until shortly before it expires, and sends it on requests. The server only needs a cached JWKS check, so CI is faster and there are no short-lived tokens to store.
+- **Richer audit**: the deployment's `created_by` is the actual repository, ref, environment, workflow, run and sha, not just "a CI token".
+- **Immediate changes**: adding or removing a repository, branch, or environment takes effect on the next request once the deployment is approved or promoted. Nothing has to expire or be found and revoked.
+- **Per tenant naturally**: the same token is checked against each tenant's own rules. No tenant is baked into a token.
+
+The first deployment, the one adding CI rules, must be created by a person. When `ACTIONS_ID_TOKEN_REQUEST_URL` is set and no other token is configured, the CLI requests an OIDC token with the server URL as audience automatically. GitHub OIDC tokens are accepted only on tenant routes; account endpoints (`/auth/*` and `GET /tenants`) require a Mattrax token.
 
 ### Middleware
 
-Two ruse security middlewares:
+- `AdminAuth` (`security::Bearer<AdminToken>`) guards the admin form of `createTenant`, comparing in constant time.
+- `AccountAuth` (`security::Bearer<ApiToken>`) guards `/auth/session`, `/auth/tokens` and the account form of `createTenant`. It accepts access and personal tokens, rejects refresh tokens and GitHub OIDC, checks expiry and, for access tokens, that the session is not revoked. It provides `AccountCaller { email, token, session: Option<SessionId> }`.
+- `TenantAuth` guards every `/tenants/{tenant}/...` route. It accepts a Mattrax access or personal token (then checks `tenant_accounts`) or a GitHub OIDC token (then checks the tenant's active CI rules), and provides `Caller { actor, credential }` to handlers.
 
-- `AdminAuth` (`security::Bearer<AdminToken>`) on `createTenant`. It is optional on that endpoint: with no `Authorization` header, the handler requires a `VerifiedEmail` owner and open registration.
-- `TenantAuth` (`security::Bearer<ApiToken>`) on every tenant route and `/auth/session`. It checks the token, its expiry and, for account tokens, that the account is still active. It provides `Caller { tenant: TenantId, token: TokenId, actor: Actor }` to handlers.
-
-Both document their scheme in OpenAPI. Both return the same `401 unauthorized` problem, with a `WWW-Authenticate: Bearer` header, for any rejected credential (missing, malformed, unknown, expired, or a removed account), so the response doesn't reveal which of those it was.
+A missing, malformed, unknown, expired, revoked or not-allowed credential returns a `Problem` with `401 unauthorized` and a `WWW-Authenticate: Bearer` header . An account without access to the tenant gets `404 tenant-not-found`; a GitHub token not matched by any CI rule gets `403 github-not-allowed`. `refresh-token-reused` is also `401`. Both OpenAPI security schemes (`bearerAuth` and `adminAuth`) document which endpoints accept what.
 
 ### Depot additions
 
 ```sql
-ALTER TABLE tenants ADD COLUMN owner_email TEXT NOT NULL;  -- bootstrap account, see above
-
-CREATE TABLE api_tokens (
-  tenant_id     TEXT NOT NULL REFERENCES tenants(id),
-  id            TEXT PRIMARY KEY,   -- tok_<ulid>
-  name          TEXT NOT NULL,      -- e.g. "mttx on oscar-mbp"
-  source        TEXT NOT NULL CHECK (source IN ('tenant-created', 'email-login', 'user', 'github-oidc')),
-  actor         TEXT NOT NULL,      -- account email, or github:<owner>/<repo>@<ref>
-  secret_sha256 BLOB NOT NULL,
-  created_at    TEXT NOT NULL,
-  expires_at    TEXT NOT NULL,
-  last_used_at  TEXT NULL
-);
-
 CREATE TABLE logins (
   id         TEXT PRIMARY KEY,      -- lgn_<ulid>
-  tenant_id  TEXT NULL REFERENCES tenants(id),  -- NULL: proving an email for open registration
   email      TEXT NOT NULL,
   code_hmac  BLOB NOT NULL,
   attempts   INTEGER NOT NULL DEFAULT 0,
@@ -535,46 +553,123 @@ CREATE TABLE logins (
   used_at    TEXT NULL
 );
 
+CREATE TABLE sessions (
+  id         TEXT PRIMARY KEY,      -- ses_<ulid>
+  email      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,         -- login time + 30 days; never extended
+  revoked_at TEXT NULL
+);
+
+CREATE TABLE refresh_tokens (
+  id            TEXT PRIMARY KEY,   -- rt_<ulid>
+  session_id    TEXT NOT NULL REFERENCES sessions(id),
+  secret_sha256 BLOB NOT NULL,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  used_at       TEXT NULL
+);
+
+CREATE TABLE api_tokens (
+  id            TEXT PRIMARY KEY,   -- at_<ulid> or pat_<ulid>
+  kind          TEXT NOT NULL CHECK (kind IN ('access', 'personal')),
+  email         TEXT NOT NULL,
+  session_id    TEXT NULL REFERENCES sessions(id),  -- access tokens only
+  name          TEXT NULL,                          -- personal tokens only
+  secret_sha256 BLOB NOT NULL,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  last_used_at  TEXT NULL,
+  CHECK ((kind = 'access') = (session_id IS NOT NULL))
+);
+
+-- Who can access a tenant. Derived from configuration, never edited by hand.
+CREATE TABLE tenant_accounts (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  email     TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, email)
+);
+
+-- The `accounts:` of each deployment, recorded at create time.
+CREATE TABLE deployment_accounts (
+  tenant_id TEXT NOT NULL,
+  version   INTEGER NOT NULL,
+  email     TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, version, email),
+  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
+);
+
 ALTER TABLE deployments ADD COLUMN created_by  TEXT NOT NULL;
 ALTER TABLE deployments ADD COLUMN approved_by TEXT NULL;
 ```
 
-(These go into the initial migration. They're written as `ALTER`s here only to show what's new.)
+(These go into the initial migration. They are written as `ALTER`s here only to show what is new.)
 
 ```rust
 async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
 /// Checks the code and consumes the login in one transaction:
 /// `UPDATE logins SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < 5 AND code_hmac = ?`,
-/// and on a miss, increments `attempts` instead.
+/// and on a miss increments `attempts` instead.
 async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
 
 pub enum LoginVerify {
-    Verified { tenant: Option<TenantId>, email: Email },
+    Verified { email: Email },
     WrongCode { attempts_left: u8 },
-    /// Expired, already used, out of attempts or unknown. These are deliberately indistinguishable.
+    /// Expired, already used, out of attempts or unknown. Deliberately indistinguishable.
     Gone,
 }
+
+async fn session_create(&self, session: NewSession) -> Result<(), Error>;
+/// One transaction. Marks the refresh token used and inserts the next refresh token
+/// and a new access token. If the refresh token was already used, revokes the session
+/// and returns `Reused`.
+async fn session_refresh(&self, proof: RefreshProof, next: NextSessionTokens) -> Result<SessionRefresh, Error>;
+
+pub enum SessionRefresh {
+    Rotated { email: Email, session_id: SessionId },
+    /// The token matched a row that was already used. The session is now revoked.
+    Reused,
+    /// Unknown, expired, revoked or a bad secret.
+    Invalid,
+}
+
+/// Revokes the session matching the refresh token. Idempotent.
+async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
+/// Looks up an access or personal token. For access tokens, joins the session and
+/// rejects a revoked or expired one. Returns the email.
+async fn token_authenticate(&self, id: &TokenId, secret_sha256: &[u8; 32]) -> Result<Option<Caller>, Error>;
+
+async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error>;
+async fn personal_token_list(&self, email: &Email) -> Result<Vec<ApiTokenInfo>, Error>;
+async fn personal_token_delete(&self, email: &Email, id: &TokenId) -> Result<bool, Error>;
+
+async fn tenant_create(&self, tenant: NewTenant, owner: &Email, owner_token: Option<NewPersonalToken>) -> Result<TenantCreate, Error>;
+async fn tenant_list_for(&self, email: &Email) -> Result<Vec<Tenant>, Error>;
+async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
 ```
 
-`tenant_create` inserts the tenant and its first token in one transaction. The token methods are listed in the depot trait above. `token_authenticate` returns the `Caller`, including its `Actor`.
+`tenant_create` inserts the tenant, its owner into `tenant_accounts`, and the optional owner personal token in one transaction. It returns `EmailLimitReached` when open registration's 5-tenant limit is hit. The other depot methods for tokens are in the trait above.
 
 ### CLI
 
-- **Signing in**: `mttx auth login [--server <url>] [--tenant <id>] [--email <email>]`
-  - The server and tenant come from `mattrax.yaml` in the current directory or its parents, otherwise the CLI asks.
+- **Credentials** live in `~/.config/mattrax/credentials.json` (mode `0600`), keyed by **server URL**, not by tenant. Each entry holds the account email and either a session's access and refresh tokens with their expiries, or a personal token. The OS keychain can come later. One login works for every tenant on that server.
+- **Signing in**: `mttx auth login [--server <url>] [--email <email>]`
+  - The server comes from `tenant.server` in `mattrax.yaml` in the current directory or its parents, or `--server`.
   - The email prompt suggests `git config user.email`.
   - After `startLogin`, it prints "Check your email" and asks for the code, re-asking on a wrong code until the attempts run out.
-  - The token is named `mttx on <hostname>` and stored in `~/.config/mattrax/credentials.json` (mode `0600`), keyed by server URL and tenant, so you can be signed in to several tenants at once. The OS keychain can come later.
-- **Signing in with a token**: `mttx auth login --token <token>`, or a token piped on stdin, checks it with `getSession` (which also tells the CLI which tenant the token belongs to) and stores it. If stdin isn't a terminal and there's no token, the CLI fails with a message pointing at `--token` and `MTTX_TOKEN` instead of hanging on a prompt.
-- **Signing out**: `mttx auth logout` calls `deleteSession` so the token stops working on the server too, then removes it locally.
-- **Status**: `mttx auth status` shows the server, tenant, actor and token expiry from `getSession`.
-- **Token from the environment**: `MTTX_TOKEN` overrides the stored token, for CI systems other than GitHub.
-- **`mttx init`**: see [Three entry points, one sign-in](#three-entry-points-one-sign-in). With an admin server it reads `MATTRAX_ADMIN_TOKEN` from the environment when set, instead of prompting.
-- **Managing tokens**: `mttx token create [name] [--expires <duration>]`, `mttx token ls` and `mttx token rm <id>`.
+  - On success it stores the session. If `mattrax.yaml` names a tenant, it calls `listTenants` and warns if that tenant isn't in the list.
+- **Signing in with a token**: `mttx auth login --token <token>`, or a personal token piped on stdin, checks it with `getSession` and stores it. If stdin isn't a terminal and there's no token, the CLI fails with a message pointing at `--token` and `MTTX_TOKEN` instead of hanging on a prompt.
+- **Refreshing**: every request takes the stored access token, refreshing it first when it expires within a minute. A `401` triggers one refresh and one retry. Refresh is serialised with a file lock, and the new pair is written atomically. `refresh-token-reused` clears the stored session and asks the user to log in again.
+- **Signing out**: `mttx auth logout` calls `/auth/logout` with the refresh token, so the session is revoked on the server, then removes the server's entry from the credentials file. Personal tokens are only removed locally; revoke them with `mttx token rm`.
+- **Status**: `mttx auth status` shows the server, account, token expiry and the tenants the account can access (`getSession` + `listTenants`).
+- **Token from the environment**: `MTTX_TOKEN` overrides the stored token, for non-GitHub CI. GitHub Actions uses OIDC automatically when `ACTIONS_ID_TOKEN_REQUEST_URL` is set and no token is configured.
+- **`mttx init`**: see [Three entry points, one login](#three-entry-points-one-login). In admin mode it reads `MATTRAX_ADMIN_TOKEN` from the environment when set instead of prompting.
+- **Managing personal tokens**: `mttx token create [name] [--expires <duration>]`, `mttx token ls` and `mttx token rm <id>`. These act on the signed-in email, across all its tenants.
 ## Deployment lifecycle
 
 - **Versions** are numbered `1, 2, 3...` per tenant and allocated from `tenants.latest_version` inside `deployment_create`. The CLI uses the version everywhere, so `get`, `approve`, `promote` and `export` all take the same identifier.
 - **`base`**: when a deployment is created, the server records the active version at that moment as its `base`. This is the "ETag" from the secrets section. Approval only moves `active_version` if it still equals `base`. If someone else changed the active deployment in between, approval fails with `409 stale-base`. The deployment then has to be recreated, or approved with `force: true` after a human has seen the warning.
+- **Tenant access follows the active deployment**: approving or promoting a deployment replaces `tenant_accounts` with that deployment's `deployment_accounts`. No extra step is needed to grant or remove access.
 - **Status**: `pending` → `approved`. Pending deployments are never discarded. Once the active deployment moves past a pending deployment's `base`, `deployment ls` shows it as stale and it can only be approved with `--force`. `active` is not a status. It is `tenants.active_version == version`, and the API reports it as a boolean.
 - **Redeploy** (used by `mttx secret create --redeploy`): create a new pending deployment with an existing deployment's config hash, a fresh secret snapshot and `base` set to the current active version. No client-side resolution is needed, so it also works from a machine without the repository.
 ## HTTP API
@@ -593,15 +688,16 @@ Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint`
 | Method & path | operationId | Request | Success | Errors (`code`) |
 | --- | --- | --- | --- | --- |
 | `GET /health` | `getHealth` | – | `200 Health` | `503` (exists) |
-| `POST /tenants` | `createTenant` (admin token, or none with open registration) | `{ name, owner: TenantOwner }` | `201 { tenant: Tenant, token: NewApiToken }` | `401`, `401 wrong-code` (+ `attempts_left`), `410 login-gone`, `403 registration-disabled \| tenant-limit-reached`, `422` |
-| `POST /auth/login` | `startLogin` (no auth) | `{ tenant?, email }` | `202 { login_id, expires_at }` (same response whether or not the account exists) | `403 email-login-disabled \| registration-disabled`, `429 too-many-requests` |
-| `POST /auth/login/{login_id}/verify` | `verifyLogin` (no auth) | `{ code, token_name? }` | `201 NewApiToken` | `401 wrong-code` (+ `attempts_left`), `410 login-gone` |
-| `GET /auth/session` | `getSession` | – | `200 { tenant: Tenant, token: ApiTokenInfo }` | – |
-| `DELETE /auth/session` | `deleteSession` | – | `204` (revokes the calling token) | – |
-| `POST /auth/github` | `exchangeGitHubToken` (no auth) | `{ tenant, id_token }` | `201 NewApiToken` | `401 invalid-id-token`, `403 repository-not-allowed` |
-| `GET /tenants/{tenant}/tokens` | `listTokens` | – | `200 { items: [ApiTokenInfo] }` | – |
-| `POST /tenants/{tenant}/tokens` | `createToken` | `{ name, expires_at? }` | `201 NewApiToken` | `422` |
-| `DELETE /tenants/{tenant}/tokens/{id}` | `deleteToken` | – | `204` | `404 token-not-found` |
+| `POST /auth/login` | `startLogin` (no auth) | `{ email }` | `202 { login_id, expires_at }` (same for every email) | `403 email-login-disabled`, `429 too-many-requests` |
+| `POST /auth/login/{login_id}/verify` | `verifyLogin` (no auth) | `{ code }` | `201 NewSession` | `401 wrong-code` (+ `attempts_left`), `410 login-gone` |
+| `POST /auth/refresh` | `refreshSession` (refresh token in body) | `{ refresh_token }` | `200 TokenPair` | `401 invalid-refresh-token \| refresh-token-reused` |
+| `POST /auth/logout` | `logout` (refresh token in body) | `{ refresh_token }` | `204` | – |
+| `GET /auth/session` | `getSession` (account token) | – | `200 { account: Account, token: TokenInfo }` | – |
+| `GET /auth/tokens` | `listTokens` (account token) | – | `200 { items: [TokenInfo] }` | – |
+| `POST /auth/tokens` | `createToken` (account token) | `{ name, expires_at? }` | `201 NewApiToken` | `422` |
+| `DELETE /auth/tokens/{id}` | `deleteToken` (account token) | – | `204` | `404 token-not-found` |
+| `GET /tenants` | `listTenants` (account token) | – | `200 { items: [Tenant] }` (tenants the account can access) | – |
+| `POST /tenants` | `createTenant` (admin token, or account token in open mode) | `{ name, owner_email? }` | `201 { tenant: Tenant, owner_token?: NewApiToken }` | `401`, `403 registration-disabled \| tenant-limit-reached`, `422` |
 | `GET /tenants/{tenant}` | `getTenant` | – | `200 Tenant` | `404 tenant-not-found` |
 | `POST /tenants/{tenant}/files/uploads` | `createFileUploads` | `{ files: [{ sha256, size }] }` (≤ 1000) | `200 { uploads: [UploadTarget] }` (missing files only) | `413 file-too-large`, `422` |
 | `POST /tenants/{tenant}/files/downloads` | `createFileDownloads` | `{ sha256: [Sha256] }` | `200 { downloads: [DownloadTarget] }` | `404 file-not-found` |
@@ -611,14 +707,14 @@ Everything lives under `/api/v1`. The OpenAPI document comes from the `Endpoint`
 | `GET /tenants/{tenant}/deployments` | `listDeployments` | `?limit&cursor` | `200 { items: [Deployment], active, next_cursor }` | – |
 | `GET /tenants/{tenant}/deployments/{version}` | `getDeployment` | – | `200 DeploymentDetail` | `404 deployment-not-found` |
 | `GET /tenants/{tenant}/deployments/{version}/config` | `getDeploymentConfig` | – | `200 ResolvedConfig` | `404` |
-| `POST /tenants/{tenant}/deployments/{version}/approve` | `approveDeployment` (account tokens only) | `{ force?: bool }` | `200 Deployment` | `403 approval-requires-account`, `409 not-pending \| stale-base` |
-| `POST /tenants/{tenant}/deployments/{version}/promote` | `promoteDeployment` (account tokens only) | – | `200 Deployment` | `403 approval-requires-account`, `409 not-approved` |
+| `POST /tenants/{tenant}/deployments/{version}/approve` | `approveDeployment` (account only) | `{ force?: bool }` | `200 Deployment` | `403 approval-requires-account`, `409 not-pending \| stale-base` |
+| `POST /tenants/{tenant}/deployments/{version}/promote` | `promoteDeployment` (account only) | – | `200 Deployment` | `403 approval-requires-account`, `409 not-approved` |
 | `POST /tenants/{tenant}/deployments/{version}/redeploy` | `redeployDeployment` | `{ message? }` | `201 Deployment` | `422 missing-secrets` |
 | `GET /tenants/{tenant}/secrets` | `listSecrets` | – | `200 { items: [SecretInfo] }` | – |
 | `PUT /tenants/{tenant}/secrets/{name}` | `putSecret` | `{ value }` | `201` or `200 SecretInfo` | `422 invalid-secret` |
 | `DELETE /tenants/{tenant}/secrets/{name}` | `deleteSecret` | – | `204` | `404 secret-not-found` |
 
-Every tenant route (`/tenants/{tenant}/...` and `/auth/session`) can also return `401 unauthorized` or `404 tenant-not-found`. `Health` gains `registration: "disabled" | "admin" | "open"` and `login: "email" | "token-only"`.
+Every `/tenants/{tenant}/...` route accepts a Mattrax access or personal token of an account with access, or a GitHub OIDC token allowed by the tenant's CI rules. They can return `401 unauthorized`, `404 tenant-not-found` (missing tenant, or an account without access) or `403 github-not-allowed`. `/auth/session`, `/auth/tokens` and `GET /tenants` need an account token. `Health` gains `registration: "disabled" | "admin" | "open"` and `login: "email" | "token-only"`.
 
 ### Core types
 
@@ -643,8 +739,15 @@ struct Deployment {
 /// Who did something.
 #[serde(tag = "kind")]
 enum Actor {
-    Account { email: String },
-    Github { repository: String, git_ref: String },
+    Account { email: Email },
+    Github {
+        repository: String,
+        git_ref: String,
+        environment: Option<String>,
+        workflow: Option<String>,
+        run_id: Option<String>,
+        sha: Option<String>,
+    },
 }
 
 struct DeploymentDetail {
@@ -659,10 +762,26 @@ struct SecretInfo { name: SecretName, created_at: Timestamp, updated_at: Timesta
 struct FileInfo   { sha256: Sha256, size: u64 }
 struct Tenant     { id: TenantId, name: String, created_at: Timestamp, active_deployment: Option<DeploymentVersion> }
 
-enum TokenSource { TenantCreated, EmailLogin, User, GithubOidc }
-struct ApiTokenInfo { id: TokenId, name: String, source: TokenSource, actor: Actor, created_at: Timestamp, expires_at: Timestamp, last_used_at: Option<Timestamp> }
-/// Returned once when a token is minted. `token` is never shown again.
-struct NewApiToken  { #[serde(flatten)] info: ApiTokenInfo, token: String }
+struct Account { email: Email }
+
+enum TokenKind { Access, Personal }
+struct TokenInfo {
+    id: TokenId,
+    kind: TokenKind,
+    /// Set for personal tokens.
+    name: Option<String>,
+    expires_at: Timestamp,
+    last_used_at: Option<Timestamp>,
+}
+/// Returned once when a personal token is minted. `token` is never shown again.
+struct NewApiToken { #[serde(flatten)] info: TokenInfo, token: String }
+struct TokenPair {
+    access_token: String,
+    refresh_token: String,
+    access_expires_at: Timestamp,
+    refresh_expires_at: Timestamp,
+}
+struct NewSession { account: Account, tokens: TokenPair }
 
 struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 // UploadTarget: see "Uploads and downloads".
@@ -674,18 +793,18 @@ struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 
 | Command | Calls |
 | --- | --- |
-| `mttx init [path]` | `getHealth` → open: `startLogin` (no tenant) → code → `createTenant`; admin: `createTenant` with the admin token. Then stores the token and writes `mattrax.yaml` |
-| `mttx auth login` | Server and tenant from `mattrax.yaml` (or `--server`/`--tenant`) → `startLogin` → code → `verifyLogin`; or `--token` → `getSession` |
-| `mttx auth logout` | `deleteSession` |
-| `mttx auth status` | `getSession` |
-| `mttx token create / ls / rm` | `createToken` / `listTokens` / `deleteToken` |
+| `mttx init [path]` | `getHealth` → open: email login if needed, then `createTenant { name }`; admin: `createTenant { name, owner_email }` with the admin token. Stores the session or `owner_token`, then writes `mattrax.yaml` |
+| `mttx auth login` | Server from `mattrax.yaml` or `--server` → `startLogin { email }` → code → `verifyLogin`; then `listTenants` to check a configured tenant. `--token` → `getSession` |
+| `mttx auth logout` | `logout { refresh_token }` |
+| `mttx auth status` | `getSession` + `listTenants` |
+| `mttx token create / ls / rm` | `createToken` / `listTokens` / `deleteToken` (signed-in account; works across tenants) |
 | `mttx validate [--offline]` | local resolution + `listSecrets` |
 | `mttx deployment create [-m msg] [--jobs N]` | resolve + validate → hash (cached, parallel) → `createFileUploads` → parallel uploads to the targets → `createDeployment` |
 | `mttx deployment ls` | `listDeployments` |
 | `mttx deployment get <version>` | `getDeployment` |
 | `mttx deployment approve [<version>] [--force]` | `approveDeployment`, which needs a signed-in person (defaults to the newest pending deployment, after a confirmation prompt) |
 | `mttx deployment promote <version>` | `promoteDeployment` |
-| `mttx deployment export <version> <dir>` | `getDeploymentConfig` + `createFileDownloads` + parallel downloads, writes `mattrax.json` with `$file` paths rewritten to `files/<sha256>.<ext>`. The output is valid configuration, so it can be deployed again as is |
+| `mttx deployment export [--tenant <id>] <version> <dir>` | `getDeploymentConfig` + `createFileDownloads` + parallel downloads, writes `mattrax.json` with `$file` paths rewritten to `files/<sha256>.<ext>`. The output is valid configuration, so it can be deployed again as is |
 | `mttx secret ls` | `listSecrets` |
 | `mttx secret create [name] [--redeploy \| --no-redeploy]` | `putSecret`; reads stdin when it is not a TTY and prompts with hidden input otherwise. If the active deployment references the secret, asks whether to `redeployDeployment` it |
 | `mttx secret rm [name]` | `deleteSecret`; warns if the active deployment references it (its snapshot keeps working) |
@@ -701,13 +820,12 @@ struct DownloadTarget { sha256: Sha256, url: String, expires_at: Timestamp }
 | `mttx-depot` (+ sqlite/mysql) | Replace the KV methods with domain operations, add per-backend SQL migrations and a conformance suite |
 | `mttx-storage` (+ fs/s3) | Add `head`, `put_verified` and `presign` (S3 presigns; filesystem returns `None`) |
 | `mttx-api` | Endpoint constants, DTOs, `Problem`. Depends on `mttx-domain`, and on `mttx-config` for `ResolvedConfig` |
-| `mttx-api-backend` | One module per tag, plus `crypto.rs` (envelope and HKDF), `blob_token.rs` (signed blob URLs) `auth.rs` (the two security middlewares, the account cache and the GitHub JWKS cache), `login.rs` (codes and rate limits) and `mail.rs` (an SMTP or log mailer behind one trait). Handlers stay thin. Split out a domain crate only when a second consumer needs one |
+| `mttx-api-backend` | One module per tag, plus `crypto.rs` (envelope and HKDF), `blob_token.rs` (signed blob URLs) `auth.rs` (middlewares, token issuing and hashing, session refresh), `oidc.rs` (GitHub JWT verification and CI rule matching), `login.rs` (codes and rate limits) and `mail.rs` (an SMTP or log mailer behind one trait). Handlers stay thin. Split out a domain crate only when a second consumer needs one |
 | `mttx` (CLI) | Commands use a typed client built from the `mttx-api` endpoints with `ruse-client`, and render diagnostics. A `transfer` module holds the hash cache and the parallel upload/download queue |
 
 ## Open questions
 
-- **Abuse controls for open registration.** Is a per-email tenant limit plus rate limits enough for Cloud, or does it also need a captcha or billing step?
-- **Finding your tenant ids.** Signing in without a repository needs the tenant id. A later `listMyTenants` could follow an email code that has no tenant.
-- **Roles.** Every account can currently approve. Per-account roles (for example, read-only accounts) would be added to `accounts:` when needed.
+- **Roles.** Every account can approve. Per-account roles (for example, read-only accounts) could be added to `accounts:` when needed.
+- **Abuse controls for open registration.** Is a limit of 5 tenants per email plus rate limits enough for Cloud, or does it also need a captcha or billing step?
 - **Checksum support across S3-compatible providers.** Confirm that `rusty-s3` can sign `x-amz-checksum-sha256`, and that R2 and MinIO enforce it. If a provider doesn't, add `MATTRAX_DIRECT_UPLOADS=false` to route its uploads through `uploadBlob`, where the server checks the hash itself.
 - **Files over 5 GiB.** These need presigned multipart uploads, which add create and complete calls.
