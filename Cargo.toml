@@ -29,6 +29,7 @@ members = [
     "crates/apple-dm-policy",
     "crates/apple-dm-protocol",
     "crates/scep",
+    "crates/version",
 ]
 
 [workspace.package]
@@ -50,6 +51,7 @@ mttx-depot-sqlite = { path = "crates/depot-sqlite" }
 mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
+mattrax-version = { path = "crates/version" }
 
 ruse = "0.2.4"
 ruse-hyper = "0.2.4"
@@ -70,3 +72,16 @@ unused_qualifications = "warn"
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 disallowed_methods = "warn"
+
+# Debug builds keep line numbers in workspace-crate backtraces while dropping
+# full debug info. Dependencies and build-time code (build scripts, proc
+# macros) don't need debug info at all, so their artifacts stay smaller and
+# link faster.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.build-override]
+debug = 0

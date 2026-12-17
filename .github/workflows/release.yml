@@ -113,6 +113,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -127,6 +128,23 @@ jobs:
         # clippy warning with -D would fail on unrelated existing code whenever
         # a new compiler adds lints.
         run: cargo clippy --workspace --all-targets --locked
+
+      - name: Check wasm32 services
+        # `mattrax-services` keeps its Worker dependencies behind
+        # `cfg(target_arch = "wasm32")`, so the native workspace build does not
+        # compile it. Check the wasm target explicitly.
+        run: |
+          cargo check -p mattrax-services --target wasm32-unknown-unknown --locked
+          cargo clippy -p mattrax-services --target wasm32-unknown-unknown --locked
+
+      - name: Guard against aws-lc-sys
+        # Host builds use rustls with ring. aws-lc-sys is a very heavy C/assembly
+        # build, so fail if a dependency accidentally reintroduces it.
+        run: |
+          if cargo tree --locked -i aws-lc-sys >/dev/null 2>&1; then
+            echo "::error::aws-lc-sys is back in the host dependency graph; keep TLS on ring"
+            exit 1
+          fi
 
       - name: Test
         run: cargo test --workspace --locked

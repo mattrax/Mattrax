@@ -20,7 +20,7 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
     GET_HEALTH.handle_with((PublicLayer,), move |_request| {
         let state = Arc::clone(&state);
         async move {
-            let version = Version::parse(env!("MATTRAX_VERSION")).unwrap_or_default();
+            let version = Version::parse(mattrax_version::version!()).unwrap_or_default();
             let mut errors = Vec::new();
 
             let storage_status = match state.storage.health().await {

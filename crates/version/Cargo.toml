@@ -1,0 +1,9 @@
+[package]
+name = "mattrax-version"
+description = "Compile-time Mattrax version resolution shared by the binaries and API server"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true

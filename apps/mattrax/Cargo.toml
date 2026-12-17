@@ -13,6 +13,7 @@ dotenvy = "0.15"
 http = "1"
 serde_json = "1"
 lexopt.workspace = true
+mattrax-version.workspace = true
 mttx-api-backend.workspace = true
 mttx-depot.workspace = true
 mttx-depot-mysql.workspace = true

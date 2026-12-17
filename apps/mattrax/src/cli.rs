@@ -26,7 +26,7 @@ fn parse(parser: &mut lexopt::Parser) -> Result<(), Error> {
             Ok(())
         }
         Some(Short('V') | Long("version")) => {
-            println!("{} {}", env!("CARGO_PKG_NAME"), env!("MATTRAX_VERSION"));
+            println!("{} {}", env!("CARGO_PKG_NAME"), mattrax_version::version!());
 
             Ok(())
         }

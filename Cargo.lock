@@ -1709,6 +1709,7 @@ dependencies = [
  "dotenvy",
  "http",
  "lexopt",
+ "mattrax-version",
  "mttx-api-backend",
  "mttx-depot",
  "mttx-depot-mysql",
@@ -1746,10 +1747,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mattrax-version"
+version = "0.1.0"
+
+[[package]]
 name = "mattraxd"
 version = "0.1.0"
 dependencies = [
  "lexopt",
+ "mattrax-version",
 ]
 
 [[package]]
@@ -1798,6 +1804,7 @@ dependencies = [
  "android-dm-policy",
  "base64 0.23.1",
  "lexopt",
+ "mattrax-version",
  "mttx-api",
  "mttx-client",
  "mttx-config",
@@ -1847,6 +1854,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "lettre",
+ "mattrax-version",
  "mttx-api",
  "mttx-config-schema",
  "mttx-depot",
