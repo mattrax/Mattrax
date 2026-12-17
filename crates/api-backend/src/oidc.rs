@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Actor, Email};
+use mttx_domain::{Actor, Clock, Email, SystemClock, Timestamp};
 use serde::Deserialize;
 use tokio::sync::RwLock;
 
@@ -72,31 +73,33 @@ impl VerifiedIdentity {
 /// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.
 pub struct OidcVerifier {
     client: reqwest::Client,
-    keys: RwLock<Option<(Instant, HashMap<String, DecodingKey>)>>,
+    keys: RwLock<Option<(Timestamp, HashMap<String, DecodingKey>)>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Default for OidcVerifier {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(SystemClock))
     }
 }
 
 impl OidcVerifier {
-    pub fn new() -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             keys: RwLock::new(None),
+            clock,
         }
     }
 
     async fn keys(&self) -> Result<HashMap<String, DecodingKey>, OidcError> {
         {
             let cache = self.keys.read().await;
-            if let Some((fetched, keys)) = cache.as_ref()
-                && fetched.elapsed() < CACHE_TTL
+            if let Some((expires_at, keys)) = cache.as_ref()
+                && *expires_at > self.clock.now()
             {
                 return Ok(keys.clone());
             }
@@ -131,7 +134,11 @@ impl OidcVerifier {
         }
 
         let mut cache = self.keys.write().await;
-        *cache = Some((Instant::now(), keys.clone()));
+        let expires_at = self
+            .clock
+            .now()
+            .add_seconds(i64::try_from(CACHE_TTL.as_secs()).unwrap_or(600));
+        *cache = Some((expires_at, keys.clone()));
         Ok(keys)
     }
 
