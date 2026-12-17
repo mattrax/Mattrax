@@ -568,34 +568,13 @@ private fun ErrorBanner(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
     ) {
-        val text = @Composable {
-            Text(
-                copy.title,
-                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Text(
-                copy.message,
-                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 2.dp),
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
-            )
-            Text(
-                copy.supportText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.78f),
-            )
-        }
         if (compact) {
             Column(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                content = { text() },
-            )
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                ErrorBannerText(copy, compact = true)
+            }
         } else {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -620,11 +599,27 @@ private fun ErrorBanner(
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
-                    content = { text() },
-                )
+                ) {
+                    ErrorBannerText(copy, compact = false)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ErrorBannerText(copy: UserErrorCopy, compact: Boolean) {
+    Text(
+        copy.title,
+        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+    )
+    Text(
+        copy.message,
+        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+    )
 }
 @Composable
 private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismiss: () -> Unit) {
