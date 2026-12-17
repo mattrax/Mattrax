@@ -78,19 +78,20 @@ Declarations have no precedence. When several active configurations set the same
 
 Where an order exists, the merge is a join: associative, commutative and idempotent, so the result never depends on declaration order or arrival order. Disabling a capability beats enabling it; a longer minimum password beats a shorter one; a shorter timeout beats a longer one; disabled features and blocked packages are unioned; allowlists are intersected. The registry defines and tests the operation per setting rather than deriving it from the field's type.
 
-Some settings have no such order. Two VPNs, two proxies, two CA bundles or two arbitrary app-configuration bundles are alternatives, not weaker and stronger versions of one another. For these, differing values conflict unless their activation conditions are provably disjoint. The compiler reports the setting, policies, values and conditions and refuses to publish the deployment; it does not choose. If the conditions are disjoint, a policy for Android 11–13 and one for Android 14+ may set different values.
+Some settings have no single most-restrictive value. Their combination rules are still explicit and live in the same registry:
 
-This initial list needs a decision. The setting-registry audit will produce the complete list before the schema is frozen.
+| Family | How active configurations combine |
+| --- | --- |
+| Wi-Fi network configurations | Union, keyed by network identity (SSID and security type). Two policies configuring the same network differently conflict unless their conditions are disjoint. |
+| Always-on VPN and global HTTP proxy | Conflict unless equal or conditions are disjoint. Android permits one always-on VPN per user or profile and one global proxy per scope, so different configurations cannot both apply. |
+| Installed CA certificates | Union. Every active policy contributes its anchors; removing a policy removes its contribution. |
+| Managed app configuration and arbitrary system settings | Registry-known keys use their defined most-restrictive join. Unknown or app-defined keys with differing values conflict unless conditions are disjoint. |
+| OS update freeze periods and install windows | Conflict unless equal or conditions are disjoint. Schedules are operational plans, not ordered constraints. |
+| Allowed apps, accounts, kiosk packages and allowlist exceptions | Intersect across active configurations. If the intersection is empty, report a conflict instead of applying an empty allowlist. |
+| Denylists, disabled sets and blocked exceptions | Union across active configurations. |
+| Delegated DPM grants | Union of (package, scope) grants. Every grant declared by an active policy applies. |
 
-| Family | Why “most restrictive” is not defined | Proposed handling |
-| --- | --- | --- |
-| VPN, HTTP proxy and Wi-Fi network configurations | Different endpoints are alternatives; none is uniformly safer | Conflict unless equal or conditions are disjoint |
-| Installed or trusted CA certificates | A union trusts more; an intersection can remove a needed anchor | Conflict unless equal or conditions are disjoint |
-| Managed app configuration and arbitrary system settings | Keys are app- or system-defined; one bundle is not universally safer | Conflict on differing keys |
-| OS update freeze periods and install windows | Different schedules are not ordered; an unrestricted union can freeze forever | Conflict unless equal or conditions are disjoint |
-| Allowed apps, accounts and kiosk packages | Intersection is narrower but may be empty and not the intended policy | Decide per family: intersection or conflict |
-| Permission and cross-profile exception lists | Allow and deny sets combine differently | Classify each as join or conflict during registry design |
-| Delegated admin scopes and trust sets | Fewer entries may break administration without being safer | Conflict unless equal or conditions are disjoint |
+The compiler reports conflicting settings, policies, values and conditions and refuses to publish the deployment; it does not choose between conflicting alternatives. If the conditions are disjoint, a policy for Android 11–13 and one for Android 14+ may set different values. The setting-registry audit still has to classify every setting into one of these rules before the schema is frozen.
 
 A field omitted from a configuration is unmanaged. If the engine owned that setting and no active configuration owns it now, it releases it where Android permits. Some DPM values cannot be read back or restored to a previous default, so the engine keeps a ledger of what it set and reapplies it after boot, OS update and app update. If a new declaration contains a setting or predicate the engine does not understand, the engine does not partially apply it: it reports the declaration unsupported and leaves its previous state intact. The server shows why the device has not converged.
 
@@ -294,11 +295,11 @@ Managed Google Play app delivery is separate from that API. A custom DPC EMM can
 - **Managed Google Play.** The optional adapter uses the Play EMM APIs, not the Android Management API, for enterprise binding, app approval and installation. Devices need Play Services. If a device is managed through the Android Management API instead, our declarations do not apply; that is a separate backend and not part of this engine.
 - **Self-hosted APK.** The server hosts signed APK releases and their checksums. Android provisioning installs the DPC from that URL. Device owner can install and update apps silently through `PackageInstaller`; other modes may show a user prompt or be refused by the OS. This path works without Google Play Services.
 
-The core policy, certificate, sync, SSE and Keystore paths require no Google libraries. A device without Play Services loses only the Google-backed providers. Software remains separate from policy: a software item selects a distribution provider, and its install commands and observed package state are reported to the server. Managed Google Play and self-hosted APK are two providers behind that boundary, not two policy schemas. Google's EMM programme and zero-touch approvals are external prerequisites; EMM access for custom-DPC Play distribution must be confirmed with Google before it is relied on.
+The core policy, certificate, sync, SSE and Keystore paths require no Google libraries. A device without Play Services loses only the Google-backed providers. Software remains separate from policy: a software item selects a distribution provider, and its install commands and observed package state are reported to the server. Managed Google Play and self-hosted APK are two providers behind that boundary, not two policy schemas. Google's EMM programme and zero-touch approvals are external prerequisites for enabling these adapters in production. The adapters are implemented now, behind configuration that defaults to off; approval is not a prerequisite for building or testing them.
 
 ### Missing capabilities are explicit failures
 
-The engine reports device capabilities such as Play Services and Play Store, and the server tracks whether the tenant has a Managed Google Play enterprise binding and whether the EMM adapter is enabled. Google adapter code is isolated from the core path so a device without the libraries can still start, enrol and manage policies; no Google class is loaded unless the capability and configuration are both present.
+The engine reports device capabilities such as Play Services and Play Store, and the server tracks whether the tenant has a Managed Google Play enterprise binding and whether the Google adapter is enabled. The adapter is disabled by default on every deployment until an operator configures the Google integration and its credentials. While it is disabled, a Play-backed item fails with `managed_google_play_unavailable` even on a device that has Play Services, exactly as it does when a required integration is absent. Google adapter code is isolated from the core path so a device without the libraries can still start, enrol and manage policies; no Google class is loaded unless the capability and configuration are both present.
 
 A software item names its provider explicitly. If it requires Managed Google Play and the device lacks Play Services, or the tenant has no working Play binding, neither the server nor the engine substitutes another provider. The item finishes in an unsupported or failed state with a stable reason such as `play_services_missing` or `managed_google_play_unavailable`, naming the item and telling the administrator to deploy a self-hosted APK for that device. It is never reported as converged, while unrelated software and policies continue. Switching to an APK is an explicit change to what is deployed, not an automatic fallback.
 
@@ -344,7 +345,7 @@ The engine's SQLite store holds manifest and declaration cache, status, facts, s
 3. **Rust engine and server management.** Manifest cache and sync, status, fact monitoring, unenroll queue and per-device user-unenroll setting, engine persistence, admin endpoints and CLI. The engine is exercised with a fake platform before JNI exists.
 4. **Android shell, one mode at a time.** Compose, JNI bridge, DPM adapter, Keystore signer, Rust TLS client and SSE, administrator provisioning first with device owner, then work-profile provisioning and profile rules. Direct APK hosting and self-updates belong here.
 5. **In-app enrollment.** DNS discovery, well-known endpoint, enrollment auth sessions, WebView and callback handling, PKCE, `mattrax://enroll`, and the platform limitation checks around role granting.
-6. **Background and platform breadth.** Foreground service lifecycle, WorkManager, boot and network triggers, then zero-touch and Managed Google Play adapters with capability detection and explicit unsupported results on devices or tenants without them. Each Google integration starts only after the external partner setup exists.
+6. **Background and platform breadth.** Foreground service lifecycle, WorkManager, boot and network triggers, then zero-touch and Managed Google Play adapters with capability detection and explicit unsupported results on devices or tenants without them. Build and test the adapters now with the integration disabled by default; enable them per deployment when Google approval and credentials are available.
 7. **Policy breadth and software.** More setting families, software providers, app status, pre-rollout capability warnings and any attestation.
 
 ## Limits worth keeping visible
@@ -366,14 +367,13 @@ The engine's SQLite store holds manifest and declaration cache, status, facts, s
 - 90-day device certificates, renewal at 60 days, and a 90-day expired-certificate grace only on the renewal listener.
 - The device protocol is declaration- and manifest-based, with device-side conditions and status reported when it changes.
 - User unenroll is allowed by default. A per-device endpoint and CLI command outside deployments can restrict unenroll to server-initiated only.
-- Conflicting active settings combine to the most restrictive value where the setting defines one. Settings without such an order are reported as conflicts. The initial list of those families is above.
+- Conflicting active settings combine to the most restrictive value where the setting defines one. Wi-Fi and CA sets and delegated DPM grants union; always-on VPN, proxy and update schedules conflict; allowlists intersect (an empty intersection conflicts) and denylists union; known app and system keys use their defined join and unknown differing keys conflict.
 - For now any authenticated account can approve an enrollment; enrollment permissions are a recorded follow-up.
-- The Android Management API is not used. Managed Google Play apps use the Play EMM APIs with our DPC only when Play Services, a tenant enterprise binding and EMM access are available. Otherwise affected software fails visibly and requires a self-hosted APK deployment. Self-hosted APKs and the core work without Google Play Services.
+- The Android Management API is not used. Managed Google Play apps use the Play EMM APIs with our DPC only when Play Services, a tenant enterprise binding, EMM access and the server integration are enabled. The Google adapters are implemented but disabled by default until Google approval and credentials exist. While disabled, affected software fails visibly and requires a self-hosted APK deployment. Self-hosted APKs and the core work without Google Play Services.
 - Direct server connection with SSE and no Firebase. The persistent Android component is only the foreground service and Rust runtime; sync and policy work use normal HTTP.
 - Android 11 and later as the baseline for QR work-profile and device-owner flows.
 
 ## Follow-ups and external prerequisites
 
-- Work through the setting families whose values have no most-restrictive order (the table under “Conditions and combining settings”), then freeze the registry with a join or conflict rule for every setting.
 - Add enrollment authorization and roles. Until then any authenticated account can approve an enrollment.
-- Confirm with Google that Mattrax can join the Android Enterprise EMM programme with a custom DPC and obtain Play EMM API access, and that it can join the zero-touch partner programme. These approvals are outside the codebase; failure of the Play EMM approval would leave only self-hosted APK distribution, while the core protocol and policy engine remain unaffected.
+- Oscar is seeking Google approval for the Android Enterprise EMM programme, Play EMM API access and the zero-touch partner programme. This is not a code blocker: the adapters are implemented and shipped disabled until approval and credentials exist. Failure of an approval would leave only self-hosted APK distribution, while the core protocol and policy engine remain unaffected.
