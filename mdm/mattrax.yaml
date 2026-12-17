@@ -15,6 +15,22 @@ tenant:
       - repository: mattrax/codeops
         # ref: refs/heads/main # optional; any ref when omitted
 
+  # authentication:
+  #   - mode: saml
+  #     saml:
+  #       identity_provider:
+  #         type: azure_ad
+  #         entity_id: "https://sts.windows.net/azure-tenant-id/"
+  #         sso_url: "https://login.microsoftonline.com/azure-tenant-id/saml2"
+  #         certificate: !Secret "acme-azure-signing-cert"
+  #   - mode: saml
+  #     saml:
+  #       identity_provider:
+  #         type: google_workspace
+  #         entity_id: "google.com"
+  #         sso_url: "https://accounts.google.com/o/saml2/idp?idpid=example"
+  #         certificate: !Secret "globex-google-signing-cert"
+
 accounts:
   # We need to forbid removing yourself as that would kick you.
   - name: Oscar Beaumont

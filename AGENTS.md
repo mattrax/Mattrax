@@ -19,8 +19,8 @@ Items marked **Open** still need a decision.
 
 - **Tenant**: one organisation managed by Mattrax. A tenant has its own configuration, devices and deployments. Each tenant is configured by one repository. Mattrax Cloud hosts many tenants, and people can create them without help. A self-hosted server usually has one tenant. A tenant is created with `mttx init`, and its repository is linked by the `tenant.id` and `tenant.server` written into `mattrax.yaml`.
 - **Configuration**: the files in a tenant's repository. They describe the desired state of the tenant, including organisation settings, accounts, policies, software and groups.
-- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account signs in once with a code sent to its email, and that login gives access to every tenant whose active configuration lists the email. Only accounts can approve or promote deployments.
-- **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant.
+- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account authenticates either through SSO (SAML or OIDC) from a tenant-linked identity provider, or as a Mattrax account stored in the database using passkeys and email sign-in codes. A login gives access to every tenant whose active configuration lists the email. Only accounts can approve or promote deployments.
+- **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant. Users authenticate only through SAML SSO from a tenant-linked identity provider.
 - **Device**: an endpoint managed by Mattrax.
 - **Enrollment**: the process that gives a device an identity and a management channel.
 - **Group**: a set of devices or users. Groups decide which policies and software apply to which devices.
@@ -29,7 +29,7 @@ Items marked **Open** still need a decision.
 - **File**: a binary asset that configuration references, such as an installer, icon or certificate. Files are stored by content hash.
 - **Secret**: a sensitive value that configuration refers to by name. The value never goes into the repository. It is provided when a deployment is created and stored encrypted.
 - **Deployment**: an immutable snapshot of configuration, its files and its secrets. A deployment is planned, approved and then rolled out to devices. Rolling back means rolling out an earlier deployment.
-- **API token**: a credential that gives a client access to one tenant's API. A tenant's first token is returned when it is created. More are made with `mttx token create` or exchanged from a GitHub Actions OIDC token. Only a hash of the token is stored. Creating a tenant itself needs the server's admin token (`MATTRAX_ADMIN_TOKEN`), which is a server setting, not a concept.
+- **API token**: a short-lived, scoped credential that lets a client call the API for an account. Clients get API tokens through OAuth: the official web, CLI and desktop clients and third-party clients all use the same flow, and a refresh token renews them. A tenant created with the server admin token returns an initial OAuth grant for its owner, so the operator can start without email sign-in. CI authenticates with a GitHub Actions OIDC token instead. Only a hash of each token is stored. There are no long-lived personal tokens. Creating a tenant itself needs the server's admin token (`MATTRAX_ADMIN_TOKEN`), which is a server setting, not a concept.
 
 Do not introduce new concepts without approval. Document every approved concept here.
 

@@ -1,356 +1,286 @@
 # Mattrax Auth Overhaul Plan
 
-**Status:** Draft — decisions from 2026-12-17 incorporated (updated with scope/RBAC, DCR, HMR and SAML decisions)  
-**Scope:** Replace the custom auth API/flow with a generic OAuth 2.1 authorization server, add a hosted login/OAuth UI, and unify CLI, desktop, web, Android/Windows enrollment and custom clients on standard OAuth.
+**Status:** Draft. Revised 2026-12-17 after a simplification audit.
+**Scope:** Replace the custom auth API with a standard OAuth 2.1 authorization server, add a hosted login/consent UI, and move CLI, desktop, web and custom clients onto OAuth. Android/Windows enrollment uses the same sign-in but not OAuth tokens.
 
-> All blocking decisions are settled; deferred items are listed in section 5. Approved concepts are recorded in `AGENTS.md`.
+Work is split into two parts that ship independently:
+
+- **Part A: Ruse static assets and UI foundations.** pnpm workspace, `packages/ui`, the `apps/mattrax/web` app with the important login UI ported, and `ruse-static`. No auth behaviour changes.
+- **Part B: Auth.** OAuth, RBAC, login methods, enrollment, SSO and the hard cutover.
 
 ---
 
-## 0. Decisions taken (2026-12-17)
+## 0. Decisions
 
 | Area | Decision |
 | --- | --- |
-| Sign-in methods | **Email code + SSO + passkeys.** Administrators can be local database accounts using passkeys + email code, or SSO-backed through a tenant-linked IdP. Users are **only ever SSO'd using SAML** from a tenant-linked IdP. |
-| User model | Users are not local Mattrax accounts. They exist only through a tenant-linked IdP SAML identity. Documented in `AGENTS.md`. |
-| Enrollment tie choice | Admin chooses after login, on a **separate enrollment screen** (likely the OAuth `redirect_uri` target) that then talks back to the device's MDM webview on Windows/Android. This keeps enrollment policy decoupled from generic OAuth. Eligibility rules for which users may enroll are **deferred**; keep a policy/permission hook. |
-| Account/user purpose | Prefer spec-compatible OAuth mechanisms. A namespaced `mattrax_principal=account|user|either` constraint is acceptable alongside scopes and resource indicators; do not hard-code Mattrax policy into the generic OAuth core. (Typo fixed: `mattrax`.) |
-| SSO | Per-tenant SSO configured in tenant YAML with `!Secret`, plus email-domain/tenant lookup and a server-env fallback for self-hosted. **SAML 2.0 is required for users** (and supported for SSO-backed admins); OIDC remains supported for tenant IdPs/admins. |
-| Client model | **Built-in official clients + CIMD (URL `client_id`) + open DCR (RFC 7591).** Client identity/source is recorded on tokens, grants and audit events so administrators can trace which client was used. CIMD supports private/local metadata URLs via server configuration. |
-| CLI/headless flow | **Loopback authorization code + PKCE AND device authorization grant (RFC 8628)** from the start. |
-| Tokens & scopes | **Opaque database-backed access tokens.** Build an **RBAC-style permission system for every API endpoint**; group/action permissions are the OAuth scopes. **Hybrid resource binding:** account tokens use the server API resource (tenant access checked per request), enrollment/user tokens are bound to a specific tenant/enrollment session. |
-| Rust/Ruse | Use a vetted Rust OAuth 2.1 protocol core behind a thin Mattrax adapter. Add `ruse-static` now; upstream generic OAuth helpers into Ruse only after Mattrax proves the shapes. |
-| Legacy auth | **Hard cutover; drop personal API tokens.** Replace `/auth/*` before launch, migrate CLI/Android/Windows; use OAuth refresh/device grants for automation and GitHub OIDC for CI. |
-| UI | Move **all of `packages/ui`**; build `apps/mattrax/web` as a trimmed **auth/OAuth-only** Solid 2 CSR + Tailwind 4 app using the same Vite Plus toolchain as `main`. Vite full bundle builds export to disk and are embedded in production. |
-| Dev serving | Vite dev server (including its HMR WebSocket) is the browser origin in development, proxying API/OAuth/protocol routes to `mattrax serve`. `mattrax serve` reads built `dist/` from disk in debug and embeds it in production; ETag/caching applies to served assets. |
+| Sign-in methods | **Email code, passkeys and SSO.** Accounts sign in with passkeys, email code or a tenant-linked IdP. Users sign in **only** with SAML from a tenant-linked IdP. |
+| User model | Users are not local Mattrax accounts. They exist only as a tenant IdP SAML identity. Documented in `AGENTS.md`. |
+| Who gets tokens | **Only accounts get OAuth tokens.** Users never hold tokens in this pass. Enrollment approval is an authorization-server page that uses the browser session, not an OAuth client. There is no principal-type parameter, no `authorization_details` and no tenant- or enrollment-bound tokens. |
+| Enrollment | The device's enrollment start returns a URL to `/enroll/{session}` on the authorization server. The person signs in (account: passkey/email code/SSO; user: SAML), then approves on a dedicated enrollment screen that redirects back to the device's MDM webview/callback. Eligibility rules for which users may enroll are **deferred**; keep a policy hook. |
+| SSO | Per-tenant SSO in tenant YAML with `!Secret`, plus a server-env fallback for self-hosted. **SAML 2.0 is required for users** and supported for accounts. OIDC is supported for accounts. An SSO login only grants access to tenants that trust the issuing IdP (see 3.5). |
+| Client model | **Built-in official clients, CIMD (URL `client_id`) and open DCR (RFC 7591).** The client is recorded on the session/grant so administrators can trace which client was used. CIMD documents are cached in memory with a short TTL; private/local metadata URLs are allowed only by server setting. |
+| CLI/headless flow | **Loopback authorization code + PKCE and the device authorization grant (RFC 8628)** from the start. |
+| Tokens & scopes | **Opaque, database-backed access tokens** for the server API (`/api/v1`). **RBAC with full group:action scopes on every API endpoint.** The required scope is declared on the endpoint definition and is mandatory, so unmapped endpoints cannot compile. Tenant membership is checked per request. |
+| Rust/Ruse | Use a vetted Rust OAuth 2.1 protocol crate behind a thin Mattrax adapter. Ruse gains `ruse-static` (Part A) and per-endpoint security/scope requirements (Part B, see 3.8). |
+| Legacy auth | **Hard cutover; drop personal API tokens.** Replace `/auth/*`, migrate CLI/Android/Windows. Automation uses OAuth refresh/device grants; CI keeps GitHub Actions OIDC. Admin-mode `createTenant` returns an OAuth grant for the owner instead of a personal token. |
+| UI | Move **all of `packages/ui`**. Build `apps/mattrax/web` as an auth-only Solid 2 CSR + Tailwind 4 app on the same Vite Plus toolchain as `main`. The production build is exported to disk and embedded in the binary. |
+| Dev serving | The Vite dev server (with its HMR WebSocket) is the browser origin in development and proxies API/OAuth/protocol routes to `mattrax serve`. `mattrax serve` reads built `dist/` from disk in debug builds and embeds it in release builds, with ETag/caching on served assets. |
 
 ---
 
 ## 1. Goals
 
-- Make OAuth the public authentication/authorization interface for Mattrax.
-  - Official clients (web, CLI, desktop, Android/Windows enrollment) use the same flow as third-party clients.
-  - Clients obtain scoped tokens from standard OAuth endpoints rather than bespoke Mattrax auth endpoints.
-- Support **dynamic clients without prior registration** using a URL `client_id` and a Client ID Metadata Document (CIMD), plus RFC 7591 dynamic client registration and built-in official clients.
-- Build an **RBAC-style permission system for all API endpoints**, with group/action permissions as OAuth scopes.
-- Support **Mattrax administrators** (local DB accounts using passkeys + email code, or SSO-backed) and **Mattrax users** (SAML SSO-only tenant IdP identities used during enrollment/future user flows) as distinct principals with different capabilities.
-- Keep email codes and add passkeys for local administrator accounts; add SAML 2.0 (and OIDC where configured) SSO for users/administrators via tenant YAML.
-- Support **hybrid resource binding**: server API tokens for normal account clients and tenant/enrollment-bound tokens for enrollment/user flows.
-- Replace Android enrollment's bespoke HTML/HMAC pages with OAuth + a decoupled enrollment verification screen, and avoid adding another custom auth system for Windows enrollment.
-- Move login/auth UI to `apps/mattrax/web` using Solid v2 + Tailwind while keeping all shared components in `packages/ui`.
-- Serve the web UI from the Rust server: filesystem in development, embedded in production, with correct ETag/cache headers via reusable Ruse helpers.
+- OAuth is the public authentication/authorization interface for Mattrax. Official clients (web, CLI, desktop) use the same flow as third-party clients.
+- Support dynamic clients without prior registration through CIMD, plus RFC 7591 dynamic client registration and built-in official clients.
+- RBAC on every API endpoint, with group:action permissions as OAuth scopes, declared where the endpoint is defined.
+- Accounts (passkeys, email code or SSO) and users (SAML only) are distinct; users can never reach admin capabilities.
+- Replace Android enrollment's bespoke HTML/HMAC pages with the shared sign-in and one enrollment screen, reused for Windows.
+- Move the login UI to `apps/mattrax/web` (Solid 2 + Tailwind 4) with shared components in `packages/ui`.
+- Serve the web UI from the Rust server with correct ETag/cache headers through reusable Ruse helpers.
 
 ### Non-goals (for this pass)
 
-- Rebuilding the full Mattrax dashboard in `apps/mattrax/web`; that app contains only login, passkey setup, OAuth consent/device-flow, enrollment and error screens.
+- Rebuilding the dashboard in `apps/mattrax/web`. It contains only login, passkey registration, consent, device-flow, enrollment and error screens.
 - Replacing GitHub Actions OIDC for CI.
-- Full user directory/SCIM sync and enrollment eligibility rules for users (deferred; keep a policy/permission hook).
-- Keeping compatibility shims for the old auth endpoints or personal API tokens.
+- Tokens for users, user directory/SCIM sync and user enrollment eligibility rules.
+- Compatibility shims for the old auth endpoints or personal API tokens.
 
 ---
 
-## 2. Current State (what exists today)
+## 2. Current State
 
 ### 2.1 API auth today
 
 Defined in `crates/api/src/lib.rs` and implemented in `crates/api-backend/src/`:
 
-- Email-code login:
-  - `POST /auth/login` → `202 { login_id, expires_at }`; sends a six-digit code.
-  - `POST /auth/login/{login_id}/verify` → `201 NewSession` with access + refresh tokens.
-- Session tokens:
-  - `POST /auth/refresh` rotates refresh tokens and detects reuse.
-  - `POST /auth/logout` revokes the session by refresh token.
-  - `GET /auth/session` returns the account and token metadata.
-- Personal tokens:
-  - `GET/POST /auth/tokens`, `DELETE /auth/tokens/{id}`.
-- Caller resolution in `crates/api-backend/src/auth.rs`:
-  - `authenticate_account` accepts opaque `mttx_at_*` access tokens or `mttx_pt_*` personal tokens.
-  - `authenticate_tenant` accepts account tokens + `tenant_accounts` membership, or GitHub Actions OIDC JWTs.
-  - `authenticate_admin` checks the server admin token.
-- Storage in `crates/depot-*/migrations/0001_init.sql`:
-  - `logins`, `sessions`, `refresh_tokens`, `api_tokens`, `tenant_accounts`, `deployment_accounts`.
-- The Android enrollment HTML pages in `crates/api-backend/src/android_pages.rs` duplicate the email-code flow and use an HMAC `approval_token` bound to the enrollment session/state. `management.rs` already has PKCE-like device binding and browser approval for enrollment sessions.
-- There are no passkeys/WebAuthn tables or endpoints, no browser cookie session and no OAuth protocol surface yet.
+- Email-code login: `POST /auth/login` → `202 { login_id, expires_at }`; `POST /auth/login/{login_id}/verify` → `201 NewSession`.
+- Sessions: `POST /auth/refresh` (rotation with reuse detection), `POST /auth/logout`, `GET /auth/session`.
+- Personal tokens: `GET/POST /auth/tokens`, `DELETE /auth/tokens/{id}`. Admin-mode `createTenant` returns an `owner_token` personal token.
+- Caller resolution in `crates/api-backend/src/auth.rs`: `authenticate_account` (access or personal token), `authenticate_tenant` (account token + `tenant_accounts`, or GitHub Actions OIDC), `authenticate_admin` (server admin token).
+- Storage in `crates/depot-*/migrations/0001_init.sql`: `logins`, `sessions`, `refresh_tokens`, `api_tokens`, `tenant_accounts`, `deployment_accounts`. Accounts have no table of their own; they are emails from active configuration.
+- `crates/api-backend/src/android_pages.rs` duplicates the email-code flow and uses an HMAC `approval_token`. `management.rs` already binds the device to the enrollment session with PKCE-like state and browser approval.
+- No passkeys, browser cookie session or OAuth surface yet.
 
 ### 2.2 Existing UI on `main`
 
-`https://e.mattrax.app/login` is implemented in `main` at `apps/web/src/routes/login.tsx` (and `verify-email.tsx`):
-
-- Solid v2 (`solid-js@2`, `@solidjs/web`, `@solidjs/router@2`), Tailwind v4, Vite Plus, shared `packages/ui`.
-- `packages/ui` contains the Mattrax design system: tokens in `src/styles.css`, primitives like Button, Input, Card, Alert, Spinner, icons, etc., built on `@ui-sdk/core` + `@ui-sdk/solid`.
-- The existing login screen is email-first + passkey/SSO, with a centered `max-w-sm` layout and brand logo. Passkey UI and flows can be ported and adapted.
+`apps/web/src/routes/login.tsx` (and `verify-email.tsx`) on `main`: Solid 2, Tailwind 4, Vite Plus and the shared `packages/ui` design system (`@ui-sdk/core` + `@ui-sdk/solid`). Email-first login with passkey/SSO in a centered `max-w-sm` layout.
 
 ### 2.3 Static serving today
 
-- `apps/mattrax/src/commands/serve.rs` has a hardcoded `favicon.ico` endpoint (embedded with `include_bytes!`).
-- Ruse already has ETag/conditional-GET logic for generated docs in `ruse-openapi` (`conditional.rs`, `ui.rs`), but no general static-asset helper.
-- There is no frontend build or pnpm workspace in the Rust codebase yet.
+`apps/mattrax/src/commands/serve.rs` serves a hardcoded `favicon.ico`. `ruse-openapi` has ETag/conditional-GET logic (`conditional.rs`, `ui.rs`) for docs only. No frontend build or pnpm workspace in this repository.
 
 ---
 
 ## 3. Target Architecture
 
-### 3.1 Roles and vocabulary
+### 3.1 Vocabulary
 
 | Term | Meaning |
 | --- | --- |
-| **Authorization server (AS)** | The Mattrax server's OAuth endpoints, hosted login UI and consent/approval screens. |
-| **Resource server** | The Mattrax HTTP API under `/api/v1` (validates bearer access tokens). |
-| **OAuth client** | Anything obtaining tokens: official web/CLI/desktop/Android/Windows apps and third-party clients. |
-| **Mattrax account** | A tenant administrator listed in `accounts:`. Authenticates via tenant-linked SSO **or** a local DB account with passkeys + email sign-in code. Can administer tenants and approve/promote deployments. |
-| **Mattrax user** | A person managed by a tenant. Authenticates **only** via SSO from a tenant-linked IdP; never has local credentials. Used during enrollment/future user flows. Must never get admin capabilities. |
-| **Principal type** | `account` or `user`; carried in authorization grant/token and enforced by the resource server. |
-| **CIMD** | Client ID Metadata Document: a JSON document at an HTTPS URL used directly as `client_id` (IETF draft `draft-ietf-oauth-client-id-metadata-document`, not yet an RFC as of late 2026). |
+| **Authorization server (AS)** | The Mattrax server's OAuth endpoints, hosted login UI, consent, device and enrollment screens. |
+| **Resource server** | The HTTP API under `/api/v1`. Validates opaque bearer tokens. Same process as the AS. |
+| **OAuth client** | Anything obtaining tokens: built-in web/CLI/desktop clients, CIMD clients and DCR clients. |
+| **Account** | Administrator listed in `accounts:`. Holds OAuth tokens. |
+| **User** | Person managed by a tenant. SAML only. Has a browser session during enrollment; never holds OAuth tokens in this pass. |
+| **Browser session** | AS cookie session for a signed-in account or user. Separate from OAuth grants. |
+| **CIMD** | Client ID Metadata Document (`draft-ietf-oauth-client-id-metadata-document`): a JSON document whose HTTPS URL is the `client_id`. |
 
 ### 3.2 Protocol surface
 
-Implement **OAuth 2.1 profile** semantics (authorization code + mandatory PKCE S256, no implicit/ROPC, exact redirect URI matching, rotating refresh tokens), exposing standard OAuth endpoints:
+OAuth 2.1 profile: authorization code with mandatory PKCE S256, no implicit/ROPC, exact redirect URI matching (RFC 8252 loopback port rule for native clients), rotating refresh tokens, `iss` in authorization responses (RFC 9207).
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata: issuer, endpoints, `response_types_supported: ["code"]`, `grant_types_supported`, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported`, `scopes_supported`, `client_id_metadata_document_supported: true`, `registration_endpoint`. |
-| `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata for `/api/v1`; send `WWW-Authenticate: Bearer resource_metadata="..."` on 401. |
-| `GET /oauth/authorize` | Validates client, redirect URI, response type, PKCE, scopes, resource and Mattrax parameters. Creates a pending authorization request and sends the browser to the SPA login/consent screens. Returns OAuth errors only to a validated redirect URI. |
-| `POST /oauth/token` | Form-encoded token endpoint. Supports `authorization_code` + PKCE, `refresh_token` rotation and `urn:ietf:params:oauth:grant-type:device_code`. |
-| `POST /oauth/revoke` | RFC 7009 revocation, ownership-checked, idempotent. |
-| `POST /oauth/introspect` | RFC 7662; useful for any future resource server/client validation. |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata, including `scopes_supported` (generated from the endpoint scope declarations), `client_id_metadata_document_supported: true` and `registration_endpoint`. |
+| `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata for `/api/v1`. 401s send `WWW-Authenticate: Bearer resource_metadata="..."`. |
+| `GET /oauth/authorize` | Validates client, redirect URI, PKCE and scopes; stores an `oauth_requests` row; sends the browser to the SPA. Errors go only to a validated redirect URI. |
+| `POST /oauth/token` | `authorization_code` + PKCE, `refresh_token` rotation, `urn:ietf:params:oauth:grant-type:device_code`. |
+| `POST /oauth/revoke` | RFC 7009, ownership-checked, idempotent. |
 | `POST /oauth/device_authorization` | RFC 8628 device grant for CLI/SSH/headless clients. |
-| `POST /oauth/register` | RFC 7591 dynamic client registration (public clients, rate-limited and policy-controlled). Also optionally RFC 7592 client configuration read/update if needed. |
+| `POST /oauth/register` | RFC 7591 open registration of public clients. Rate-limited and capped. |
 
-Bearer token handling in `/api/v1` stays opaque-token based; token records gain `client_id`, `principal_type`, `scopes`, `resource`, and grant/session family metadata.
+There is no introspection endpoint: the only resource server is the AS itself. Add RFC 7662 later if a separate resource server appears.
 
-#### Client identification: built-in + CIMD + DCR
+Every token is an account token for the server API. Tenant access is checked per request against `tenant_accounts`, so one login works across every tenant that lists the email.
 
-- **Built-in official clients**: static IDs and policies seeded in the server binary for Mattrax web, CLI, desktop, Android and Windows enrollment. These work on self-hosted servers without depending on `mattrax.app` being reachable, and allow loopback redirects with ephemeral ports per RFC 8252.
-- **URL `client_id` / CIMD** for custom clients: the authorization server fetches and validates the metadata document on first use, then caches it:
-  - HTTPS only, userinfo/fragment forbidden, path required, optional port; exact string comparison of `client_id` with the fetched URL (no normalization).
-  - Fetch: short timeout, no redirects, size cap, JSON content-type, validate required fields and redirect URIs.
-  - SSRF protection: resolve DNS and reject loopback/private/link-local/metadata addresses by default; pin/validate resolved address; re-check on revalidation. Private/local metadata URLs are allowed when the server is explicitly configured to permit them (self-hosted/dev).
-  - Cache with ETag/TTL; revalidate before relying on changed redirect URIs; snapshot metadata used for consent/audit.
-  - Metadata: `client_id`, `client_name`, `client_uri`, `logo_uri`, `redirect_uris`, `grant_types`, `response_types`, `token_endpoint_auth_method`, `scope`.
-- **Dynamic Client Registration (RFC 7591)**:
-  - `POST /oauth/register` is enabled and open: creates a stored public client with a generated `client_id`; validate exact redirect URIs, forbid dangerous schemes except native custom schemes/loopback HTTP, rate-limit by IP and cap registrations to limit abuse.
-  - Confidential clients can be deferred; public clients with PKCE are the primary target. Store client metadata in `oauth_clients` (separate from CIMD cache).
-  - Every token, grant and authorization request records the client id plus a metadata snapshot and source (`built-in`, `cimd`, `dcr`); audit events include the client so administrators can trace which client obtained or used a token. Admin visibility/revocation of clients and grants can build on this.
+#### Clients
 
-#### Authorization request parameters and Mattrax-specific purpose
+- **Built-in official clients:** constants in the binary for web, CLI and desktop. Work on self-hosted servers without reaching `mattrax.app`. Native clients may use loopback redirects with ephemeral ports. Built-in clients skip the consent screen.
+- **CIMD clients:**
+  - `client_id` must be HTTPS with a path, no userinfo or fragment, compared as an exact string to the fetched URL.
+  - Fetch with a short timeout, no redirects, a size cap and a JSON content type. Validate required fields and redirect URIs.
+  - SSRF protection: resolve DNS and reject loopback/private/link-local/metadata addresses, and connect to the checked address. A server setting allows private/local URLs for self-hosted/dev.
+  - **In-memory cache with a short TTL.** No ETag revalidation. The metadata used is snapshotted onto the `oauth_requests` row for consent and onto the session for tracing.
+- **DCR clients:** `POST /oauth/register` creates a public client (PKCE required) in `oauth_clients`. Validate exact redirect URIs; allow only HTTPS, native custom schemes and loopback HTTP. Rate-limit by IP and cap the total registrations. Confidential clients are deferred.
+- Third-party clients (CIMD and DCR) see the consent screen on every authorization; there is no remembered consent.
 
-Standard parameters: `response_type=code`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256`, optionally `resource` (RFC 8707), `login_hint`, `prompt`.
+#### Authorization request parameters
 
-Mattrax needs to distinguish whether auth is for an **account** or a **user**:
+Standard only: `response_type=code`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256`, optional `login_hint` and `prompt`. No Mattrax extensions and no `resource`/`authorization_details`: there is one resource and one principal type for tokens.
 
-- Prefer standard OAuth where possible:
-  - Keep standard `scope` for permissions.
-  - Use RFC 8707 `resource` for audience/tenant binding.
-  - Use RFC 9396 `authorization_details` if structured principal/tenant/enrollment details fit cleanly.
-  - Where SDK/client compatibility needs a simple parameter, accept a namespaced `mattrax_principal=account|user|either` (spelled `mattrax`) as an extension.
-- Default: `account` for normal API clients. CLI/dashboard/built-in official clients are restricted to `account`.
-- Enrollment accepts either principal type depending on enrollment mode; the server rejects requests not allowed by client/scope policy and shows the resulting principal type on the consent/verification screen.
-- Tokens always carry `principal_type`; admin API guards require `account` and `tenant_accounts` membership (except explicitly user-scoped endpoints).
-- **Hybrid resource binding:** normal account/dashboard/CLI tokens use the server API resource (`https://<server>/api/v1`) and the API keeps checking `tenant_accounts` per request so one login works across accessible tenants. Enrollment and user tokens are narrowed to the specific tenant/enrollment-session resource.
+#### RBAC and scopes
 
-#### RBAC, permissions and scopes
+- Full group:action permission names are the OAuth scopes: `account:read`, `tenants:read`, `tenants:write`, `deployments:read`, `deployments:write`, `deployments:approve`, `deployments:promote`, `secrets:read`, `secrets:write`, `files:read`, `files:write`, `devices:read`, `devices:manage`, `enrollments:create`, plus `offline_access` for refresh tokens.
+- Roles are defined in code. The initial role is **administrator** (every account listed in a tenant's configuration). The role → permission map is extensible so finer roles can be added later, including from tenant configuration, without renaming scopes.
+- **Every `/api/v1` endpoint declares its required scope on its definition in `crates/api`.** Declaring a scope, or explicitly marking the endpoint as public or admin-token, is mandatory, so an unmapped endpoint does not compile. The same declaration feeds the OpenAPI security requirements and `scopes_supported`. See 3.8 for the Ruse design.
+- Effective access = role permissions ∩ granted token scopes ∩ tenant membership. Approve/promote require a Mattrax account token; GitHub Actions OIDC callers keep their existing restrictions.
+- Consent screens show scopes in human terms.
 
-- Build a general RBAC-style permission system covering **every** `/api/v1` endpoint; unmapped endpoints fail closed.
-- Permission identifiers are group/action scopes, e.g. `account:read`, `tenants:read`, `deployments:read`, `deployments:write`, `deployments:approve`, `deployments:promote`, `secrets:read`, `secrets:write`, `files:read`, `files:write`, `devices:read`, `devices:manage`, `enrollments:create`, `enrollments:authorize`, plus `offline_access` for refresh tokens.
-- Initial roles:
-  - **Administrator / account** roles per tenant grant the permissions needed for tenant administration; approve/promote and account/tenant management remain account-only.
-  - **User / enrollment** roles grant only enrollment/user-scoped permissions and never admin permissions.
-  - Keep role → permission mappings extensible so finer-grained roles can be added later without changing OAuth scope names.
-- OAuth scopes use these permission names. Effective token access is the intersection of tenant membership + role permissions + requested/granted scopes + principal type/resource binding. Consent screens and clients display scopes in human terms.
-- Define and test an explicit endpoint → required permission mapping for every route.
+#### Authorization-server UI API
 
-#### Authorization-server UI endpoints
+A small cookie-authenticated JSON API for the SPA. It is not part of the public client API. CSRF-protected on every POST.
 
-The SPA needs a small cookie-authenticated JSON API internal to the AS, not the public client API:
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /auth/session`, `DELETE /auth/session` | Current browser session; logout. |
+| `POST /auth/email/start`, `POST /auth/email/verify` | Email code (accounts only). Reuses `logins`. |
+| `POST /auth/passkey/options`, `POST /auth/passkey/verify` | WebAuthn options/verify with `mode=login|register` (accounts only; register requires a session). |
+| `GET /auth/sso/{provider}/start`, SAML ACS, OIDC callback | Tenant IdP sign-in. |
+| `GET /auth/requests/{id}`, `POST /auth/requests/{id}` | Pending OAuth request context (client, redirect host, scopes, signed-in identity) and approve/deny. A device-flow user code resolves to the same request id, so consent and device approval share these endpoints. |
+| `GET /enroll/{session}/context`, `POST /enroll/{session}` | Enrollment context and decision (see 3.4). |
 
-- Account sign-in: email code start/verify/resend; passkey WebAuthn begin/finish (login + registration); SSO start/callback; set/read/clear AS browser session cookie; logout.
-- Authorization request context: sanitized client metadata, scopes, tenant, principal options and enrollment details for a pending request.
-- Authorization decision: approve/deny and return the redirect target; CSRF-protected.
-- Device-flow user-code approval.
-- Enrollment-specific endpoint(s) for the separate enrollment screen (tie-to-user vs tenant, device approval) if not already covered by the enrollment session API.
+The old `/auth/login`, `/auth/login/{id}/verify`, `/auth/refresh`, `/auth/logout` and `/auth/tokens` endpoints are removed. `GET /api/v1/me` returns the current identity and token info.
 
-The old public auth endpoints (`/auth/login`, `/auth/login/{id}/verify`, `/auth/refresh`, `/auth/logout`, `/auth/session`, `/auth/tokens`) are removed/replaced by OAuth endpoints plus a resource endpoint such as `GET /api/v1/me` for current identity/token info. Personal API tokens are dropped.
+### 3.3 Screens
 
-### 3.3 Login and OAuth verification screens
+Port the visual style of `main`'s login page:
 
-Port the visual style from `main`'s login page into `apps/mattrax/web` and add the screens required by the new flow:
+- **`/login`:** email first. Accounts get passkey sign-in (including conditional UI) or an email code. If the email's tenants have SSO, offer it. Users only reach SAML.
+- **Email code:** six-digit input, resend, attempts-left/expired errors, `autocomplete="one-time-code"`.
+- **Passkey registration:** prompt after login for accounts. Passkey list/remove belongs in the dashboard later.
+- **SSO redirect:** "Redirecting to …" with retry/change-email recovery.
+- **Consent / device approval (one screen):** client name, logo, exact redirect origin, scopes, signed-in identity, a warning for CIMD/DCR clients; Approve/Deny. Device flow adds user-code entry in front of it.
+- **Enrollment:** tenant name, device platform/mode, key fingerprint, signed-in identity; accounts choose tenant-owned or a specific user; users enroll for themselves.
+- **Error:** invalid/expired requests, logout and session expiry. Never redirects to an unvalidated `redirect_uri`.
 
-- **`/login`** — email-first entry, brand logo, accessible errors. Resolves what kind of identity the email/tenant context refers to:
-  - **Local Mattrax administrator account:** passkey sign-in (including conditional/discoverable UI from `main`) or email six-digit code.
-  - **SSO-backed administrator or user:** redirect/show tenant-linked IdP. SSO-backed administrators use the tenant IdP; users **only** authenticate via SAML SSO and never get email-code/passkey login.
-  - **SSO provider selection** if domain/tenant context is ambiguous.
-- **Email code verification** — six-digit code input, resend, attempts-left/expired errors, `autocomplete="one-time-code"`.
-- **Passkey setup/manage** — post-login registration of a passkey for local administrator accounts (and passkey list/remove if included in auth screens); copy relevant pieces from `main`'s auth UI without porting dashboard pages.
-- **SSO redirect/error** — “Redirecting to …” state with retry/change-email recovery.
-- **OAuth consent/verification screen** — client name, logo/URI, redirect host, requested scopes in human terms, principal type, tenant/resource context, warnings for unverified/CIMD/DCR clients; Approve/Deny. Show signed-in identity; use POST/CSRF for the decision.
-- **Enrollment verification screen** — separate page at the enrollment authorization `redirect_uri` (not part of the generic OAuth protocol): tenant branding/name, device platform/mode, CSR/key fingerprint, signed-in identity, and admin choice to tie enrollment to the tenant or a specific user. On decision it talks back to the device's MDM webview/callback (Android `mattrax://enroll/callback`, Windows equivalent) so enrollment is decoupled from OAuth. This replaces `android_pages.rs` and becomes the shared pattern for Windows.
-- **Device-flow approval** — user-code entry/approval for RFC 8628.
-- **Error page** — invalid/expired authorization request; never redirect to an unvalidated `redirect_uri`.
-- **Logout / session-expired** page.
+### 3.4 Enrollment
 
-### 3.4 Enrollment redesign
+1. Keep the device enrollment start/completion protocol (CSR, PKCE-like device binding, `state`, certificate issuance) in `management.rs`.
+2. Enrollment start returns `https://<server>/enroll/{session}` instead of the HTML page URL.
+3. The enrollment screen requires a browser session. Accounts sign in with passkey, email code or SSO; users sign in with the tenant's SAML IdP. The tenant is known from the enrollment session.
+4. On approval the server atomically records the approver (account email or user identity) and the optional assigned user on the enrollment session, then redirects to the device callback (`mattrax://enroll/callback` on Android, the Windows equivalent). The device finishes with its existing completion request.
+5. User eligibility is a policy hook that allows all users for now.
+6. Remove `android_pages.rs`, the HMAC approval tokens and the duplicated email-code flow. Update `crates/android-dm-engine` and the Android app; Windows uses the same screen.
 
-Current: device discovers tenant via `/.well-known/mattrax-android-enrollment?domain=...`, starts an enrollment session, gets an HTML authorization URL, and the browser performs email login + approval + a custom `mattrax://enroll/callback?...&code=...` with an HMAC code.
+### 3.5 SSO
 
-Proposed:
+- Tenant YAML block (e.g. `tenant.sso.providers`): id, display name, protocol (`saml` or `oidc`), IdP metadata/certificates/issuer or client id/secret (`!Secret`), allowed email domains, attribute/claim mapping.
+- **Accounts:** any method that proves the email signs the account in; there is no per-account auth mode. SSO never grants admin by itself: the email must still be listed in `accounts:`. A per-tenant "require SSO" setting can come later.
+- **Tenant scoping (security):** accounts span tenants by email, so an SSO login is only trusted for tenants that configure that IdP, and only for emails in the provider's allowed domains. A browser session created by tenant A's IdP does not reach tenant B's resources unless B trusts the same IdP; such a session can only produce tokens limited to the tenants that trust it.
+- **Users:** SAML only. Identity is tenant + IdP issuer + NameID, plus email.
+- **Discovery:** email → `tenant_accounts` → those tenants' configured providers. Enrollment already knows the tenant. No separate domain index tables; cache parsed provider config per active deployment.
+- **Bootstrap:** config applies only after a deployment is promoted. Email code, passkeys and the admin token remain the fallback when SSO is misconfigured.
+- **Self-hosted fallback:** server-env SSO provider for single-tenant servers without tenant config.
+- **SAML 2.0:** SP metadata/ACS, signed assertion validation with XML signature-wrapping defenses, issuer/audience/recipient/time checks, certificate rotation, NameID/attribute mapping.
+- **OIDC:** authorization code + PKCE/state/nonce, ID-token signature/issuer/audience/expiry validation with cached JWKS, `email_verified`.
 
-1. Keep the device/management enrollment start and completion protocol (CSR/PKCE/state, device certificate issuance) largely intact, because it is device management protocol, not user auth.
-2. Start response returns an OAuth authorization URL for a built-in enrollment client:
-   - `response_type=code`, `client_id`, PKCE S256, `state`, `scope=enrollment:authorize`, enrollment-session binding, and principal constraint allowing account or user as appropriate.
-   - The server validates the enrollment session/state/tenant before creating the pending authorization request.
-3. OAuth authenticates the person:
-   - Administrators use passkey, email code or SSO as configured.
-   - Users authenticate only through the tenant-linked IdP using SAML SSO. Who may enroll is deferred; keep a permission/policy hook.
-   - The OAuth `redirect_uri` points at the dedicated enrollment verification screen, which completes the OAuth handshake and then owns the Mattrax-specific enrollment UX. Generic OAuth stays unaware of tie-to-user/tenant choice.
-4. On the enrollment screen, an administrator chooses tenant-owned enrollment or assigning to a specific user; a user enrollment ties to themselves. The screen talks back to the device's MDM webview/callback (Android/Windows) so the device can complete the existing enrollment completion protocol. The server records enrollment approver/principal and optional assigned user atomically.
-5. The custom HTML pages, HMAC approval tokens and duplicated email-code flow in `android_pages.rs` are removed. Update `crates/android-dm-engine` / Android app callback handling, and reuse the enrollment screen/callback pattern for Windows.
-
-Device/user association needs a minimal data model: enrollment session and resulting device need an optional assigned user identifier (IdP subject/email) and a recorded authorization principal/approver.
-
-### 3.5 SSO design and YAML viability
-
-SSO fits in tenant YAML, with these design rules:
-
-- Add a schema block (e.g. `tenant.identity.saml` / `tenant.identity.oidc` / `tenant.sso.providers`) supporting provider id/name, protocol, IdP metadata/certificates/issuer/client id/client secret as `!Secret` (already supported by `Text::Secret`), scopes/attributes, allowed email domains, display name, optional group/claim mapping.
-- **Administrators:** local database accounts are the default (passkeys + email code). An administrator may also be linked to a tenant SSO provider (OIDC or SAML) and authenticate through it; verify returned email/claims against `accounts:` / account record; SSO never grants admin by itself.
-- **Users:** users are only ever authenticated via **SAML 2.0** from a tenant-linked IdP. They have no local passkey/email-code credentials. For enrollment the tenant is known from the enrollment session; the IdP proves identity. **Who may enroll** (domain/group/claim restrictions) is deferred — keep a permission/policy hook rather than hard-coding a rule.
-- **Discovery:** use email domain → tenant/provider lookup, plus tenant hints from enrollment/authorization requests. Extract/index provider summaries and allowed domains into DB tables on deployment promotion instead of scanning all active configs at login. Multiple tenants sharing a domain need tenant context or a picker; avoid email enumeration.
-- **Bootstrap/fallback:** config only applies after a deployment is approved/promoted. Local administrator email code/admin token remains the bootstrap path if SSO is misconfigured.
-- **Self-hosted fallback:** server-level SSO env/global config support for single-tenant self-hosting before/without tenant config.
-- **Protocols:**
-  - **SAML 2.0** for user SSO (and SSO-backed administrators as configured): SP metadata/ACS endpoints, signed assertion validation with XML signature-wrapping defenses, issuer/audience/recipient/time checks, certificate rotation, NameID/email/attribute mapping; store stable tenant+IdP+NameID identity plus email for user identity/device assignment.
-  - **OIDC** where configured (admin/tenant IdP support retained from earlier decision): authorization code + PKCE/state/nonce, ID-token signature/issuer/audience/expiry validation with cached JWKS, `email_verified` handling.
-
-### 3.6 Web UI and pnpm monorepo
-
-Layout at repo root (alongside the Cargo workspace):
+### 3.6 Web UI and pnpm monorepo (Part A)
 
 ```
-pnpm-workspace.yaml        # packages: packages/*, apps/mattrax/web
+pnpm-workspace.yaml        # packages/*, apps/mattrax/web
 package.json
-packages/ui/               # full packages/ui moved from main, Solid v2 + Tailwind v4 design system
-apps/mattrax/web/          # trimmed Vite CSR app: auth/OAuth/enrollment screens only
+packages/ui/               # all of packages/ui from main
+apps/mattrax/web/          # Vite CSR app: auth screens only
   index.html
   vite.config.ts
-  tsconfig.json
   public/
     favicon.ico            # moved from apps/mattrax/assets/favicon.ico
-    assets/brand/...       # brand logos/fonts used by login UI
+    assets/brand/...
   src/
     main.tsx
     app.tsx
     app.css
-    routes/...             # login, passkey, code, consent, enrollment, device, error, logout
+    routes/...
 ```
 
-- Move **all of `packages/ui`** from `main` as the shared component library (tokens in `styles.css`, all components, `INDEX.md`, exports). Keep dependencies needed by that package (`@ui-sdk/core`, `@ui-sdk/solid`, `class-variance-authority`, `clsx`, `tailwind-merge`, Solid/Tailwind dev deps).
-- Trim `apps/mattrax/web` to only auth/OAuth screens: login (email, passkeys, SSO), passkey registration/management, email code verification, OAuth consent, device-flow approval, enrollment verification, error/logout pages. Do not port the dashboard, landing page, policy designer, etc.
-- Use the same tested versions from `main`'s catalog: Solid 2, `@solidjs/web`, `@solidjs/router` 2, `@solidjs/vite-plugin`, Tailwind v4 + `@tailwindcss/vite`, `tw-animate-css`, Geist variable font, Vite Plus (`vp`). CSR only: no SSR server/Cloudflare plugin; Vite builds static HTML/JS/CSS with hashed assets under `assets/`.
-- **Full bundled build:** configure and verify Vite's full bundled production build exports to disk at `apps/mattrax/web/dist` (`index.html`, hashed `assets/*`, public files) for embedding/serving by Rust.
-- **Dev HMR:** keep the Vite dev server and its HMR WebSocket in development. The Vite dev server is the browser origin and proxies API/OAuth/protocol routes to `mattrax serve`; this preserves HMR without Ruse proxying WebSocket upgrades. (If single-origin dev through `mattrax serve` is wanted later, a dev-only proxy including WebSocket upgrade can be added.)
-- App CSS imports `tailwindcss`, `@mattrax/ui/styles.css`, and registers `@source` for `packages/ui/src`. Brand lockups and font files go into `apps/mattrax/web/public/`.
+- Move all of `packages/ui` with its dependencies (`@ui-sdk/core`, `@ui-sdk/solid`, `class-variance-authority`, `clsx`, `tailwind-merge`, Solid/Tailwind dev deps).
+- Use the versions from `main`'s catalog: Solid 2, `@solidjs/web`, `@solidjs/router` 2, `@solidjs/vite-plugin`, Tailwind 4 + `@tailwindcss/vite`, `tw-animate-css`, Geist, Vite Plus (`vp`). CSR only.
+- Port the important UI in Part A: app shell, brand, `/login` email entry, email code and error screens as static screens against stubbed data. Part B wires them to the new endpoints and adds consent, device, enrollment and passkey screens.
+- Production build exports to `apps/mattrax/web/dist` (`index.html`, hashed `assets/*`, public files).
+- Dev: the Vite dev server (with HMR WebSocket) is the browser origin and proxies API/OAuth/protocol routes to `mattrax serve`.
+- `app.css` imports `tailwindcss` and `@mattrax/ui/styles.css` and registers `@source` for `packages/ui/src`.
 
-### 3.7 Ruse static assets, embedding and caching
+### 3.7 Ruse static assets (Part A)
 
-Add a reusable static-asset facility to Ruse (likely a new `ruse-static` crate or `ruse` module) and a small integration in `apps/mattrax`:
+New `ruse-static` crate:
 
-- **Asset source abstraction:**
-  - Development (filesystem fallback/integration): read the built `apps/mattrax/web/dist` from local filesystem on request/startup, so `cargo run` + web build works without recompiling Rust.
-  - Production: embed built `dist/` into the binary at compile time (generated manifest / `include_bytes!`); release build fails clearly if web output is missing.
-  - Dev HMR uses the Vite dev server directly as the browser origin (not `ruse-static`); its WebSocket stays on Vite while API/OAuth/protocol calls proxy to `mattrax serve`.
-- **Serving behavior:**
-  - GET/HEAD, correct MIME types, traversal protection, index files, SPA fallback to `index.html` for non-API/non-protocol GET routes (never swallowing API 404s).
-  - Strong ETag from content (SHA-256/xxhash); `If-None-Match` (weak/list/`*`) → `304 Not Modified` with matching ETag; ETag on HTML and static files.
-  - Configurable cache policy:
-    - HTML/SPA fallback: `Cache-Control: no-cache` (revalidate via ETag) so deploys are picked up immediately.
-    - Vite hashed assets (`/assets/*`): `public, max-age=31536000, immutable`.
-    - Other public files (favicon, brand, fonts): ETag + sensible revalidation/moderate max-age.
-  - Tests for ETag/304/cache headers/SPA fallback/traversal.
-- Share/refactor the existing conditional-GET helper from `ruse-openapi` so docs pages and static assets don't duplicate ETag logic.
-- Remove the hardcoded favicon handler/bytes from `serve.rs`; serve `favicon.ico` from Vite `public/` through the static handler.
-- Dev workflow: Vite dev server (with HMR WebSocket) is the primary browser origin; it proxies server routes to `mattrax serve`. `mattrax serve` reads filesystem `web/dist` in debug for built/embedded parity and embeds it in release. Root `/` redirects to the login UI (docs remain at `/api/docs`).
+- **Asset source:** debug builds read `apps/mattrax/web/dist` from disk per request; release builds embed it at compile time and fail clearly if it is missing.
+- **Serving:** GET/HEAD, MIME types, traversal protection, index files, SPA fallback to `index.html` only for non-API/non-protocol GET routes (API 404s are never swallowed).
+- **ETag:** strong ETag from content hash; `If-None-Match` (weak, list, `*`) → `304`.
+- **Cache policy:** HTML/SPA fallback `no-cache`; hashed `/assets/*` `public, max-age=31536000, immutable`; other public files ETag with moderate max-age.
+- Move the conditional-GET helper out of `ruse-openapi` so docs and static assets share it.
+- Tests: ETag/304, cache headers, SPA fallback, traversal.
+- In `apps/mattrax`: remove the hardcoded favicon handler, serve `favicon.ico` from `public/`, redirect `/` to the login UI (docs stay at `/api/docs`).
 
-### 3.8 Rust crate / Ruse OAuth helpers
+### 3.8 OAuth crate and Ruse security requirements (Part B)
 
-**Use a vetted OAuth 2.1 protocol crate behind a thin Mattrax adapter rather than hand-rolling security-critical protocol validation.**
+- **Protocol crate:** evaluate `oauth-as` (MIT/Apache), `grantry` (MPL-2.0; check AGPL compatibility) and `oauth-provider` (Apache-2.0) for API fit, maintenance, licence and whether their storage model fits `mttx-depot`. Use protocol types/validation only, not their HTTP adapters.
+- **Mattrax-specific code** lives in `mttx-api-backend` or a new `mttx-oauth` crate: storage over `mttx-depot`, email code/passkeys/SSO, browser sessions, consent, CIMD/DCR policy, enrollment integration, RBAC.
+- **Ruse per-endpoint security:** endpoints declare their security requirement (scope, public or admin token) as part of the endpoint definition in `crates/api`. Handlers receive a typed, scope-checked caller that only the guard can construct. The declaration produces OpenAPI security requirements and the AS `scopes_supported` list. Design details: see the research notes (modelled on Effect HttpApi security/middleware).
+- Protocol endpoints use OAuth wire formats (form-encoded requests, standard metadata JSON). A generic `ruse-oauth` crate is not planned.
 
-- Candidates: `oauth-as` (OAuth 2.1 core, PKCE, device flow, rotation, metadata, CIMD validation, introspection/revocation, optional JWT; MIT/Apache), `grantry` (protocol building blocks, CIMD, MPL-2.0 — check AGPL compatibility), `oauth-provider` (MCP/CIMD-focused, Apache-2.0, newer). Evaluate API fit, maintenance, license and whether to use only protocol types/validation rather than their HTTP adapters.
-- Keep Mattrax-specific pieces in `mttx-api-backend` / a new `mttx-oauth` crate: storage implementation over `mttx-depot`, email-code/passkey/SSO login, browser sessions, consent, principal/tenant policy, enrollment integration, RBAC permission enforcement, DCR/client audit.
-- Ruse helpers:
-  - `ruse-static`: assets/ETag/caching/embedding (above).
-  - Later/thin `ruse-oauth`: RFC 8414 metadata endpoint, OAuth error/redirect response shapes, form-encoded token request parsing, PKCE helpers, `WWW-Authenticate` resource metadata, CIMD validation/fetch hooks. Start inside Mattrax and upstream once proven; don't build a generic full OAuth framework in Ruse prematurely.
-- Define Ruse endpoints/OpenAPI types for the resource API; protocol endpoints follow OAuth wire formats (form-encoded, standard metadata JSON).
+### 3.9 Data model
 
-### 3.9 Data model sketch
+Changes to existing tables plus three new ones. SQLite and MySQL migrations, with depot conformance tests.
 
-Adapt/extend existing tables rather than retaining parallel auth systems:
+| Table | Change |
+| --- | --- |
+| `logins` | Unchanged; email codes. |
+| `sessions` | Add `kind` (`browser` or `oauth`), `principal` (`account` or `user`; `user` only for browser sessions), `client_id` + client snapshot/source (`built-in`, `cimd`, `dcr`), `scopes`, `idp` (issuing IdP for SSO sessions, for tenant scoping), and a WebAuthn challenge column for in-progress passkey ceremonies. A browser session is a `sessions` row with `kind = browser`. |
+| `refresh_tokens` | Unchanged; rotation and reuse detection. Reuse revokes the session. |
+| `api_tokens` | Access tokens only: drop `kind` and `name`; `session_id` becomes required. Client and scopes come from the session. |
+| `passkeys` (new) | Keyed by account email: credential id, public key, counter, transports, AAGUID, name, created/last used. |
+| `oauth_requests` (new) | One state machine for authorization-code and device flows: id, client id + snapshot, redirect URI, scopes, PKCE challenge, `state`, approving browser session, status (`pending`, `approved`, `denied`, `code_issued`, `consumed`), `code_hash` (≈60s TTL, single use), `device_code_hash`, `user_code`, poll interval, expiry. |
+| `oauth_clients` (new) | DCR clients: generated id, metadata, redirect URIs, created/updated, registering IP. |
+| Enrollment sessions / devices | Add `approved_by` (account email or user identity) and `assigned_user_issuer`, `assigned_user_subject`, `assigned_user_email`. Drop the browser-code columns. |
 
-- `browser_sessions`: AS cookie session (id hash, identity, principal type, created/expires/revoked; optional UA/IP); separate from OAuth grants.
-- `accounts` / account auth metadata for local administrator DB accounts (email, passkey credentials, account auth mode) and SSO-linked admin identity mapping if needed; existing `tenant_accounts` remains tenant access.
-- `passkey_credentials` + `webauthn_challenges`: WebAuthn credential records (credential id, public key, counter, transports, aaguid, name, created/last used) and short-lived challenges.
-- `oauth_clients`: DCR-registered clients (client id, metadata, redirect URIs, created/updated) plus source/audit snapshot on tokens/grants; built-in clients are code constants; CIMD metadata cache separate/in-memory or table with ETag/TTL.
-- **RBAC:** roles/permissions and tenant role assignments (or code-defined initial administrator/user roles); endpoint → required permission map enforced by API guards.
-- **Audit log:** records actor, principal type, client id + metadata snapshot/source, scopes/resource and action/result so administrators can trace every client/auth event.
-- `oauth_authorization_requests`: pending validated request (opaque ID, client id + metadata snapshot, redirect URI, scopes, resource/tenant, principal constraint, PKCE challenge, state, enrollment session id, browser session, expiry, decision).
-- `oauth_authorization_codes`: hashed single-use code + binding fields + grant id; short TTL (~60s); replay detection.
-- `oauth_grants` / adapted `sessions`: `client_id`, subject identity, `principal_type`, scopes, resource, created/expires/revoked.
-- `oauth_refresh_tokens`: grant id, rotation, reuse detection (preserve existing behavior).
-- `oauth_access_tokens` or extend `api_tokens`: hashed token, grant id, client id, principal type, scopes, resource, expiry, last_used.
-- `oauth_device_codes`: device flow user code/device code hashes, status, intervals, expiry.
-- `oauth_consents` (optional/recommended): client + subject + scopes/principal consent memory; admin/client revocation.
-- User identities from tenant SSO (tenant id, provider id, SAML NameID/issuer, email, display name optionally) and device/enrollment assignment (optional assigned user identifier).
-- Enrollment sessions/devices: authorization principal/approver; remove deterministic browser-code reliance once OAuth completion is in place.
-- Identity providers/domains lookup tables indexed from active deployments.
-- Migrations for both SQLite and MySQL plus depot conformance coverage.
+Not needed: an accounts table (accounts come from configuration), a WebAuthn challenge table, a consent table, role/permission tables (roles are in code), a user identity table (the identity lives on the enrollment/device), IdP domain index tables, and a CIMD cache table. Tracing uses the client recorded on `sessions`; a general audit log is in section 5.
 
 ### 3.10 Security requirements
 
-- PKCE S256 mandatory for all authorization code clients; reject `plain`; exact redirect URI matching (except RFC 8252 loopback port rule); single-use codes; `state` echoed; `iss` in authorization responses (RFC 9207).
-- WebAuthn/passkeys: strict RP ID/origin checks, single-use challenges, user verification as configured, credential counter handling, rate limits, secure cookie session; passkey registration requires authenticated local account.
-- CIMD SSRF protections/caching/validation (private/local metadata only with explicit server config); open DCR validation/rate limits/caps and client tracking in audit/tokens; never trust `logo_uri`/links as safe HTML; sanitize/validate URLs.
-- Refresh token rotation with reuse revocation of whole grant; hash all tokens/codes/secrets in storage; access token lifetime ~15m, refresh rotation/absolute session expiry.
-- Browser cookie session separate from OAuth tokens; `HttpOnly`, `Secure`, `SameSite=Lax/Strict`, CSRF token on consent/decision forms; `Cache-Control: no-store` on token responses/sensitive pages; no tokens in URLs/logs/referrers.
-- RBAC enforcement on every API route with fail-closed unmapped endpoints; token access = role permissions ∩ granted scopes ∩ tenant membership/resource/principal policy. Account-only guards for admin/approve/promote; user tokens limited to enrollment/user-scoped endpoints; tenant access checks remain server-side.
-- Rate limiting on email sends, login verification, WebAuthn, token/device endpoints, registration and CIMD fetches; avoid account enumeration.
-- Headers for auth SPA: CSP, `frame-ancestors 'none'`/X-Frame-Options (consider Android/Windows WebView needs), referrer policy, nosniff.
-- Consent screen distinguishes built-in clients, CIMD clients and DCR clients; warn about untrusted URL clients/lookalike names and show exact redirect origin.
-- Device flow: user-code entropy/expiry, rate-limited verification, CSRF on approval form.
-- Audit events for login, passkey add/remove, consent, token issuance/revocation, enrollment approval, including client identity/source on every event.
-- SSO: SAML 2.0 signature/assertion validation with XML signature-wrapping defenses, issuer/audience/recipient/time checks, certificate rotation; OIDC state/nonce/PKCE and strict issuer/audience/expiry validation where used; never trust mutable email alone for admin unless verified against config; local administrator email-code/admin-token bootstrap fallback.
-- Users are always SAML SSO'd from a tenant-linked IdP; never allow local credentials for users.
+- PKCE S256 mandatory; reject `plain`; exact redirect URIs (loopback port rule only); single-use codes; `state` echoed; `iss` in responses.
+- Hash every token, code and secret at rest. Access tokens ~15 minutes; refresh rotation with absolute session expiry; reuse revokes the session.
+- Browser session cookie: `HttpOnly`, `Secure`, `SameSite=Lax`; CSRF token on every AS POST; `Cache-Control: no-store` on token responses and sensitive pages; no tokens in URLs, logs or referrers.
+- WebAuthn: strict RP ID/origin, single-use challenges, counter handling; registration requires a signed-in account.
+- CIMD: SSRF protections above. DCR: redirect URI validation, rate limits and caps. Never render `logo_uri` or client links as trusted HTML.
+- RBAC on every route, fail closed at compile time; scopes ∩ role permissions ∩ tenant membership; approve/promote need an account token.
+- SSO sessions scoped to the tenants that trust the issuing IdP; SAML signature-wrapping defenses; OIDC state/nonce/PKCE; users never get local credentials or tokens.
+- Rate limits on email sends, code verification, WebAuthn, token, device, registration and CIMD fetches; no account enumeration.
+- Auth SPA headers: CSP, `frame-ancestors 'none'` (check Android/Windows webview needs), referrer policy, nosniff.
+- Consent distinguishes built-in, CIMD and DCR clients and shows the exact redirect origin.
+- Device flow: high-entropy, short-lived user codes; rate-limited entry.
 
 ---
 
 ## 4. Implementation Phases
 
-1. **Concepts & foundations:** update `AGENTS.md` (accounts/users done; add approved concepts as implementation lands), add pnpm workspace, move full `packages/ui`, scaffold trimmed `apps/mattrax/web` (Solid 2 CSR + Tailwind 4 + Vite Plus), configure Vite full bundle to export `dist/` and dev server HMR with API proxy, add `ruse-static` with ETag/caching/embedding, move favicon, wire `serve.rs`. Can land before/alongside OAuth.
-2. **OAuth core + RBAC:** choose protocol crate, add schema/migrations, implement metadata, built-in/CIMD/DCR clients with client tracking, CIMD fetch/cache/validation (including configured private URLs), authorize/token/revoke/introspect/device endpoints, RBAC permission map and scope names, hybrid resource binding, token validation in `auth.rs`, tests (PKCE, redirect, CIMD SSRF, DCR, device flow, rotation/replay, revocation, RBAC coverage).
-3. **Login/consent UI + email code + passkeys:** AS browser session cookie, email code start/verify, WebAuthn passkey registration/login for local administrators, login/code/consent/device/error/logout screens; authorization request context/decision endpoints; wire end-to-end.
-4. **CLI/client migration:** update `mttx-client` credential storage and `mttx auth login/status/logout` to loopback OAuth + device flow; update `mttx init`; remove personal token support; hard cutover old `/auth/*` endpoints; update docs/OpenAPI.
-5. **Enrollment:** share OAuth flow + separate enrollment verification screen in `redirect_uri` that talks back to Android/Windows MDM webview/callback; update Android engine/app and Windows as applicable; remove `android_pages.rs` HTML/HMAC pages; implement administrator/user tie selection and device assignment; defer user eligibility policy behind a hook.
-6. **SSO:** add SAML 2.0 and OIDC schema/secret support in tenant config, server-env fallback, domain/tenant discovery, IdP login callbacks, local-vs-SSO administrator resolution, SAML-only user identity for enrollment, error/fallback UX, tests with mock SAML and OIDC providers.
-7. **Hardening/cleanup:** token/session lifetimes, rate limits, audit with client tracing, CSP/headers, docs, remove obsolete endpoints/mailer duplication, verify ETags/caching and full-bundle/HMR workflows.
+### Part A: Ruse static assets and UI foundations
+
+1. **`ruse-static`:** asset source (disk in debug, embedded in release), MIME/traversal/SPA fallback, ETag/304, cache tiers, shared conditional-GET helper with `ruse-openapi`, tests.
+2. **Workspace and UI:** pnpm workspace, move all of `packages/ui`, scaffold `apps/mattrax/web`, port the login/email-code/error screens as static UI, production build to `dist/`, Vite dev server with HMR and proxy to `mattrax serve`.
+3. **Wire into `mattrax serve`:** serve `dist/`, move the favicon, `/` → login, verify debug/release and caching behaviour.
+
+### Part B: Auth
+
+4. **Ruse security requirements + RBAC:** per-endpoint scope declarations in Ruse, mandatory on every `crates/api` endpoint, typed scope-checked callers, OpenAPI security output, code-defined administrator role.
+5. **OAuth core:** choose the protocol crate, migrations (section 3.9), metadata endpoints, built-in/CIMD/DCR clients, authorize/token/revoke/device endpoints, token validation in `auth.rs`. Tests: PKCE, redirects, CIMD SSRF, DCR limits, device flow, rotation/replay, revocation.
+6. **Sign-in and consent:** browser sessions, email code, passkeys, the AS UI API, consent/device screens wired end to end.
+7. **CLI and cutover:** `mttx auth login/status/logout` on loopback PKCE + device flow; admin-mode `createTenant` returns an OAuth grant (access + refresh token for the built-in CLI client) for the owner instead of a personal token; `mttx init` uses it; remove `/auth/*` and personal tokens; update docs/OpenAPI.
+8. **Enrollment:** `/enroll/{session}` screen and decision, device callback, Android engine/app updates, Windows reuse, remove `android_pages.rs`.
+9. **SSO:** SAML and OIDC config, server-env fallback, discovery via `tenant_accounts`, IdP tenant scoping, SAML user identity for enrollment, tests with mock IdPs.
+10. **Hardening:** lifetimes, rate limits, headers, docs, remove mailer duplication.
 
 ---
 
-## 5. Deferred / Future Items
+## 5. Deferred
 
-All decisions needed for this overhaul are settled. Deliberately deferred:
-
-- **User enrollment eligibility:** who may enroll a device after authenticating with the tenant SAML IdP (domain/group/claim rules) will be defined later; keep a permission/policy hook.
-- **Fine-grained RBAC roles:** start with administrator/account and user/enrollment role mappings; add configurable/finer roles later without changing group/action scope names.
-- **SAML/OIDC provider presets/UI:** schema and server support first; configuration UI/presets can come later.
-- **Confidential OAuth clients:** public clients + PKCE first; confidential client auth can be added later.
-- **Admin client/audit UI:** tokens/audit store client identity and source now; a future dashboard can surface tracing/revocation.
-
----
-
-## 6. Implementation Defaults Summary
-
-- Vite full bundle exports to `apps/mattrax/web/dist`; embedded in release, filesystem-served in debug; HMR via Vite dev server with API proxy to `mattrax serve`; `/` redirects to login UI.
-- Built-in official clients + CIMD (private/local metadata URLs allowed by config) + open rate-limited DCR; client identity/source captured on tokens/grants/audit.
-- Opaque tokens; RBAC group/action scopes on every endpoint; hybrid resource binding (server API for account tokens, tenant/enrollment resource for enrollment/user tokens).
-- Administrators: local DB accounts (passkeys + email code) or SSO-backed via tenant IdP; users: SAML 2.0 SSO only.
-- Hard cutover old auth endpoints and drop personal API tokens; CLI uses loopback PKCE + device grant; CI continues using GitHub OIDC.
+- **User enrollment eligibility** (domain/group/claim rules); policy hook allows all for now.
+- **Tokens for users** and user-facing API flows.
+- **Finer RBAC roles**, including roles from tenant configuration, without renaming scopes.
+- **Confidential OAuth clients.**
+- **Remembered consent** for third-party clients.
+- **Token introspection (RFC 7662)** for a separate resource server.
+- **General audit log and admin UI** for clients, sessions and revocation. Sessions already record the client.
+- **Passkey management UI** in the dashboard.
+- **SSO provider presets/configuration UI.**
