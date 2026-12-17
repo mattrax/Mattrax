@@ -42,12 +42,12 @@ mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
 
 # Pending specta-rs/ruse#13, which adds ruse-static, ruse-static-build and the shared conditional-GET helpers.
-ruse = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f" }
-ruse-hyper = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f" }
-ruse-openapi = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f", features = ["scalar-bundled"] }
-ruse-static = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f" }
-ruse-static-build = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f" }
-ruse-tracing = { git = "https://github.com/specta-rs/ruse.git", rev = "d8e61a7779ca59164a7f91a2119bc3835cf8b95f" }
+ruse = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7" }
+ruse-hyper = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7" }
+ruse-openapi = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7", features = ["scalar-bundled"] }
+ruse-static = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7" }
+ruse-static-build = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7" }
+ruse-tracing = { git = "https://github.com/specta-rs/ruse.git", rev = "2c7641cfbcb298bd8fb37b4752a1448e59cc43d7" }
 
 [patch.crates-io]
 # Specta should have better compile time on `main`
