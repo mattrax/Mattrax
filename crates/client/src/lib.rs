@@ -14,6 +14,6 @@ pub mod error;
 pub mod secret;
 pub mod transfer;
 
-pub use client::{CLOUD_URL, Client, normalise_server};
+pub use client::{CLOUD_URL, Client, DeviceAuthorization, DeviceTokenOutcome, normalise_server};
 pub use credentials::{Credentials, StoredCredential};
 pub use error::{ApiError, Error};

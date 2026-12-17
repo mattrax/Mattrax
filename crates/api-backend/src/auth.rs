@@ -1,49 +1,25 @@
-//! Authentication helpers and problem responses shared by handlers.
+//! Authentication helpers, access guards and problem responses shared by handlers.
+#![allow(clippy::disallowed_methods)]
 
-use mttx_api::{Issue, Problem};
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use mttx_api::{
+    ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, DeploymentsApprove,
+    DeploymentsPromote, Issue, Problem, Public, Registration, Scope, TenantCaller, TenantScope,
+    TenantsWrite,
+};
 use mttx_config::ResolvedConfig;
-use mttx_domain::{Actor, Email, SessionId, TenantId, TokenId, TokenInfo};
-use ruse::Errors;
-use ruse::{Body, StatusCode};
+use mttx_domain::{Email, SessionId, TenantId, TokenId, TokenInfo};
+use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
 use crate::crypto::{self, TokenPrefix};
 use crate::oidc;
 use crate::state::{ApiState, config_key};
 
-/// The parsed result of account authentication.
-#[derive(Clone, Debug)]
-pub struct AccountCaller {
-    pub email: Email,
-    pub token: TokenInfo,
-    pub session: Option<SessionId>,
-}
-
-/// Who is calling a tenant-scoped endpoint.
-#[derive(Clone, Debug)]
-pub enum TenantCaller {
-    Account(AccountCaller),
-    Github(Actor),
-}
-
-impl TenantCaller {
-    pub fn actor(&self) -> Actor {
-        match self {
-            Self::Account(caller) => Actor::Account {
-                email: caller.email.clone(),
-            },
-            Self::Github(actor) => actor.clone(),
-        }
-    }
-
-    /// Whether this caller is a signed-in account (allowed to approve/promote).
-    pub fn is_account(&self) -> bool {
-        matches!(self, Self::Account(_))
-    }
-}
-
 /// Build a raw problem error response.
-pub fn problem_with(problem: Problem, headers: &[(&str, &str)]) -> Errors<()> {
+pub fn problem_with<L>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
     let mut builder = http::Response::builder()
@@ -59,12 +35,12 @@ pub fn problem_with(problem: Problem, headers: &[(&str, &str)]) -> Errors<()> {
 }
 
 /// Build a problem error response.
-pub fn problem(status: StatusCode, code: &str, detail: impl Into<String>) -> Errors<()> {
+pub fn problem<L>(status: StatusCode, code: &str, detail: impl Into<String>) -> Errors<L> {
     problem_with(Problem::new(status, code, detail), &[])
 }
 
 /// A 401 problem with the WWW-Authenticate Bearer header.
-pub fn unauthorized(detail: impl Into<String>) -> Errors<()> {
+pub fn unauthorized<L>(detail: impl Into<String>) -> Errors<L> {
     problem_with(
         Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
         &[("www-authenticate", "Bearer")],
@@ -72,7 +48,7 @@ pub fn unauthorized(detail: impl Into<String>) -> Errors<()> {
 }
 
 /// A 500 problem for an unexpected infrastructure error.
-pub fn internal(error: impl std::fmt::Display) -> Errors<()> {
+pub fn internal<L>(error: impl std::fmt::Display) -> Errors<L> {
     problem(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal-error",
@@ -80,8 +56,25 @@ pub fn internal(error: impl std::fmt::Display) -> Errors<()> {
     )
 }
 
+/// A 401 problem with the protected-resource metadata header.
+pub fn unauthorized_protected<L>(
+    detail: impl Into<String>,
+    state: &ApiState,
+    headers: &http::HeaderMap,
+) -> Errors<L> {
+    let resource = format!(
+        "{}/.well-known/oauth-protected-resource",
+        state.base_url(headers).trim_end_matches('/')
+    );
+    let challenge = format!("Bearer resource_metadata=\"{resource}\"");
+    problem_with(
+        Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
+        &[("www-authenticate", challenge.as_str())],
+    )
+}
+
 /// A 403 problem for an action that needs a signed-in account.
-pub fn account_required() -> Errors<()> {
+pub fn account_required<L>() -> Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "account-required",
@@ -89,8 +82,20 @@ pub fn account_required() -> Errors<()> {
     )
 }
 
+/// A 403 problem when the caller's token or role lacks the endpoint's scope.
+pub fn insufficient_scope<L>(required: &str) -> Errors<L> {
+    problem_with(
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            "insufficient-scope",
+            format!("this caller does not have the '{required}' scope"),
+        ),
+        &[("www-authenticate", "Bearer")],
+    )
+}
+
 /// A 404 problem for a missing or inaccessible tenant.
-pub fn tenant_not_found() -> Errors<()> {
+pub fn tenant_not_found<L>() -> Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "tenant-not-found",
@@ -121,50 +126,28 @@ pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     }
 }
 
+/// The administrator role: every scope listed in a tenant's configuration.
+///
+/// Finer roles can be added here later without renaming scopes.
+pub fn account_role_allows(_email: &Email, scope: &str) -> bool {
+    ALL_SCOPES.iter().any(|candidate| candidate.name == scope)
+}
+
+/// GitHub Actions callers run CI for a tenant: they can create deployments,
+/// upload files and manage devices, but never approve, promote or delete a
+/// tenant.
+pub fn github_role_allows(scope: &str) -> bool {
+    scope != DeploymentsApprove::NAME
+        && scope != DeploymentsPromote::NAME
+        && scope != TenantsWrite::NAME
+}
+
+/// Scopes granted to a token by its session.
+fn token_allows(scopes: &[String], scope: &str) -> bool {
+    scopes.iter().any(|candidate| candidate == scope)
+}
+
 impl ApiState {
-    /// Authenticate an account token (access or personal).
-    pub async fn authenticate_account(
-        &self,
-        headers: &http::HeaderMap,
-    ) -> Result<AccountCaller, Errors<()>> {
-        let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
-        let Some(parsed) = crypto::parse_token(&token) else {
-            return Err(unauthorized("invalid bearer token"));
-        };
-        if parsed.kind == TokenPrefix::Refresh {
-            return Err(unauthorized("refresh tokens are not accepted here"));
-        }
-        let hash = crypto::hash_secret(&parsed.secret);
-        let caller = self
-            .depot
-            .token_authenticate(&parsed.id, &hash)
-            .await
-            .map_err(internal)?
-            .ok_or_else(|| unauthorized("invalid or expired token"))?;
-
-        // Access tokens name a session, personal tokens do not.
-        match (parsed.kind, caller.session) {
-            (TokenPrefix::Access, Some(session)) => {
-                let info = self.token_info(&parsed.id).await;
-                Ok(AccountCaller {
-                    email: caller.email,
-                    token: info,
-                    session: Some(session),
-                })
-            }
-            (TokenPrefix::Personal, None) => {
-                let info = self.token_info(&parsed.id).await;
-                Ok(AccountCaller {
-                    email: caller.email,
-                    token: info,
-                    session: None,
-                })
-            }
-            (TokenPrefix::Refresh, _) => Err(unauthorized("refresh tokens are not accepted here")),
-            _ => Err(unauthorized("invalid token kind")),
-        }
-    }
-
     async fn token_info(&self, id: &TokenId) -> TokenInfo {
         self.depot
             .token_get(id)
@@ -180,46 +163,106 @@ impl ApiState {
             })
     }
 
-    /// Authenticate a request to a tenant-scoped route.
-    pub async fn authenticate_tenant(
+    /// Verify a Mattrax bearer token into its account identity.
+    async fn bearer_account(
+        &self,
+        headers: &http::HeaderMap,
+    ) -> Result<
+        (
+            Email,
+            TokenInfo,
+            Option<SessionId>,
+            Vec<String>,
+            Option<String>,
+        ),
+        Errors<()>,
+    > {
+        let token = bearer(headers)
+            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
+        let Some(parsed) = crypto::parse_token(&token) else {
+            return Err(unauthorized_protected(
+                "invalid bearer token",
+                self,
+                headers,
+            ));
+        };
+        if parsed.kind == TokenPrefix::Refresh {
+            return Err(unauthorized_protected(
+                "refresh tokens are not accepted here",
+                self,
+                headers,
+            ));
+        }
+        let hash = crypto::hash_secret(&parsed.secret);
+        let caller = self
+            .depot
+            .token_authenticate(&parsed.id, &hash)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
+        let session = match (parsed.kind, caller.session) {
+            (TokenPrefix::Access, Some(session)) => Some(session),
+            (TokenPrefix::Personal, None) => None,
+            (TokenPrefix::Refresh, _) => {
+                return Err(unauthorized("refresh tokens are not accepted here"));
+            }
+            _ => return Err(unauthorized("invalid token kind")),
+        };
+        let info = self.token_info(&parsed.id).await;
+        let idp = match session.as_ref() {
+            Some(session_id) => self
+                .depot
+                .session_get(session_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|session| session.idp),
+            None => None,
+        };
+        Ok((caller.email, info, session, caller.scopes, idp))
+    }
+
+    /// Authenticate an account token and check its role and token scope.
+    pub async fn authenticate_account_scoped<S: Scope>(
+        &self,
+        headers: &http::HeaderMap,
+    ) -> Result<AccountCaller<S>, Errors<()>> {
+        let (email, token, session, scopes, _idp) = self.bearer_account(headers).await?;
+        if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
+            return Err(insufficient_scope(S::NAME));
+        }
+        Ok(AccountCaller::__from_auth(email, token, session))
+    }
+
+    /// Authenticate a tenant-scoped request with a Mattrax account token or
+    /// a GitHub Actions OIDC token, checking membership and scope.
+    pub async fn authenticate_tenant_scoped<S: Scope>(
         &self,
         headers: &http::HeaderMap,
         tenant: &TenantId,
-    ) -> Result<TenantCaller, Errors<()>> {
-        let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
+    ) -> Result<TenantCaller<S>, Errors<()>> {
+        let token = bearer(headers)
+            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
 
         if token.starts_with("mttx_") {
-            let Some(parsed) = crypto::parse_token(&token) else {
-                return Err(unauthorized("invalid bearer token"));
-            };
-            if parsed.kind == TokenPrefix::Refresh {
-                return Err(unauthorized("refresh tokens are not accepted here"));
-            }
-            let hash = crypto::hash_secret(&parsed.secret);
-            let caller = self
-                .depot
-                .token_authenticate(&parsed.id, &hash)
-                .await
-                .map_err(internal)?
-                .ok_or_else(|| unauthorized("invalid or expired token"))?;
-            match (parsed.kind, &caller.session) {
-                (TokenPrefix::Access, Some(_)) | (TokenPrefix::Personal, None) => {}
-                _ => return Err(unauthorized("invalid token kind")),
-            }
+            let (email, info, session, scopes, idp) = self.bearer_account(headers).await?;
             let Some(_tenant) = self
                 .depot
-                .tenant_get_for(&caller.email, tenant)
+                .tenant_get_for(&email, tenant)
                 .await
                 .map_err(internal)?
             else {
                 return Err(tenant_not_found());
             };
-            let info = self.token_info(&parsed.id).await;
-            Ok(TenantCaller::Account(AccountCaller {
-                email: caller.email,
-                token: info,
-                session: caller.session,
-            }))
+            if let Some(idp) = idp.as_deref()
+                && !crate::sso::idp_allowed_for_tenant(self, tenant, idp).await
+            {
+                return Err(tenant_not_found());
+            }
+            if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
+                return Err(insufficient_scope(S::NAME));
+            }
+            Ok(TenantCaller::__from_account(email, info, session))
         } else {
             let public_url = self.public_url.as_deref().ok_or_else(|| {
                 problem(
@@ -260,15 +303,17 @@ impl ApiState {
                         "tenant active configuration could not be loaded",
                     )
                 })?;
-            if oidc::github_allowed(&actor, &config) {
-                Ok(TenantCaller::Github(actor))
-            } else {
-                Err(problem(
+            if !oidc::github_allowed(&actor, &config) {
+                return Err(problem(
                     StatusCode::FORBIDDEN,
                     "github-not-allowed",
                     "GitHub OIDC token is not allowed for this tenant",
-                ))
+                ));
             }
+            if !github_role_allows(S::NAME) {
+                return Err(insufficient_scope(S::NAME));
+            }
+            Ok(TenantCaller::__from_github(actor))
         }
     }
 
@@ -327,8 +372,137 @@ impl ApiState {
     }
 }
 
+/// Layer for [`Public`] endpoints; it only continues the chain.
+#[derive(Clone, Copy, Debug)]
+pub struct PublicLayer;
+
+impl ruse::Layer for PublicLayer {
+    type Middleware = Public;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<Public>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        Ok(next.run(request, ()).await)
+    }
+}
+
+/// Layer for a [`TenantScope`] endpoint.
+pub struct TenantScopeLayer<S: Scope> {
+    state: Arc<ApiState>,
+    _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: Scope> TenantScopeLayer<S> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _scope: PhantomData,
+        }
+    }
+}
+
+impl<S: Scope> ruse::Layer for TenantScopeLayer<S> {
+    type Middleware = TenantScope<S>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<TenantScope<S>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let raw = request.path_param("tenant").ok_or_else(|| {
+            problem(
+                StatusCode::BAD_REQUEST,
+                "invalid-tenant",
+                "tenant path parameter is missing",
+            )
+        })?;
+        let tenant = TenantId::parse(raw).map_err(|error| {
+            problem(StatusCode::BAD_REQUEST, "invalid-tenant", error.to_string())
+        })?;
+        let caller = self
+            .state
+            .authenticate_tenant_scoped::<S>(request.headers(), &tenant)
+            .await?;
+        Ok(next.run(request, (caller,)).await)
+    }
+}
+
+/// Layer for an [`AccountScope`] endpoint.
+pub struct AccountScopeLayer<S: Scope> {
+    state: Arc<ApiState>,
+    _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: Scope> AccountScopeLayer<S> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _scope: PhantomData,
+        }
+    }
+}
+
+impl<S: Scope> ruse::Layer for AccountScopeLayer<S> {
+    type Middleware = AccountScope<S>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<AccountScope<S>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let caller = self
+            .state
+            .authenticate_account_scoped::<S>(request.headers())
+            .await?;
+        Ok(next.run(request, (caller,)).await)
+    }
+}
+
+/// Layer for an [`AdminOrScope`] endpoint, used by tenant creation.
+pub struct AdminOrScopeLayer<S: Scope> {
+    state: Arc<ApiState>,
+    _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: Scope> AdminOrScopeLayer<S> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _scope: PhantomData,
+        }
+    }
+}
+
+impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
+    type Middleware = AdminOrScope<S>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<AdminOrScope<S>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let caller = match self.state.registration {
+            Registration::Admin => {
+                self.state.authenticate_admin(request.headers()).await?;
+                AdminOrScopeCaller::__admin()
+            }
+            Registration::Open => {
+                let account = self
+                    .state
+                    .authenticate_account_scoped::<S>(request.headers())
+                    .await?;
+                AdminOrScopeCaller::__account(account)
+            }
+            Registration::Disabled => AdminOrScopeCaller::__admin(),
+        };
+        Ok(next.run(request, (caller,)).await)
+    }
+}
+
 /// Helper to turn a list of config issues into a 422 problem.
-pub fn invalid_config(issues: Vec<Issue>) -> Errors<()> {
+pub fn invalid_config<L>(issues: Vec<Issue>) -> Errors<L> {
     problem_with(
         Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,

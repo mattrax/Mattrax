@@ -26,6 +26,7 @@ pub struct ApiState {
     pub registration: Registration,
     pub limits: RateLimiter,
     pub oidc: OidcVerifier,
+    pub oauth: crate::oauth::OAuthService,
     pub pki: Pki,
     pub mdm: MdmConfig,
 }
@@ -133,6 +134,7 @@ impl ApiState {
             registration,
             limits: RateLimiter::new(),
             oidc: OidcVerifier::new(),
+            oauth: crate::oauth::OAuthService::from_env(),
             pki,
             mdm: MdmConfig::from_env(),
         }))
@@ -164,6 +166,7 @@ impl ApiState {
             registration,
             limits: RateLimiter::new(),
             oidc: OidcVerifier::new(),
+            oauth: crate::oauth::OAuthService::from_env(),
             pki,
             mdm: MdmConfig::default_for_tests(),
         })

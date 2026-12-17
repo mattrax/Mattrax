@@ -22,7 +22,6 @@ mod init;
 mod policies;
 mod secret;
 mod tenant;
-mod token;
 mod validate;
 mod version;
 
@@ -56,7 +55,6 @@ const COMMANDS: &[Command] = &[
     deployment::COMMAND,
     secret::COMMAND,
     tenant::COMMAND,
-    token::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
     groups::COMMAND,

@@ -8,9 +8,9 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_UNENROLL, CREATE_ANDROID_ENROLLMENT, DeclarationReport, DeviceDetail,
-    DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary, Enrollment,
-    EnrollmentTokenCreated, GET_DEVICE, LIST_DEVICES, QUEUE_DEVICE_UNENROLL,
-    SET_DEVICE_USER_UNENROLL,
+    DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary, DevicesManage,
+    DevicesRead, Enrollment, EnrollmentTokenCreated, EnrollmentsCreate, GET_DEVICE, LIST_DEVICES,
+    QUEUE_DEVICE_UNENROLL, SET_DEVICE_USER_UNENROLL,
 };
 use mttx_depot::{
     DeviceFilter, DeviceRecord, DeviceState, NewEnrollmentToken, UnenrollCancelOutcome,
@@ -20,7 +20,7 @@ use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{internal, problem, tenant_not_found};
+use crate::auth::{TenantScopeLayer, internal, problem, tenant_not_found};
 use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
@@ -184,10 +184,10 @@ fn detail(
     }
 }
 
-async fn desired_manifest_token(
+async fn desired_manifest_token<L>(
     state: &ApiState,
     tenant: &mttx_domain::TenantId,
-) -> Result<Option<mttx_domain::Sha256>, ruse::Errors<()>> {
+) -> Result<Option<mttx_domain::Sha256>, ruse::Errors<L>> {
     let Some(tenant_record) = state.depot.tenant_get(tenant).await.map_err(internal)? else {
         return Ok(None);
     };
@@ -201,11 +201,11 @@ async fn desired_manifest_token(
         .map_err(internal)
 }
 
-async fn load_detail(
+async fn load_detail<L>(
     state: &ApiState,
     tenant: &mttx_domain::TenantId,
     device: &DeviceRecord,
-) -> Result<DeviceDetail, ruse::Errors<()>> {
+) -> Result<DeviceDetail, ruse::Errors<L>> {
     let desired = desired_manifest_token(state, tenant).await?;
     let certificate = match &device.current_certificate_id {
         Some(id) => state
@@ -219,12 +219,10 @@ async fn load_detail(
 }
 
 fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
-    LIST_DEVICES.handle(move |req| {
+    let layer = TenantScopeLayer::<DevicesRead>::new(&state);
+    LIST_DEVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             let query = req.query;
             let limit = query.limit.unwrap_or(20).clamp(1, 100);
@@ -262,12 +260,10 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
-    GET_DEVICE.handle(move |req| {
+    let layer = TenantScopeLayer::<DevicesRead>::new(&state);
+    GET_DEVICE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             let Some(device) = state
@@ -288,12 +284,10 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
-    QUEUE_DEVICE_UNENROLL.handle(move |req| {
+    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    QUEUE_DEVICE_UNENROLL.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             let factory_reset = req.payload.factory_reset.unwrap_or(false);
@@ -345,12 +339,10 @@ impl DeviceStatusStr for DeviceStatus {
 }
 
 fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
-    CANCEL_DEVICE_UNENROLL.handle(move |req| {
+    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    CANCEL_DEVICE_UNENROLL.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             match state
@@ -388,12 +380,10 @@ fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn set_user_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
-    SET_DEVICE_USER_UNENROLL.handle(move |req| {
+    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    SET_DEVICE_USER_UNENROLL.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             let allowed = req.payload.allowed;
@@ -415,12 +405,10 @@ fn set_user_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
-    CREATE_ANDROID_ENROLLMENT.handle(move |req| {
+    let layer = TenantScopeLayer::<EnrollmentsCreate>::new(&state);
+    CREATE_ANDROID_ENROLLMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &req.path.tenant)
-                .await?;
             let tenant = req.path.tenant.clone();
             if state
                 .depot

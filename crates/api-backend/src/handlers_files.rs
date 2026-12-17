@@ -10,7 +10,7 @@ use mttx_api::{
     ABORT_FILE_UPLOAD, COMPLETE_FILE_UPLOAD, CREATE_FILE_DOWNLOADS, CREATE_FILE_UPLOAD_PARTS,
     CREATE_FILE_UPLOADS, CompleteFileUploadRequest, CreateFileDownloadsRequest,
     CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsResponse, DOWNLOAD_BLOB, Files, UPLOAD_BLOB,
+    CreateFileUploadsResponse, DOWNLOAD_BLOB, Files, FilesRead, FilesWrite, UPLOAD_BLOB,
 };
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
@@ -20,7 +20,7 @@ use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{internal, problem, tenant_not_found};
+use crate::auth::{PublicLayer, TenantScopeLayer, internal, problem, tenant_not_found};
 use crate::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
 use crate::state::{ApiState, file_key};
 
@@ -57,7 +57,7 @@ fn no_content() -> http::Response<Body> {
         .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
-fn upload_signature(token_error: blob_token::TokenError) -> ruse::Errors<()> {
+fn upload_signature<L>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "invalid-upload-token",
@@ -65,7 +65,7 @@ fn upload_signature(token_error: blob_token::TokenError) -> ruse::Errors<()> {
     )
 }
 
-fn blob_signature(token_error: blob_token::TokenError) -> ruse::Errors<()> {
+fn blob_signature<L>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "invalid-blob-token",
@@ -74,13 +74,11 @@ fn blob_signature(token_error: blob_token::TokenError) -> ruse::Errors<()> {
 }
 
 fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
-    CREATE_FILE_UPLOADS.handle(move |req| {
+    let layer = TenantScopeLayer::<FilesWrite>::new(&state);
+    CREATE_FILE_UPLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let base_url = state.base_url(&req.raw().headers);
             let request = req.payload;
             if request.files.len() > MAX_FILES_PER_REQUEST {
@@ -233,13 +231,11 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
-    CREATE_FILE_UPLOAD_PARTS.handle(move |req| {
+    let layer = TenantScopeLayer::<FilesWrite>::new(&state);
+    CREATE_FILE_UPLOAD_PARTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
                 .map_err(upload_signature)?;
             if payload.tenant != tenant {
@@ -301,13 +297,11 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    COMPLETE_FILE_UPLOAD.handle(move |req| {
+    let layer = TenantScopeLayer::<FilesWrite>::new(&state);
+    COMPLETE_FILE_UPLOAD.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
                 .map_err(upload_signature)?;
             if payload.tenant != tenant {
@@ -358,13 +352,11 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    ABORT_FILE_UPLOAD.handle(move |req| {
+    let layer = TenantScopeLayer::<FilesWrite>::new(&state);
+    ABORT_FILE_UPLOAD.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let payload = blob_token::verify_upload(&state.crypto, &req.path.upload_id)
                 .map_err(upload_signature)?;
             if payload.tenant != tenant {
@@ -385,13 +377,11 @@ fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
-    CREATE_FILE_DOWNLOADS.handle(move |req| {
+    let layer = TenantScopeLayer::<FilesRead>::new(&state);
+    CREATE_FILE_DOWNLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller = state
-                .authenticate_tenant(&req.raw().headers, &tenant)
-                .await?;
             let base_url = state.base_url(&req.raw().headers);
             let request: CreateFileDownloadsRequest = req.payload;
             let missing = state
@@ -444,7 +434,7 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
-    UPLOAD_BLOB.handle(move |req| {
+    UPLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             if state.storage.kind() == "s3" {
@@ -510,7 +500,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
-    DOWNLOAD_BLOB.handle(move |req| {
+    DOWNLOAD_BLOB.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             if state.storage.kind() == "s3" {

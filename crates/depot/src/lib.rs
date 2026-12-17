@@ -10,7 +10,9 @@ use std::fmt;
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    SecretInfo, SecretName, SessionId, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthClientSource,
+    OAuthRequestRecord, PasskeyRecord, SecretInfo, SecretName, SessionId, SessionKind,
+    SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
 pub mod android;
@@ -47,12 +49,7 @@ pub trait Depot: Send + Sync {
     async fn health(&self) -> Result<(), Error>;
 
     // Tenants
-    async fn tenant_create(
-        &self,
-        tenant: NewTenant,
-        owner: &Email,
-        owner_token: Option<NewPersonalToken>,
-    ) -> Result<TenantCreate, Error>;
+    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error>;
     /// Active tenants only unless `include_deleted` is set.
     async fn tenant_list_for(
         &self,
@@ -85,6 +82,86 @@ pub trait Depot: Send + Sync {
         next: NextSessionTokens,
     ) -> Result<SessionRefresh, Error>;
     async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
+    /// Look up a session by id, including browser sessions.
+    async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
+    /// Revoke a session by id, invalidating its tokens.
+    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
+    /// Store the in-progress WebAuthn challenge on a browser session.
+    async fn session_set_passkey_challenge(
+        &self,
+        id: &SessionId,
+        challenge: Option<&str>,
+    ) -> Result<bool, Error>;
+    /// The session that owns an access token, when the secret matches.
+    async fn access_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error>;
+    /// The session that owns a refresh token, when the secret matches.
+    async fn refresh_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error>;
+
+    // OAuth
+    async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error>;
+    async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_find_by_user_code(
+        &self,
+        user_code: &str,
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_find_by_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_find_by_device_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    /// Approve a pending request. `code_hash` is set for authorization-code
+    /// requests and `None` for device grants.
+    async fn oauth_request_approve(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        email: &Email,
+        code_hash: Option<&[u8; 32]>,
+        code_expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_deny(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    /// Atomically mark an approved request or issued code consumed and link the
+    /// newly issued OAuth session.
+    async fn oauth_request_consume(
+        &self,
+        id: &str,
+        issued_session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error>;
+    async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error>;
+    async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error>;
+    async fn oauth_client_count(&self) -> Result<u64, Error>;
+
+    // Passkeys
+    async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error>;
+    async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error>;
+    async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error>;
+    async fn passkey_update_use(
+        &self,
+        credential_id: &str,
+        sign_count: u64,
+        now: Timestamp,
+    ) -> Result<bool, Error>;
+    async fn passkey_delete(&self, email: &Email, credential_id: &str) -> Result<bool, Error>;
+
     async fn token_authenticate(
         &self,
         id: &TokenId,
@@ -92,9 +169,6 @@ pub trait Depot: Send + Sync {
     ) -> Result<Option<Caller>, Error>;
     /// Token metadata for any kind, regardless of expiry or revocation.
     async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error>;
-    async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error>;
-    async fn personal_token_list(&self, email: &Email) -> Result<Vec<ApiTokenInfo>, Error>;
-    async fn personal_token_delete(&self, email: &Email, id: &TokenId) -> Result<bool, Error>;
 
     // Secrets
     async fn secret_list(&self, tenant: &TenantId) -> Result<Vec<SecretInfo>, Error>;
@@ -512,13 +586,8 @@ pub struct NewTenant {
 /// The outcome of creating a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenantCreate {
-    Created {
-        tenant: Tenant,
-        owner_token: Option<ApiTokenInfo>,
-    },
-    EmailLimitReached {
-        max: u32,
-    },
+    Created { tenant: Tenant },
+    EmailLimitReached { max: u32 },
 }
 
 /// The outcome of deleting a tenant.
@@ -570,13 +639,44 @@ pub enum LoginVerify {
 pub struct NewSession {
     pub email: Email,
     pub session_id: SessionId,
-    pub refresh_id: TokenId,
-    pub refresh_secret_sha256: [u8; 32],
-    pub access_id: TokenId,
-    pub access_secret_sha256: [u8; 32],
+    pub kind: SessionKind,
+    pub principal: SessionPrincipal,
+    pub client_id: String,
+    pub client_source: OAuthClientSource,
+    pub client_snapshot: Option<String>,
+    pub scopes: String,
+    pub idp: Option<String>,
+    pub refresh_id: Option<TokenId>,
+    pub refresh_secret_sha256: Option<[u8; 32]>,
+    pub access_id: Option<TokenId>,
+    pub access_secret_sha256: Option<[u8; 32]>,
     pub created_at: Timestamp,
     pub session_expires_at: Timestamp,
-    pub access_expires_at: Timestamp,
+    pub access_expires_at: Option<Timestamp>,
+}
+
+/// A stored session row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub id: SessionId,
+    pub email: Email,
+    pub kind: SessionKind,
+    pub principal: SessionPrincipal,
+    pub client_id: String,
+    pub client_source: OAuthClientSource,
+    pub client_snapshot: Option<String>,
+    pub scopes: String,
+    pub idp: Option<String>,
+    pub passkey_challenge: Option<String>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
+}
+
+impl SessionRecord {
+    pub fn scope_list(&self) -> Vec<String> {
+        self.scopes.split_whitespace().map(str::to_owned).collect()
+    }
 }
 
 /// The refresh token presented to refresh or log out.
@@ -618,17 +718,7 @@ pub enum SessionRefresh {
 pub struct Caller {
     pub email: Email,
     pub session: Option<SessionId>,
-}
-
-/// A personal token to create.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewPersonalToken {
-    pub id: TokenId,
-    pub email: Email,
-    pub name: String,
-    pub secret_sha256: [u8; 32],
-    pub created_at: Timestamp,
-    pub expires_at: Timestamp,
+    pub scopes: Vec<String>,
 }
 
 /// The outcome of putting a secret.

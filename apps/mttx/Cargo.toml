@@ -10,11 +10,14 @@ workspace = true
 
 [dependencies]
 android-dm-policy = { path = "../../crates/android-dm-policy" }
+base64 = "0.22"
 lexopt.workspace = true
 mttx-api.workspace = true
 mttx-client.workspace = true
 mttx-config.workspace = true
 mttx-domain.workspace = true
+rand = "0.8"
 rpassword = "7"
+sha2 = "0.10"
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "net", "time"] }

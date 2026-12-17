@@ -20,13 +20,15 @@ use mttx_depot::android::{
 };
 use mttx_depot::{
     ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
-    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewPersonalToken, NewSession, NewTenant,
-    NextSessionTokens, Page, RefreshProof, SecretPut, SessionRefresh, TenantCreate, TenantDelete,
+    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
+    Page, RefreshProof, SecretPut, SessionRecord, SessionRefresh, TenantCreate, TenantDelete,
     TenantRestore,
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, SecretInfo, SecretName, SessionId, Sha256, Tenant, TenantId, Timestamp,
+    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
+    OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
+    SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, Tenant, TenantId, Timestamp,
     TokenId, TokenKind,
 };
 use sqlx::Row;
@@ -35,6 +37,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_android.sql")),
+    (3, include_str!("../migrations/0003_oauth.sql")),
+    (4, include_str!("../migrations/0004_oauth_cutover.sql")),
 ];
 
 type TenantRow = (String, String, String, Option<i64>, Option<String>);
@@ -784,12 +788,7 @@ impl Depot for SqliteDepot {
         Ok(())
     }
 
-    async fn tenant_create(
-        &self,
-        tenant: NewTenant,
-        owner: &Email,
-        owner_token: Option<NewPersonalToken>,
-    ) -> Result<TenantCreate, Error> {
+    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error> {
         const OP: &str = "create tenant";
         let NewTenant {
             id,
@@ -832,41 +831,6 @@ impl Depot for SqliteDepot {
             .await
             .db(OP)?;
 
-        let owner_token_info = match owner_token {
-            Some(token) => {
-                let NewPersonalToken {
-                    id: token_id,
-                    email,
-                    name: token_name,
-                    secret_sha256,
-                    created_at: token_created_at,
-                    expires_at,
-                } = token;
-                sqlx::query(
-                    "INSERT INTO api_tokens
-                        (id, kind, email, session_id, name, secret_sha256, created_at, expires_at, last_used_at)
-                     VALUES (?, 'personal', ?, NULL, ?, ?, ?, ?, NULL)",
-                )
-                .bind(token_id.as_str())
-                .bind(email.as_str())
-                .bind(&token_name)
-                .bind(secret_sha256.to_vec())
-                .bind(encode_ts(token_created_at))
-                .bind(encode_ts(expires_at))
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-                Some(ApiTokenInfo {
-                    id: token_id,
-                    kind: TokenKind::Personal,
-                    name: Some(token_name),
-                    expires_at,
-                    last_used_at: None,
-                })
-            }
-            None => None,
-        };
-
         tx.commit().await.db(OP)?;
         Ok(TenantCreate::Created {
             tenant: Tenant {
@@ -877,7 +841,6 @@ impl Depot for SqliteDepot {
                 deleted_at: None,
                 restore_by: None,
             },
-            owner_token: owner_token_info,
         })
     }
 
@@ -1241,6 +1204,13 @@ impl Depot for SqliteDepot {
         let NewSession {
             email,
             session_id,
+            kind,
+            principal,
+            client_id,
+            client_source,
+            client_snapshot,
+            scopes,
+            idp,
             refresh_id,
             refresh_secret_sha256,
             access_id,
@@ -1251,43 +1221,59 @@ impl Depot for SqliteDepot {
         } = session;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
         sqlx::query(
-            "INSERT INTO sessions (id, email, created_at, expires_at, revoked_at)
-             VALUES (?, ?, ?, ?, NULL)",
+            "INSERT INTO sessions
+                (id, email, created_at, expires_at, revoked_at, kind, principal, client_id,
+                 client_source, client_snapshot, scopes, idp)
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(session_id.as_str())
         .bind(email.as_str())
         .bind(encode_ts(created_at))
         .bind(encode_ts(session_expires_at))
+        .bind(kind.as_str())
+        .bind(principal.as_str())
+        .bind(&client_id)
+        .bind(client_source.as_str())
+        .bind(&client_snapshot)
+        .bind(&scopes)
+        .bind(&idp)
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
-            "INSERT INTO refresh_tokens
-                (id, session_id, secret_sha256, created_at, expires_at, used_at)
-             VALUES (?, ?, ?, ?, ?, NULL)",
-        )
-        .bind(refresh_id.as_str())
-        .bind(session_id.as_str())
-        .bind(refresh_secret_sha256.to_vec())
-        .bind(encode_ts(created_at))
-        .bind(encode_ts(session_expires_at))
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        sqlx::query(
-            "INSERT INTO api_tokens
-                (id, kind, email, session_id, name, secret_sha256, created_at, expires_at, last_used_at)
-             VALUES (?, 'access', ?, ?, NULL, ?, ?, ?, NULL)",
-        )
-        .bind(access_id.as_str())
-        .bind(email.as_str())
-        .bind(session_id.as_str())
-        .bind(access_secret_sha256.to_vec())
-        .bind(encode_ts(created_at))
-        .bind(encode_ts(access_expires_at))
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
+        if let (Some(refresh_id), Some(refresh_secret_sha256)) = (refresh_id, refresh_secret_sha256)
+        {
+            sqlx::query(
+                "INSERT INTO refresh_tokens
+                    (id, session_id, secret_sha256, created_at, expires_at, used_at)
+                 VALUES (?, ?, ?, ?, ?, NULL)",
+            )
+            .bind(refresh_id.as_str())
+            .bind(session_id.as_str())
+            .bind(refresh_secret_sha256.to_vec())
+            .bind(encode_ts(created_at))
+            .bind(encode_ts(session_expires_at))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        if let (Some(access_id), Some(access_secret_sha256), Some(access_expires_at)) =
+            (access_id, access_secret_sha256, access_expires_at)
+        {
+            sqlx::query(
+                "INSERT INTO api_tokens
+                    (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            )
+            .bind(access_id.as_str())
+            .bind(email.as_str())
+            .bind(session_id.as_str())
+            .bind(access_secret_sha256.to_vec())
+            .bind(encode_ts(created_at))
+            .bind(encode_ts(access_expires_at))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
         tx.commit().await.db(OP)?;
         Ok(())
     }
@@ -1401,8 +1387,8 @@ impl Depot for SqliteDepot {
         .db(OP)?;
         sqlx::query(
             "INSERT INTO api_tokens
-                (id, kind, email, session_id, name, secret_sha256, created_at, expires_at, last_used_at)
-             VALUES (?, 'access', ?, ?, NULL, ?, ?, ?, NULL)",
+                (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)",
         )
         .bind(next_access_id.as_str())
         .bind(&email)
@@ -1463,14 +1449,14 @@ impl Depot for SqliteDepot {
         let row: Option<(
             String,
             String,
-            Option<String>,
             Vec<u8>,
             String,
             Option<String>,
             Option<String>,
+            String,
         )> = sqlx::query_as(
-            "SELECT t.kind, t.email, t.session_id, t.secret_sha256, t.expires_at,
-                    s.revoked_at, s.expires_at
+            "SELECT t.email, t.session_id, t.secret_sha256, t.expires_at,
+                    s.revoked_at, s.expires_at, COALESCE(s.scopes, '')
              FROM api_tokens t
              LEFT JOIN sessions s ON s.id = t.session_id
              WHERE t.id = ?",
@@ -1480,13 +1466,13 @@ impl Depot for SqliteDepot {
         .await
         .db(OP)?;
         let Some((
-            kind,
             email,
             session_id,
             stored_secret,
             token_expires_at,
             session_revoked_at,
             session_expires_at,
+            scopes,
         )) = row
         else {
             return Ok(None);
@@ -1498,30 +1484,19 @@ impl Depot for SqliteDepot {
             return Ok(None);
         }
 
-        let caller = match kind.as_str() {
-            "personal" => Caller {
-                email: decode_email(&email, OP)?,
-                session: None,
-            },
-            "access" => {
-                let Some(session_id) = session_id else {
-                    return Ok(None);
-                };
-                if session_revoked_at.is_some() {
-                    return Ok(None);
-                }
-                let Some(session_expires_at) = session_expires_at else {
-                    return Ok(None);
-                };
-                if decode_ts(&session_expires_at, OP)? <= now {
-                    return Ok(None);
-                }
-                Caller {
-                    email: decode_email(&email, OP)?,
-                    session: Some(SessionId::parse(&session_id).db(OP)?),
-                }
-            }
-            _ => return Ok(None),
+        if session_revoked_at.is_some() {
+            return Ok(None);
+        }
+        let Some(session_expires_at) = session_expires_at else {
+            return Ok(None);
+        };
+        if decode_ts(&session_expires_at, OP)? <= now {
+            return Ok(None);
+        }
+        let caller = Caller {
+            email: decode_email(&email, OP)?,
+            session: Some(SessionId::parse(&session_id).db(OP)?),
+            scopes: scopes.split_whitespace().map(str::to_owned).collect(),
         };
 
         let threshold = encode_ts(now.add_seconds(-60));
@@ -1531,7 +1506,7 @@ impl Depot for SqliteDepot {
         )
         .bind(encode_ts(now))
         .bind(id.as_str())
-        .bind(threshold)
+        .bind(&threshold)
         .execute(&self.pool)
         .await;
         Ok(Some(caller))
@@ -1539,102 +1514,22 @@ impl Depot for SqliteDepot {
 
     async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error> {
         const OP: &str = "get token";
-        let row: Option<(String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
-            "SELECT id, kind, name, expires_at, last_used_at FROM api_tokens WHERE id = ?",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
-        match row {
-            None => Ok(None),
-            Some((id, kind, name, expires_at, last_used_at)) => {
-                let kind = match kind.as_str() {
-                    "access" => TokenKind::Access,
-                    "personal" => TokenKind::Personal,
-                    other => {
-                        return Err(data_error(OP, format!("invalid token kind '{other}'")));
-                    }
-                };
-                Ok(Some(ApiTokenInfo {
-                    id: TokenId::parse(&id).db(OP)?,
-                    kind,
-                    name,
-                    expires_at: decode_ts(&expires_at, OP)?,
-                    last_used_at: opt_ts(last_used_at, OP)?,
-                }))
-            }
-        }
-    }
-
-    async fn personal_token_create(&self, token: NewPersonalToken) -> Result<ApiTokenInfo, Error> {
-        const OP: &str = "create personal token";
-        let NewPersonalToken {
-            id,
-            email,
-            name,
-            secret_sha256,
-            created_at,
-            expires_at,
-        } = token;
-        sqlx::query(
-            "INSERT INTO api_tokens
-                (id, kind, email, session_id, name, secret_sha256, created_at, expires_at, last_used_at)
-             VALUES (?, 'personal', ?, NULL, ?, ?, ?, ?, NULL)",
-        )
-        .bind(id.as_str())
-        .bind(email.as_str())
-        .bind(&name)
-        .bind(secret_sha256.to_vec())
-        .bind(encode_ts(created_at))
-        .bind(encode_ts(expires_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(ApiTokenInfo {
-            id,
-            kind: TokenKind::Personal,
-            name: Some(name),
-            expires_at,
-            last_used_at: None,
-        })
-    }
-
-    async fn personal_token_list(&self, email: &Email) -> Result<Vec<ApiTokenInfo>, Error> {
-        const OP: &str = "list personal tokens";
-        let rows: Vec<(String, Option<String>, String, Option<String>)> = sqlx::query_as(
-            "SELECT id, name, expires_at, last_used_at
-             FROM api_tokens
-             WHERE email = ? AND kind = 'personal'
-             ORDER BY created_at, id",
-        )
-        .bind(email.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .db(OP)?;
-        rows.into_iter()
-            .map(|(id, name, expires_at, last_used_at)| {
-                Ok(ApiTokenInfo {
-                    id: TokenId::parse(&id).db(OP)?,
-                    kind: TokenKind::Personal,
-                    name,
-                    expires_at: decode_ts(&expires_at, OP)?,
-                    last_used_at: opt_ts(last_used_at, OP)?,
-                })
-            })
-            .collect()
-    }
-
-    async fn personal_token_delete(&self, email: &Email, id: &TokenId) -> Result<bool, Error> {
-        const OP: &str = "delete personal token";
-        let result =
-            sqlx::query("DELETE FROM api_tokens WHERE id = ? AND email = ? AND kind = 'personal'")
+        let row: Option<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
                 .bind(id.as_str())
-                .bind(email.as_str())
-                .execute(&self.pool)
+                .fetch_optional(&self.pool)
                 .await
                 .db(OP)?;
-        Ok(result.rows_affected() > 0)
+        match row {
+            None => Ok(None),
+            Some((id, expires_at, last_used_at)) => Ok(Some(ApiTokenInfo {
+                id: TokenId::parse(&id).db(OP)?,
+                kind: TokenKind::Access,
+                name: None,
+                expires_at: decode_ts(&expires_at, OP)?,
+                last_used_at: opt_ts(last_used_at, OP)?,
+            })),
+        }
     }
 
     async fn secret_list(&self, tenant: &TenantId) -> Result<Vec<SecretInfo>, Error> {
@@ -3739,6 +3634,515 @@ impl Depot for SqliteDepot {
             manifests,
         })
     }
+
+    async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
+        const OP: &str = "get session";
+        let row = sqlx::query(
+            "SELECT id, email, kind, principal, client_id, client_source, client_snapshot,
+                    scopes, idp, passkey_challenge, created_at, expires_at, revoked_at
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| session_from_row(&row, OP)).transpose()
+    }
+
+    async fn access_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error> {
+        const OP: &str = "find session for access token";
+        let row: Option<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT session_id, secret_sha256 FROM api_tokens WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        let Some((session_id, stored)) = row else {
+            return Ok(None);
+        };
+        if !constant_time_eq(&stored, secret_sha256) {
+            return Ok(None);
+        }
+        let session_id = SessionId::parse(&session_id).db(OP)?;
+        self.session_get(&session_id).await
+    }
+
+    async fn refresh_token_session(
+        &self,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error> {
+        const OP: &str = "find session for refresh token";
+        let row: Option<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT session_id, secret_sha256 FROM refresh_tokens WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        let Some((session_id, stored)) = row else {
+            return Ok(None);
+        };
+        if !constant_time_eq(&stored, secret_sha256) {
+            return Ok(None);
+        }
+        let session_id = SessionId::parse(&session_id).db(OP)?;
+        self.session_get(&session_id).await
+    }
+
+    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
+        const OP: &str = "revoke session";
+        let result =
+            sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+                .bind(encode_ts(now))
+                .bind(id.as_str())
+                .execute(&self.pool)
+                .await
+                .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn session_set_passkey_challenge(
+        &self,
+        id: &SessionId,
+        challenge: Option<&str>,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set passkey challenge";
+        let result = sqlx::query(
+            "UPDATE sessions SET passkey_challenge = ? WHERE id = ? AND revoked_at IS NULL",
+        )
+        .bind(challenge)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error> {
+        const OP: &str = "create oauth request";
+        sqlx::query(
+            "INSERT INTO oauth_requests
+                (id, client_id, client_source, client_snapshot, redirect_uri, scopes,
+                 pkce_challenge, state, device_code_hash, user_code, poll_interval,
+                 status, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        )
+        .bind(&request.id)
+        .bind(&request.client_id)
+        .bind(request.client_source.as_str())
+        .bind(&request.client_snapshot)
+        .bind(&request.redirect_uri)
+        .bind(&request.scopes)
+        .bind(&request.pkce_challenge)
+        .bind(&request.state)
+        .bind(request.device_code_hash.map(|hash| hash.to_vec()))
+        .bind(&request.user_code)
+        .bind(request.poll_interval)
+        .bind(encode_ts(request.expires_at))
+        .bind(encode_ts(request.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "get oauth request";
+        let row = sqlx::query(&format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE id = ?"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn oauth_request_find_by_user_code(
+        &self,
+        user_code: &str,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "find oauth request by user code";
+        let row = sqlx::query(&format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE user_code = ?"
+        ))
+        .bind(user_code)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn oauth_request_find_by_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "find oauth request by code";
+        let row = sqlx::query(&format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE code_hash = ?"
+        ))
+        .bind(hash.to_vec())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn oauth_request_find_by_device_code_hash(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "find oauth request by device code";
+        let row = sqlx::query(&format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE device_code_hash = ?"
+        ))
+        .bind(hash.to_vec())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn oauth_request_approve(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        email: &Email,
+        code_hash: Option<&[u8; 32]>,
+        code_expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "approve oauth request";
+        let status = if code_hash.is_some() {
+            OAuthRequestStatus::CodeIssued
+        } else {
+            OAuthRequestStatus::Approved
+        };
+        let result = sqlx::query(
+            "UPDATE oauth_requests
+             SET status = ?, session_id = ?, approved_by = ?, approved_at = ?,
+                 code_hash = ?, code_expires_at = ?
+             WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(status.as_str())
+        .bind(session_id.as_str())
+        .bind(email.as_str())
+        .bind(encode_ts(now))
+        .bind(code_hash.map(|hash| hash.to_vec()))
+        .bind(code_expires_at.map(encode_ts))
+        .bind(id)
+        .bind(encode_ts(now))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_get(id).await
+    }
+
+    async fn oauth_request_deny(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "deny oauth request";
+        let result = sqlx::query(
+            "UPDATE oauth_requests
+             SET status = 'denied', session_id = ?, approved_at = ?
+             WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(session_id.as_str())
+        .bind(encode_ts(now))
+        .bind(id)
+        .bind(encode_ts(now))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_get(id).await
+    }
+
+    async fn oauth_request_consume(
+        &self,
+        id: &str,
+        issued_session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "consume oauth request";
+        let result = sqlx::query(
+            "UPDATE oauth_requests
+             SET status = 'consumed', consumed_at = ?, issued_session_id = ?
+             WHERE id = ? AND status IN ('approved', 'code_issued') AND consumed_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(issued_session_id.as_str())
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_get(id).await
+    }
+
+    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error> {
+        const OP: &str = "update oauth poll time";
+        sqlx::query("UPDATE oauth_requests SET last_polled_at = ? WHERE id = ?")
+            .bind(encode_ts(at))
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error> {
+        const OP: &str = "create oauth client";
+        sqlx::query(
+            "INSERT INTO oauth_clients
+                (client_id, metadata, redirect_uris, registered_ip, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&client.client_id)
+        .bind(&client.metadata)
+        .bind(&client.redirect_uris)
+        .bind(&client.registered_ip)
+        .bind(encode_ts(client.created_at))
+        .bind(encode_ts(client.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error> {
+        const OP: &str = "get oauth client";
+        let row = sqlx::query(
+            "SELECT client_id, metadata, redirect_uris, registered_ip, created_at, updated_at
+             FROM oauth_clients WHERE client_id = ?",
+        )
+        .bind(client_id)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        let Some(row) = row else { return Ok(None) };
+        use sqlx::Row as _;
+        let created_at: String = row.try_get("created_at").db(OP)?;
+        let updated_at: String = row.try_get("updated_at").db(OP)?;
+        Ok(Some(OAuthClientRecord {
+            client_id: row.try_get("client_id").db(OP)?,
+            metadata: row.try_get("metadata").db(OP)?,
+            redirect_uris: row.try_get("redirect_uris").db(OP)?,
+            registered_ip: row.try_get("registered_ip").db(OP)?,
+            created_at: decode_ts(&created_at, OP)?,
+            updated_at: decode_ts(&updated_at, OP)?,
+        }))
+    }
+
+    async fn oauth_client_count(&self) -> Result<u64, Error> {
+        const OP: &str = "count oauth clients";
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM oauth_clients")
+            .fetch_one(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error> {
+        const OP: &str = "create passkey";
+        sqlx::query(
+            "INSERT INTO passkeys
+                (credential_id, email, public_key, sign_count, transports, aaguid, name,
+                 created_at, last_used_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(&passkey.credential_id)
+        .bind(passkey.email.as_str())
+        .bind(&passkey.public_key)
+        .bind(i64::try_from(passkey.sign_count).unwrap_or(0))
+        .bind(&passkey.transports)
+        .bind(&passkey.aaguid)
+        .bind(&passkey.name)
+        .bind(encode_ts(passkey.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error> {
+        const OP: &str = "list passkeys";
+        let rows = sqlx::query(
+            "SELECT credential_id, email, public_key, sign_count, transports, aaguid, name,
+                    created_at, last_used_at
+             FROM passkeys WHERE email = ? ORDER BY created_at",
+        )
+        .bind(email.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.iter().map(|row| passkey_from_row(row, OP)).collect()
+    }
+
+    async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error> {
+        const OP: &str = "get passkey";
+        let row = sqlx::query(
+            "SELECT credential_id, email, public_key, sign_count, transports, aaguid, name,
+                    created_at, last_used_at
+             FROM passkeys WHERE credential_id = ?",
+        )
+        .bind(credential_id)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.as_ref()
+            .map(|row| passkey_from_row(row, OP))
+            .transpose()
+    }
+
+    async fn passkey_update_use(
+        &self,
+        credential_id: &str,
+        sign_count: u64,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "update passkey use";
+        let result = sqlx::query(
+            "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+        )
+        .bind(i64::try_from(sign_count).unwrap_or(0))
+        .bind(encode_ts(now))
+        .bind(credential_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn passkey_delete(&self, email: &Email, credential_id: &str) -> Result<bool, Error> {
+        const OP: &str = "delete passkey";
+        let result = sqlx::query("DELETE FROM passkeys WHERE email = ? AND credential_id = ?")
+            .bind(email.as_str())
+            .bind(credential_id)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+const OAUTH_REQUEST_COLUMNS: &str = "id, client_id, client_source, client_snapshot, redirect_uri, scopes, pkce_challenge, state, session_id, approved_by, status, code_hash, code_expires_at, device_code_hash, user_code, poll_interval, last_polled_at, issued_session_id, expires_at, created_at, approved_at, consumed_at";
+
+fn oauth_request_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+    op: &'static str,
+) -> Result<OAuthRequestRecord, Error> {
+    use sqlx::Row as _;
+    let status: String = row.try_get("status").db(op)?;
+    let source: String = row.try_get("client_source").db(op)?;
+    let session_id: Option<String> = row.try_get("session_id").db(op)?;
+    let approved_by: Option<String> = row.try_get("approved_by").db(op)?;
+    let expires_at: String = row.try_get("expires_at").db(op)?;
+    let created_at: String = row.try_get("created_at").db(op)?;
+    let approved_at: Option<String> = row.try_get("approved_at").db(op)?;
+    let consumed_at: Option<String> = row.try_get("consumed_at").db(op)?;
+    let code_expires_at: Option<String> = row.try_get("code_expires_at").db(op)?;
+    let last_polled_at: Option<String> = row.try_get("last_polled_at").db(op)?;
+    let issued_session_id: Option<String> = row.try_get("issued_session_id").db(op)?;
+    Ok(OAuthRequestRecord {
+        id: row.try_get("id").db(op)?,
+        client_id: row.try_get("client_id").db(op)?,
+        client_source: OAuthClientSource::parse(&source)
+            .ok_or_else(|| data_error(op, format!("invalid client source '{source}'")))?,
+        client_snapshot: row.try_get("client_snapshot").db(op)?,
+        redirect_uri: row.try_get("redirect_uri").db(op)?,
+        scopes: row.try_get("scopes").db(op)?,
+        pkce_challenge: row.try_get("pkce_challenge").db(op)?,
+        state: row.try_get("state").db(op)?,
+        session_id: session_id
+            .map(|id| SessionId::parse(id).db(op))
+            .transpose()?,
+        approved_by: approved_by
+            .map(|email| decode_email(&email, op))
+            .transpose()?,
+        status: OAuthRequestStatus::parse(&status)
+            .ok_or_else(|| data_error(op, format!("invalid oauth status '{status}'")))?,
+        code_hash: row.try_get("code_hash").db(op)?,
+        code_expires_at: code_expires_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+        device_code_hash: row.try_get("device_code_hash").db(op)?,
+        user_code: row.try_get("user_code").db(op)?,
+        poll_interval: row.try_get("poll_interval").db(op)?,
+        last_polled_at: last_polled_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+        issued_session_id: issued_session_id
+            .map(|id| SessionId::parse(id).db(op))
+            .transpose()?,
+        expires_at: decode_ts(&expires_at, op)?,
+        created_at: decode_ts(&created_at, op)?,
+        approved_at: approved_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+        consumed_at: consumed_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+    })
+}
+
+fn session_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+    op: &'static str,
+) -> Result<SessionRecord, Error> {
+    use sqlx::Row as _;
+    let kind: String = row.try_get("kind").db(op)?;
+    let principal: String = row.try_get("principal").db(op)?;
+    let client_source: String = row.try_get("client_source").db(op)?;
+    let created_at: String = row.try_get("created_at").db(op)?;
+    let expires_at: String = row.try_get("expires_at").db(op)?;
+    let revoked_at: Option<String> = row.try_get("revoked_at").db(op)?;
+    Ok(SessionRecord {
+        id: SessionId::parse(row.try_get::<String, _>("id").db(op)?).db(op)?,
+        email: decode_email(&row.try_get::<String, _>("email").db(op)?, op)?,
+        kind: SessionKind::parse(&kind)
+            .ok_or_else(|| data_error(op, format!("invalid session kind '{kind}'")))?,
+        principal: SessionPrincipal::parse(&principal)
+            .ok_or_else(|| data_error(op, format!("invalid principal '{principal}'")))?,
+        client_id: row.try_get("client_id").db(op)?,
+        client_source: OAuthClientSource::parse(&client_source)
+            .ok_or_else(|| data_error(op, format!("invalid client source '{client_source}'")))?,
+        client_snapshot: row.try_get("client_snapshot").db(op)?,
+        scopes: row.try_get("scopes").db(op)?,
+        idp: row.try_get("idp").db(op)?,
+        passkey_challenge: row.try_get("passkey_challenge").db(op)?,
+        created_at: decode_ts(&created_at, op)?,
+        expires_at: decode_ts(&expires_at, op)?,
+        revoked_at: revoked_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+    })
+}
+
+fn passkey_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+    op: &'static str,
+) -> Result<PasskeyRecord, Error> {
+    use sqlx::Row as _;
+    let email: String = row.try_get("email").db(op)?;
+    let sign_count: i64 = row.try_get("sign_count").db(op)?;
+    let created_at: String = row.try_get("created_at").db(op)?;
+    let last_used_at: Option<String> = row.try_get("last_used_at").db(op)?;
+    Ok(PasskeyRecord {
+        credential_id: row.try_get("credential_id").db(op)?,
+        email: decode_email(&email, op)?,
+        public_key: row.try_get("public_key").db(op)?,
+        sign_count: u64::try_from(sign_count).unwrap_or(0),
+        transports: row.try_get("transports").db(op)?,
+        aaguid: row.try_get("aaguid").db(op)?,
+        name: row.try_get("name").db(op)?,
+        created_at: decode_ts(&created_at, op)?,
+        last_used_at: last_used_at.map(|ts| decode_ts(&ts, op)).transpose()?,
+    })
 }
 
 #[cfg(test)]

@@ -17,16 +17,6 @@ pub struct SignOut {
     pub logout_error: Option<Error>,
 }
 
-/// Sign in with a personal token, verifying it with `getSession`.
-pub async fn sign_in_token(server: &str, token: &str) -> Result<StoredCredential, Error> {
-    let mut client = Client::with_token(server, token.to_owned())?;
-    let session = client.get_session().await?;
-    Ok(StoredCredential::Personal {
-        email: session.account.email,
-        token: token.to_owned(),
-    })
-}
-
 /// Store a credential for the normalised server URL.
 pub fn save_credential(server: &str, credential: StoredCredential) -> Result<String, Error> {
     let key = normalise_server(server);
@@ -52,7 +42,7 @@ pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
     let mut logout_error = None;
     if let StoredCredential::Session { refresh_token, .. } = &credential {
         let mut client = Client::new(&server)?;
-        if let Err(error) = client.logout(refresh_token).await {
+        if let Err(error) = client.oauth_revoke("mttx-cli", refresh_token).await {
             logout_error = Some(error);
         }
     }

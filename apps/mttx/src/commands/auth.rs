@@ -4,7 +4,6 @@ use lexopt::prelude::*;
 
 use super::{Action, Command, print_action_help};
 use crate::error::{Error, Usage};
-use crate::prompt;
 use crate::signin;
 use mttx_client::config as config_file;
 use mttx_client::{Client, auth};
@@ -19,7 +18,7 @@ pub const COMMAND: Command = Command {
 const LOGIN: Action = Action {
     name: "login",
     about: "Sign in to a Mattrax server",
-    usage: "mttx auth login [--server <url>] [--email <email>] [--token <token>]",
+    usage: "mttx auth login [--server <url>] [--device]",
     run: login,
 };
 
@@ -47,8 +46,7 @@ fn server_from(args: Option<String>) -> Result<String, Error> {
 
 fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut server = None;
-    let mut email = None;
-    let mut token = None;
+    let mut device = false;
 
     while let Some(arg) = parser.next()? {
         match arg {
@@ -57,28 +55,8 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
                 return Ok(());
             }
             Long("server") | Long("url") => server = Some(parser.value()?.string()?),
-            Long("email") => email = Some(parser.value()?.string()?),
-            Long("token") => token = Some(parser.value()?.string()?),
+            Long("device") => device = true,
             arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-
-    if token.is_none() && !prompt::stdin_is_terminal() {
-        let piped = prompt::read_stdin()?.trim().to_owned();
-        if !piped.is_empty() && !piped.chars().any(char::is_whitespace) {
-            token = Some(piped);
-        } else if !piped.is_empty() {
-            return Err(
-                "stdin did not contain a single token; pass --token <token> or set MTTX_TOKEN"
-                    .to_owned()
-                    .into(),
-            );
-        } else {
-            return Err(
-                "no token was provided on stdin; pass --token <token> or set MTTX_TOKEN"
-                    .to_owned()
-                    .into(),
-            );
         }
     }
 
@@ -88,11 +66,7 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
         .build()
         .map_err(|error| format!("could not start async runtime: {error}"))?
         .block_on(async {
-            let credential = if let Some(token) = token {
-                auth::sign_in_token(&server, &token).await?
-            } else {
-                signin::sign_in_email(&server, email).await?
-            };
+            let credential = signin::sign_in(&server, device).await?;
             let email = credential.email().clone();
             let key = auth::save_credential(&server, credential)?;
             println!("Signed in to {key} as {email}");
@@ -168,15 +142,14 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         .map_err(|error| format!("could not start async runtime: {error}"))?
         .block_on(async {
             let mut client = Client::new(&server)?;
-            let session = client.get_session().await?;
+            let me = client.get_me().await?;
             let tenants = client.list_tenants(false).await?;
             println!("Server: {}", client.server());
-            println!("Account: {}", session.account.email);
-            println!(
-                "Token: {} ({})",
-                session.token.kind_name(),
-                session.token.expires_at
-            );
+            println!("Account: {}", me.account.email);
+            println!("Token: {} ({})", me.token.id, me.token.expires_at);
+            if let Some(client_id) = &me.client_id {
+                println!("Client: {client_id}");
+            }
             println!("Tenants ({}):", tenants.items.len());
             for tenant in tenants.items {
                 let active = tenant
@@ -187,16 +160,4 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             }
             Ok::<(), Error>(())
         })
-}
-
-trait TokenKindName {
-    fn kind_name(&self) -> &'static str;
-}
-impl TokenKindName for mttx_domain::TokenInfo {
-    fn kind_name(&self) -> &'static str {
-        match self.kind {
-            mttx_domain::TokenKind::Access => "session",
-            mttx_domain::TokenKind::Personal => "personal",
-        }
-    }
 }

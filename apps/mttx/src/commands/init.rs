@@ -130,17 +130,22 @@ async fn init(directory: &Path) -> Result<(), Error> {
             let response = client
                 .create_tenant(name, Some(owner_email.clone()))
                 .await?;
-            let token = response
-                .owner_token
-                .map(|token| token.token)
-                .ok_or_else(|| {
-                    crate::error::msg("server did not return an owner token".to_owned())
-                })?;
+            let grant = response.owner_grant.ok_or_else(|| {
+                crate::error::msg("server did not return an owner OAuth grant".to_owned())
+            })?;
+            let refresh_token = grant.refresh_token.ok_or_else(|| {
+                crate::error::msg("server did not return a refresh token".to_owned())
+            })?;
+            let now = mttx_domain::Timestamp::now();
             auth::save_credential(
                 &server,
-                StoredCredential::Personal {
+                StoredCredential::Session {
                     email: owner_email.clone(),
-                    token,
+                    access_token: grant.access_token,
+                    refresh_token,
+                    access_expires_at: now
+                        .add_seconds(i64::try_from(grant.expires_in).unwrap_or(900)),
+                    refresh_expires_at: now.add_days(30),
                 },
             )?;
             (
@@ -158,12 +163,12 @@ async fn init(directory: &Path) -> Result<(), Error> {
                 .map(|token| !token.trim().is_empty())
                 .unwrap_or(false);
             if !has_stored && !has_env {
-                let credential = signin::sign_in_email(&server, None).await?;
+                let credential = signin::sign_in(&server, false).await?;
                 auth::save_credential(&server, credential)?;
             }
             let mut client = Client::new(&server)?;
-            let session = client.get_session().await?;
-            let owner_email = session.account.email;
+            let me = client.get_me().await?;
+            let owner_email = me.account.email;
             let name = ask_tenant_name()?;
             let response = client.create_tenant(name, None).await?;
             (
