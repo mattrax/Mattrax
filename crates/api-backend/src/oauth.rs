@@ -1085,7 +1085,10 @@ async fn complete_approved_request(
         return bad("invalid_client", "client no longer exists");
     };
     let scopes = request.scope_list();
-    let idp = state.session_idp(request.session_id.as_ref()).await;
+    let idp = match state.session_idp(request.session_id.as_ref()).await {
+        Ok(idp) => idp,
+        Err(error) => return server_error(&error.to_string()),
+    };
     let issued = match create_oauth_session(state, &email, &client, &scopes, idp).await {
         Ok(issued) => issued,
         Err(message) => {
