@@ -11,7 +11,7 @@ use mttx_api_backend::apple_deploy::{prepare_apple_compilation, store_apple_comp
 use mttx_api_backend::apple_device;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::state::ApiState;
-use mttx_config::{
+use mttx_config_schema::{
     AppleApns, AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, ConfigSecretRef,
     PolicyEntry, ResolvedConfig, TenantConfig,
 };

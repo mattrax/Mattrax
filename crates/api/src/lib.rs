@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use mttx_config::ResolvedConfig;
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
     FileInfo, LoginId, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo, Sha256,
@@ -19,7 +19,7 @@ use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-pub use mttx_config::ResolvedConfig as ResolvedConfigType;
+pub use mttx_config_schema::ResolvedConfig as ResolvedConfigType;
 
 pub mod access;
 pub use access::*;

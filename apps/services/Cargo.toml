@@ -11,7 +11,10 @@ crate-type = ["cdylib", "rlib"]
 [lints]
 workspace = true
 
-[dependencies]
+# This crate is a Cloudflare Worker and only targets WebAssembly. Keeping its
+# dependencies target-specific means native workspace builds do not compile the
+# `worker` / `wasm-bindgen` stack; check the wasm32 target instead.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 apple-certs = { path = "../../crates/apple-certs" }
 async-trait = { workspace = true }
 base64 = "0.23"

@@ -8,9 +8,13 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["parse"]
+# YAML/JSON policy document parsing (`PolicyDocument::parse`).
+parse = ["dep:serde_norway"]
+
 [dependencies]
 mttx-domain = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_norway = "0.9"
-specta = { version = "2.0.0-rc.29", features = ["derive"] }
+serde_norway = { version = "0.9", optional = true }

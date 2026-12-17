@@ -9,7 +9,7 @@ use mttx_api::{
     DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
     LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, TenantCaller,
 };
-use mttx_config::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
 use mttx_domain::{Email, FileInfo, SecretName, SecretRef, Sha256, TenantId};
 use ruse::{Group, Handled, Responses, StatusCode};

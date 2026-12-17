@@ -1,5 +1,7 @@
 //! Typed HTTP client for the hosted APNs CSR signing service.
 
+use std::fmt;
+
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use services_api::{
@@ -9,20 +11,46 @@ use services_api::{
 };
 use url::Url;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
-    #[error("request failed: {0}")]
-    Http(#[from] reqwest::Error),
-    #[error("invalid base URL: {0}")]
+    Http(reqwest::Error),
     Url(String),
-    #[error("could not decode response: {0}")]
     Decode(String),
-    #[error("services API error ({status} {code}): {message}")]
     Api {
         status: u16,
         code: String,
         message: String,
     },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(error) => write!(f, "request failed: {error}"),
+            Self::Url(message) => write!(f, "invalid base URL: {message}"),
+            Self::Decode(message) => write!(f, "could not decode response: {message}"),
+            Self::Api {
+                status,
+                code,
+                message,
+            } => write!(f, "services API error ({status} {code}): {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Http(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error)
+    }
 }
 
 #[derive(Clone, Debug)]

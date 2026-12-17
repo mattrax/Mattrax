@@ -16,7 +16,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::mail::{LogMailer, Mailer};
 use mttx_api_backend::management::{ListenerKind, handle_request};
 use mttx_api_backend::state::ApiState;
-use mttx_config::{ResolvedConfig, TenantConfig};
+use mttx_config_schema::{ResolvedConfig, TenantConfig};
 use mttx_depot::{Depot, NewDeployment, NewEnrollmentToken};
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Actor, Email, Sha256, TenantId, Timestamp};
@@ -100,15 +100,15 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
             server: Some("http://mattrax.test".to_owned()),
             name: "Acme".to_owned(),
             icon: None,
-            domain: Some(mttx_config::Text::Plain("acme.example".to_owned())),
+            domain: Some(mttx_config_schema::Text::Plain("acme.example".to_owned())),
             support: None,
             ci: None,
             sso: None,
             apple: None,
         },
         accounts: vec![],
-        policies: vec![mttx_config::PolicyEntry::Android(
-            mttx_config::AndroidPolicy {
+        policies: vec![mttx_config_schema::PolicyEntry::Android(
+            mttx_config_schema::AndroidPolicy {
                 source: "policies/hello_android.yaml".to_owned(),
                 document: policy,
             },

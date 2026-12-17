@@ -99,6 +99,7 @@ pub struct ValidatedPolicy {
 
 impl PolicyDocument {
     /// Parse a policy document from YAML or JSON.
+    #[cfg(feature = "parse")]
     pub fn parse(text: &str, json: bool) -> Result<Self, PolicyIssue> {
         let value: Value = if json {
             serde_json::from_str(text)
@@ -268,12 +269,6 @@ pub struct ConfigPolicy {
     pub source: String,
     /// The parsed policy document.
     pub document: PolicyDocument,
-}
-
-impl specta::Type for ConfigPolicy {
-    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-    }
 }
 
 /// Report used when validating a set of policies together before publication.

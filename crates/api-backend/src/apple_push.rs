@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use mttx_config::ResolvedConfig;
+use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{AppleDeviceFilter, AppleDeviceRecord};
 use mttx_domain::{DeploymentVersion, SecretRef, TenantId, Timestamp};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};

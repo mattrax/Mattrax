@@ -10,12 +10,12 @@ workspace = true
 
 [dependencies]
 annotate-snippets = "0.12"
-android-dm-policy = { path = "../android-dm-policy" }
+android-dm-policy = { path = "../android-dm-policy", features = ["parse"] }
 apple-dm-policy = { path = "../apple-dm-policy" }
 base64 = "0.23"
+mttx-config-schema.workspace = true
 mttx-domain = { workspace = true }
 saphyr = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
-specta = { version = "2.0.0-rc.29", features = ["derive"] }

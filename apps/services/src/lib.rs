@@ -1,4 +1,9 @@
 //! Cloudflare Worker hosting Mattrax's APNs CSR signing service.
+//!
+//! This crate only targets WebAssembly; the native build is empty so workspace
+//! builds and tests do not pull the `worker`/`wasm-bindgen` stack.
+
+#![cfg(target_arch = "wasm32")]
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;

@@ -4,9 +4,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+#[cfg(feature = "validation")]
 use mttx_domain::Sha256;
 use serde::{Deserialize, Serialize};
-use specta::Type;
 
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
@@ -15,7 +15,7 @@ pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 /// An Apple operating system.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Os {
     Macos,
@@ -181,7 +181,7 @@ fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
 }
 
 /// Conditions that decide whether a policy applies to a device.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyConditions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,7 +266,7 @@ impl DeviceFacts {
 // Policy kinds and content validation
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplePolicyKind {
     Profile,
@@ -305,12 +305,14 @@ impl FromStr for ApplePolicyKind {
     }
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileIssue {
     pub code: &'static str,
     pub message: String,
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileInfo {
     pub display_name: Option<String>,
@@ -318,6 +320,7 @@ pub struct ProfileInfo {
     pub is_signed: bool,
 }
 
+#[cfg(feature = "validation")]
 /// Validate a configuration profile. Parses unsigned plists and CMS-signed
 /// profiles, enforces the size limit and rejects `com.apple.mdm` payloads.
 pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> {
@@ -423,10 +426,12 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> 
     })
 }
 
+#[cfg(feature = "validation")]
 fn parse_plist(bytes: &[u8]) -> Option<plist::Value> {
     plist::from_bytes::<plist::Value>(bytes).ok()
 }
 
+#[cfg(feature = "validation")]
 /// Validate a PEM certificate asset.
 pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
     let text =
@@ -442,6 +447,7 @@ pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "validation")]
 /// A custom declaration loaded from a configuration file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclarationSource {
@@ -449,6 +455,7 @@ pub struct DeclarationSource {
     pub payload: serde_json::Value,
 }
 
+#[cfg(feature = "validation")]
 /// Validate a custom declaration document. Accepts JSON or YAML with `Type`
 /// (or `type`) and `Payload` (or `payload`).
 pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
@@ -485,6 +492,7 @@ pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
 // Declaration compilation
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompiledDeclaration {
     pub identifier: String,
@@ -495,6 +503,7 @@ pub struct CompiledDeclaration {
     pub payload: serde_json::Value,
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompiledAsset {
     pub identifier: String,
@@ -504,6 +513,7 @@ pub struct CompiledAsset {
     pub declaration: Option<CompiledDeclaration>,
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompiledPolicy {
     pub source: String,
@@ -512,17 +522,20 @@ pub struct CompiledPolicy {
     pub asset: Option<CompiledAsset>,
 }
 
+#[cfg(feature = "validation")]
 /// Stable declaration identifier derived from the policy source path.
 pub fn declaration_identifier(source: &str) -> String {
     let hash = Sha256::from_bytes(source.as_bytes());
     format!("app.mattrax.policy.{}", &hash.as_hex()[..32])
 }
 
+#[cfg(feature = "validation")]
 /// Stable asset identifier derived from the policy source path.
 pub fn asset_identifier(source: &str) -> String {
     format!("{}.asset", declaration_identifier(source))
 }
 
+#[cfg(feature = "validation")]
 fn canonical_json(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Object(map) => {
@@ -555,6 +568,7 @@ fn canonical_json(value: &serde_json::Value) -> String {
     }
 }
 
+#[cfg(feature = "validation")]
 fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(ty.as_bytes());
@@ -565,6 +579,7 @@ fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String 
     Sha256::from_bytes(&bytes).as_hex().to_owned()
 }
 
+#[cfg(feature = "validation")]
 /// Compile one Apple policy into a content-addressed declaration (and asset).
 /// For profiles, `bytes` must already be the final bytes to serve (signed if
 /// the deployment wanted signing).
@@ -676,6 +691,7 @@ pub fn compile_policy(
     }
 }
 
+#[cfg(feature = "validation")]
 /// Compute the manifest token from declaration identifiers and server tokens.
 pub fn manifest_token(declarations: &[(String, String)]) -> String {
     let mut entries: Vec<String> = declarations
@@ -687,7 +703,7 @@ pub fn manifest_token(declarations: &[(String, String)]) -> String {
     Sha256::from_bytes(joined.as_bytes()).as_hex().to_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "validation"))]
 mod tests {
     use super::*;
 

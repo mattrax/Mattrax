@@ -11,8 +11,9 @@ use serde::de::IntoDeserializer;
 use serde_json::Value;
 
 use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
+use mttx_config_schema::{AssetFile, ResolvedConfig};
+
 use crate::node::{MapEntry, Node, NodeKind, parse_document};
-use crate::schema::{AssetFile, ResolvedConfig};
 
 /// A secret reference found while resolving, with the location it appeared at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,7 +136,7 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
                     let has_apple_policy = parsed
                         .policies
                         .iter()
-                        .any(|entry| matches!(entry, crate::schema::PolicyEntry::Apple(_)));
+                        .any(|entry| matches!(entry, mttx_config_schema::PolicyEntry::Apple(_)));
                     let has_apple_enrollment = parsed
                         .tenant
                         .apple

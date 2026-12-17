@@ -527,7 +527,7 @@ pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enroll
 async fn active_config_and_version(
     state: &ApiState,
     tenant: &TenantId,
-) -> Result<Option<(mttx_config::ResolvedConfig, DeploymentVersion)>, String> {
+) -> Result<Option<(mttx_config_schema::ResolvedConfig, DeploymentVersion)>, String> {
     let Some(record) = state
         .depot
         .tenant_get(tenant)

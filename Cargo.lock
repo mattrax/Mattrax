@@ -116,7 +116,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
- "specta",
 ]
 
 [[package]]
@@ -172,7 +171,6 @@ dependencies = [
  "sha1",
  "sha2 0.11.3",
  "spki",
- "thiserror 2.0.21",
  "x509-cert",
  "x509-parser",
 ]
@@ -187,7 +185,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
- "specta",
 ]
 
 [[package]]
@@ -1599,13 +1596,11 @@ dependencies = [
  "js-sys",
  "p256",
  "p384",
- "pem",
  "rsa",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "signature",
- "simple_asn1",
  "zeroize",
 ]
 
@@ -1820,7 +1815,7 @@ name = "mttx-api"
 version = "0.1.0"
 dependencies = [
  "android-dm-policy",
- "mttx-config",
+ "mttx-config-schema",
  "mttx-domain",
  "ruse",
  "ruse-openapi",
@@ -1853,7 +1848,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "mttx-api",
- "mttx-config",
+ "mttx-config-schema",
  "mttx-depot",
  "mttx-depot-sqlite",
  "mttx-domain",
@@ -1907,11 +1902,23 @@ dependencies = [
  "annotate-snippets",
  "apple-dm-policy",
  "base64 0.23.1",
+ "mttx-config-schema",
  "mttx-domain",
  "saphyr",
  "serde",
  "serde_json",
  "serde_path_to_error",
+]
+
+[[package]]
+name = "mttx-config-schema"
+version = "0.1.0"
+dependencies = [
+ "android-dm-policy",
+ "apple-dm-policy",
+ "base64 0.23.1",
+ "mttx-domain",
+ "serde",
  "specta",
 ]
 
@@ -3017,7 +3024,6 @@ dependencies = [
  "postcard",
  "quick-xml 0.41.0",
  "rand 0.10.5",
- "reqwest",
  "rsa",
  "serde",
  "sha2 0.11.3",
@@ -3217,7 +3223,6 @@ dependencies = [
  "serde",
  "serde_json",
  "services-api",
- "thiserror 2.0.21",
  "url",
 ]
 
@@ -3300,18 +3305,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "simple_asn1"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
-dependencies = [
- "num-bigint",
- "num-traits",
- "thiserror 2.0.21",
- "time",
-]
 
 [[package]]
 name = "slab"

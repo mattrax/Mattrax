@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 android-dm-declarations = { path = "../android-dm-declarations" }
-android-dm-policy = { path = "../android-dm-policy" }
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
 base64 = "0.23"
 mttx-domain = { workspace = true }
 serde = { version = "1", features = ["derive"] }

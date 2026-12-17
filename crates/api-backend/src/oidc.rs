@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use mttx_config::ResolvedConfig;
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Actor, Email};
 use serde::Deserialize;
 use tokio::sync::RwLock;

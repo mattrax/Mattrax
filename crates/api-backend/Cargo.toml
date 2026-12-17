@@ -18,10 +18,10 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 http = "1"
-jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "pool"] }
 android-dm-declarations = { path = "../android-dm-declarations" }
-android-dm-policy = { path = "../android-dm-policy" }
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
 apple-certs = { path = "../apple-certs" }
 apple-dm-policy = { path = "../apple-dm-policy" }
@@ -32,7 +32,7 @@ services-client = { path = "../services-client" }
 plist = "1.8"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
-mttx-config.workspace = true
+mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
@@ -54,7 +54,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 ulid = "1"
 passkey-auth = "0.3.2"
-saml = "0.1.0-alpha.5"
+saml = { version = "0.1.0-alpha.5", default-features = false, features = [
+    "ecdsa-sha",
+    "rsa-sha",
+    "slo",
+    "xmlenc",
+    "xsd-validate",
+] }
 url = "2"
 
 [dev-dependencies]

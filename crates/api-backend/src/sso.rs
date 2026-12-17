@@ -12,7 +12,7 @@ use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_PROVIDERS, GET_SSO_START, POST_SSO_ACS, Sso, SsoCallbackQuery,
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
-use mttx_config::{SsoProtocol, Text};
+use mttx_config_schema::{SsoProtocol, Text};
 use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;

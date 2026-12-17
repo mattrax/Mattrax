@@ -419,7 +419,13 @@ fn percent_decode(input: &str) -> Option<String> {
 async fn enrollment_config(
     state: &ApiState,
     tenant: &TenantId,
-) -> Result<(mttx_config::ResolvedConfig, mttx_domain::DeploymentVersion), Response<Body>> {
+) -> Result<
+    (
+        mttx_config_schema::ResolvedConfig,
+        mttx_domain::DeploymentVersion,
+    ),
+    Response<Body>,
+> {
     let record = state
         .depot
         .tenant_get(tenant)
@@ -463,7 +469,7 @@ async fn verify_enrollment_code(
     state: &ApiState,
     tenant: &TenantId,
     version: mttx_domain::DeploymentVersion,
-    config: &mttx_config::ResolvedConfig,
+    config: &mttx_config_schema::ResolvedConfig,
     code: Option<&str>,
 ) -> Result<bool, Response<Body>> {
     let Some(enrollment) = config
@@ -485,8 +491,8 @@ async fn verify_enrollment_code(
         return Ok(false);
     };
     let expected_value = match expected {
-        mttx_config::Text::Plain(value) => value.clone(),
-        mttx_config::Text::Secret {
+        mttx_config_schema::Text::Plain(value) => value.clone(),
+        mttx_config_schema::Text::Secret {
             name,
             version: secret_version,
         } => {

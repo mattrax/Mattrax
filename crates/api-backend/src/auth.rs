@@ -9,7 +9,7 @@ use mttx_api::{
     DeploymentsPromote, Issue, Problem, Public, Registration, Scope, TenantCaller, TenantScope,
     TenantsWrite,
 };
-use mttx_config::ResolvedConfig;
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenId, TokenInfo};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;

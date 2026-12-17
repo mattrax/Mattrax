@@ -7,7 +7,7 @@ use apple_dm_protocol::{
     DeclarationItemsResponse, DeclarationResponse, ManifestDeclaration, ManifestDeclarationItems,
 };
 use mttx_api::Issue;
-use mttx_config::{PolicyEntry, ResolvedConfig};
+use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::AppleDeviceRecord;
 use mttx_domain::{DeploymentVersion, Sha256, TenantId};
 use serde::{Deserialize, Serialize};

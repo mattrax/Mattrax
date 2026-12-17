@@ -8,11 +8,22 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["validation"]
+# Profile/declaration/certificate validation and compilation. Disable when only
+# the shared policy types are needed (for example the config schema crate).
+validation = [
+    "dep:apple-certs",
+    "dep:mttx-domain",
+    "dep:plist",
+    "dep:serde_json",
+    "dep:serde_norway",
+]
+
 [dependencies]
-apple-certs = { path = "../apple-certs" }
-mttx-domain = { workspace = true }
-plist = "1.8"
+apple-certs = { path = "../apple-certs", optional = true }
+mttx-domain = { workspace = true, optional = true }
+plist = { version = "1.8", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-serde_norway = "0.9"
-specta = { version = "2.0.0-rc.29", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+serde_norway = { version = "0.9", optional = true }

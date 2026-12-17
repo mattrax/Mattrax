@@ -7,6 +7,7 @@ members = [
     "crates/api",
     "crates/client",
     "crates/config",
+    "crates/config-schema",
     "crates/api-backend",
     "crates/depot",
     "crates/depot-mysql",
@@ -41,6 +42,7 @@ mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
 mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
+mttx-config-schema = { path = "crates/config-schema" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }

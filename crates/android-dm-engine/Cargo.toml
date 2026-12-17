@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 android-dm-declarations = { path = "../android-dm-declarations" }
-android-dm-policy = { path = "../android-dm-policy" }
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
 async-trait = "0.1"
 base64 = "0.23"

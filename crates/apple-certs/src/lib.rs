@@ -20,6 +20,8 @@ pub use csr::{
 };
 pub use key::PrivateKey;
 
+use std::fmt;
+
 mod apple;
 mod ber;
 mod cert;
@@ -31,24 +33,33 @@ mod pem;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
-    #[error("ASN.1/DER error: {0}")]
     Der(String),
-    #[error("PEM error: {0}")]
     Pem(String),
-    #[error("certificate error: {0}")]
     Certificate(String),
-    #[error("key error: {0}")]
     Key(String),
-    #[error("crypto error: {0}")]
     Crypto(String),
-    #[error("CSR error: {0}")]
     Csr(String),
-    #[error("CMS error: {0}")]
     Cms(String),
-    #[error("Apple push error: {0}")]
     Apple(String),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Der(message) => write!(f, "ASN.1/DER error: {message}"),
+            Self::Pem(message) => write!(f, "PEM error: {message}"),
+            Self::Certificate(message) => write!(f, "certificate error: {message}"),
+            Self::Key(message) => write!(f, "key error: {message}"),
+            Self::Crypto(message) => write!(f, "crypto error: {message}"),
+            Self::Csr(message) => write!(f, "CSR error: {message}"),
+            Self::Cms(message) => write!(f, "CMS error: {message}"),
+            Self::Apple(message) => write!(f, "Apple push error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;

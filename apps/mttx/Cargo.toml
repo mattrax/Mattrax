@@ -9,7 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
-android-dm-policy = { path = "../../crates/android-dm-policy" }
+android-dm-policy = { path = "../../crates/android-dm-policy", features = ["parse"] }
 base64 = "0.23"
 lexopt.workspace = true
 mttx-api.workspace = true
