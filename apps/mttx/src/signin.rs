@@ -14,14 +14,6 @@ use crate::error::Error;
 
 const CLIENT_ID: &str = "mttx-cli";
 
-fn scope_string() -> String {
-    mttx_api::ALL_SCOPES
-        .iter()
-        .map(|scope| scope.name)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn random_b64(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     OsRng.fill_bytes(&mut buffer);
@@ -29,46 +21,7 @@ fn random_b64(bytes: usize) -> String {
 }
 
 fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-fn form_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' if index + 2 < bytes.len() => {
-                if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    && let Ok(value) = u8::from_str_radix(hex, 16)
-                {
-                    out.push(value);
-                    index += 3;
-                    continue;
-                }
-                out.push(b'%');
-                index += 1;
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            other => {
-                out.push(other);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
 
 fn open_browser(url: &str) {
@@ -82,18 +35,16 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-async fn finish_grant(
-    server: &str,
+pub fn credential_from_grant(
+    email: mttx_domain::Email,
     grant: mttx_api::OAuthTokenGrant,
 ) -> Result<StoredCredential, Error> {
     let refresh_token = grant
         .refresh_token
         .ok_or_else(|| "the server did not return a refresh token".to_owned())?;
-    let mut me_client = Client::with_token(server, grant.access_token.clone())?;
-    let me = me_client.get_me().await?;
     let now = Timestamp::now();
     Ok(StoredCredential::Session {
-        email: me.account.email,
+        email,
         access_token: grant.access_token,
         refresh_token,
         access_expires_at: now.add_seconds(i64::try_from(grant.expires_in).unwrap_or(900)),
@@ -101,7 +52,15 @@ async fn finish_grant(
     })
 }
 
-/// Sign in with the loopback authorization-code + PKCE flow.
+async fn finish_grant(
+    server: &str,
+    grant: mttx_api::OAuthTokenGrant,
+) -> Result<StoredCredential, Error> {
+    let mut me_client = Client::with_token(server, grant.access_token.clone())?;
+    let me = me_client.get_me().await?;
+    credential_from_grant(me.account.email, grant)
+}
+
 pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     let mut client = Client::new(server)?;
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -115,7 +74,7 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     let verifier = random_b64(32);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let state = random_b64(16);
-    let scope = scope_string();
+    let scope = mttx_api::all_scope_names();
     let url = format!(
         "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
         server.trim_end_matches('/'),
@@ -144,16 +103,16 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     let mut code = None;
     let mut returned_state = None;
     let mut error = None;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let value = form_decode(value);
-        match form_decode(key).as_str() {
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let value = value.into_owned();
+        match key.as_ref() {
             "code" => code = Some(value),
             "state" => returned_state = Some(value),
             "error" => error = Some(value),
             "error_description" => {
-                if error.is_some() {
-                    error = Some(format!("{}: {}", error.unwrap_or_default(), value));
+                if let Some(error) = &mut error {
+                    error.push_str(": ");
+                    error.push_str(&value);
                 }
             }
             _ => {}
@@ -176,10 +135,9 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     finish_grant(server, grant).await
 }
 
-/// Sign in with the device authorization grant (RFC 8628).
 pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
     let mut client = Client::new(server)?;
-    let scope = scope_string();
+    let scope = mttx_api::all_scope_names();
     let authorization = client.oauth_device_authorize(CLIENT_ID, &scope).await?;
     let target = authorization
         .verification_uri_complete
@@ -210,7 +168,6 @@ pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
     }
 }
 
-/// Sign in interactively, choosing loopback or device flow.
 pub async fn sign_in(server: &str, device: bool) -> Result<StoredCredential, Error> {
     if device {
         sign_in_device(server).await

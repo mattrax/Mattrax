@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    ALL_SCOPES, AccountCaller, AdminOrScopeCaller, CREATE_TENANT, CreateTenantRequest,
-    CreateTenantResponse, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, OAuthTokenGrant, Problem,
-    RESTORE_TENANT, TenantCaller, TenantList, TenantPath, Tenants, TenantsRead, TenantsWrite,
+    AccountCaller, AdminOrScopeCaller, CREATE_TENANT, CreateTenantRequest, CreateTenantResponse,
+    DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, Problem, RESTORE_TENANT, TenantCaller,
+    TenantList, TenantPath, Tenants, TenantsRead, TenantsWrite,
 };
 use mttx_depot::{NewTenant, TenantCreate, TenantDelete, TenantRestore};
 use mttx_domain::{TenantId, Timestamp};
@@ -124,20 +124,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             match result {
                 TenantCreate::Created { tenant } => {
                     let owner_grant = if issue_grant {
-                        let issued = crate::oauth::issue_cli_grant(&state, &owner)
-                            .await
-                            .map_err(internal)?;
-                        Some(OAuthTokenGrant {
-                            access_token: issued.access_token,
-                            token_type: "Bearer".to_owned(),
-                            expires_in: 900,
-                            refresh_token: issued.refresh_token,
-                            scope: ALL_SCOPES
-                                .iter()
-                                .map(|scope| scope.name)
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        })
+                        Some(
+                            crate::oauth::issue_cli_grant(&state, &owner)
+                                .await
+                                .map_err(internal)?,
+                        )
                     } else {
                         None
                     };

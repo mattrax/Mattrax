@@ -4,11 +4,8 @@ ALTER TABLE sessions
   ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'oauth',
   ADD COLUMN principal VARCHAR(16) NOT NULL DEFAULT 'account',
   ADD COLUMN client_id VARCHAR(512) NOT NULL DEFAULT 'mttx-cli',
-  ADD COLUMN client_source VARCHAR(16) NOT NULL DEFAULT 'built-in',
-  ADD COLUMN client_snapshot TEXT NULL,
   ADD COLUMN scopes VARCHAR(1024) NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write files:read files:write devices:read devices:manage enrollments:create offline_access',
-  ADD COLUMN idp VARCHAR(512) NULL,
-  ADD COLUMN passkey_challenge TEXT NULL;
+  ADD COLUMN idp VARCHAR(512) NULL;
 
 CREATE TABLE IF NOT EXISTS passkeys (
   credential_id VARCHAR(512) NOT NULL,

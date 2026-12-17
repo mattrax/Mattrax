@@ -96,13 +96,6 @@ mod tests {
     }
 }
 
-/// Reject an API router with an endpoint missing its access declaration before
-/// the server opens a socket.
-///
-/// The compile-time [`V1`](mttx_api::V1) policy already requires exactly one
-/// access middleware on every endpoint. This is the runtime backstop: scoped
-/// endpoints must declare at least one scope, and tenant-scoped endpoints must
-/// have a `:tenant` path parameter.
 pub fn validate_access_control(router: &Router) -> Result<(), String> {
     for endpoint in router.endpoints() {
         let middleware: Vec<&str> = endpoint.middleware().collect();

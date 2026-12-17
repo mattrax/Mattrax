@@ -11,18 +11,11 @@ use ruse::middleware::list::{Cons, Nil};
 use ruse::security::{Name, OAuth2, OAuth2Name, OAuthFlow, OAuthFlows};
 use ruse::{ApiDef, Middleware};
 
-/// A permission an API endpoint or OAuth client may require.
-///
-/// Scopes are `group:action` names. The same name is the OAuth scope and the
-/// permission checked against the account's role.
 pub trait Scope: 'static {
-    /// The scope name, e.g. `deployments:read`.
     const NAME: &'static str;
-    /// Human-readable description shown on the consent screen.
     const DESCRIPTION: &'static str;
 }
 
-/// One scope in [`ALL_SCOPES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopeDef {
     pub name: &'static str,
@@ -32,7 +25,6 @@ pub struct ScopeDef {
 macro_rules! define_scopes {
     ($($ty:ident => $name:literal, $description:literal;)+) => {
         $(
-            /// An OAuth scope.
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub struct $ty;
             impl Scope for $ty {
@@ -41,7 +33,6 @@ macro_rules! define_scopes {
             }
         )+
 
-        /// Every scope Mattrax defines, including `offline_access`.
         pub const ALL_SCOPES: &[ScopeDef] = &[
             $(
                 ScopeDef {
@@ -51,7 +42,6 @@ macro_rules! define_scopes {
             )+
         ];
 
-        /// Every scope, as `(name, description)` pairs for OpenAPI.
         pub const OAUTH_FLOW_SCOPES: &[(&str, &str)] = &[
             $(
                 ($name, $description),
@@ -78,12 +68,18 @@ define_scopes! {
     OfflineAccess => "offline_access", "Refresh access tokens without signing in again";
 }
 
-/// Look up a scope by name.
 pub fn scope_def(name: &str) -> Option<&'static ScopeDef> {
     ALL_SCOPES.iter().find(|scope| scope.name == name)
 }
 
-/// The marker naming Mattrax's OAuth security scheme in OpenAPI.
+pub fn all_scope_names() -> String {
+    ALL_SCOPES
+        .iter()
+        .map(|scope| scope.name)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct OAuthScheme;
 impl Name for OAuthScheme {
@@ -98,7 +94,6 @@ impl OAuth2Name for OAuthScheme {
     );
 }
 
-/// The signed-in account calling an account-scoped endpoint.
 #[derive(Clone, Debug)]
 pub struct AccountCaller<S: Scope> {
     email: Email,
@@ -108,7 +103,6 @@ pub struct AccountCaller<S: Scope> {
 }
 
 impl<S: Scope> AccountCaller<S> {
-    /// Construct a caller from a verified token. Only auth guards call this.
     #[doc(hidden)]
     pub fn __from_auth(email: Email, token: TokenInfo, session: Option<SessionId>) -> Self {
         Self {
@@ -119,23 +113,19 @@ impl<S: Scope> AccountCaller<S> {
         }
     }
 
-    /// The account's email address.
     pub fn email(&self) -> &Email {
         &self.email
     }
 
-    /// The access token used for this request.
     pub fn token(&self) -> &TokenInfo {
         &self.token
     }
 
-    /// The session that issued the token, if any.
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref()
     }
 }
 
-/// Who is calling a tenant-scoped endpoint.
 #[derive(Clone, Debug)]
 pub struct TenantCaller<S: Scope> {
     inner: TenantCallerKind,
@@ -153,7 +143,6 @@ enum TenantCallerKind {
 }
 
 impl<S: Scope> TenantCaller<S> {
-    /// Construct an account caller. Only auth guards call this.
     #[doc(hidden)]
     pub fn __from_account(email: Email, token: TokenInfo, session: Option<SessionId>) -> Self {
         Self {
@@ -166,7 +155,6 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    /// Construct a GitHub Actions caller. Only auth guards call this.
     #[doc(hidden)]
     pub fn __from_github(actor: Actor) -> Self {
         Self {
@@ -175,7 +163,6 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    /// The actor recorded on deployments and other changes.
     pub fn actor(&self) -> Actor {
         match &self.inner {
             TenantCallerKind::Account { email, .. } => Actor::Account {
@@ -185,7 +172,6 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    /// The account's email, when an account made the call.
     pub fn account_email(&self) -> Option<&Email> {
         match &self.inner {
             TenantCallerKind::Account { email, .. } => Some(email),
@@ -193,12 +179,10 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    /// Whether an account made the call.
     pub fn is_account(&self) -> bool {
         matches!(self.inner, TenantCallerKind::Account { .. })
     }
 
-    /// The token metadata, when an account made the call.
     pub fn token(&self) -> Option<&TokenInfo> {
         match &self.inner {
             TenantCallerKind::Account { token, .. } => Some(token),
@@ -206,7 +190,6 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    /// The session id, when an account made the call.
     pub fn session(&self) -> Option<&SessionId> {
         match &self.inner {
             TenantCallerKind::Account { session, .. } => session.as_ref(),
@@ -215,31 +198,24 @@ impl<S: Scope> TenantCaller<S> {
     }
 }
 
-/// A caller admitted by [`AdminOrScope`]: the server admin token or an
-/// account token with the scope.
 #[derive(Clone, Debug)]
 pub enum AdminOrScopeCaller<S: Scope> {
-    /// The server admin token (`MATTRAX_ADMIN_TOKEN`).
     Admin,
-    /// A signed-in account token.
     Account(AccountCaller<S>),
 }
 
 impl<S: Scope> AdminOrScopeCaller<S> {
-    /// Construct the admin caller. Only auth guards call this.
     #[doc(hidden)]
     pub fn __admin() -> Self {
         Self::Admin
     }
 
-    /// Construct an account caller. Only auth guards call this.
     #[doc(hidden)]
     pub fn __account(caller: AccountCaller<S>) -> Self {
         Self::Account(caller)
     }
 }
 
-/// No authentication: public protocol, health and signed blob endpoints.
 #[derive(Clone, Copy, Debug)]
 pub struct Public;
 impl Middleware for Public {
@@ -249,7 +225,6 @@ impl Middleware for Public {
     type Security = ();
 }
 
-/// A tenant-scoped endpoint requiring scope `S`.
 #[derive(Clone, Copy, Debug)]
 pub struct TenantScope<S: Scope>(PhantomData<fn() -> S>);
 impl<S: Scope> Middleware for TenantScope<S> {
@@ -260,7 +235,6 @@ impl<S: Scope> Middleware for TenantScope<S> {
     const SCOPES: &'static [&'static str] = &[S::NAME];
 }
 
-/// An account-scoped endpoint requiring scope `S`.
 #[derive(Clone, Copy, Debug)]
 pub struct AccountScope<S: Scope>(PhantomData<fn() -> S>);
 impl<S: Scope> Middleware for AccountScope<S> {
@@ -271,8 +245,6 @@ impl<S: Scope> Middleware for AccountScope<S> {
     const SCOPES: &'static [&'static str] = &[S::NAME];
 }
 
-/// An endpoint accepting the server admin token or an account token with
-/// scope `S`.
 #[derive(Clone, Copy, Debug)]
 pub struct AdminOrScope<S: Scope>(PhantomData<fn() -> S>);
 impl<S: Scope> Middleware for AdminOrScope<S> {
@@ -283,8 +255,6 @@ impl<S: Scope> Middleware for AdminOrScope<S> {
     const SCOPES: &'static [&'static str] = &[S::NAME];
 }
 
-/// The Mattrax `/api/v1` API: every endpoint must declare exactly one of
-/// [`Public`], [`TenantScope`], [`AccountScope`] or [`AdminOrScope`].
 #[derive(Debug)]
 pub struct V1;
 impl ApiDef for V1 {
@@ -292,7 +262,6 @@ impl ApiDef for V1 {
     type Policy = AccessPolicy;
 }
 
-/// The [`V1`] access policy, enforced by Ruse when a handler is attached.
 #[derive(Debug)]
 pub struct AccessPolicy;
 impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}

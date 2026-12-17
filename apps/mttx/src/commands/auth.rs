@@ -36,6 +36,14 @@ const STATUS: Action = Action {
     run: status,
 };
 
+fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not start async runtime: {error}"))?
+        .block_on(future)
+}
+
 fn server_from(args: Option<String>) -> Result<String, Error> {
     if let Some(server) = args {
         return Ok(server);
@@ -61,35 +69,31 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
     }
 
     let server = server_from(server)?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}"))?
-        .block_on(async {
-            let credential = signin::sign_in(&server, device).await?;
-            let email = credential.email().clone();
-            let key = auth::save_credential(&server, credential)?;
-            println!("Signed in to {key} as {email}");
+    block_on(async {
+        let credential = signin::sign_in(&server, device).await?;
+        let email = credential.email().clone();
+        let key = auth::save_credential(&server, credential)?;
+        println!("Signed in to {key} as {email}");
 
-            if let Ok(metadata) = config_file::load_metadata()
-                && let Some(tenant_id) = metadata.tenant_id
-            {
-                let mut client = Client::new(&key)?;
-                match client.list_tenants(false).await {
-                    Ok(list) => {
-                        if !list.items.iter().any(|tenant| tenant.id == tenant_id) {
-                            eprintln!(
-                                "warning: tenant {tenant_id} from the configuration is not accessible with this account"
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("warning: could not check accessible tenants: {error}");
+        if let Ok(metadata) = config_file::load_metadata()
+            && let Some(tenant_id) = metadata.tenant_id
+        {
+            let mut client = Client::new(&key)?;
+            match client.list_tenants(false).await {
+                Ok(list) => {
+                    if !list.items.iter().any(|tenant| tenant.id == tenant_id) {
+                        eprintln!(
+                            "warning: tenant {tenant_id} from the configuration is not accessible with this account"
+                        );
                     }
                 }
+                Err(error) => {
+                    eprintln!("warning: could not check accessible tenants: {error}");
+                }
             }
-            Ok::<(), Error>(())
-        })
+        }
+        Ok::<(), Error>(())
+    })
 }
 
 fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
@@ -105,22 +109,18 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     let server = server_from(server_arg)?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}"))?
-        .block_on(async {
-            let outcome = auth::sign_out(&server).await?;
-            if !outcome.was_signed_in {
-                println!("Not signed in to {}", outcome.server);
-                return Ok::<(), Error>(());
-            }
-            if let Some(error) = outcome.logout_error {
-                eprintln!("warning: server logout failed: {error}");
-            }
-            println!("Signed out of {}", outcome.server);
-            Ok::<(), Error>(())
-        })
+    block_on(async {
+        let outcome = auth::sign_out(&server).await?;
+        if !outcome.was_signed_in {
+            println!("Not signed in to {}", outcome.server);
+            return Ok::<(), Error>(());
+        }
+        if let Some(error) = outcome.logout_error {
+            eprintln!("warning: server logout failed: {error}");
+        }
+        println!("Signed out of {}", outcome.server);
+        Ok::<(), Error>(())
+    })
 }
 
 fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
@@ -136,28 +136,24 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     let server = server_from(server_arg)?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}"))?
-        .block_on(async {
-            let mut client = Client::new(&server)?;
-            let me = client.get_me().await?;
-            let tenants = client.list_tenants(false).await?;
-            println!("Server: {}", client.server());
-            println!("Account: {}", me.account.email);
-            println!("Token: {} ({})", me.token.id, me.token.expires_at);
-            if let Some(client_id) = &me.client_id {
-                println!("Client: {client_id}");
-            }
-            println!("Tenants ({}):", tenants.items.len());
-            for tenant in tenants.items {
-                let active = tenant
-                    .active_deployment
-                    .map(|version| format!("active v{version}"))
-                    .unwrap_or_else(|| "no active deployment".to_owned());
-                println!("  {}  {}  ({active})", tenant.id, tenant.name);
-            }
-            Ok::<(), Error>(())
-        })
+    block_on(async {
+        let mut client = Client::new(&server)?;
+        let me = client.get_me().await?;
+        let tenants = client.list_tenants(false).await?;
+        println!("Server: {}", client.server());
+        println!("Account: {}", me.account.email);
+        println!("Token: {} ({})", me.token.id, me.token.expires_at);
+        if let Some(client_id) = &me.client_id {
+            println!("Client: {client_id}");
+        }
+        println!("Tenants ({}):", tenants.items.len());
+        for tenant in tenants.items {
+            let active = tenant
+                .active_deployment
+                .map(|version| format!("active v{version}"))
+                .unwrap_or_else(|| "no active deployment".to_owned());
+            println!("  {}  {}  ({active})", tenant.id, tenant.name);
+        }
+        Ok::<(), Error>(())
+    })
 }

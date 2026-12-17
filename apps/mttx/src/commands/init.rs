@@ -12,7 +12,7 @@ use crate::error::{Error, Reported, Usage};
 use crate::prompt;
 use crate::signin;
 use mttx_client::config::CONFIG_NAMES;
-use mttx_client::{CLOUD_URL, Client, Credentials, StoredCredential, auth};
+use mttx_client::{CLOUD_URL, Client, Credentials, auth};
 
 pub const COMMAND: Command = Command {
     name: "init",
@@ -133,20 +133,9 @@ async fn init(directory: &Path) -> Result<(), Error> {
             let grant = response.owner_grant.ok_or_else(|| {
                 crate::error::msg("server did not return an owner OAuth grant".to_owned())
             })?;
-            let refresh_token = grant.refresh_token.ok_or_else(|| {
-                crate::error::msg("server did not return a refresh token".to_owned())
-            })?;
-            let now = mttx_domain::Timestamp::now();
             auth::save_credential(
                 &server,
-                StoredCredential::Session {
-                    email: owner_email.clone(),
-                    access_token: grant.access_token,
-                    refresh_token,
-                    access_expires_at: now
-                        .add_seconds(i64::try_from(grant.expires_in).unwrap_or(900)),
-                    refresh_expires_at: now.add_days(30),
-                },
+                signin::credential_from_grant(owner_email.clone(), grant)?,
             )?;
             (
                 response.tenant,

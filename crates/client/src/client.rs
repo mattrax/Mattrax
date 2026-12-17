@@ -39,12 +39,6 @@ pub struct Client {
     oidc_token: Option<(String, Timestamp)>,
 }
 
-#[derive(Clone, Copy)]
-enum Auth {
-    None,
-    Required,
-}
-
 impl Client {
     pub fn new(server: impl Into<String>) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
@@ -203,15 +197,14 @@ impl Client {
         }
 
         let response = self
-            .http
-            .post(self.oauth_url("/oauth/token"))
-            .header("accept", "application/json")
-            .form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token.as_str()),
-                ("client_id", "mttx-cli"),
-            ])
-            .send()
+            .oauth_post(
+                "/oauth/token",
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token.as_str()),
+                    ("client_id", "mttx-cli"),
+                ],
+            )
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -256,9 +249,8 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&B>,
-        auth: Auth,
     ) -> Result<T, Error> {
-        let response = self.send_raw(method, path, body, auth).await?;
+        let response = self.send_raw(method, path, body).await?;
         let bytes = response.bytes().await?;
         if bytes.is_empty() {
             return serde_json::from_slice(b"null").map_err(Error::Json);
@@ -271,28 +263,21 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&B>,
-        auth: Auth,
     ) -> Result<reqwest::Response, Error> {
         let mut retried = false;
         loop {
-            let token = match auth {
-                Auth::None => None,
-                Auth::Required => Some(self.current_token().await?),
-            };
+            let token = self.current_token().await?;
             let mut builder = self
                 .http
                 .request(method.clone(), self.api_url(path))
-                .header("accept", "application/json");
-            if let Some(token) = &token {
-                builder = builder.bearer_auth(token);
-            }
+                .header("accept", "application/json")
+                .bearer_auth(token);
             if let Some(body) = body {
                 builder = builder.json(body);
             }
             let response = builder.send().await?;
             if response.status() == StatusCode::UNAUTHORIZED
                 && !retried
-                && matches!(auth, Auth::Required)
                 && self.explicit_token.is_none()
                 && std::env::var("MTTX_TOKEN").is_err()
                 && matches!(
@@ -318,9 +303,8 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&B>,
-        auth: Auth,
     ) -> Result<(), Error> {
-        let response = self.send_raw(method, path, body, auth).await?;
+        let response = self.send_raw(method, path, body).await?;
         let _ = response.bytes().await?;
         Ok(())
     }
@@ -352,8 +336,30 @@ impl Client {
 
     // ----- OAuth ----------------------------------------------------------
 
-    pub fn oauth_url(&self, path: &str) -> String {
-        format!("{}{path}", self.server)
+    async fn oauth_post(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+    ) -> Result<reqwest::Response, Error> {
+        self.http
+            .post(format!("{}{path}", self.server))
+            .header("accept", "application/json")
+            .form(form)
+            .send()
+            .await
+            .map_err(Error::from)
+    }
+
+    async fn oauth_post_ok(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+    ) -> Result<reqwest::Response, Error> {
+        let response = self.oauth_post(path, form).await?;
+        if !response.status().is_success() {
+            return Err(Error::Other(parse_oauth_error(response).await));
+        }
+        Ok(response)
     }
 
     pub async fn oauth_device_authorize(
@@ -362,15 +368,11 @@ impl Client {
         scope: &str,
     ) -> Result<DeviceAuthorization, Error> {
         let response = self
-            .http
-            .post(self.oauth_url("/oauth/device_authorization"))
-            .header("accept", "application/json")
-            .form(&[("client_id", client_id), ("scope", scope)])
-            .send()
+            .oauth_post_ok(
+                "/oauth/device_authorization",
+                &[("client_id", client_id), ("scope", scope)],
+            )
             .await?;
-        if !response.status().is_success() {
-            return Err(Error::Other(parse_oauth_error(response).await));
-        }
         Ok(response.json().await?)
     }
 
@@ -380,15 +382,14 @@ impl Client {
         device_code: &str,
     ) -> Result<DeviceTokenOutcome, Error> {
         let response = self
-            .http
-            .post(self.oauth_url("/oauth/token"))
-            .header("accept", "application/json")
-            .form(&[
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                ("device_code", device_code),
-                ("client_id", client_id),
-            ])
-            .send()
+            .oauth_post(
+                "/oauth/token",
+                &[
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    ("device_code", device_code),
+                    ("client_id", client_id),
+                ],
+            )
             .await?;
         if response.status().is_success() {
             return Ok(DeviceTokenOutcome::Granted(response.json().await?));
@@ -419,40 +420,31 @@ impl Client {
         code_verifier: &str,
     ) -> Result<OAuthTokenGrant, Error> {
         let response = self
-            .http
-            .post(self.oauth_url("/oauth/token"))
-            .header("accept", "application/json")
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", redirect_uri),
-                ("client_id", client_id),
-                ("code_verifier", code_verifier),
-            ])
-            .send()
+            .oauth_post_ok(
+                "/oauth/token",
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", code),
+                    ("redirect_uri", redirect_uri),
+                    ("client_id", client_id),
+                    ("code_verifier", code_verifier),
+                ],
+            )
             .await?;
-        if !response.status().is_success() {
-            return Err(Error::Other(parse_oauth_error(response).await));
-        }
         Ok(response.json().await?)
     }
 
     pub async fn oauth_revoke(&mut self, client_id: &str, token: &str) -> Result<(), Error> {
-        let response = self
-            .http
-            .post(self.oauth_url("/oauth/revoke"))
-            .form(&[("token", token), ("client_id", client_id)])
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(Error::Other(parse_oauth_error(response).await));
-        }
+        self.oauth_post_ok(
+            "/oauth/revoke",
+            &[("token", token), ("client_id", client_id)],
+        )
+        .await?;
         Ok(())
     }
 
     pub async fn get_me(&mut self) -> Result<MeInfo, Error> {
-        self.send_json::<MeInfo, ()>(Method::GET, "/me", None, Auth::Required)
-            .await
+        self.send_json::<MeInfo, ()>(Method::GET, "/me", None).await
     }
 
     // ----- Tenants --------------------------------------------------------
@@ -466,7 +458,7 @@ impl Client {
             path.push_str("?include_deleted=true");
         }
         let _ = query;
-        self.send_json::<TenantList, ()>(Method::GET, &path, None, Auth::Required)
+        self.send_json::<TenantList, ()>(Method::GET, &path, None)
             .await
     }
 
@@ -479,46 +471,30 @@ impl Client {
             Method::POST,
             "/tenants",
             Some(&CreateTenantRequest { name, owner_email }),
-            Auth::Required,
         )
         .await
     }
 
     pub async fn get_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(Method::GET, &format!("/tenants/{id}"), None, Auth::Required)
+        self.send_json::<Tenant, ()>(Method::GET, &format!("/tenants/{id}"), None)
             .await
     }
 
     pub async fn delete_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(
-            Method::DELETE,
-            &format!("/tenants/{id}"),
-            None,
-            Auth::Required,
-        )
-        .await
+        self.send_json::<Tenant, ()>(Method::DELETE, &format!("/tenants/{id}"), None)
+            .await
     }
 
     pub async fn restore_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(
-            Method::POST,
-            &format!("/tenants/{id}/restore"),
-            None,
-            Auth::Required,
-        )
-        .await
+        self.send_json::<Tenant, ()>(Method::POST, &format!("/tenants/{id}/restore"), None)
+            .await
     }
 
     // ----- Secrets --------------------------------------------------------
 
     pub async fn list_secrets(&mut self, tenant: &TenantId) -> Result<SecretList, Error> {
-        self.send_json::<SecretList, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/secrets"),
-            None,
-            Auth::Required,
-        )
-        .await
+        self.send_json::<SecretList, ()>(Method::GET, &format!("/tenants/{tenant}/secrets"), None)
+            .await
     }
 
     pub async fn put_secret(
@@ -534,7 +510,6 @@ impl Client {
                 Some(&PutSecretRequest {
                     value: value.to_owned(),
                 }),
-                Auth::Required,
             )
             .await?;
         let created = response.status() == StatusCode::CREATED;
@@ -551,7 +526,6 @@ impl Client {
             Method::DELETE,
             &format!("/tenants/{tenant}/secrets/{name}"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -568,7 +542,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/deployments"),
             Some(&CreateDeploymentRequest { config, message }),
-            Auth::Required,
         )
         .await
     }
@@ -592,7 +565,7 @@ impl Client {
             path.push_str(&parts.join("&"));
         }
         let _ = ListDeploymentsQuery { limit, cursor };
-        self.send_json::<DeploymentList, ()>(Method::GET, &path, None, Auth::Required)
+        self.send_json::<DeploymentList, ()>(Method::GET, &path, None)
             .await
     }
 
@@ -605,7 +578,6 @@ impl Client {
             Method::GET,
             &format!("/tenants/{tenant}/deployments/{version}"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -619,7 +591,6 @@ impl Client {
             Method::GET,
             &format!("/tenants/{tenant}/deployments/{version}/config"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -636,7 +607,6 @@ impl Client {
             Some(&ApproveDeploymentRequest {
                 force: force.then_some(true),
             }),
-            Auth::Required,
         )
         .await
     }
@@ -650,7 +620,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/deployments/{version}/promote"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -665,7 +634,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/deployments/{version}/redeploy"),
             Some(&RedeployDeploymentRequest { message }),
-            Auth::Required,
         )
         .await
     }
@@ -681,7 +649,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/files/uploads"),
             Some(&CreateFileUploadsRequest { files }),
-            Auth::Required,
         )
         .await
     }
@@ -696,7 +663,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/files/uploads/{upload_id}/parts"),
             Some(&CreateFileUploadPartsRequest { parts }),
-            Auth::Required,
         )
         .await
     }
@@ -711,7 +677,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/files/uploads/{upload_id}/complete"),
             Some(&CompleteFileUploadRequest { parts }),
-            Auth::Required,
         )
         .await
     }
@@ -725,7 +690,6 @@ impl Client {
             Method::DELETE,
             &format!("/tenants/{tenant}/files/uploads/{upload_id}"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -739,7 +703,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/files/downloads"),
             Some(&CreateFileDownloadsRequest { sha256: hashes }),
-            Auth::Required,
         )
         .await
     }
@@ -787,7 +750,7 @@ impl Client {
             path.push('?');
             path.push_str(&parts.join("&"));
         }
-        self.send_json::<DeviceList, ()>(Method::GET, &path, None, Auth::Required)
+        self.send_json::<DeviceList, ()>(Method::GET, &path, None)
             .await
     }
 
@@ -800,7 +763,6 @@ impl Client {
             Method::GET,
             &format!("/tenants/{tenant}/devices/{device}"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -817,7 +779,6 @@ impl Client {
             Some(&mttx_api::QueueUnenrollRequest {
                 factory_reset: factory_reset.then_some(true),
             }),
-            Auth::Required,
         )
         .await
     }
@@ -831,7 +792,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/devices/{device}/unenroll/cancel"),
             None,
-            Auth::Required,
         )
         .await
     }
@@ -846,7 +806,6 @@ impl Client {
             Method::PUT,
             &format!("/tenants/{tenant}/devices/{device}/user-unenroll"),
             Some(&mttx_api::SetUserUnenrollRequest { allowed }),
-            Auth::Required,
         )
         .await
     }
@@ -864,7 +823,6 @@ impl Client {
                 mode,
                 expires_in_seconds,
             }),
-            Auth::Required,
         )
         .await
     }

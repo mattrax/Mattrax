@@ -10,13 +10,14 @@ use std::fmt;
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthClientSource,
-    OAuthRequestRecord, PasskeyRecord, SecretInfo, SecretName, SessionId, SessionKind,
-    SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
+    PasskeyRecord, SecretInfo, SecretName, SessionId, SessionKind, SessionPrincipal, Sha256,
+    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
 pub mod android;
 pub mod conformance;
+mod oauth_sql;
 
 pub use android::{
     CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
@@ -82,23 +83,13 @@ pub trait Depot: Send + Sync {
         next: NextSessionTokens,
     ) -> Result<SessionRefresh, Error>;
     async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
-    /// Look up a session by id, including browser sessions.
     async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
-    /// Revoke a session by id, invalidating its tokens.
     async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
-    /// Store the in-progress WebAuthn challenge on a browser session.
-    async fn session_set_passkey_challenge(
-        &self,
-        id: &SessionId,
-        challenge: Option<&str>,
-    ) -> Result<bool, Error>;
-    /// The session that owns an access token, when the secret matches.
     async fn access_token_session(
         &self,
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error>;
-    /// The session that owns a refresh token, when the secret matches.
     async fn refresh_token_session(
         &self,
         id: &TokenId,
@@ -120,8 +111,6 @@ pub trait Depot: Send + Sync {
         &self,
         hash: &[u8; 32],
     ) -> Result<Option<OAuthRequestRecord>, Error>;
-    /// Approve a pending request. `code_hash` is set for authorization-code
-    /// requests and `None` for device grants.
     async fn oauth_request_approve(
         &self,
         id: &str,
@@ -137,8 +126,6 @@ pub trait Depot: Send + Sync {
         session_id: &SessionId,
         now: Timestamp,
     ) -> Result<Option<OAuthRequestRecord>, Error>;
-    /// Atomically mark an approved request or issued code consumed and link the
-    /// newly issued OAuth session.
     async fn oauth_request_consume(
         &self,
         id: &str,
@@ -160,7 +147,6 @@ pub trait Depot: Send + Sync {
         sign_count: u64,
         now: Timestamp,
     ) -> Result<bool, Error>;
-    async fn passkey_delete(&self, email: &Email, credential_id: &str) -> Result<bool, Error>;
 
     async fn token_authenticate(
         &self,
@@ -642,8 +628,6 @@ pub struct NewSession {
     pub kind: SessionKind,
     pub principal: SessionPrincipal,
     pub client_id: String,
-    pub client_source: OAuthClientSource,
-    pub client_snapshot: Option<String>,
     pub scopes: String,
     pub idp: Option<String>,
     pub refresh_id: Option<TokenId>,
@@ -655,7 +639,6 @@ pub struct NewSession {
     pub access_expires_at: Option<Timestamp>,
 }
 
-/// A stored session row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRecord {
     pub id: SessionId,
@@ -663,11 +646,8 @@ pub struct SessionRecord {
     pub kind: SessionKind,
     pub principal: SessionPrincipal,
     pub client_id: String,
-    pub client_source: OAuthClientSource,
-    pub client_snapshot: Option<String>,
     pub scopes: String,
     pub idp: Option<String>,
-    pub passkey_challenge: Option<String>,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,

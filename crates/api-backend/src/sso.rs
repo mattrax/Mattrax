@@ -10,7 +10,7 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_PROVIDERS, GET_SSO_START, POST_SSO_ACS, Sso, SsoCallbackQuery,
-    SsoProviderInfo, SsoProvidersResponse,
+    SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
 use mttx_config::{SsoProtocol, Text};
 use mttx_domain::{Email, SessionPrincipal, TenantId, Timestamp};
@@ -28,7 +28,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::auth::internal;
 use crate::auth_ui::{create_browser_session_with, session_cookie};
-use crate::oauth::parse_form;
+use crate::oauth::{parse_form, redirect_response};
 use crate::state::ApiState;
 
 const STATE_TTL_SECONDS: i64 = 600;
@@ -41,7 +41,6 @@ struct ResolvedSaml {
     sso_url: Option<String>,
     certificate: Option<String>,
     email_attribute: String,
-    name_attribute: String,
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +50,6 @@ struct ResolvedOidc {
     client_secret: Option<String>,
     scopes: Vec<String>,
     email_claim: String,
-    name_claim: String,
 }
 
 #[derive(Clone, Debug)]
@@ -111,52 +109,61 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-async fn resolve_text(
-    state: &ApiState,
-    tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
-    text: &Text,
+fn resolve_text(text: &Text, secrets: &HashMap<String, String>) -> Result<String, String> {
+    match text {
+        Text::Plain(value) => Ok(value.clone()),
+        Text::Secret { name } => secrets
+            .get(name.as_str())
+            .cloned()
+            .ok_or_else(|| format!("SSO secret '{name}' is missing")),
+    }
+}
+
+fn resolve_opt(
+    text: &Option<Text>,
     secrets: &HashMap<String, String>,
 ) -> Result<Option<String>, String> {
-    match text {
-        Text::Plain(value) => Ok(Some(value.clone())),
-        Text::Secret { name } => {
-            if let Some(value) = secrets.get(name.as_str()) {
-                return Ok(Some(value.clone()));
-            }
-            let envelopes = state
-                .depot
-                .deployment_secrets(tenant, version)
-                .await
-                .map_err(|error| error.to_string())?;
-            for (secret_name, envelope) in envelopes {
-                if &secret_name == name {
-                    let plaintext = state
-                        .crypto
-                        .decrypt(tenant, name, &envelope)
-                        .map_err(|error| error.to_string())?;
-                    return Ok(Some(plaintext));
-                }
-            }
-            Err(format!("SSO secret '{name}' is missing"))
-        }
-    }
+    text.as_ref()
+        .map(|text| resolve_text(text, secrets))
+        .transpose()
+}
+
+fn default_scopes() -> Vec<String> {
+    ["openid", "email", "profile"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_domains(definitions: impl IntoIterator<Item = String>) -> Vec<String> {
+    definitions
+        .into_iter()
+        .filter_map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            (!value.is_empty()).then_some(value)
+        })
+        .collect()
 }
 
 async fn secret_map(
     state: &ApiState,
     tenant: &TenantId,
     version: mttx_domain::DeploymentVersion,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, String> {
+    let envelopes = state
+        .depot
+        .deployment_secrets(tenant, version)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut map = HashMap::new();
-    if let Ok(envelopes) = state.depot.deployment_secrets(tenant, version).await {
-        for (name, envelope) in envelopes {
-            if let Ok(value) = state.crypto.decrypt(tenant, &name, &envelope) {
-                map.insert(name.as_str().to_owned(), value);
-            }
-        }
+    for (name, envelope) in envelopes {
+        let value = state
+            .crypto
+            .decrypt(tenant, &name, &envelope)
+            .map_err(|error| error.to_string())?;
+        map.insert(name.as_str().to_owned(), value);
     }
-    map
+    Ok(map)
 }
 
 async fn tenant_providers(
@@ -180,7 +187,7 @@ async fn tenant_providers(
     let Some(sso) = &config.tenant.sso else {
         return Ok(Vec::new());
     };
-    let secrets = secret_map(state, tenant, version).await;
+    let secrets = secret_map(state, tenant, version).await?;
     let mut out = Vec::new();
     for provider in &sso.providers {
         if provider.id.trim().is_empty() {
@@ -188,9 +195,7 @@ async fn tenant_providers(
         }
         let key = format!("{tenant}~{}", provider.id);
         let name = match &provider.name {
-            Some(text) => resolve_text(state, tenant, version, text, &secrets)
-                .await?
-                .unwrap_or_else(|| provider.id.clone()),
+            Some(text) => resolve_text(text, &secrets)?,
             None => provider.id.clone(),
         };
         let (saml, oidc) = match provider.protocol {
@@ -198,27 +203,16 @@ async fn tenant_providers(
                 let Some(cfg) = &provider.saml else {
                     continue;
                 };
-                let resolve_opt = async |text: &Option<Text>| {
-                    if let Some(text) = text {
-                        resolve_text(state, tenant, version, text, &secrets).await
-                    } else {
-                        Ok(None)
-                    }
-                };
                 let saml = ResolvedSaml {
-                    metadata_xml: resolve_opt(&cfg.metadata).await?,
-                    metadata_url: resolve_opt(&cfg.metadata_url).await?,
-                    issuer: resolve_opt(&cfg.issuer).await?,
-                    sso_url: resolve_opt(&cfg.sso_url).await?,
-                    certificate: resolve_opt(&cfg.certificate).await?,
+                    metadata_xml: resolve_opt(&cfg.metadata, &secrets)?,
+                    metadata_url: resolve_opt(&cfg.metadata_url, &secrets)?,
+                    issuer: resolve_opt(&cfg.issuer, &secrets)?,
+                    sso_url: resolve_opt(&cfg.sso_url, &secrets)?,
+                    certificate: resolve_opt(&cfg.certificate, &secrets)?,
                     email_attribute: cfg
                         .email_attribute
                         .clone()
                         .unwrap_or_else(|| "email".to_owned()),
-                    name_attribute: cfg
-                        .name_attribute
-                        .clone()
-                        .unwrap_or_else(|| "name".to_owned()),
                 };
                 (Some(saml), None)
             }
@@ -226,36 +220,19 @@ async fn tenant_providers(
                 let Some(cfg) = &provider.oidc else {
                     continue;
                 };
-                let issuer = resolve_text(state, tenant, version, &cfg.issuer, &secrets)
-                    .await?
-                    .unwrap_or_default();
-                let client_id = resolve_text(state, tenant, version, &cfg.client_id, &secrets)
-                    .await?
-                    .unwrap_or_default();
-                let client_secret = if let Some(secret) = &cfg.client_secret {
-                    resolve_text(state, tenant, version, secret, &secrets).await?
-                } else {
-                    None
-                };
-                let scopes = if cfg.scopes.is_empty() {
-                    vec![
-                        "openid".to_owned(),
-                        "email".to_owned(),
-                        "profile".to_owned(),
-                    ]
-                } else {
-                    cfg.scopes.clone()
-                };
                 let oidc = ResolvedOidc {
-                    issuer,
-                    client_id,
-                    client_secret,
-                    scopes,
+                    issuer: resolve_text(&cfg.issuer, &secrets)?,
+                    client_id: resolve_text(&cfg.client_id, &secrets)?,
+                    client_secret: resolve_opt(&cfg.client_secret, &secrets)?,
+                    scopes: if cfg.scopes.is_empty() {
+                        default_scopes()
+                    } else {
+                        cfg.scopes.clone()
+                    },
                     email_claim: cfg
                         .email_claim
                         .clone()
                         .unwrap_or_else(|| "email".to_owned()),
-                    name_claim: cfg.name_claim.clone().unwrap_or_else(|| "name".to_owned()),
                 };
                 (None, Some(oidc))
             }
@@ -267,12 +244,7 @@ async fn tenant_providers(
             protocol: provider.protocol,
             tenant_id: Some(tenant.clone()),
             tenant_name: Some(record.name.clone()),
-            allowed_domains: provider
-                .allowed_domains
-                .iter()
-                .map(|domain| domain.trim().to_ascii_lowercase())
-                .filter(|domain| !domain.is_empty())
-                .collect(),
+            allowed_domains: parse_domains(provider.allowed_domains.iter().cloned()),
             saml,
             oidc,
         });
@@ -283,16 +255,12 @@ async fn tenant_providers(
 fn env_providers() -> Vec<ResolvedProvider> {
     let mut providers = Vec::new();
     let domains = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|domain| domain.trim().to_ascii_lowercase())
-                    .filter(|domain| !domain.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        parse_domains(
+            std::env::var(name)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_owned),
+        )
     };
     let env = |name: &str| {
         std::env::var(name)
@@ -316,13 +284,8 @@ fn env_providers() -> Vec<ResolvedProvider> {
                 issuer,
                 client_id,
                 client_secret: env("MATTRAX_OIDC_CLIENT_SECRET"),
-                scopes: vec![
-                    "openid".to_owned(),
-                    "email".to_owned(),
-                    "profile".to_owned(),
-                ],
+                scopes: default_scopes(),
                 email_claim: "email".to_owned(),
-                name_claim: "name".to_owned(),
             }),
         });
     }
@@ -345,7 +308,6 @@ fn env_providers() -> Vec<ResolvedProvider> {
                 sso_url: env("MATTRAX_SAML_SSO_URL"),
                 certificate: env("MATTRAX_SAML_CERTIFICATE"),
                 email_attribute: "email".to_owned(),
-                name_attribute: "name".to_owned(),
             }),
             oidc: None,
         });
@@ -434,38 +396,28 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                     providers: Vec::new(),
                 }));
             };
-            let mut items = Vec::new();
             let tenants = state
                 .depot
                 .tenant_list_for(&email, false)
                 .await
                 .map_err(internal)?;
+            let mut providers = Vec::new();
             for tenant in tenants {
-                if let Ok(list) = tenant_providers(&state, &tenant.id).await {
-                    for provider in list {
-                        if domain_matches(&provider, &email) {
-                            items.push(provider_info(&provider));
-                        }
-                    }
-                }
+                providers.extend(
+                    tenant_providers(&state, &tenant.id)
+                        .await
+                        .unwrap_or_default(),
+                );
             }
-            for provider in env_providers() {
-                if domain_matches(&provider, &email) {
-                    items.push(provider_info(&provider));
-                }
-            }
+            providers.extend(env_providers());
+            let items = providers
+                .into_iter()
+                .filter(|provider| domain_matches(provider, &email))
+                .map(|provider| provider_info(&provider))
+                .collect();
             Ok::<_, Errors<()>>(Responses::new(SsoProvidersResponse { providers: items }))
         }
     })
-}
-
-fn raw_redirect(location: &str) -> http::Response<Body> {
-    http::Response::builder()
-        .status(StatusCode::FOUND)
-        .header(http::header::LOCATION, location)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
 fn raw_html(status: StatusCode, html: String) -> http::Response<Body> {
@@ -478,11 +430,7 @@ fn raw_html(status: StatusCode, html: String) -> http::Response<Body> {
 }
 
 fn error_page(message: &str) -> http::Response<Body> {
-    let escaped = message
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;");
+    let escaped = xml_escape(message);
     raw_html(
         StatusCode::BAD_REQUEST,
         format!(
@@ -500,14 +448,18 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
 async fn idp_descriptor(saml: &ResolvedSaml) -> Result<IdpDescriptor, String> {
     let metadata = if let Some(xml) = &saml.metadata_xml {
         xml.clone()
     } else if let Some(url) = &saml.metadata_url {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|error| error.to_string())?;
+        let client = http_client()?;
         let response = client
             .get(url)
             .send()
@@ -580,11 +532,7 @@ async fn discovery(oidc: &ResolvedOidc) -> Result<Value, String> {
         "{}/.well-known/openid-configuration",
         oidc.issuer.trim_end_matches('/')
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let response = client
+    let response = http_client()?
         .get(url)
         .send()
         .await
@@ -595,123 +543,126 @@ async fn discovery(oidc: &ResolvedOidc) -> Result<Value, String> {
     response.json().await.map_err(|error| error.to_string())
 }
 
+fn hidden_input(name: &str, value: Option<String>) -> String {
+    value
+        .map(|value| {
+            format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                value.replace('"', "&quot;")
+            )
+        })
+        .unwrap_or_default()
+}
+
+async fn start_inner(
+    state: &ApiState,
+    key: &str,
+    query: &SsoStartQuery,
+    base: &str,
+) -> Result<http::Response<Body>, String> {
+    let provider = lookup_provider(state, key)
+        .await?
+        .ok_or_else(|| "unknown SSO provider".to_owned())?;
+    let next = safe_next(query.next.as_deref());
+    let enrollment = query
+        .enrollment
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let pkce_verifier = URL_SAFE_NO_PAD.encode(rand_bytes(32));
+    let nonce = URL_SAFE_NO_PAD.encode(rand_bytes(16));
+    let sso_state = SsoState {
+        provider: key.to_owned(),
+        nonce: nonce.clone(),
+        pkce: (provider.protocol == SsoProtocol::Oidc).then(|| pkce_verifier.clone()),
+        next,
+        enrollment,
+        exp: Timestamp::now().unix_timestamp() + STATE_TTL_SECONDS,
+    };
+    let signed = sign_state(state, &sso_state);
+    match provider.protocol {
+        SsoProtocol::Saml => {
+            let saml = provider
+                .saml
+                .as_ref()
+                .ok_or_else(|| "SAML is not configured".to_owned())?;
+            let idp = idp_descriptor(saml).await?;
+            let sp = service_provider(base, key)?;
+            let result = sp
+                .start_login(
+                    &idp,
+                    StartLogin {
+                        relay_state: Some(&signed),
+                        binding: Binding::HttpRedirect,
+                        force_authn: false,
+                        is_passive: false,
+                        requested_name_id_format: Some(NameIdFormat::EmailAddress),
+                        requested_authn_context: None,
+                        acs_index: None,
+                        acs_url: None,
+                        response_binding: None,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(match result.dispatch {
+                Dispatch::Redirect(url) => redirect_response(url.as_str()),
+                Dispatch::Post(form) => {
+                    let input = hidden_input("SAMLRequest", form.saml_request);
+                    let relay = hidden_input("RelayState", form.relay_state);
+                    raw_html(
+                        StatusCode::OK,
+                        format!(
+                            "<!doctype html><html><body onload=\"document.forms[0].submit()\"><form method=\"post\" action=\"{}\">{input}{relay}<noscript><button type=\"submit\">Continue</button></noscript></form></body></html>",
+                            form.action
+                        ),
+                    )
+                }
+            })
+        }
+        SsoProtocol::Oidc => {
+            let oidc = provider
+                .oidc
+                .as_ref()
+                .ok_or_else(|| "OIDC is not configured".to_owned())?;
+            let discovery = discovery(oidc).await?;
+            let authorization_endpoint = discovery
+                .get("authorization_endpoint")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "OIDC discovery has no authorization_endpoint".to_owned())?;
+            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce_verifier.as_bytes()));
+            let redirect_uri = format!("{base}/auth/sso/{key}/callback");
+            let url = crate::auth::append_query(
+                authorization_endpoint,
+                &[
+                    ("response_type", "code"),
+                    ("client_id", oidc.client_id.as_str()),
+                    ("redirect_uri", redirect_uri.as_str()),
+                    ("scope", &oidc.scopes.join(" ")),
+                    ("state", signed.as_str()),
+                    ("nonce", nonce.as_str()),
+                    ("code_challenge", challenge.as_str()),
+                    ("code_challenge_method", "S256"),
+                ],
+            );
+            Ok(redirect_response(&url))
+        }
+    }
+}
+
 fn start(state: Arc<ApiState>) -> Handled<Sso> {
     GET_SSO_START.handle(move |req| {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let provider = match lookup_provider(&state, &key).await {
-                Ok(Some(provider)) => provider,
-                Ok(None) => return Ok(Responses::raw(error_page("unknown SSO provider"))),
-                Err(error) => return Ok(Responses::raw(error_page(&error))),
-            };
             let base = state
                 .base_url(&req.raw().headers)
                 .trim_end_matches('/')
                 .to_owned();
-            let next = safe_next(req.query.next.as_deref());
-            let enrollment = req
-                .query
-                .enrollment
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            let pkce_verifier = URL_SAFE_NO_PAD.encode(rand_bytes(32));
-            let nonce = URL_SAFE_NO_PAD.encode(rand_bytes(16));
-            let sso_state = SsoState {
-                provider: key.clone(),
-                nonce: nonce.clone(),
-                pkce: (provider.protocol == SsoProtocol::Oidc).then(|| pkce_verifier.clone()),
-                next,
-                enrollment,
-                exp: Timestamp::now().unix_timestamp() + STATE_TTL_SECONDS,
+            let response = match start_inner(&state, &key, &req.query, &base).await {
+                Ok(response) => response,
+                Err(message) => error_page(&message),
             };
-            let signed = sign_state(&state, &sso_state);
-            match provider.protocol {
-                SsoProtocol::Saml => {
-                    let Some(saml) = &provider.saml else {
-                        return Ok(Responses::raw(error_page("SAML is not configured")));
-                    };
-                    let idp = match idp_descriptor(saml).await {
-                        Ok(idp) => idp,
-                        Err(error) => return Ok(Responses::raw(error_page(&error))),
-                    };
-                    let sp = match service_provider(&base, &key) {
-                        Ok(sp) => sp,
-                        Err(error) => return Ok(Responses::raw(error_page(&error))),
-                    };
-                    let result = match sp.start_login(
-                        &idp,
-                        StartLogin {
-                            relay_state: Some(&signed),
-                            binding: Binding::HttpRedirect,
-                            force_authn: false,
-                            is_passive: false,
-                            requested_name_id_format: Some(NameIdFormat::EmailAddress),
-                            requested_authn_context: None,
-                            acs_index: None,
-                            acs_url: None,
-                            response_binding: None,
-                        },
-                    ) {
-                        Ok(result) => result,
-                        Err(error) => return Ok(Responses::raw(error_page(&error.to_string()))),
-                    };
-                    let response = match result.dispatch {
-                        Dispatch::Redirect(url) => raw_redirect(url.as_str()),
-                        Dispatch::Post(form) => {
-                            let input = form
-                                .saml_request
-                                .map(|value| {
-                                    format!("<input type=\"hidden\" name=\"SAMLRequest\" value=\"{}\">", value.replace('"', "&quot;"))
-                                })
-                                .unwrap_or_default();
-                            let relay = form
-                                .relay_state
-                                .map(|value| {
-                                    format!("<input type=\"hidden\" name=\"RelayState\" value=\"{}\">", value.replace('"', "&quot;"))
-                                })
-                                .unwrap_or_default();
-                            raw_html(
-                                StatusCode::OK,
-                                format!("<!doctype html><html><body onload=\"document.forms[0].submit()\"><form method=\"post\" action=\"{}\">{input}{relay}<noscript><button type=\"submit\">Continue</button></noscript></form></body></html>", form.action),
-                            )
-                        }
-                    };
-                    Ok::<_, Errors<()>>(Responses::raw(response))
-                }
-                SsoProtocol::Oidc => {
-                    let Some(oidc) = &provider.oidc else {
-                        return Ok(Responses::raw(error_page("OIDC is not configured")));
-                    };
-                    let discovery = match discovery(oidc).await {
-                        Ok(value) => value,
-                        Err(error) => return Ok(Responses::raw(error_page(&error))),
-                    };
-                    let Some(authorization_endpoint) = discovery
-                        .get("authorization_endpoint")
-                        .and_then(Value::as_str)
-                    else {
-                        return Ok(Responses::raw(error_page("OIDC discovery has no authorization_endpoint")));
-                    };
-                    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce_verifier.as_bytes()));
-                    let redirect_uri = format!("{base}/auth/sso/{key}/callback");
-                    let url = crate::oauth::append_query(
-                        authorization_endpoint,
-                        &[
-                            ("response_type", "code"),
-                            ("client_id", oidc.client_id.as_str()),
-                            ("redirect_uri", redirect_uri.as_str()),
-                            ("scope", &oidc.scopes.join(" ")),
-                            ("state", signed.as_str()),
-                            ("nonce", nonce.as_str()),
-                            ("code_challenge", challenge.as_str()),
-                            ("code_challenge_method", "S256"),
-                        ],
-                    );
-                    Ok(Responses::raw(raw_redirect(&url)))
-                }
-            }
+            Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
 }
@@ -731,22 +682,21 @@ async fn principal_for_email(
     let Some(tenant) = tenant else {
         return SessionPrincipal::Account;
     };
-    let Some(record) = state.depot.tenant_get(tenant).await.ok().flatten() else {
+    let Some(config) = async {
+        let record = state.depot.tenant_get(tenant).await.ok()??;
+        let version = record.active_deployment?;
+        state.active_config(tenant, version).await.ok()?
+    }
+    .await
+    else {
         return SessionPrincipal::User;
     };
-    let Some(version) = record.active_deployment else {
-        return SessionPrincipal::User;
-    };
-    let Some(config) = state.active_config(tenant, version).await.ok().flatten() else {
-        return SessionPrincipal::User;
-    };
-    let is_account = config.accounts.iter().any(|account| {
+    if config.accounts.iter().any(|account| {
         account
             .email
             .as_plain()
             .is_some_and(|value| value.eq_ignore_ascii_case(email.as_str()))
-    });
-    if is_account {
+    }) {
         SessionPrincipal::Account
     } else {
         SessionPrincipal::User
@@ -757,49 +707,127 @@ async fn finish_login(
     state: &ApiState,
     provider: &ResolvedProvider,
     email_text: &str,
-    name_text: Option<&str>,
     sso_state: &SsoState,
-    headers: &http::HeaderMap,
-) -> http::Response<Body> {
-    let _ = name_text;
-    let Ok(email) = Email::parse(email_text.trim()) else {
-        return error_page("SSO did not return a valid email address");
-    };
+) -> Result<http::Response<Body>, String> {
+    let email = Email::parse(email_text.trim())
+        .map_err(|_| "SSO did not return a valid email address".to_owned())?;
     if !domain_matches(provider, &email) {
-        return error_page("this email domain is not allowed for this SSO provider");
+        return Err("this email domain is not allowed for this SSO provider".to_owned());
     }
     let principal = principal_for_email(state, &provider.tenant_id, &email).await;
-    let session =
-        match create_browser_session_with(state, &email, principal, Some(provider.key.clone()))
-            .await
-        {
-            Ok(session) => session,
-            Err(_) => return error_page("could not create a browser session"),
-        };
-    let mut target = sso_state.next.clone();
-    if let Some(enrollment) = sso_state
+    let session = create_browser_session_with(state, &email, principal, Some(provider.key.clone()))
+        .await
+        .map_err(|_| "could not create a browser session".to_owned())?;
+    let enrollment = sso_state
         .enrollment
         .as_deref()
         .filter(|value| !value.is_empty())
-        .or_else(|| sso_state.next.strip_prefix("/enroll/"))
-        .map(|value| value.trim_start_matches("/enroll/").to_owned())
-    {
-        if !enrollment.contains('/') {
-            target = format!("/enroll/{}", enrollment.trim_start_matches("/enroll/"));
-        }
-    }
-    let mut builder = http::Response::builder()
+        .or_else(|| sso_state.next.strip_prefix("/enroll/"));
+    let target = match enrollment {
+        Some(id) if !id.contains('/') => format!("/enroll/{}", id.trim_start_matches("/enroll/")),
+        _ => sso_state.next.clone(),
+    };
+    let response = http::Response::builder()
         .status(StatusCode::FOUND)
         .header(http::header::LOCATION, target)
-        .header(http::header::CACHE_CONTROL, "no-store");
-    let _ = headers;
-    builder = builder.header(
-        http::header::SET_COOKIE,
-        session_cookie(&session.id).to_header_value(),
-    );
-    builder
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .header(
+            http::header::SET_COOKIE,
+            session_cookie(&session.id).to_header_value(),
+        )
         .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+        .unwrap_or_else(|_| http::Response::new(Body::empty()));
+    Ok(response)
+}
+
+async fn acs_inner(
+    state: &ApiState,
+    key: &str,
+    form: &HashMap<String, String>,
+    base: &str,
+) -> Result<http::Response<Body>, String> {
+    let relay_state = form
+        .get("RelayState")
+        .ok_or_else(|| "missing SAML RelayState".to_owned())?;
+    let sso_state = verify_state(state, relay_state)
+        .ok_or_else(|| "invalid or expired SSO state".to_owned())?;
+    if sso_state.provider != key {
+        return Err("SSO state does not match provider".to_owned());
+    }
+    let saml_response_b64 = form
+        .get("SAMLResponse")
+        .ok_or_else(|| "missing SAMLResponse".to_owned())?;
+    let response_xml = base64::engine::general_purpose::STANDARD
+        .decode(saml_response_b64)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(saml_response_b64))
+        .map_err(|_| "invalid SAMLResponse encoding".to_owned())?;
+    let provider = lookup_provider(state, key)
+        .await?
+        .ok_or_else(|| "unknown SSO provider".to_owned())?;
+    let saml = provider
+        .saml
+        .as_ref()
+        .ok_or_else(|| "SAML is not configured".to_owned())?;
+    let idp = idp_descriptor(saml).await?;
+    let sp = service_provider(base, key)?;
+    let acs_url = format!("{base}/auth/sso/{key}/acs");
+    let identity = sp
+        .consume_response(ConsumeResponse {
+            idp: &idp,
+            peer_crypto_policy: None,
+            saml_response: &response_xml,
+            binding: SsoResponseBinding::HttpPost,
+            relay_state: Some(relay_state),
+            tracker: None,
+            expected_destination: &acs_url,
+            now: SystemTime::now(),
+            clock_skew: Duration::from_secs(60),
+            replay_cache: None,
+            replay_mode: ReplayMode::All,
+            holder_of_key_cert: None,
+        })
+        .map_err(|error| error.to_string())?;
+    {
+        let assertion_id = identity.assertion_id().to_owned();
+        let mut replays = state
+            .oauth
+            .sso_replays
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if replays.contains_key(&assertion_id) {
+            return Err("SAML assertion replay detected".to_owned());
+        }
+        replays.insert(assertion_id, Instant::now());
+    }
+    let attr = |name: &str| -> Option<String> {
+        identity
+            .attributes()
+            .iter()
+            .find(|attribute| {
+                attribute.name.eq_ignore_ascii_case(name)
+                    || attribute
+                        .friendly_name
+                        .as_deref()
+                        .is_some_and(|friendly| friendly.eq_ignore_ascii_case(name))
+                    || (name.eq_ignore_ascii_case("email")
+                        && attribute
+                            .friendly_name
+                            .as_deref()
+                            .is_some_and(|friendly| friendly.eq_ignore_ascii_case("mail")))
+            })
+            .and_then(|attribute| attribute.values.first())
+            .cloned()
+    };
+    let email = attr(&saml.email_attribute)
+        .or_else(|| {
+            identity
+                .name_id()
+                .value
+                .contains('@')
+                .then(|| identity.name_id().value.clone())
+        })
+        .unwrap_or_default();
+    finish_login(state, &provider, &email, &sso_state).await
 }
 
 fn acs(state: Arc<ApiState>) -> Handled<Sso> {
@@ -807,123 +835,133 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let headers = req.raw().headers.clone();
+            let base = state
+                .base_url(&req.raw().headers)
+                .trim_end_matches('/')
+                .to_owned();
             let bytes = match req.payload.collect().await {
                 Ok(bytes) => bytes,
-                Err(_) => return Ok(Responses::raw(error_page("could not read SAML response"))),
-            };
-            let form = match parse_form(&bytes) {
-                Ok(form) => form,
-                Err(error) => return Ok(Responses::raw(error_page(&error))),
-            };
-            let Some(relay_state) = form.get("RelayState") else {
-                return Ok(Responses::raw(error_page("missing SAML RelayState")));
-            };
-            let Some(sso_state) = verify_state(&state, relay_state) else {
-                return Ok(Responses::raw(error_page("invalid or expired SSO state")));
-            };
-            if sso_state.provider != key {
-                return Ok(Responses::raw(error_page(
-                    "SSO state does not match provider",
-                )));
-            }
-            let Some(saml_response_b64) = form.get("SAMLResponse") else {
-                return Ok(Responses::raw(error_page("missing SAMLResponse")));
-            };
-            let response_xml = match base64::engine::general_purpose::STANDARD
-                .decode(saml_response_b64)
-                .or_else(|_| URL_SAFE_NO_PAD.decode(saml_response_b64))
-            {
-                Ok(bytes) => bytes,
-                Err(_) => return Ok(Responses::raw(error_page("invalid SAMLResponse encoding"))),
-            };
-            let provider = match lookup_provider(&state, &key).await {
-                Ok(Some(provider)) => provider,
-                _ => return Ok(Responses::raw(error_page("unknown SSO provider"))),
-            };
-            let Some(saml) = &provider.saml else {
-                return Ok(Responses::raw(error_page("SAML is not configured")));
-            };
-            let base = state.base_url(&headers).trim_end_matches('/').to_owned();
-            let idp = match idp_descriptor(saml).await {
-                Ok(idp) => idp,
-                Err(error) => return Ok(Responses::raw(error_page(&error))),
-            };
-            let sp = match service_provider(&base, &key) {
-                Ok(sp) => sp,
-                Err(error) => return Ok(Responses::raw(error_page(&error))),
-            };
-            let acs_url = format!("{base}/auth/sso/{key}/acs");
-            let identity = match sp.consume_response(ConsumeResponse {
-                idp: &idp,
-                peer_crypto_policy: None,
-                saml_response: &response_xml,
-                binding: SsoResponseBinding::HttpPost,
-                relay_state: Some(relay_state),
-                tracker: None,
-                expected_destination: &acs_url,
-                now: SystemTime::now(),
-                clock_skew: Duration::from_secs(60),
-                replay_cache: None,
-                replay_mode: ReplayMode::All,
-                holder_of_key_cert: None,
-            }) {
-                Ok(identity) => identity,
-                Err(error) => return Ok(Responses::raw(error_page(&error.to_string()))),
-            };
-            {
-                let assertion_id = identity.assertion_id().to_owned();
-                let mut replays = state
-                    .oauth
-                    .sso_replays
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if replays.contains_key(&assertion_id) {
-                    return Ok(Responses::raw(error_page("SAML assertion replay detected")));
+                Err(_) => {
+                    return Ok(Responses::raw(error_page("could not read SAML response")));
                 }
-                replays.insert(assertion_id, Instant::now());
-            }
-            let attr = |name: &str| -> Option<String> {
-                identity
-                    .attributes()
-                    .iter()
-                    .find(|attribute| {
-                        attribute.name.eq_ignore_ascii_case(name)
-                            || attribute
-                                .friendly_name
-                                .as_deref()
-                                .is_some_and(|friendly| friendly.eq_ignore_ascii_case(name))
-                            || (name.eq_ignore_ascii_case("email")
-                                && attribute
-                                    .friendly_name
-                                    .as_deref()
-                                    .is_some_and(|friendly| friendly.eq_ignore_ascii_case("mail")))
-                    })
-                    .and_then(|attribute| attribute.values.first())
-                    .cloned()
             };
-            let email = attr(&saml.email_attribute)
-                .or_else(|| {
-                    identity
-                        .name_id()
-                        .value
-                        .contains('@')
-                        .then(|| identity.name_id().value.clone())
-                })
-                .unwrap_or_default();
-            let name = attr(&saml.name_attribute);
-            let response = finish_login(
-                &state,
-                &provider,
-                &email,
-                name.as_deref(),
-                &sso_state,
-                &headers,
-            )
-            .await;
-            Ok(Responses::raw(response))
+            let response = match parse_form(&bytes) {
+                Ok(form) => match acs_inner(&state, &key, &form, &base).await {
+                    Ok(response) => response,
+                    Err(message) => error_page(&message),
+                },
+                Err(message) => error_page(&message),
+            };
+            Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
+}
+
+async fn callback_inner(
+    state: &ApiState,
+    key: &str,
+    query: &SsoCallbackQuery,
+    base: &str,
+) -> Result<http::Response<Body>, String> {
+    if let Some(error) = query.error.as_deref() {
+        return Err(format!("identity provider returned an error: {error}"));
+    }
+    let state_param = query
+        .state
+        .as_deref()
+        .ok_or_else(|| "missing OIDC state".to_owned())?;
+    let sso_state = verify_state(state, state_param)
+        .ok_or_else(|| "invalid or expired SSO state".to_owned())?;
+    if sso_state.provider != key {
+        return Err("SSO state does not match provider".to_owned());
+    }
+    let code = query
+        .code
+        .as_deref()
+        .ok_or_else(|| "missing authorization code".to_owned())?;
+    let provider = lookup_provider(state, key)
+        .await?
+        .ok_or_else(|| "unknown SSO provider".to_owned())?;
+    let oidc = provider
+        .oidc
+        .as_ref()
+        .ok_or_else(|| "OIDC is not configured".to_owned())?;
+    let discovery = discovery(oidc).await?;
+    let token_endpoint = discovery
+        .get("token_endpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "OIDC discovery has no token_endpoint".to_owned())?;
+    let jwks_uri = discovery
+        .get("jwks_uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "OIDC discovery has no jwks_uri".to_owned())?;
+    let redirect_uri = format!("{base}/auth/sso/{key}/callback");
+    let client = http_client()?;
+    let mut form: Vec<(&str, &str)> = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect_uri.as_str()),
+        ("client_id", oidc.client_id.as_str()),
+    ];
+    if let Some(secret) = oidc.client_secret.as_deref() {
+        form.push(("client_secret", secret));
+    }
+    if let Some(verifier) = sso_state.pkce.as_deref() {
+        form.push(("code_verifier", verifier));
+    }
+    let token_response = match client.post(token_endpoint).form(&form).send().await {
+        Ok(response) if response.status().is_success() => response,
+        _ => return Err("OIDC token exchange failed".to_owned()),
+    };
+    let token_value: Value = token_response
+        .json()
+        .await
+        .map_err(|_| "invalid OIDC token response".to_owned())?;
+    let id_token = token_value
+        .get("id_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "OIDC response has no id_token".to_owned())?;
+    let header = decode_header(id_token).map_err(|_| "invalid id_token header".to_owned())?;
+    if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
+        return Err("unsupported id_token algorithm".to_owned());
+    }
+    let jwks: JwkSet = match client.get(jwks_uri).send().await {
+        Ok(response) if response.status().is_success() => response
+            .json()
+            .await
+            .map_err(|_| "invalid OIDC JWKS".to_owned())?,
+        _ => return Err("could not fetch OIDC JWKS".to_owned()),
+    };
+    let jwk = jwks
+        .keys
+        .iter()
+        .find(|jwk| jwk.common.key_id.as_deref() == header.kid.as_deref())
+        .or_else(|| jwks.keys.first())
+        .ok_or_else(|| "OIDC JWKS has no key".to_owned())?;
+    let key = DecodingKey::from_jwk(jwk).map_err(|_| "invalid OIDC signing key".to_owned())?;
+    let mut validation = Validation::new(header.alg);
+    validation.set_audience(&[oidc.client_id.as_str()]);
+    validation.set_issuer(&[oidc.issuer.as_str()]);
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    let claims = decode::<HashMap<String, Value>>(id_token, &key, &validation)
+        .map_err(|error| error.to_string())?
+        .claims;
+    if claims
+        .get("nonce")
+        .and_then(Value::as_str)
+        .is_none_or(|nonce| nonce != sso_state.nonce)
+    {
+        return Err("OIDC nonce did not match".to_owned());
+    }
+    if claims.get("email_verified").and_then(Value::as_bool) != Some(true) {
+        return Err("OIDC email is not verified".to_owned());
+    }
+    let email = claims
+        .get(&oidc.email_claim)
+        .or_else(|| claims.get("email"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    finish_login(state, &provider, email, &sso_state).await
 }
 
 fn callback(state: Arc<ApiState>) -> Handled<Sso> {
@@ -931,133 +969,15 @@ fn callback(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let headers = req.raw().headers.clone();
-            let query: &SsoCallbackQuery = &req.query;
-            if let Some(error) = query.error.as_deref() {
-                return Ok(Responses::raw(error_page(&format!(
-                    "identity provider returned an error: {error}"
-                ))));
-            }
-            let Some(state_param) = query.state.as_deref() else {
-                return Ok(Responses::raw(error_page("missing OIDC state")));
+            let base = state
+                .base_url(&req.raw().headers)
+                .trim_end_matches('/')
+                .to_owned();
+            let response = match callback_inner(&state, &key, &req.query, &base).await {
+                Ok(response) => response,
+                Err(message) => error_page(&message),
             };
-            let Some(sso_state) = verify_state(&state, state_param) else {
-                return Ok(Responses::raw(error_page("invalid or expired SSO state")));
-            };
-            if sso_state.provider != key {
-                return Ok(Responses::raw(error_page(
-                    "SSO state does not match provider",
-                )));
-            }
-            let Some(code) = query.code.as_deref() else {
-                return Ok(Responses::raw(error_page("missing authorization code")));
-            };
-            let provider = match lookup_provider(&state, &key).await {
-                Ok(Some(provider)) => provider,
-                _ => return Ok(Responses::raw(error_page("unknown SSO provider"))),
-            };
-            let Some(oidc) = &provider.oidc else {
-                return Ok(Responses::raw(error_page("OIDC is not configured")));
-            };
-            let discovery = match discovery(oidc).await {
-                Ok(value) => value,
-                Err(error) => return Ok(Responses::raw(error_page(&error))),
-            };
-            let Some(token_endpoint) = discovery.get("token_endpoint").and_then(Value::as_str)
-            else {
-                return Ok(Responses::raw(error_page(
-                    "OIDC discovery has no token_endpoint",
-                )));
-            };
-            let Some(jwks_uri) = discovery.get("jwks_uri").and_then(Value::as_str) else {
-                return Ok(Responses::raw(error_page("OIDC discovery has no jwks_uri")));
-            };
-            let base = state.base_url(&headers).trim_end_matches('/').to_owned();
-            let redirect_uri = format!("{base}/auth/sso/{key}/callback");
-            let client = match reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-            {
-                Ok(client) => client,
-                Err(_) => return Ok(Responses::raw(error_page("could not create HTTP client"))),
-            };
-            let mut form: Vec<(&str, &str)> = vec![
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", redirect_uri.as_str()),
-                ("client_id", oidc.client_id.as_str()),
-            ];
-            if let Some(secret) = oidc.client_secret.as_deref() {
-                form.push(("client_secret", secret));
-            }
-            if let Some(verifier) = sso_state.pkce.as_deref() {
-                form.push(("code_verifier", verifier));
-            }
-            let token_response = match client.post(token_endpoint).form(&form).send().await {
-                Ok(response) if response.status().is_success() => response,
-                _ => return Ok(Responses::raw(error_page("OIDC token exchange failed"))),
-            };
-            let token_value: Value = match token_response.json().await {
-                Ok(value) => value,
-                Err(_) => return Ok(Responses::raw(error_page("invalid OIDC token response"))),
-            };
-            let Some(id_token) = token_value.get("id_token").and_then(Value::as_str) else {
-                return Ok(Responses::raw(error_page("OIDC response has no id_token")));
-            };
-            let header = match decode_header(id_token) {
-                Ok(header) => header,
-                Err(_) => return Ok(Responses::raw(error_page("invalid id_token header"))),
-            };
-            if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
-                return Ok(Responses::raw(error_page("unsupported id_token algorithm")));
-            }
-            let jwks: JwkSet = match client.get(jwks_uri).send().await {
-                Ok(response) if response.status().is_success() => match response.json().await {
-                    Ok(jwks) => jwks,
-                    Err(_) => return Ok(Responses::raw(error_page("invalid OIDC JWKS"))),
-                },
-                _ => return Ok(Responses::raw(error_page("could not fetch OIDC JWKS"))),
-            };
-            let Some(jwk) = jwks
-                .keys
-                .iter()
-                .find(|jwk| jwk.common.key_id.as_deref() == header.kid.as_deref())
-                .or_else(|| jwks.keys.first())
-            else {
-                return Ok(Responses::raw(error_page("OIDC JWKS has no key")));
-            };
-            let Ok(key) = DecodingKey::from_jwk(jwk) else {
-                return Ok(Responses::raw(error_page("invalid OIDC signing key")));
-            };
-            let mut validation = Validation::new(header.alg);
-            validation.set_audience(&[oidc.client_id.as_str()]);
-            validation.set_issuer(&[oidc.issuer.as_str()]);
-            validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-            let claims = match decode::<HashMap<String, Value>>(id_token, &key, &validation) {
-                Ok(data) => data.claims,
-                Err(error) => return Ok(Responses::raw(error_page(&error.to_string()))),
-            };
-            if claims
-                .get("nonce")
-                .and_then(Value::as_str)
-                .is_none_or(|nonce| nonce != sso_state.nonce)
-            {
-                return Ok(Responses::raw(error_page("OIDC nonce did not match")));
-            }
-            if claims.get("email_verified").and_then(Value::as_bool) != Some(true) {
-                return Ok(Responses::raw(error_page("OIDC email is not verified")));
-            }
-            let email = claims
-                .get(&oidc.email_claim)
-                .or_else(|| claims.get("email"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let name = claims
-                .get(&oidc.name_claim)
-                .or_else(|| claims.get("name"))
-                .and_then(Value::as_str);
-            let response = finish_login(&state, &provider, email, name, &sso_state, &headers).await;
-            Ok(Responses::raw(response))
+            Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
 }

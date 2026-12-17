@@ -386,6 +386,17 @@ pub fn generate_login_code() -> String {
     format!("{value:06}")
 }
 
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (left, right) in a.iter().zip(b) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
 /// Standard base64 encoding for API field values that need it.
 pub fn encode_standard(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)

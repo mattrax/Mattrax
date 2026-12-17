@@ -112,7 +112,7 @@ async fn sign_in_email(
     code_slot: &Arc<Mutex<Option<String>>>,
     email: &str,
 ) -> (String, String) {
-    let (status, headers, body) = send(router, "GET", "/auth/session", &[], None).await;
+    let (status, headers, body) = get(router, "/auth/session").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let csrf_set = headers
         .get_all(http::header::SET_COOKIE)
@@ -121,7 +121,7 @@ async fn sign_in_email(
         .find_map(cookie_pair)
         .expect("csrf cookie");
     let csrf_cookie = csrf_set.split_once('=').unwrap().1.to_owned();
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let value = json(&body);
     assert_eq!(value["csrf_token"], csrf_cookie);
     let cookie_header = format!("mttx_csrf={csrf_cookie}");
     let (status, _, body) = send(
@@ -137,7 +137,7 @@ async fn sign_in_email(
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let start: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let start = json(&body);
     let login_id = start["login_id"].as_str().unwrap().to_owned();
     let code = loop {
         if let Some(code) = code_slot.lock().unwrap().clone() {
@@ -170,20 +170,64 @@ async fn sign_in_email(
     (format!("{cookie_header}; {session_set}"), csrf_cookie)
 }
 
+async fn get(router: &Router, path: &str) -> (StatusCode, HeaderMap, String) {
+    send(router, "GET", path, &[], None).await
+}
+
+async fn get_headers(
+    router: &Router,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, String) {
+    send(router, "GET", path, headers, None).await
+}
+
+async fn form(
+    router: &Router,
+    path: &str,
+    body: impl Into<String>,
+) -> (StatusCode, HeaderMap, String) {
+    send(
+        router,
+        "POST",
+        path,
+        &[("content-type", "application/x-www-form-urlencoded")],
+        Some(body.into()),
+    )
+    .await
+}
+
+async fn approve(
+    router: &Router,
+    path: &str,
+    cookie: &str,
+    csrf: &str,
+) -> (StatusCode, HeaderMap, String) {
+    send(
+        router,
+        "POST",
+        path,
+        &[
+            ("content-type", "application/json"),
+            ("cookie", cookie),
+            ("x-csrf-token", csrf),
+        ],
+        Some("{\"decision\":\"approve\"}".to_owned()),
+    )
+    .await
+}
+
+fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap()
+}
+
 #[tokio::test]
 async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let (_state, router, code_slot) = setup().await;
 
-    let (status, _, body) = send(
-        &router,
-        "GET",
-        "/.well-known/oauth-authorization-server",
-        &[],
-        None,
-    )
-    .await;
+    let (status, _, body) = get(&router, "/.well-known/oauth-authorization-server").await;
     assert_eq!(status, StatusCode::OK);
-    let metadata: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let metadata = json(&body);
     assert_eq!(
         metadata["code_challenge_methods_supported"],
         serde_json::json!(["S256"])
@@ -212,7 +256,7 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let client: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let client = json(&body);
     let client_id = client["client_id"].as_str().unwrap().to_owned();
 
     let (cookie, csrf) = sign_in_email(&router, &code_slot, "alice@example.com").await;
@@ -226,7 +270,7 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
         "http%3A%2F%2F127.0.0.1%3A4321%2Fcallback",
         scope.replace(' ', "%20"),
     );
-    let (status, headers, body) = send(&router, "GET", &authorize_path, &[], None).await;
+    let (status, headers, body) = get(&router, &authorize_path).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
     let location = header(&headers, "location").unwrap();
     let request_id = location
@@ -238,34 +282,27 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
         .unwrap()
         .to_owned();
 
-    let (status, _, body) = send(
+    let (status, _, body) = get_headers(
         &router,
-        "GET",
         &format!("/auth/requests/{request_id}"),
         &[("cookie", &cookie)],
-        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let context: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let context = json(&body);
     assert_eq!(context["client_name"], "Third party");
     assert_eq!(context["signed_in"]["email"], "alice@example.com");
     assert_eq!(context["redirect_origin"], "http://127.0.0.1:4321");
 
-    let (status, _, body) = send(
+    let (status, _, body) = approve(
         &router,
-        "POST",
         &format!("/auth/requests/{request_id}"),
-        &[
-            ("content-type", "application/json"),
-            ("cookie", &cookie),
-            ("x-csrf-token", &csrf),
-        ],
-        Some("{\"decision\":\"approve\"}".to_owned()),
+        &cookie,
+        &csrf,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let decision: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let decision = json(&body);
     let redirect_to = decision["redirect_to"].as_str().unwrap();
     assert!(redirect_to.starts_with(redirect_uri));
     let code = redirect_to
@@ -278,66 +315,42 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
         .to_owned();
 
     // Wrong verifier fails.
-    let (status, _, _) = send(
-        &router,
-        "POST",
-        "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(format!(
+    let (status, _, _) = form(&router, "/oauth/token", format!(
             "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={client_id}&code_verifier=wrong",
             "http%3A%2F%2F127.0.0.1%3A4321%2Fcallback"
-        )),
-    )
-    .await;
+        )).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let token_body = format!(
         "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={client_id}&code_verifier={verifier}",
         "http%3A%2F%2F127.0.0.1%3A4321%2Fcallback"
     );
-    let (status, headers, body) = send(
-        &router,
-        "POST",
-        "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(token_body.clone()),
-    )
-    .await;
+    let (status, headers, body) = form(&router, "/oauth/token", token_body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(header(&headers, "cache-control"), Some("no-store"));
-    let tokens: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let tokens = json(&body);
     let access_token = tokens["access_token"].as_str().unwrap().to_owned();
     let refresh_token = tokens["refresh_token"].as_str().unwrap().to_owned();
 
-    let (status, _, body) = send(
-        &router,
-        "GET",
-        "/auth/requests/nope",
-        &[("cookie", &cookie)],
-        None,
-    )
-    .await;
+    let (status, _, body) =
+        get_headers(&router, "/auth/requests/nope", &[("cookie", &cookie)]).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    let (status, _, body) = send(
+    let (status, _, body) = get_headers(
         &router,
-        "GET",
         "/api/v1/me",
         &[("authorization", &format!("Bearer {access_token}"))],
-        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let me = json(&body);
     assert_eq!(me["account"]["email"], "alice@example.com");
     assert_eq!(me["client_id"], client_id);
     assert_eq!(me["token"]["kind"], "access");
-    let (status, headers, _) = send(
+    let (status, headers, _) = get_headers(
         &router,
-        "GET",
         "/api/v1/tenants",
         &[("authorization", &format!("Bearer {access_token}"))],
-        None,
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -347,95 +360,64 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
             .contains("Bearer")
     );
 
-    let (status, _, body) = send(
+    let (status, _, body) = form(
         &router,
-        "POST",
         "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(format!(
-            "grant_type=refresh_token&refresh_token={refresh_token}&client_id={client_id}"
-        )),
+        format!("grant_type=refresh_token&refresh_token={refresh_token}&client_id={client_id}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let refreshed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let refreshed = json(&body);
     assert_ne!(refreshed["access_token"], tokens["access_token"]);
     let new_refresh = refreshed["refresh_token"].as_str().unwrap().to_owned();
 
     // Old refresh token reuse revokes the session.
-    let (status, _, body) = send(
+    let (status, _, body) = form(
         &router,
-        "POST",
         "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(format!(
-            "grant_type=refresh_token&refresh_token={refresh_token}&client_id={client_id}"
-        )),
+        format!("grant_type=refresh_token&refresh_token={refresh_token}&client_id={client_id}"),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("invalid_grant"));
 
     // Code replay fails.
-    let (status, _, _) = send(
-        &router,
-        "POST",
-        "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(token_body),
-    )
-    .await;
+    let (status, _, _) = form(&router, "/oauth/token", token_body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Device flow.
-    let (status, _, body) = send(
+    let (status, _, body) = form(
         &router,
-        "POST",
         "/oauth/device_authorization",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some("client_id=mttx-cli&scope=account%3Aread+offline_access".to_owned()),
+        "client_id=mttx-cli&scope=account%3Aread+offline_access",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let device: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let device = json(&body);
     let device_code = device["device_code"].as_str().unwrap().to_owned();
     let user_code = device["user_code"].as_str().unwrap().to_owned();
 
-    let (status, _, body) = send(
-        &router,
-        "POST",
-        "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(format!(
+    let (status, _, body) = form(&router, "/oauth/token", format!(
             "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={device_code}&client_id=mttx-cli"
-        )),
-    )
-    .await;
+        )).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("authorization_pending"), "{body}");
 
-    let (status, _, body) = send(
+    let (status, _, body) = get_headers(
         &router,
-        "GET",
         &format!("/auth/requests/{user_code}"),
         &[("cookie", &cookie)],
-        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let device_context: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let device_context = json(&body);
     assert_eq!(device_context["kind"], "device");
     let device_request_id = device_context["id"].as_str().unwrap().to_owned();
-    let (status, _, body) = send(
+    let (status, _, body) = approve(
         &router,
-        "POST",
         &format!("/auth/requests/{device_request_id}"),
-        &[
-            ("content-type", "application/json"),
-            ("cookie", &cookie),
-            ("x-csrf-token", &csrf),
-        ],
-        Some("{\"decision\":\"approve\"}".to_owned()),
+        &cookie,
+        &csrf,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -443,16 +425,9 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let device_token_form = format!(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={device_code}&client_id=mttx-cli"
     );
-    let (status, _, body) = send(
-        &router,
-        "POST",
-        "/oauth/token",
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some(device_token_form),
-    )
-    .await;
+    let (status, _, body) = form(&router, "/oauth/token", device_token_form).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let device_tokens: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let device_tokens = json(&body);
     assert!(device_tokens["access_token"].is_string());
     let _ = (access_token, new_refresh);
 }

@@ -125,7 +125,6 @@ export default function DevicePage() {
               <ConsentCard
                 context={info()}
                 busy={busy()}
-                signedInEmail={info().signed_in?.email}
                 onDecision={(decision) => void decide(decision)}
               />
             </div>

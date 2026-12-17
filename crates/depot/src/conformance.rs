@@ -17,8 +17,8 @@ use android_dm_protocol::{
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    OAuthClientSource, SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId,
-    Timestamp, TokenId, TokenKind,
+    SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp, TokenId,
+    TokenKind,
 };
 
 use crate::{
@@ -404,8 +404,6 @@ async fn test_sessions(depot: &dyn Depot) {
             kind: SessionKind::OAuth,
             principal: SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),
-            client_source: OAuthClientSource::BuiltIn,
-            client_snapshot: None,
             scopes: String::new(),
             idp: None,
             session_id: session_id.clone(),
@@ -532,8 +530,6 @@ async fn test_sessions(depot: &dyn Depot) {
             kind: SessionKind::OAuth,
             principal: SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),
-            client_source: OAuthClientSource::BuiltIn,
-            client_snapshot: None,
             scopes: String::new(),
             idp: None,
             session_id: revoke_session.clone(),
@@ -582,8 +578,6 @@ async fn test_sessions(depot: &dyn Depot) {
             kind: SessionKind::OAuth,
             principal: SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),
-            client_source: OAuthClientSource::BuiltIn,
-            client_snapshot: None,
             scopes: String::new(),
             idp: None,
             session_id: bad_secret_session,
@@ -616,8 +610,6 @@ async fn test_sessions(depot: &dyn Depot) {
             kind: SessionKind::OAuth,
             principal: SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),
-            client_source: OAuthClientSource::BuiltIn,
-            client_snapshot: None,
             scopes: String::new(),
             idp: None,
             session_id: SessionId::generate(),

@@ -46,12 +46,10 @@ pub struct TenantConfig {
     /// Continuous integration settings.
     #[serde(default)]
     pub ci: Option<Ci>,
-    /// Tenant SSO providers.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
 }
 
-/// The `tenant.sso:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SsoConfig {
@@ -59,18 +57,13 @@ pub struct SsoConfig {
     pub providers: Vec<SsoProvider>,
 }
 
-/// One SSO identity provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SsoProvider {
-    /// Stable provider id used in SSO URLs.
     pub id: String,
-    /// Display name shown on the sign-in screen.
     #[serde(default)]
     pub name: Option<Text>,
-    /// `saml` or `oidc`.
     pub protocol: SsoProtocol,
-    /// Email domains allowed to sign in with this provider.
     #[serde(default)]
     pub allowed_domains: Vec<String>,
     #[serde(default)]
@@ -79,7 +72,6 @@ pub struct SsoProvider {
     pub oidc: Option<OidcConfig>,
 }
 
-/// Supported SSO protocols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum SsoProtocol {
@@ -87,51 +79,36 @@ pub enum SsoProtocol {
     Oidc,
 }
 
-/// SAML 2.0 IdP configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SamlConfig {
-    /// IdP metadata XML (inline or `!Secret`).
     #[serde(default)]
     pub metadata: Option<Text>,
-    /// URL of the IdP metadata XML.
     #[serde(default)]
     pub metadata_url: Option<Text>,
-    /// IdP entity/issuer id when metadata is not inline.
     #[serde(default)]
     pub issuer: Option<Text>,
-    /// IdP SingleSignOnService HTTP-Redirect URL.
     #[serde(default)]
     pub sso_url: Option<Text>,
-    /// IdP signing certificate (PEM or base64 DER).
     #[serde(default)]
     pub certificate: Option<Text>,
-    /// Attribute carrying the user's email.
     #[serde(default)]
     pub email_attribute: Option<String>,
-    /// Attribute carrying the user's display name.
     #[serde(default)]
     pub name_attribute: Option<String>,
 }
 
-/// OpenID Connect IdP configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
-    /// Issuer URL, with discovery at `{issuer}/.well-known/openid-configuration`.
     pub issuer: Text,
-    /// OAuth client id registered with the IdP.
     pub client_id: Text,
-    /// OAuth client secret (`!Secret` recommended).
     #[serde(default)]
     pub client_secret: Option<Text>,
-    /// Requested scopes.
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// Claim carrying the user's email.
     #[serde(default)]
     pub email_claim: Option<String>,
-    /// Claim carrying the user's display name.
     #[serde(default)]
     pub name_claim: Option<String>,
 }

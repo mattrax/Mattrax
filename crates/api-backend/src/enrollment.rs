@@ -8,10 +8,13 @@ use mttx_api::{
     GET_ENROLL_CONTEXT,
 };
 use mttx_domain::{Account, Timestamp};
-use ruse::{Errors, Group, Handled, Responses, StatusCode};
+use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{internal, problem};
+use crate::auth::{
+    bad_request, conflict, gone, internal, not_found, percent_encode, tenant_not_found,
+    unauthorized_code,
+};
 use crate::auth_ui::{browser_session_any, verify_csrf};
 use crate::crypto;
 use crate::state::ApiState;
@@ -25,7 +28,6 @@ pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
         .with(decide(state))
 }
 
-/// Deterministic browser authorization code for an enrollment session.
 pub fn enrollment_code(state: &ApiState, session: &EnrollmentSessionId) -> String {
     let mac = state.crypto.hmac(
         b"mattrax android enrollment code v1",
@@ -38,42 +40,21 @@ pub fn enrollment_code_hash(code: &str) -> [u8; 32] {
     crypto::hash_secret(code)
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in a.iter().zip(b) {
-        diff |= left ^ right;
-    }
-    diff == 0
-}
-
-/// Validate an enrollment session's browser flow code during completion.
 pub fn verify_browser_code(
     state: &ApiState,
     session: &mttx_depot::EnrollmentSessionRecord,
     code: &str,
 ) -> Result<(), &'static str> {
-    if session.token_sha256.is_some() {
-        if !constant_time_eq(
-            code.as_bytes(),
-            enrollment_code(state, &session.id).as_bytes(),
-        ) {
-            return Err("invalid authorization code");
-        }
-        return Ok(());
-    }
-    if session.approved_at.is_none() {
+    if session.token_sha256.is_none() && session.approved_at.is_none() {
         return Err("enrollment has not been approved");
     }
     let expected = enrollment_code(state, &session.id);
-    if !constant_time_eq(code.as_bytes(), expected.as_bytes()) {
+    if !crypto::constant_time_eq(code.as_bytes(), expected.as_bytes()) {
         return Err("invalid authorization code");
     }
     if let Some(stored) = &session.code_sha256 {
         let hash = crypto::hash_secret(code);
-        if !constant_time_eq(stored, &hash) {
+        if !crypto::constant_time_eq(stored, &hash) {
             return Err("invalid authorization code");
         }
     }
@@ -99,55 +80,38 @@ fn list_to_redirect(
     url
 }
 
-fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
 async fn load_session(
     state: &ApiState,
     raw_id: &str,
 ) -> Result<mttx_depot::EnrollmentSessionRecord, Errors<()>> {
     let id: EnrollmentSessionId = raw_id
         .parse()
-        .map_err(|error: String| problem(StatusCode::BAD_REQUEST, "invalid-session", error))?;
+        .map_err(|error: String| bad_request("invalid-session", error))?;
     let Some(session) = state
         .depot
         .enrollment_session_get(&id)
         .await
         .map_err(internal)?
     else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
+        return Err(not_found(
             "session-not-found",
             "enrollment session not found",
         ));
     };
     if session.token_sha256.is_some() {
-        return Err(problem(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "token-enrollment",
             "this enrollment session does not require browser approval",
         ));
     }
     if session.consumed_at.is_some() {
-        return Err(problem(
-            StatusCode::GONE,
+        return Err(gone(
             "session-consumed",
             "this enrollment session has already been completed",
         ));
     }
     if Timestamp::now() > session.expires_at {
-        return Err(problem(
-            StatusCode::GONE,
+        return Err(gone(
             "session-expired",
             "this enrollment session has expired",
         ));
@@ -164,11 +128,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                 .await
                 .map_err(internal)?
                 .ok_or_else(|| {
-                    problem(
-                        StatusCode::UNAUTHORIZED,
-                        "not-signed-in",
-                        "sign in to approve this enrollment",
-                    )
+                    unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
             let tenant = state
@@ -176,13 +136,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                 .tenant_get(&enrollment.tenant_id)
                 .await
                 .map_err(internal)?
-                .ok_or_else(|| {
-                    problem(
-                        StatusCode::NOT_FOUND,
-                        "tenant-not-found",
-                        "tenant not found",
-                    )
-                })?;
+                .ok_or_else(tenant_not_found)?;
             Ok::<_, Errors<()>>(Responses::new(EnrollmentContext {
                 tenant_id: enrollment.tenant_id.clone(),
                 tenant_name: tenant.name,
@@ -212,11 +166,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                 .await
                 .map_err(internal)?
                 .ok_or_else(|| {
-                    problem(
-                        StatusCode::UNAUTHORIZED,
-                        "not-signed-in",
-                        "sign in to approve this enrollment",
-                    )
+                    unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
             if req.payload.decision == AuthDecision::Deny {
@@ -234,8 +184,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                 .await
                 .map_err(internal)?
             else {
-                return Err(problem(
-                    StatusCode::CONFLICT,
+                return Err(conflict(
                     "session-handled",
                     "this enrollment session can no longer be approved",
                 ));

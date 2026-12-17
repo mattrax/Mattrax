@@ -21,3 +21,4 @@ rpassword = "7"
 sha2 = "0.10"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "net", "time"] }
+url = "2"

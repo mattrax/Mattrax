@@ -34,10 +34,6 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-/// The built auth UI, served from disk in debug builds and embedded in release
-/// builds.
-
-/// Adds baseline security and cache headers to every response.
 struct SecurityHeaders;
 
 impl ServerLayer for SecurityHeaders {
@@ -67,23 +63,23 @@ impl ServerLayer for SecurityHeaders {
                         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
                     )
                 });
-            if path.starts_with("/auth")
+            let auth_path = path.starts_with("/auth")
                 || path.starts_with("/oauth")
                 || path == "/enroll"
-                || path.starts_with("/enroll/")
-            {
-                if !headers.contains_key(http::header::CACHE_CONTROL) {
-                    headers.insert(
-                        http::header::CACHE_CONTROL,
-                        http::HeaderValue::from_static("no-store"),
-                    );
-                }
+                || path.starts_with("/enroll/");
+            if auth_path && !headers.contains_key(http::header::CACHE_CONTROL) {
+                headers.insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
             }
             response
         })
     }
 }
 
+/// The built auth UI, served from disk in debug builds and embedded in release
+/// builds.
 fn static_assets() -> StaticAssets {
     ruse_static::bundled!(web)
         .exclude_prefix("/oauth")
@@ -357,8 +353,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
             description: Some("Mattrax website"),
         }))
         // One span per request, with OpenTelemetry's HTTP attributes.
-        .layer(ruse_tracing::Tracing::new())
-        .layer(SecurityHeaders);
+        .layer(ruse_tracing::Tracing::new());
 
     let spec = ruse_openapi::generate(
         &router,

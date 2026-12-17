@@ -18,6 +18,86 @@ use crate::crypto::{self, TokenPrefix};
 use crate::oidc;
 use crate::state::{ApiState, config_key};
 
+pub(crate) fn client_ip(headers: &http::HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+pub(crate) fn percent_encode(input: &str) -> String {
+    let mut out = String::new();
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
+    let mut out = url.to_owned();
+    let mut first = !url.contains('?');
+    for (key, value) in params {
+        out.push(if first { '?' } else { '&' });
+        first = false;
+        out.push_str(&percent_encode(key));
+        out.push('=');
+        out.push_str(&percent_encode(value));
+    }
+    out
+}
+
+pub fn bad_request<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::BAD_REQUEST, code, detail)
+}
+
+pub fn unauthorized_code<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::UNAUTHORIZED, code, detail)
+}
+
+pub fn internal_code<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::INTERNAL_SERVER_ERROR, code, detail)
+}
+
+pub fn forbidden<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::FORBIDDEN, code, detail)
+}
+
+pub fn not_found<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::NOT_FOUND, code, detail)
+}
+
+pub fn conflict<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::CONFLICT, code, detail)
+}
+
+pub fn gone<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+    problem(StatusCode::GONE, code, detail)
+}
+
+pub fn rate_limited<L>(detail: &str, retry: &str) -> Errors<L> {
+    problem_with(
+        Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail),
+        &[("retry-after", retry)],
+    )
+}
+
+pub fn rate_limited_exhausted<L>(detail: &str, retry: &str) -> Errors<L> {
+    problem_with(
+        Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail)
+            .with_attempts_left(0),
+        &[("retry-after", retry)],
+    )
+}
+
 /// Build a raw problem error response.
 pub fn problem_with<L>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -56,7 +136,6 @@ pub fn internal<L>(error: impl std::fmt::Display) -> Errors<L> {
     )
 }
 
-/// A 401 problem with the protected-resource metadata header.
 pub fn unauthorized_protected<L>(
     detail: impl Into<String>,
     state: &ApiState,
@@ -82,7 +161,6 @@ pub fn account_required<L>() -> Errors<L> {
     )
 }
 
-/// A 403 problem when the caller's token or role lacks the endpoint's scope.
 pub fn insufficient_scope<L>(required: &str) -> Errors<L> {
     problem_with(
         Problem::new(
@@ -126,23 +204,16 @@ pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     }
 }
 
-/// The administrator role: every scope listed in a tenant's configuration.
-///
-/// Finer roles can be added here later without renaming scopes.
 pub fn account_role_allows(_email: &Email, scope: &str) -> bool {
     ALL_SCOPES.iter().any(|candidate| candidate.name == scope)
 }
 
-/// GitHub Actions callers run CI for a tenant: they can create deployments,
-/// upload files and manage devices, but never approve, promote or delete a
-/// tenant.
 pub fn github_role_allows(scope: &str) -> bool {
     scope != DeploymentsApprove::NAME
         && scope != DeploymentsPromote::NAME
         && scope != TenantsWrite::NAME
 }
 
-/// Scopes granted to a token by its session.
 fn token_allows(scopes: &[String], scope: &str) -> bool {
     scopes.iter().any(|candidate| candidate == scope)
 }
@@ -163,7 +234,6 @@ impl ApiState {
             })
     }
 
-    /// Verify a Mattrax bearer token into its account identity.
     async fn bearer_account(
         &self,
         headers: &http::HeaderMap,
@@ -203,26 +273,23 @@ impl ApiState {
         let session = match (parsed.kind, caller.session) {
             (TokenPrefix::Access, Some(session)) => Some(session),
             (TokenPrefix::Personal, None) => None,
-            (TokenPrefix::Refresh, _) => {
-                return Err(unauthorized("refresh tokens are not accepted here"));
-            }
             _ => return Err(unauthorized("invalid token kind")),
         };
         let info = self.token_info(&parsed.id).await;
-        let idp = match session.as_ref() {
-            Some(session_id) => self
-                .depot
-                .session_get(session_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|session| session.idp),
-            None => None,
-        };
+        let idp = self.session_idp(session.as_ref()).await;
         Ok((caller.email, info, session, caller.scopes, idp))
     }
 
-    /// Authenticate an account token and check its role and token scope.
+    pub(crate) async fn session_idp(&self, session_id: Option<&SessionId>) -> Option<String> {
+        let session_id = session_id?;
+        self.depot
+            .session_get(session_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|session| session.idp)
+    }
+
     pub async fn authenticate_account_scoped<S: Scope>(
         &self,
         headers: &http::HeaderMap,
@@ -234,8 +301,6 @@ impl ApiState {
         Ok(AccountCaller::__from_auth(email, token, session))
     }
 
-    /// Authenticate a tenant-scoped request with a Mattrax account token or
-    /// a GitHub Actions OIDC token, checking membership and scope.
     pub async fn authenticate_tenant_scoped<S: Scope>(
         &self,
         headers: &http::HeaderMap,
@@ -265,15 +330,13 @@ impl ApiState {
             Ok(TenantCaller::__from_account(email, info, session))
         } else {
             let public_url = self.public_url.as_deref().ok_or_else(|| {
-                problem(
-                    StatusCode::FORBIDDEN,
+                forbidden(
                     "github-not-allowed",
                     "GitHub OIDC is not configured for this server",
                 )
             })?;
             let actor = self.oidc.verify(&token, public_url).await.map_err(|_| {
-                problem(
-                    StatusCode::FORBIDDEN,
+                forbidden(
                     "github-not-allowed",
                     "GitHub OIDC token is not allowed for this tenant",
                 )
@@ -286,8 +349,7 @@ impl ApiState {
                 .map_err(internal)?
                 .ok_or_else(tenant_not_found)?;
             let Some(active) = tenant_record.active_deployment else {
-                return Err(problem(
-                    StatusCode::FORBIDDEN,
+                return Err(forbidden(
                     "github-not-allowed",
                     "tenant has no active deployment with CI rules",
                 ));
@@ -297,15 +359,13 @@ impl ApiState {
                 .await
                 .map_err(internal)?
                 .ok_or_else(|| {
-                    problem(
-                        StatusCode::FORBIDDEN,
+                    forbidden(
                         "github-not-allowed",
                         "tenant active configuration could not be loaded",
                     )
                 })?;
             if !oidc::github_allowed(&actor, &config) {
-                return Err(problem(
-                    StatusCode::FORBIDDEN,
+                return Err(forbidden(
                     "github-not-allowed",
                     "GitHub OIDC token is not allowed for this tenant",
                 ));
@@ -372,7 +432,6 @@ impl ApiState {
     }
 }
 
-/// Layer for [`Public`] endpoints; it only continues the chain.
 #[derive(Clone, Copy, Debug)]
 pub struct PublicLayer;
 
@@ -388,20 +447,27 @@ impl ruse::Layer for PublicLayer {
     }
 }
 
-/// Layer for a [`TenantScope`] endpoint.
-pub struct TenantScopeLayer<S: Scope> {
-    state: Arc<ApiState>,
-    _scope: PhantomData<fn() -> S>,
+macro_rules! scope_layer {
+    ($name:ident) => {
+        pub struct $name<S: Scope> {
+            state: Arc<ApiState>,
+            _scope: PhantomData<fn() -> S>,
+        }
+
+        impl<S: Scope> $name<S> {
+            pub fn new(state: &Arc<ApiState>) -> Self {
+                Self {
+                    state: Arc::clone(state),
+                    _scope: PhantomData,
+                }
+            }
+        }
+    };
 }
 
-impl<S: Scope> TenantScopeLayer<S> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            _scope: PhantomData,
-        }
-    }
-}
+scope_layer!(TenantScopeLayer);
+scope_layer!(AccountScopeLayer);
+scope_layer!(AdminOrScopeLayer);
 
 impl<S: Scope> ruse::Layer for TenantScopeLayer<S> {
     type Middleware = TenantScope<S>;
@@ -429,21 +495,6 @@ impl<S: Scope> ruse::Layer for TenantScopeLayer<S> {
     }
 }
 
-/// Layer for an [`AccountScope`] endpoint.
-pub struct AccountScopeLayer<S: Scope> {
-    state: Arc<ApiState>,
-    _scope: PhantomData<fn() -> S>,
-}
-
-impl<S: Scope> AccountScopeLayer<S> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            _scope: PhantomData,
-        }
-    }
-}
-
 impl<S: Scope> ruse::Layer for AccountScopeLayer<S> {
     type Middleware = AccountScope<S>;
 
@@ -457,21 +508,6 @@ impl<S: Scope> ruse::Layer for AccountScopeLayer<S> {
             .authenticate_account_scoped::<S>(request.headers())
             .await?;
         Ok(next.run(request, (caller,)).await)
-    }
-}
-
-/// Layer for an [`AdminOrScope`] endpoint, used by tenant creation.
-pub struct AdminOrScopeLayer<S: Scope> {
-    state: Arc<ApiState>,
-    _scope: PhantomData<fn() -> S>,
-}
-
-impl<S: Scope> AdminOrScopeLayer<S> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            _scope: PhantomData,
-        }
     }
 }
 

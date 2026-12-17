@@ -84,7 +84,6 @@ export default function ConsentPage() {
               <ConsentCard
                 context={info()}
                 busy={busy()}
-                signedInEmail={info().signed_in?.email}
                 onDecision={(decision) => void decide(decision)}
               />
             </Show>
