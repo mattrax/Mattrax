@@ -83,6 +83,10 @@ jobs:
     name: Build binaries
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Only x86_64 Windows is released; downloading the arm64 CRT/SDK too
+      # roughly doubles the cargo-xwin cache size and download time.
+      XWIN_ARCH: x86_64
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag_version: ${{ steps.version.outputs.tag_version }}
@@ -172,6 +176,28 @@ jobs:
         with:
           tool: cargo-zigbuild,cargo-xwin
 
+      - name: Cache cargo-xwin MSVC CRT and SDK
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: cargo-xwin-${{ runner.os }}-x86_64-v1
+
+      # Start the (cached) CRT/SDK download before the Rust cache restore so it
+      # overlaps with that step and the Linux/macOS builds. The Windows build
+      # waits on the status marker before invoking cargo-xwin.
+      - name: Warm cargo-xwin MSVC cache
+        id: xwin-cache
+        background: true
+        run: |
+          set -euo pipefail
+          result=ok
+          if ! cargo xwin cache xwin; then
+            result=failed
+          fi
+          printf '%s\n' "$result" > "$RUNNER_TEMP/xwin-cache.status.tmp"
+          mv "$RUNNER_TEMP/xwin-cache.status.tmp" "$RUNNER_TEMP/xwin-cache.status"
+          [ "$result" = ok ]
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build
@@ -213,8 +239,20 @@ jobs:
               TARGET: x86_64-pc-windows-msvc
               CARGO_TARGET_DIR: target/ci/x86_64-pc-windows-msvc
               CARGO_BUILD_JOBS: "4"
-              XWIN_ARCH: x86_64
-            run: cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p mttx -p mattraxd
+            run: |
+              set -euo pipefail
+              for _ in $(seq 1 1800); do
+                if [ -f "$RUNNER_TEMP/xwin-cache.status" ]; then
+                  break
+                fi
+                sleep 1
+              done
+              status="$(cat "$RUNNER_TEMP/xwin-cache.status" 2>/dev/null || echo missing)"
+              if [ "$status" != "ok" ]; then
+                echo "::error::cargo-xwin cache warm-up failed or timed out (status: $status)"
+                exit 1
+              fi
+              cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p mttx -p mattraxd
 
       - name: Package artifacts
         env:
