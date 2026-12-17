@@ -100,7 +100,10 @@ fn atav_string(atav: &AttributeTypeAndValue<'_>) -> Option<String> {
         return Some(value.to_string());
     }
     let bytes = atav.as_slice();
-    if bytes.len() >= 2 && bytes.len() % 2 == 0 && atav.attr_value().tag() == x509_parser::asn1_rs::Tag::BmpString {
+    if bytes.len() >= 2
+        && bytes.len() % 2 == 0
+        && atav.attr_value().tag() == x509_parser::asn1_rs::Tag::BmpString
+    {
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
@@ -244,8 +247,9 @@ impl Certificate {
         }
         let alg_oid = cert.signature_algorithm.algorithm.to_id_string();
         let alg_arcs = ber::parse_oid_str(&alg_oid)?;
-        let digest = DigestAlg::from_signature_oid(&alg_arcs)
-            .ok_or_else(|| Error::Certificate(format!("unsupported signature algorithm {alg_oid}")))?;
+        let digest = DigestAlg::from_signature_oid(&alg_arcs).ok_or_else(|| {
+            Error::Certificate(format!("unsupported signature algorithm {alg_oid}"))
+        })?;
         if cert.signature_value.unused_bits != 0 {
             return Err(Error::Certificate("invalid signature BIT STRING".into()));
         }
@@ -290,7 +294,9 @@ impl Certificate {
             }
             let mut anchored = false;
             for root in roots {
-                if root.valid_at(now_unix).unwrap_or(false) && current.verify_signed_by(root).is_ok() {
+                if root.valid_at(now_unix).unwrap_or(false)
+                    && current.verify_signed_by(root).is_ok()
+                {
                     anchored = true;
                     break;
                 }
@@ -300,7 +306,10 @@ impl Certificate {
             }
             let mut next: Option<Certificate> = None;
             for intermediate in intermediates {
-                if visited.iter().any(|der| der.as_slice() == intermediate.to_der()) {
+                if visited
+                    .iter()
+                    .any(|der| der.as_slice() == intermediate.to_der())
+                {
                     continue;
                 }
                 if intermediate.valid_at(now_unix).unwrap_or(false)
@@ -315,7 +324,7 @@ impl Certificate {
                 None => {
                     return Err(Error::Certificate(
                         "unable to build certificate chain to trust root".into(),
-                    ))
+                    ));
                 }
             }
         }
@@ -358,14 +367,7 @@ impl Certificate {
             subject_key_identifier_extension(&spki)?,
         ];
         let cert = build_certificate(
-            &serial,
-            &name,
-            &name,
-            &spki,
-            not_before,
-            not_after,
-            &exts,
-            key,
+            &serial, &name, &name, &spki, not_before, not_after, &exts, key,
         )?;
         Certificate::from_der(&cert)
     }
@@ -399,14 +401,7 @@ impl Certificate {
             subject_key_identifier_extension(&spki)?,
         ];
         let cert = build_certificate(
-            &serial,
-            &name,
-            &name,
-            &spki,
-            not_before,
-            not_after,
-            &exts,
-            key,
+            &serial, &name, &name, &spki, not_before, not_after, &exts, key,
         )?;
         Certificate::from_der(&cert)
     }
@@ -509,7 +504,9 @@ fn subject_key_identifier_extension(spki_der: &[u8]) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::Certificate("missing subject public key".into()))?;
     let (unused, key_bytes) = ber::bit_string_content(bitstring)?;
     if unused != 0 {
-        return Err(Error::Certificate("invalid subject public key encoding".into()));
+        return Err(Error::Certificate(
+            "invalid subject public key encoding".into(),
+        ));
     }
     let hash = crypto::sha1(key_bytes);
     let inner = ber::octet_string(&hash);
@@ -539,13 +536,23 @@ fn encode_time(unix: i64) -> Result<Vec<u8>> {
             minute,
             second
         );
-        Ok(ber::encode_tlv(ber::CLASS_UNIVERSAL, false, 23, text.as_bytes()))
+        Ok(ber::encode_tlv(
+            ber::CLASS_UNIVERSAL,
+            false,
+            23,
+            text.as_bytes(),
+        ))
     } else {
         let text = format!(
             "{:04}{:02}{:02}{:02}{:02}{:02}Z",
             year, month, day, hour, minute, second
         );
-        Ok(ber::encode_tlv(ber::CLASS_UNIVERSAL, false, 24, text.as_bytes()))
+        Ok(ber::encode_tlv(
+            ber::CLASS_UNIVERSAL,
+            false,
+            24,
+            text.as_bytes(),
+        ))
     }
 }
 
@@ -640,15 +647,13 @@ fn rewrite_subject(
             if attr.oid == cn_arcs {
                 if let Some(value) = common_name {
                     cn_found = true;
-                    let new_attr =
-                        ber::sequence(&[attr.oid_tlv.to_vec(), ber::utf8_string(value)]);
+                    let new_attr = ber::sequence(&[attr.oid_tlv.to_vec(), ber::utf8_string(value)]);
                     rebuilt = new_attr;
                 }
             } else if attr.oid == ou_arcs {
                 if let Some(value) = organizational_unit {
                     ou_found = true;
-                    let new_attr =
-                        ber::sequence(&[attr.oid_tlv.to_vec(), ber::utf8_string(value)]);
+                    let new_attr = ber::sequence(&[attr.oid_tlv.to_vec(), ber::utf8_string(value)]);
                     rebuilt = new_attr;
                 }
             } else {

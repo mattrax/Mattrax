@@ -51,4 +51,3 @@ pub async fn active_usage(
         referenced,
     }))
 }
-

@@ -170,10 +170,7 @@ fn api_error(status: u16, bytes: &[u8]) -> Error {
         Err(_) => Error::Api {
             status,
             code: "http_error".to_string(),
-            message: String::from_utf8_lossy(bytes)
-                .chars()
-                .take(200)
-                .collect(),
+            message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
         },
     }
 }

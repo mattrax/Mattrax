@@ -160,23 +160,25 @@ pub async fn prepare_apple_compilation(
                     continue;
                 }
             };
-        let asset = compiled.asset.map(|CompiledAsset {
-            identifier,
-            data,
-            content_type,
-            declaration,
-        }| {
-            let sha256 = Sha256::from_bytes(&data);
-            let stored = StoredAppleAsset {
-                identifier,
-                content_type,
-                sha256: sha256.as_hex().to_owned(),
-                size: data.len() as u64,
-                declaration,
-            };
-            assets.push((sha256.as_hex().to_owned(), data));
-            stored
-        });
+        let asset = compiled.asset.map(
+            |CompiledAsset {
+                 identifier,
+                 data,
+                 content_type,
+                 declaration,
+             }| {
+                let sha256 = Sha256::from_bytes(&data);
+                let stored = StoredAppleAsset {
+                    identifier,
+                    content_type,
+                    sha256: sha256.as_hex().to_owned(),
+                    size: data.len() as u64,
+                    declaration,
+                };
+                assets.push((sha256.as_hex().to_owned(), data));
+                stored
+            },
+        );
         bundle.policies.push(StoredApplePolicy {
             source: compiled.source,
             kind: compiled.kind,
@@ -287,7 +289,10 @@ pub fn facts_from_status_items(
     let device = items.get("device").and_then(|value| value.as_dictionary());
     if let Some(device) = device {
         if let Some(model) = device.get("model").and_then(|value| value.as_dictionary()) {
-            if let Some(name) = model.get("marketing-name").and_then(|value| value.as_string()) {
+            if let Some(name) = model
+                .get("marketing-name")
+                .and_then(|value| value.as_string())
+            {
                 facts.model = Some(name.to_owned());
             }
             if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string()) {
@@ -317,7 +322,10 @@ pub fn facts_from_status_items(
                 }
             }
         }
-        if let Some(identifier) = device.get("identifier").and_then(|value| value.as_dictionary()) {
+        if let Some(identifier) = device
+            .get("identifier")
+            .and_then(|value| value.as_dictionary())
+        {
             if let Some(serial) = identifier
                 .get("serial-number")
                 .and_then(|value| value.as_string())
@@ -374,7 +382,11 @@ fn content_token(ty: &str, payload: &serde_json::Value) -> String {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(ty.as_bytes());
     bytes.push(0);
-    bytes.extend_from_slice(serde_json::to_string(payload).unwrap_or_default().as_bytes());
+    bytes.extend_from_slice(
+        serde_json::to_string(payload)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     Sha256::from_bytes(&bytes).as_hex().to_owned()
 }
 

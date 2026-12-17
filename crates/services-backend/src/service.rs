@@ -6,8 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use services_api::{
     ApproveRequest, ApproveResponse, CreateLinkRequest, CreateLinkResponse, ErrorResponse,
-    LinkStatusResponse, SendEmailRequest, SendEmailResponse, VerifyCodeRequest,
-    VerifyCodeResponse,
+    LinkStatusResponse, SendEmailRequest, SendEmailResponse, VerifyCodeRequest, VerifyCodeResponse,
 };
 
 use crate::store::{
@@ -134,12 +133,8 @@ where
     ) -> Result<CreateLinkResponse, ServiceError> {
         let now = self.clock.now();
         let ip = remote_ip_key(remote_ip);
-        self.check_rate_limit(
-            &format!("create:ip:{ip}"),
-            CREATE_LIMIT_PER_HOUR,
-            now,
-        )
-        .await?;
+        self.check_rate_limit(&format!("create:ip:{ip}"), CREATE_LIMIT_PER_HOUR, now)
+            .await?;
 
         let tenant_name = validate_tenant_name(&request.tenant_name)?;
         let server_origin = validate_server_origin(&request.server_origin)?;
@@ -227,12 +222,8 @@ where
             now,
         )
         .await?;
-        self.check_rate_limit(
-            &format!("email:ip:{ip}"),
-            EMAIL_LIMIT_PER_IP_PER_HOUR,
-            now,
-        )
-        .await?;
+        self.check_rate_limit(&format!("email:ip:{ip}"), EMAIL_LIMIT_PER_IP_PER_HOUR, now)
+            .await?;
 
         self.verify_turnstile(&request.turnstile_token, remote_ip)
             .await?;
@@ -499,10 +490,7 @@ where
             return Err(forbidden());
         }
         let provided_hash = hash_token(poll_token);
-        if !constant_time_eq(
-            provided_hash.as_bytes(),
-            link.poll_token_hash.as_bytes(),
-        ) {
+        if !constant_time_eq(provided_hash.as_bytes(), link.poll_token_hash.as_bytes()) {
             return Err(forbidden());
         }
 
@@ -588,12 +576,7 @@ where
         }
     }
 
-    async fn check_rate_limit(
-        &self,
-        key: &str,
-        limit: u32,
-        now: i64,
-    ) -> Result<(), ServiceError> {
+    async fn check_rate_limit(&self, key: &str, limit: u32, now: i64) -> Result<(), ServiceError> {
         let allowed = self
             .store
             .rate_limit_hit(key, limit, RATE_LIMIT_WINDOW_SECONDS, now)
@@ -726,13 +709,7 @@ fn validate_server_origin(raw: &str) -> Result<String, ServiceError> {
 }
 
 fn normalize_email(raw: &str) -> Result<String, ServiceError> {
-    let invalid = || {
-        ServiceError::new(
-            400,
-            "invalid_email",
-            "Enter a valid email address.",
-        )
-    };
+    let invalid = || ServiceError::new(400, "invalid_email", "Enter a valid email address.");
     let email = raw.trim();
     if email.is_empty() || email.len() > 254 || !email.is_ascii() {
         return Err(invalid());
@@ -757,9 +734,10 @@ fn normalize_email(raw: &str) -> Result<String, ServiceError> {
     if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
         return Err(invalid());
     }
-    if !local.chars().all(|ch| {
-        ch.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(ch)
-    }) {
+    if !local
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(ch))
+    {
         return Err(invalid());
     }
     if !domain.contains('.')

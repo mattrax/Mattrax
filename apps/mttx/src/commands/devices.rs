@@ -160,8 +160,15 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
         println!(
             "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
-            "ID", "PLATFORM", "MODE", "STATE", "LAST CHECK-IN", "CONVERGED", "USER UNENROLL",
-            "LAST ERROR", "NAME"
+            "ID",
+            "PLATFORM",
+            "MODE",
+            "STATE",
+            "LAST CHECK-IN",
+            "CONVERGED",
+            "USER UNENROLL",
+            "LAST ERROR",
+            "NAME"
         );
         for device in &page.items {
             let check_in = device

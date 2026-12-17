@@ -651,4 +651,3 @@ policies:
     let diagnostics = resolve(&unclassified).expect_err("unknown extension must fail");
     assert!(first_code(&diagnostics, "policy-unclassified"));
 }
-

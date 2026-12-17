@@ -60,7 +60,9 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!("Usage: mttx apple apns setup [--apple-id <id>] [--certificate-secret <name>] [--private-key-secret <name>] [--no-open]");
+                println!(
+                    "Usage: mttx apple apns setup [--apple-id <id>] [--certificate-secret <name>] [--private-key-secret <name>] [--no-open]"
+                );
                 return Ok(());
             }
             Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
@@ -77,9 +79,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .as_ref()
         .and_then(|resolved| resolved.config.tenant.apple.as_ref())
         .and_then(|apple| apple.apns.as_ref());
-    let apple_id = match apple_id_arg
-        .or_else(|| existing_apns.map(|apns| apns.apple_id.clone()))
-    {
+    let apple_id = match apple_id_arg.or_else(|| existing_apns.map(|apns| apns.apple_id.clone())) {
         Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
         _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
     };
@@ -156,11 +156,17 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
 fn open_browser(url: &str) -> Result<(), std::io::Error> {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(url).spawn().map(|_| ())
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ())
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
     }
 }
 
@@ -244,8 +250,10 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
     )? {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
-        let updated = update_apns_block(&text, &apple_id, &certificate, &private_key)
-            .map_err(|error| crate::error::msg(format!("could not update configuration: {error}")))?;
+        let updated =
+            update_apns_block(&text, &apple_id, &certificate, &private_key).map_err(|error| {
+                crate::error::msg(format!("could not update configuration: {error}"))
+            })?;
         std::fs::write(&path, updated)
             .map_err(|error| format!("could not write '{}': {error}", path.display()))?;
         println!("Updated {}", path.display());
@@ -323,9 +331,7 @@ fn update_apns_block(
         if let Some(apns_line) = apns_line {
             let apns_end = lines[apns_line + 1..apple_end]
                 .iter()
-                .position(|line| {
-                    !line.trim().is_empty() && !line.starts_with("      ")
-                })
+                .position(|line| !line.trim().is_empty() && !line.starts_with("      "))
                 .map(|offset| apns_line + 1 + offset)
                 .unwrap_or(apple_end);
             let mut out = Vec::new();

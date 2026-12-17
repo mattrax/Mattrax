@@ -85,7 +85,6 @@ IQ7aunMZT7XZNn/Bh1XZp5m5MkL72NVxnn6hUrcbvZNCJBIqxw8dtk2cXmPIS4AX
 UKqK1drk/NAJBzewdXUh
 -----END CERTIFICATE-----"#;
 
-
 /// Sign an Apple Push CSR with a vendor certificate key (PKCS#1 v1.5 SHA-256).
 pub fn sign_apple_push_csr(
     csr_der: &[u8],
@@ -113,11 +112,7 @@ pub fn apple_push_certificate_chain(vendor_cert_pem: &str) -> Result<String> {
 }
 
 /// Build the XML plist submitted for Apple Push certificate issuance.
-pub fn apple_push_csr_plist(
-    chain_pem: &str,
-    csr_der: &[u8],
-    signature: &[u8],
-) -> Result<Vec<u8>> {
+pub fn apple_push_csr_plist(chain_pem: &str, csr_der: &[u8], signature: &[u8]) -> Result<Vec<u8>> {
     let mut dict = Dictionary::new();
     dict.insert(
         "PushCertCertificateChain".to_string(),
@@ -190,9 +185,9 @@ pub fn validate_apns_certificate(
             Error::Certificate(format!("APNs certificate chain verification failed: {err}"))
         })?;
     let subject = leaf.subject();
-    let topic = subject.user_id.ok_or_else(|| {
-        Error::Certificate("APNs certificate has no subject UID (topic)".into())
-    })?;
+    let topic = subject
+        .user_id
+        .ok_or_else(|| Error::Certificate("APNs certificate has no subject UID (topic)".into()))?;
     if !topic.starts_with("com.apple.mgmt.") {
         return Err(Error::Certificate(format!(
             "APNs topic {topic:?} does not start with com.apple.mgmt."

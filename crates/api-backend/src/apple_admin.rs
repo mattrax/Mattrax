@@ -49,41 +49,41 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .await
                 .map_err(internal)?
                 .ok_or_else(tenant_not_found)?;
-            let certificate_secret_name = secret_name_or(
-                req.payload.certificate_secret.clone(),
-                "apple-apns-cert",
-            )
-            .map_err(|error| {
-                problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-secret-name",
-                    error,
-                )
-            })?;
-            let private_key_secret_name = secret_name_or(
-                req.payload.private_key_secret.clone(),
-                "apple-apns-key",
-            )
-            .map_err(|error| {
-                problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-secret-name",
-                    error,
-                )
-            })?;
+            let certificate_secret_name =
+                secret_name_or(req.payload.certificate_secret.clone(), "apple-apns-cert").map_err(
+                    |error| {
+                        problem(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "invalid-secret-name",
+                            error,
+                        )
+                    },
+                )?;
+            let private_key_secret_name =
+                secret_name_or(req.payload.private_key_secret.clone(), "apple-apns-key").map_err(
+                    |error| {
+                        problem(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "invalid-secret-name",
+                            error,
+                        )
+                    },
+                )?;
             let key = apple_certs::PrivateKey::generate_rsa_2048()
                 .map_err(|error| internal(format!("generate APNs key: {error}")))?;
-            let csr = apple_certs::generate_csr(
-                &key,
-                Some(&tenant_record.name),
-                Some(tenant.as_str()),
-            )
-            .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
+            let csr =
+                apple_certs::generate_csr(&key, Some(&tenant_record.name), Some(tenant.as_str()))
+                    .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
             let id = format!("aar_{}", ulid::Ulid::new());
             let purpose = format!("mattrax apple apns request {tenant} {id}");
             let encrypted_key = state
                 .crypto
-                .encrypt_bytes(&purpose, key.to_pkcs8_pem().map_err(|error| internal(error.to_string()))?.as_bytes())
+                .encrypt_bytes(
+                    &purpose,
+                    key.to_pkcs8_pem()
+                        .map_err(|error| internal(error.to_string()))?
+                        .as_bytes(),
+                )
                 .map_err(internal)?;
             let base = state.base_url(&req.raw().headers);
             let client = services_client::ServicesClient::new(&state.services_url);
@@ -433,7 +433,9 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 })
                 .collect();
             if let Some(latest) = history.first() {
-                let active_ref = active.as_ref().and_then(|summary| summary.certificate.as_ref());
+                let active_ref = active
+                    .as_ref()
+                    .and_then(|summary| summary.certificate.as_ref());
                 if active_ref != latest.certificate.as_ref() {
                     warnings.push(
                         "the latest imported APNs certificate is not in the active deployment yet"
@@ -457,9 +459,9 @@ pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enroll
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller: &mttx_api::TenantCaller<mttx_api::EnrollmentsCreate> =
-                req.provided.get();
-            let Some(tenant_record) = state.depot.tenant_get(&tenant).await.map_err(internal)? else {
+            let _caller: &mttx_api::TenantCaller<mttx_api::EnrollmentsCreate> = req.provided.get();
+            let Some(tenant_record) = state.depot.tenant_get(&tenant).await.map_err(internal)?
+            else {
                 return Err(tenant_not_found());
             };
             let _ = tenant_record;

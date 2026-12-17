@@ -39,12 +39,7 @@ pub async fn create(
 
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
-        .create_deployment(
-            tenant,
-            resolved.config.clone(),
-            message,
-            allow_topic_change,
-        )
+        .create_deployment(tenant, resolved.config.clone(), message, allow_topic_change)
         .await
 }
 

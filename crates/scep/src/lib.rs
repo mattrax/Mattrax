@@ -184,7 +184,9 @@ fn der_tlv(input: &[u8]) -> Result<(u8, &[u8])> {
 }
 
 fn attribute_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String> {
-    let (_, value) = attributes.iter().find(|(found, _)| found.as_slice() == oid)?;
+    let (_, value) = attributes
+        .iter()
+        .find(|(found, _)| found.as_slice() == oid)?;
     let (tag, content) = der_tlv(value).ok()?;
     if tag == 0x04 {
         return Some(String::from_utf8_lossy(content).into_owned());
@@ -193,7 +195,9 @@ fn attribute_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<S
 }
 
 fn attribute_bytes(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<Vec<u8>> {
-    let (_, value) = attributes.iter().find(|(found, _)| found.as_slice() == oid)?;
+    let (_, value) = attributes
+        .iter()
+        .find(|(found, _)| found.as_slice() == oid)?;
     let (_, content) = der_tlv(value).ok()?;
     Some(content.to_vec())
 }
@@ -310,32 +314,17 @@ fn cert_rep(
     let encrypted = apple_certs::cms_enveloped_encrypt(inner_content, recipient_cert)
         .map_err(|error| ScepError::new(format!("could not encrypt SCEP response: {error}")))?;
     let mut attributes = vec![
-        (
-            OID_SCEP_TRANSACTION_ID.to_vec(),
-            der_utf8(transaction_id),
-        ),
+        (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(transaction_id)),
         (OID_SCEP_PKI_STATUS.to_vec(), der_printable(pki_status)),
         (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("3")),
-        (
-            OID_SCEP_SENDER_NONCE.to_vec(),
-            der_octet(&server_nonce),
-        ),
-        (
-            OID_SCEP_RECIPIENT_NONCE.to_vec(),
-            der_octet(sender_nonce),
-        ),
+        (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&server_nonce)),
+        (OID_SCEP_RECIPIENT_NONCE.to_vec(), der_octet(sender_nonce)),
     ];
     if let Some(fail_info) = fail_info {
         attributes.push((OID_SCEP_FAIL_INFO.to_vec(), der_printable(fail_info)));
     }
-    apple_certs::cms_sign_with_attributes(
-        &encrypted,
-        ca_cert,
-        ca_key,
-        &attributes,
-        true,
-    )
-    .map_err(|error| ScepError::new(format!("could not sign SCEP response: {error}")))
+    apple_certs::cms_sign_with_attributes(&encrypted, ca_cert, ca_key, &attributes, true)
+        .map_err(|error| ScepError::new(format!("could not sign SCEP response: {error}")))
 }
 
 /// Build a successful CertRep containing the issued certificate.
@@ -422,8 +411,8 @@ mod tests {
         )
         .expect("ca cert");
         let device_key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
-        let csr = apple_certs::generate_csr(&device_key, Some("Acme"), Some("tenant"))
-            .expect("csr");
+        let csr =
+            apple_certs::generate_csr(&device_key, Some("Acme"), Some("tenant")).expect("csr");
         let device_cert = apple_certs::Certificate::sign_csr(
             &csr,
             &ca_cert,
@@ -436,8 +425,8 @@ mod tests {
         .expect("device cert");
         assert!(csr_challenge_password(&csr).is_none());
 
-        let encrypted = apple_certs::cms_enveloped_encrypt(&csr, &ca_cert)
-            .expect("encrypt request");
+        let encrypted =
+            apple_certs::cms_enveloped_encrypt(&csr, &ca_cert).expect("encrypt request");
         let nonce = vec![1u8; 16];
         let attributes = vec![
             (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8("tx-1")),
@@ -470,15 +459,9 @@ mod tests {
             2_000_000_000,
         )
         .expect("issue");
-        let response = build_cert_rep_success(
-            &ca_cert,
-            &ca_key,
-            &issued,
-            &device_cert,
-            "tx-1",
-            &nonce,
-        )
-        .expect("cert rep");
+        let response =
+            build_cert_rep_success(&ca_cert, &ca_key, &issued, &device_cert, "tx-1", &nonce)
+                .expect("cert rep");
         let parsed = apple_certs::cms_parse_signed_data(&response).expect("parse rep");
         assert_eq!(
             attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),
@@ -501,15 +484,8 @@ mod tests {
             .expect("decrypt response");
         assert!(apple_certs::cms_parse_signed_data(&inner).is_ok());
 
-        let failure = build_cert_rep_failure(
-            &ca_cert,
-            &ca_key,
-            &device_cert,
-            "tx-1",
-            &nonce,
-            "2",
-        )
-        .expect("failure");
+        let failure = build_cert_rep_failure(&ca_cert, &ca_key, &device_cert, "tx-1", &nonce, "2")
+            .expect("failure");
         let parsed = apple_certs::cms_parse_signed_data(&failure).expect("parse failure");
         assert_eq!(
             attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),
@@ -521,4 +497,3 @@ mod tests {
         );
     }
 }
-

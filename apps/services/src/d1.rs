@@ -5,8 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use services_backend::{
-    ApnsLinkStore, LinkRecord, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession,
-    SessionRecord, StoreError, StoreResult, VerifyOutcome, constant_time_eq,
+    ApnsLinkStore, LinkRecord, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession, SessionRecord,
+    StoreError, StoreResult, VerifyOutcome, constant_time_eq,
 };
 use worker::D1Database;
 use worker::wasm_bindgen::JsValue;
@@ -20,11 +20,7 @@ impl D1Store {
         Self { db }
     }
 
-    fn stmt(
-        &self,
-        sql: &str,
-        args: &[JsValue],
-    ) -> StoreResult<worker::D1PreparedStatement> {
+    fn stmt(&self, sql: &str, args: &[JsValue]) -> StoreResult<worker::D1PreparedStatement> {
         let statement = self.db.prepare(sql);
         if args.is_empty() {
             Ok(statement)

@@ -19,9 +19,7 @@ use serde_json::Value;
 use crate::android_deploy::{
     prepare_android_compilation, store_android_compilation, sync_tenant_domain,
 };
-use crate::apple_deploy::{
-    prepare_apple_compilation, store_apple_compilation,
-};
+use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{TenantScopeLayer, internal, invalid_config, problem, tenant_not_found};
 use crate::state::{ApiState, config_key, file_key};
 

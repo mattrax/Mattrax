@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use mttx_api::{
-    ApproveDeploymentRequest, CompleteFileUploadRequest, CreateDeploymentRequest,
-    CreateEnrollmentRequest, CreateFileDownloadsRequest, CreateFileDownloadsResponse,
-    CreateFileUploadPartsRequest, CreateFileUploadPartsResponse, CreateFileUploadsRequest,
-    CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse, DeploymentList,
     AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, AppleEnrollmentCreated,
-    CreateAppleEnrollmentRequest, DeviceDetail, DeviceList, DeviceMode, DevicePlatform,
-    DeviceStatus, EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery,
-    ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList,
-    StartAppleApnsRequest, StartAppleApnsResponse, TenantList, Unhealthy, UploadedPartInput,
+    ApproveDeploymentRequest, CompleteFileUploadRequest, CreateAppleEnrollmentRequest,
+    CreateDeploymentRequest, CreateEnrollmentRequest, CreateFileDownloadsRequest,
+    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
+    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
+    DeploymentList, DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus,
+    EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery,
+    MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList, StartAppleApnsRequest,
+    StartAppleApnsResponse, TenantList, Unhealthy, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -842,9 +842,7 @@ impl Client {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/enrollments/apple"),
-            Some(&CreateAppleEnrollmentRequest {
-                expires_in_seconds,
-            }),
+            Some(&CreateAppleEnrollmentRequest { expires_in_seconds }),
         )
         .await
     }
@@ -900,10 +898,7 @@ impl Client {
         .await
     }
 
-    pub async fn get_apple_apns(
-        &mut self,
-        tenant: &TenantId,
-    ) -> Result<AppleApnsStatus, Error> {
+    pub async fn get_apple_apns(&mut self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
         self.send_json::<AppleApnsStatus, ()>(
             Method::GET,
             &format!("/tenants/{tenant}/apple/apns"),

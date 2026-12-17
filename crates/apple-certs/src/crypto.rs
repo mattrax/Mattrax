@@ -91,9 +91,7 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
     hex_lower(&sha256(data))
 }
 
-pub(crate) fn parse_alg_id<'a>(
-    tlv: &ber::Tlv<'a>,
-) -> Result<(Vec<u64>, Option<ber::Tlv<'a>>)> {
+pub(crate) fn parse_alg_id<'a>(tlv: &ber::Tlv<'a>) -> Result<(Vec<u64>, Option<ber::Tlv<'a>>)> {
     ber::expect_universal(tlv, true, 16)?;
     let children = ber::parse_children(tlv)?;
     let oid = children

@@ -8,7 +8,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use mttx_depot::{AppleCaRecord, AppleIssuedCertificateRecord, Depot, NewAppleCa, NewAppleIssuedCertificate};
+use mttx_depot::{
+    AppleCaRecord, AppleIssuedCertificateRecord, Depot, NewAppleCa, NewAppleIssuedCertificate,
+};
 use mttx_domain::{TenantId, Timestamp};
 use mttx_storage::Storage;
 
@@ -67,12 +69,22 @@ impl ApplePki {
         format!("mattrax apple ca {tenant} {issuer_id}")
     }
 
-    async fn store_key(&self, tenant: &TenantId, issuer_id: &str, key: &apple_certs::PrivateKey) -> Result<String> {
+    async fn store_key(
+        &self,
+        tenant: &TenantId,
+        issuer_id: &str,
+        key: &apple_certs::PrivateKey,
+    ) -> Result<String> {
         let storage_key = format!("tenants/{tenant}/apple/ca/{issuer_id}.key.enc");
         let purpose = Self::ca_purpose(tenant, issuer_id);
         let encrypted = self
             .crypto
-            .encrypt_bytes(&purpose, key.to_pkcs8_pem().map_err(|error| ApplePkiError::new(error.to_string()))?.as_bytes())
+            .encrypt_bytes(
+                &purpose,
+                key.to_pkcs8_pem()
+                    .map_err(|error| ApplePkiError::new(error.to_string()))?
+                    .as_bytes(),
+            )
             .map_err(|error| ApplePkiError::new(error.to_string()))?;
         self.storage
             .put(&storage_key, encrypted.as_bytes())
@@ -81,7 +93,11 @@ impl ApplePki {
         Ok(storage_key)
     }
 
-    async fn load_key(&self, tenant: &TenantId, record: &AppleCaRecord) -> Result<apple_certs::PrivateKey> {
+    async fn load_key(
+        &self,
+        tenant: &TenantId,
+        record: &AppleCaRecord,
+    ) -> Result<apple_certs::PrivateKey> {
         let Some(bytes) = self
             .storage
             .get(&record.key_storage_key)
@@ -100,8 +116,8 @@ impl ApplePki {
             .crypto
             .decrypt_bytes(&purpose, &encoded)
             .map_err(|error| ApplePkiError::new(error.to_string()))?;
-        let pem = String::from_utf8(pem)
-            .map_err(|_| ApplePkiError::new("Apple CA key is not UTF-8"))?;
+        let pem =
+            String::from_utf8(pem).map_err(|_| ApplePkiError::new("Apple CA key is not UTF-8"))?;
         apple_certs::PrivateKey::from_pkcs8_pem(&pem)
             .map_err(|error| ApplePkiError::new(format!("invalid Apple CA key: {error}")))
     }
@@ -185,10 +201,18 @@ impl ApplePki {
     }
 
     /// Load the current CA certificate and key for signing SCEP responses.
-    pub async fn current_ca(&self, tenant: &TenantId) -> Result<(AppleCaRecord, apple_certs::Certificate, apple_certs::PrivateKey)> {
+    pub async fn current_ca(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<(
+        AppleCaRecord,
+        apple_certs::Certificate,
+        apple_certs::PrivateKey,
+    )> {
         let record = self.ensure_ca(tenant).await?;
-        let cert = apple_certs::Certificate::from_pem(&record.cert_pem)
-            .map_err(|error| ApplePkiError::new(format!("invalid Apple CA certificate: {error}")))?;
+        let cert = apple_certs::Certificate::from_pem(&record.cert_pem).map_err(|error| {
+            ApplePkiError::new(format!("invalid Apple CA certificate: {error}"))
+        })?;
         let key = self.load_key(tenant, &record).await?;
         Ok((record, cert, key))
     }
@@ -262,7 +286,9 @@ impl ApplePki {
             return Err(ApplePkiError::new("certificate has expired"));
         }
         if cert.not_before() > now.unix_timestamp() || cert.not_after() <= now.unix_timestamp() {
-            return Err(ApplePkiError::new("certificate is outside its validity period"));
+            return Err(ApplePkiError::new(
+                "certificate is outside its validity period",
+            ));
         }
         let history = self
             .depot

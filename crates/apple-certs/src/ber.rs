@@ -31,7 +31,9 @@ impl Tlv<'_> {
 const MAX_DEPTH: u32 = 64;
 
 fn parse_tag(input: &[u8]) -> Result<(Tag, usize)> {
-    let first = *input.first().ok_or_else(|| Error::Der("unexpected end of input".into()))?;
+    let first = *input
+        .first()
+        .ok_or_else(|| Error::Der("unexpected end of input".into()))?;
     let class = first >> 6;
     let constructed = (first & 0x20) != 0;
     let mut number = u32::from(first & 0x1f);
@@ -57,7 +59,14 @@ fn parse_tag(input: &[u8]) -> Result<(Tag, usize)> {
             }
         }
     }
-    Ok((Tag { class, constructed, number }, pos))
+    Ok((
+        Tag {
+            class,
+            constructed,
+            number,
+        },
+        pos,
+    ))
 }
 
 enum Length {
@@ -66,7 +75,9 @@ enum Length {
 }
 
 fn parse_length(input: &[u8]) -> Result<(Length, usize)> {
-    let first = *input.first().ok_or_else(|| Error::Der("missing length".into()))?;
+    let first = *input
+        .first()
+        .ok_or_else(|| Error::Der("missing length".into()))?;
     if first < 0x80 {
         return Ok((Length::Definite(usize::from(first)), 1));
     }
@@ -226,7 +237,10 @@ pub(crate) fn encode_len(len: usize, out: &mut Vec<u8>) {
         out.push(len as u8);
     } else {
         let bytes = len.to_be_bytes();
-        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len() - 1);
+        let first = bytes
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(bytes.len() - 1);
         let count = bytes.len() - first;
         out.push(0x80 | count as u8);
         out.extend_from_slice(&bytes[first..]);
@@ -286,7 +300,12 @@ pub(crate) fn null() -> Vec<u8> {
 }
 
 pub(crate) fn boolean(value: bool) -> Vec<u8> {
-    encode_tlv(CLASS_UNIVERSAL, false, 1, &[if value { 0xff } else { 0x00 }])
+    encode_tlv(
+        CLASS_UNIVERSAL,
+        false,
+        1,
+        &[if value { 0xff } else { 0x00 }],
+    )
 }
 
 pub(crate) fn octet_string(content: &[u8]) -> Vec<u8> {
@@ -302,7 +321,10 @@ pub(crate) fn bit_string(unused_bits: u8, data: &[u8]) -> Vec<u8> {
 
 pub(crate) fn integer_u64(value: u64) -> Vec<u8> {
     let bytes = value.to_be_bytes();
-    let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len() - 1);
+    let first = bytes
+        .iter()
+        .position(|&b| b != 0)
+        .unwrap_or(bytes.len() - 1);
     let bytes = &bytes[first..];
     if bytes[0] & 0x80 != 0 {
         let mut content = Vec::with_capacity(bytes.len() + 1);

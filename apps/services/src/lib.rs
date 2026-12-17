@@ -18,13 +18,8 @@ mod platform;
 use d1::D1Store;
 use platform::{WorkerClock, WorkerEmailSender, WorkerTurnstile, WorkerVendorSigner};
 
-type Service = ApnsService<
-    D1Store,
-    WorkerClock,
-    WorkerEmailSender,
-    WorkerTurnstile,
-    WorkerVendorSigner,
->;
+type Service =
+    ApnsService<D1Store, WorkerClock, WorkerEmailSender, WorkerTurnstile, WorkerVendorSigner>;
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
@@ -32,7 +27,10 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 pub async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Response> {
     let method = req.method();
     let path = req.path();
-    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
 
     match (method, segments.as_slice()) {
         (Method::Get, ["health"]) => Ok(health(&env)),
@@ -93,18 +91,12 @@ fn build_service(env: &Env) -> Result<Service, String> {
 
 fn health(env: &Env) -> Response {
     let Ok(signer) = WorkerVendorSigner::from_env(env) else {
-        return error_response(
-            503,
-            "unhealthy",
-            "Vendor identity is missing or invalid.",
-        );
+        return error_response(503, "unhealthy", "Vendor identity is missing or invalid.");
     };
     let Ok(chain) = services_backend::VendorSigner::chain_pem(&signer) else {
         return error_response(503, "unhealthy", "Vendor certificate chain is invalid.");
     };
-    if chain.trim().is_empty()
-        || apple_certs::Certificate::parse_pem_chain(&chain).is_err()
-    {
+    if chain.trim().is_empty() || apple_certs::Certificate::parse_pem_chain(&chain).is_err() {
         return error_response(503, "unhealthy", "Vendor certificate chain is invalid.");
     }
     json_response(200, &serde_json::json!({ "ok": true }))
@@ -126,11 +118,7 @@ async fn create_link(req: &mut Request, env: &Env) -> worker::Result<Response> {
     }
 }
 
-async fn send_email(
-    link_id: &str,
-    req: &mut Request,
-    env: &Env,
-) -> worker::Result<Response> {
+async fn send_email(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<Response> {
     let ip = remote_ip(req);
     let request: SendEmailRequest = match read_json(req).await {
         Ok(request) => request,
@@ -146,11 +134,7 @@ async fn send_email(
     }
 }
 
-async fn verify_code(
-    link_id: &str,
-    req: &mut Request,
-    env: &Env,
-) -> worker::Result<Response> {
+async fn verify_code(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<Response> {
     let ip = remote_ip(req);
     let request: VerifyCodeRequest = match read_json(req).await {
         Ok(request) => request,
@@ -184,7 +168,13 @@ async fn approve(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<
 async fn get_link(link_id: &str, req: &Request, env: &Env) -> worker::Result<Response> {
     let url = match req.url() {
         Ok(url) => url,
-        Err(_) => return Ok(error_response(400, "invalid_request", "Invalid request URL.")),
+        Err(_) => {
+            return Ok(error_response(
+                400,
+                "invalid_request",
+                "Invalid request URL.",
+            ));
+        }
     };
     let poll_token = url
         .query_pairs()
@@ -279,21 +269,12 @@ async fn read_json<T: DeserializeOwned>(req: &mut Request) -> Result<T, Response
             "Request body is too large.",
         ));
     }
-    serde_json::from_slice(&body).map_err(|_| {
-        error_response(
-            400,
-            "invalid_json",
-            "Request body must be valid JSON.",
-        )
-    })
+    serde_json::from_slice(&body)
+        .map_err(|_| error_response(400, "invalid_json", "Request body must be valid JSON."))
 }
 
 fn service_unavailable() -> Response {
-    error_response(
-        503,
-        "service_unavailable",
-        "The service is not configured.",
-    )
+    error_response(503, "service_unavailable", "The service is not configured.")
 }
 
 fn service_error_response(error: ServiceError) -> Response {

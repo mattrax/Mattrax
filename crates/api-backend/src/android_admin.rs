@@ -14,8 +14,7 @@ use mttx_api::{
 };
 use mttx_depot::{
     AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
-    DeviceState, NewAppleCommand, NewEnrollmentToken, UnenrollCancelOutcome,
-    UnenrollQueueOutcome,
+    DeviceState, NewAppleCommand, NewEnrollmentToken, UnenrollCancelOutcome, UnenrollQueueOutcome,
 };
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};

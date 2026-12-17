@@ -99,14 +99,20 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
     }
     if resolved.config.policies.is_empty() {
-        println!("Warning: no policies are configured; enrolled devices will have an empty manifest.");
+        println!(
+            "Warning: no policies are configured; enrolled devices will have an empty manifest."
+        );
     } else {
         println!("Policies: {}", resolved.config.policies.len());
     }
     if let Some(apple) = &resolved.config.tenant.apple {
         println!(
             "Apple enrollment: {}",
-            if apple.enrollment.is_some() { "enabled" } else { "disabled" }
+            if apple.enrollment.is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
         );
         if let Some(enrollment) = &apple.enrollment {
             if let Some(max) = enrollment.max_devices {
@@ -114,7 +120,11 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             }
             println!(
                 "Apple enrollment code: {}",
-                if enrollment.code.is_some() { "required" } else { "not required" }
+                if enrollment.code.is_some() {
+                    "required"
+                } else {
+                    "not required"
+                }
             );
         }
         match &apple.apns {
@@ -198,7 +208,11 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             println!("Profile URL: {}", created.profile_url);
             println!(
                 "Enrollment code: {}",
-                if created.code_required { "required" } else { "not required" }
+                if created.code_required {
+                    "required"
+                } else {
+                    "not required"
+                }
             );
             if let Some(max) = created.max_devices {
                 println!("Device limit: {max}");

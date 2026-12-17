@@ -3,10 +3,10 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use services_backend::{Clock, EmailSender, Turnstile, VendorSigner};
+use worker::wasm_bindgen::JsValue;
 use worker::{
     Date, Env, Fetch, Headers, Method, Request, RequestInit, SendEmail, SendEmailBuilder,
 };
-use worker::wasm_bindgen::JsValue;
 
 pub struct WorkerClock;
 

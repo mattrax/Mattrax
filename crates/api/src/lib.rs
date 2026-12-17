@@ -1695,7 +1695,6 @@ pub const GET_SSO_CALLBACK: Endpoint<
 .annotate(OpenAPI::Description("OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards."))
 .responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
 
-
 // ---------------------------------------------------------------------------
 // Apple device management admin DTOs and endpoints
 // ---------------------------------------------------------------------------
@@ -1820,20 +1819,30 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
     response::Created<StartAppleApnsResponse>,
     (),
     With<Apple, (TenantScope<DevicesManage>,)>,
-> = Endpoint::post("startAppleApnsRequest", "/tenants/:tenant/apple/apns/requests")
-    .annotate(OpenAPI::Summary("Start an Apple APNs signing request"))
-    .annotate(OpenAPI::Description("Generates a tenant RSA key and CSR and starts a verification link at services.mattrax.app."))
-    .responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
+> = Endpoint::post(
+    "startAppleApnsRequest",
+    "/tenants/:tenant/apple/apns/requests",
+)
+.annotate(OpenAPI::Summary("Start an Apple APNs signing request"))
+.annotate(OpenAPI::Description(
+    "Generates a tenant RSA key and CSR and starts a verification link at services.mattrax.app.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
 
 pub const GET_APPLE_APNS_REQUEST: Endpoint<
     Path<AppleApnsRequestPath>,
     response::Ok<AppleApnsRequestStatus>,
     (),
     With<Apple, (TenantScope<DevicesManage>,)>,
-> = Endpoint::get("getAppleApnsRequest", "/tenants/:tenant/apple/apns/requests/:id")
-    .annotate(OpenAPI::Summary("Poll an Apple APNs signing request"))
-    .annotate(OpenAPI::Description("Polls the signing service on demand and returns the signed plist once available."))
-    .responses(Response::new().annotate(OpenAPI::Description("The signing request status.")));
+> = Endpoint::get(
+    "getAppleApnsRequest",
+    "/tenants/:tenant/apple/apns/requests/:id",
+)
+.annotate(OpenAPI::Summary("Poll an Apple APNs signing request"))
+.annotate(OpenAPI::Description(
+    "Polls the signing service on demand and returns the signed plist once available.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The signing request status.")));
 
 pub const IMPORT_APPLE_APNS: Endpoint<
     (Path<TenantPath>, Json<ImportAppleApnsRequest>),
@@ -1842,7 +1851,9 @@ pub const IMPORT_APPLE_APNS: Endpoint<
     With<Apple, (TenantScope<DevicesManage>,)>,
 > = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
     .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
-    .annotate(OpenAPI::Description("Validates the certificate and creates new versions of the certificate and key secrets."))
+    .annotate(OpenAPI::Description(
+        "Validates the certificate and creates new versions of the certificate and key secrets.",
+    ))
     .responses(Response::new().annotate(OpenAPI::Description("The imported certificate.")));
 
 pub const GET_APPLE_APNS: Endpoint<
@@ -1852,7 +1863,9 @@ pub const GET_APPLE_APNS: Endpoint<
     With<Apple, (TenantScope<DevicesRead>,)>,
 > = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
     .annotate(OpenAPI::Summary("Get Apple APNs status"))
-    .annotate(OpenAPI::Description("Returns the active APNs certificate, any pending request and certificate history."))
+    .annotate(OpenAPI::Description(
+        "Returns the active APNs certificate, any pending request and certificate history.",
+    ))
     .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));
 
 pub const CREATE_APPLE_ENROLLMENT: Endpoint<
@@ -1860,7 +1873,12 @@ pub const CREATE_APPLE_ENROLLMENT: Endpoint<
     response::Created<AppleEnrollmentCreated>,
     (),
     With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
-> = Endpoint::post("createAppleEnrollment", "/tenants/:tenant/enrollments/apple")
-    .annotate(OpenAPI::Summary("Create an Apple enrollment link"))
-    .annotate(OpenAPI::Description("Creates an enrollment link for Apple devices. The token is only returned once."))
-    .responses(Response::new().annotate(OpenAPI::Description("The enrollment link.")));
+> = Endpoint::post(
+    "createAppleEnrollment",
+    "/tenants/:tenant/enrollments/apple",
+)
+.annotate(OpenAPI::Summary("Create an Apple enrollment link"))
+.annotate(OpenAPI::Description(
+    "Creates an enrollment link for Apple devices. The token is only returned once.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The enrollment link.")));

@@ -105,8 +105,7 @@ fn build_signed_data(
             for attr in &attr_tlvs {
                 attrs_content.extend_from_slice(attr);
             }
-            let signed_attrs_set =
-                ber::encode_tlv(ber::CLASS_UNIVERSAL, true, 17, &attrs_content);
+            let signed_attrs_set = ber::encode_tlv(ber::CLASS_UNIVERSAL, true, 17, &attrs_content);
             let signature = key.sign_pkcs1v15_sha256(&signed_attrs_set)?;
             ber::sequence(&[
                 ber::integer_u64(1),
@@ -520,7 +519,9 @@ pub fn cms_verify_detached(signature_der: &[u8], content: &[u8]) -> Result<Certi
             .iter()
             .find(|cert| cert_matches_sid(cert, &signer.sid))
         else {
-            last_error = Some(Error::Cms("signer certificate not found in CMS data".into()));
+            last_error = Some(Error::Cms(
+                "signer certificate not found in CMS data".into(),
+            ));
             continue;
         };
         match verify_signer(signer, cert, &signed.encap_content_type, content) {
@@ -614,27 +615,16 @@ pub fn cms_enveloped_encrypt_with_key(
     let encrypted_key = public
         .pkcs1v15_encrypt_with_rng(&mut getrandom::SysRng, aes_key)
         .map_err(|err| Error::Crypto(format!("RSA key encryption failed: {err}")))?;
-    let enc_alg = ber::sequence(&[
-        ber::oid_from_str(OID_AES128_CBC)?,
-        ber::octet_string(iv),
-    ]);
+    let enc_alg = ber::sequence(&[ber::oid_from_str(OID_AES128_CBC)?, ber::octet_string(iv)]);
     let encrypted_content = ber::context_primitive(0, &ciphertext);
-    let eci = ber::sequence(&[
-        ber::oid_from_str(OID_ID_DATA)?,
-        enc_alg,
-        encrypted_content,
-    ]);
+    let eci = ber::sequence(&[ber::oid_from_str(OID_ID_DATA)?, enc_alg, encrypted_content]);
     let ktri = ber::sequence(&[
         ber::integer_u64(0),
         issuer_and_serial(recipient_cert)?,
         rsa_alg_id()?,
         ber::octet_string(&encrypted_key),
     ]);
-    let enveloped = ber::sequence(&[
-        ber::integer_u64(0),
-        ber::set_sorted(vec![ktri]),
-        eci,
-    ]);
+    let enveloped = ber::sequence(&[ber::integer_u64(0), ber::set_sorted(vec![ktri]), eci]);
     Ok(ber::sequence(&[
         ber::oid_from_str(OID_ID_ENVELOPED_DATA)?,
         ber::context_explicit(0, &enveloped),
@@ -660,11 +650,7 @@ fn implicit_octet_content(tlv: &Tlv<'_>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn cms_enveloped_decrypt(
-    der: &[u8],
-    cert: &Certificate,
-    key: &PrivateKey,
-) -> Result<Vec<u8>> {
+pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -> Result<Vec<u8>> {
     if !cert.matches_private_key(key) {
         return Err(Error::Key(
             "private key does not match recipient certificate".into(),
@@ -698,7 +684,9 @@ pub fn cms_enveloped_decrypt(
         }
     }
     if idx != fields.len() {
-        return Err(Error::Cms("unexpected trailing EnvelopedData fields".into()));
+        return Err(Error::Cms(
+            "unexpected trailing EnvelopedData fields".into(),
+        ));
     }
 
     let cert_issuer = cert.issuer_raw_der()?;
@@ -781,7 +769,9 @@ pub fn cms_enveloped_decrypt(
         return Err(Error::Cms("unsupported contentEncryptionAlgorithm".into()));
     };
     if key_bytes.len() != expected_len {
-        return Err(Error::Cms("decrypted content encryption key has wrong length".into()));
+        return Err(Error::Cms(
+            "decrypted content encryption key has wrong length".into(),
+        ));
     }
     let plaintext = match expected_len {
         16 => {

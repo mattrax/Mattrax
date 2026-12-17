@@ -238,11 +238,7 @@ impl DeviceFacts {
         self.os
             .as_deref()
             .and_then(|value| Os::parse(value).ok())
-            .or_else(|| {
-                self.product_name
-                    .as_deref()
-                    .and_then(Os::from_product_name)
-            })
+            .or_else(|| self.product_name.as_deref().and_then(Os::from_product_name))
     }
 
     pub fn matches(&self, conditions: &PolicyConditions) -> bool {
@@ -398,9 +394,7 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> 
                 }
             }
             plist::Value::Dictionary(dict) => {
-                if dict
-                    .get("PayloadType")
-                    .and_then(|value| value.as_string())
+                if dict.get("PayloadType").and_then(|value| value.as_string())
                     == Some("com.apple.mdm")
                 {
                     issues.push(ProfileIssue {
@@ -435,8 +429,8 @@ fn parse_plist(bytes: &[u8]) -> Option<plist::Value> {
 
 /// Validate a PEM certificate asset.
 pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "certificate must be UTF-8 PEM text".to_owned())?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "certificate must be UTF-8 PEM text".to_owned())?;
     let certs = apple_certs::Certificate::parse_pem_chain(text)
         .map_err(|error| format!("invalid certificate: {error}"))?;
     if certs.len() != 1 {
@@ -463,9 +457,7 @@ pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
         Err(json_error) => match serde_norway::from_slice::<serde_json::Value>(bytes) {
             Ok(value) => value,
             Err(_) => {
-                return Err(format!(
-                    "declaration must be JSON or YAML: {json_error}"
-                ));
+                return Err(format!("declaration must be JSON or YAML: {json_error}"));
             }
         },
     };
@@ -623,8 +615,11 @@ pub fn compile_policy(
             let payload = serde_json::json!({
                 "CredentialAssetReference": asset_id,
             });
-            let server_token =
-                content_token("com.apple.configuration.security.certificate", &payload, bytes);
+            let server_token = content_token(
+                "com.apple.configuration.security.certificate",
+                &payload,
+                bytes,
+            );
             let declaration = CompiledDeclaration {
                 identifier,
                 server_token,
@@ -723,8 +718,16 @@ mod tests {
         assert!(!constraint.matches("13.9"));
         assert!(!constraint.matches("18.0"));
         assert!(!constraint.matches("not-a-version"));
-        assert!(VersionConstraint::parse(">= 17").expect("valid").matches("17.0.1"));
-        assert!(VersionConstraint::parse("!= 15.1").expect("valid").matches("15.2"));
+        assert!(
+            VersionConstraint::parse(">= 17")
+                .expect("valid")
+                .matches("17.0.1")
+        );
+        assert!(
+            VersionConstraint::parse("!= 15.1")
+                .expect("valid")
+                .matches("15.2")
+        );
         assert!(VersionConstraint::parse(">= 14, < 18").is_ok());
         assert!(VersionConstraint::parse("").is_err());
         assert!(VersionConstraint::parse(">= banana").is_err());
@@ -756,10 +759,9 @@ mod tests {
         assert_eq!(info.identifier.as_deref(), Some("com.acme.wifi"));
         assert!(!info.is_signed);
 
-        let mdm = String::from_utf8(profile_plist("")).unwrap().replace(
-            "com.apple.wifi.managed",
-            "com.apple.mdm",
-        );
+        let mdm = String::from_utf8(profile_plist(""))
+            .unwrap()
+            .replace("com.apple.wifi.managed", "com.apple.mdm");
         assert!(validate_profile(mdm.as_bytes()).is_err());
 
         let too_large = vec![b'a'; MAX_PROFILE_BYTES + 1];
@@ -769,7 +771,8 @@ mod tests {
 
     #[test]
     fn declarations_and_certificates_validate() {
-        let declaration = br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
+        let declaration =
+            br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
         let parsed = validate_declaration(declaration).expect("valid declaration");
         assert_eq!(parsed.ty, "com.apple.configuration.custom");
         assert_eq!(parsed.payload["Enabled"], serde_json::json!(true));
@@ -803,7 +806,8 @@ mod tests {
         );
         assert!(compiled.asset.is_some());
 
-        let declaration = br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
+        let declaration =
+            br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
         let compiled_decl = compile_policy(
             "policies/custom.json",
             ApplePolicyKind::Declaration,
@@ -811,7 +815,10 @@ mod tests {
             "https://mattrax.test",
         )
         .expect("compile declaration");
-        assert_eq!(compiled_decl.declaration.ty, "com.apple.configuration.custom");
+        assert_eq!(
+            compiled_decl.declaration.ty,
+            "com.apple.configuration.custom"
+        );
         assert!(compiled_decl.asset.is_none());
 
         let cert = compile_policy(
@@ -845,4 +852,3 @@ mod tests {
         &compiled.declaration.ty
     }
 }
-

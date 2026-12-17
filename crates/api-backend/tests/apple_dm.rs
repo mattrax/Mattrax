@@ -7,9 +7,7 @@ use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
-use mttx_api_backend::apple_deploy::{
-    prepare_apple_compilation, store_apple_compilation,
-};
+use mttx_api_backend::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
 use mttx_api_backend::apple_device;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::state::ApiState;
@@ -18,8 +16,8 @@ use mttx_config::{
     PolicyEntry, ResolvedConfig, TenantConfig,
 };
 use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceState, Depot, NewAppleCommand, NewAppleEnrollment,
-    NewDeployment, NewTenant,
+    AppleDeviceFilter, AppleDeviceState, Depot, NewAppleCommand, NewAppleEnrollment, NewDeployment,
+    NewTenant,
 };
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Actor, Email, SecretName, SecretRef, Sha256, TenantId, Timestamp};
@@ -105,9 +103,7 @@ async fn spawn_fake_apns() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::Joi
                     .expect("lock")
                     .push(String::from_utf8_lossy(&buf).into_owned());
                 let _ = socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                    )
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
                     .await;
             });
         }
@@ -237,7 +233,10 @@ async fn setup(apns_url: String) -> Setup {
     let config_sha = Sha256::from_bytes(&config_bytes);
     state
         .storage
-        .put(&mttx_api_backend::state::config_key(&tenant, &config_sha), &config_bytes)
+        .put(
+            &mttx_api_backend::state::config_key(&tenant, &config_sha),
+            &config_bytes,
+        )
         .await
         .unwrap();
     let prepared = prepare_apple_compilation(&state, &tenant, &config, "http://mattrax.test")
@@ -318,11 +317,7 @@ async fn call(
     let response = router.handle(request).await;
     let status = response.status();
     let headers = response.headers().clone();
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body");
+    let body = response.into_body().collect().await.expect("collect body");
     (status, headers, body)
 }
 
@@ -407,8 +402,7 @@ async fn simulated_apple_client_flow() {
     );
     let parsed_profile = apple_certs::cms_parse_signed_data(&profile_cms).expect("parse profile");
     let enrollment_plist = parsed_profile.content.expect("profile content");
-    let profile_value: plist::Value =
-        plist::from_bytes(&enrollment_plist).expect("profile plist");
+    let profile_value: plist::Value = plist::from_bytes(&enrollment_plist).expect("profile plist");
     let payload_content = profile_value
         .as_dictionary()
         .and_then(|dict| dict.get("PayloadContent"))
@@ -473,14 +467,13 @@ async fn simulated_apple_client_flow() {
         Some(&challenge),
     )
     .expect("csr");
-    assert_eq!(scep::csr_challenge_password(&csr).as_deref(), Some(challenge.as_str()));
-    let temp_cert = apple_certs::Certificate::self_signed_ca(
-        &device_key,
-        "scep-device",
-        now - 60,
-        now + 3600,
-    )
-    .expect("temp cert");
+    assert_eq!(
+        scep::csr_challenge_password(&csr).as_deref(),
+        Some(challenge.as_str())
+    );
+    let temp_cert =
+        apple_certs::Certificate::self_signed_ca(&device_key, "scep-device", now - 60, now + 3600)
+            .expect("temp cert");
     let encrypted = apple_certs::cms_enveloped_encrypt(&csr, &ca_cert).expect("encrypt csr");
     let nonce = vec![7u8; 16];
     let attributes = vec![
@@ -595,14 +588,10 @@ async fn simulated_apple_client_flow() {
         ("MessageType", string("TokenUpdate")),
         ("UDID", string("UDID-1")),
         ("Topic", string("com.apple.mgmt.test")),
-        (
-            "Token",
-            plist::Value::Data(vec![1u8, 2, 3, 4]),
-        ),
+        ("Token", plist::Value::Data(vec![1u8, 2, 3, 4])),
         ("PushMagic", string("magic-1")),
     ]));
-    let token_headers =
-        signed_mdm_headers(&token_update, &issued_cert, &device_key, checkin_type);
+    let token_headers = signed_mdm_headers(&token_update, &issued_cert, &device_key, checkin_type);
     let (status, _, _) = call(
         router,
         Method::POST,
@@ -693,7 +682,10 @@ async fn simulated_apple_client_flow() {
     let tokens2: apple_dm_protocol::TokensResponse =
         serde_json::from_slice(&body).expect("tokens json");
     let token2 = tokens2.sync_tokens.declarations_token;
-    assert_ne!(token1, token2, "manifest token should change when facts change");
+    assert_ne!(
+        token1, token2,
+        "manifest token should change when facts change"
+    );
 
     let dm_items = plist_body(&checkin_value(vec![
         ("MessageType", string("DeclarativeManagement")),
@@ -749,22 +741,20 @@ async fn simulated_apple_client_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let asset_headers = signed_mdm_headers(&[], &issued_cert, &device_key, "application/octet-stream");
-    let (status, headers, asset_body) = call(
-        router,
-        Method::GET,
-        &asset_path,
-        asset_headers,
-        Vec::new(),
-    )
-    .await;
+    let asset_headers =
+        signed_mdm_headers(&[], &issued_cert, &device_key, "application/octet-stream");
+    let (status, headers, asset_body) =
+        call(router, Method::GET, &asset_path, asset_headers, Vec::new()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         headers.get(http::header::CONTENT_TYPE).unwrap(),
         "application/x-apple-aspen-config"
     );
     let asset_parsed = apple_certs::cms_parse_signed_data(&asset_body).expect("asset cms");
-    assert_eq!(asset_parsed.content.as_deref(), Some(profile_plist().as_slice()));
+    assert_eq!(
+        asset_parsed.content.as_deref(),
+        Some(profile_plist().as_slice())
+    );
 
     // 8. Queued unenroll command is delivered once and completes the device.
     let command_id = format!("acmd_{}", ulid::Ulid::new());
@@ -906,11 +896,15 @@ fn der_tlv_parse(input: &[u8]) -> Option<(u8, &[u8])> {
         }
         offset = 2 + count;
     }
-    input.get(offset..offset + len).map(|content| (tag, content))
+    input
+        .get(offset..offset + len)
+        .map(|content| (tag, content))
 }
 
 fn attr_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String> {
-    let (_, value) = attributes.iter().find(|(found, _)| found.as_slice() == oid)?;
+    let (_, value) = attributes
+        .iter()
+        .find(|(found, _)| found.as_slice() == oid)?;
     let (_, content) = der_tlv_parse(value)?;
     Some(String::from_utf8_lossy(content).into_owned())
 }

@@ -83,7 +83,8 @@ fn apple_embedded_certificates_parse_and_chain() {
     assert!(aia.is_ca());
     assert!(wwdr.is_ca());
     assert_eq!(root.subject().common_name.as_deref(), Some("Apple Root CA"));
-    root.verify_signed_by(&root).expect("Apple root self-signature");
+    root.verify_signed_by(&root)
+        .expect("Apple root self-signature");
     assert!(aia.verify_signed_by(&root).is_ok());
     assert!(wwdr.verify_signed_by(&root).is_ok());
     assert!(root.verify_signed_by(&aia).is_err());
@@ -91,7 +92,10 @@ fn apple_embedded_certificates_parse_and_chain() {
         .expect("AIA chain");
     wwdr.verify_chain(&[], &[root.clone()], NOW)
         .expect("WWDR chain");
-    assert!(aia.verify_chain(&[], &[root.clone()], 2_000_000_000).is_err());
+    assert!(
+        aia.verify_chain(&[], &[root.clone()], 2_000_000_000)
+            .is_err()
+    );
     assert!(root.verify_chain(&[], &[root.clone()], NOW).is_ok());
     assert!(aia.to_pem().contains("BEGIN CERTIFICATE"));
     assert_eq!(aia.fingerprint_sha256().len(), 64);
@@ -161,7 +165,11 @@ fn csr_generation_validation_and_certificate_signing() {
     );
     let fingerprint = csr_public_key_sha256(&csr).expect("fingerprint");
     assert_eq!(fingerprint.len(), 64);
-    assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(
+        fingerprint
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
     let mut tampered = csr.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
@@ -172,16 +180,8 @@ fn csr_generation_validation_and_certificate_signing() {
     let ca = Certificate::self_signed_ca(key, "Test CA", NB, NA).expect("ca cert");
     assert!(ca.is_ca());
     assert!(ca.verify_signed_by(&ca).is_ok());
-    let leaf = Certificate::sign_csr(
-        &csr,
-        &ca,
-        key,
-        Some("Leaf CN"),
-        Some("Leaf OU"),
-        NB,
-        NA,
-    )
-    .expect("sign csr");
+    let leaf = Certificate::sign_csr(&csr, &ca, key, Some("Leaf CN"), Some("Leaf OU"), NB, NA)
+        .expect("sign csr");
     assert!(!leaf.is_ca());
     assert!(leaf.matches_private_key(key));
     let subject = leaf.subject();
@@ -189,18 +189,11 @@ fn csr_generation_validation_and_certificate_signing() {
     assert_eq!(subject.organizational_unit.as_deref(), Some("Leaf OU"));
     assert_eq!(subject.organization.as_deref(), Some("Example Org"));
     leaf.verify_signed_by(&ca).expect("leaf issued by ca");
-    leaf.verify_chain(&[], &[ca.clone()], NOW).expect("leaf chain");
+    leaf.verify_chain(&[], &[ca.clone()], NOW)
+        .expect("leaf chain");
     assert!(leaf.verify_chain(&[ca.clone()], &[ca.clone()], 0).is_err());
-    let ca_leaf = Certificate::sign_csr(
-        &csr,
-        &ca,
-        key,
-        None,
-        None,
-        NB,
-        NA,
-    )
-    .expect("sign csr without overrides");
+    let ca_leaf = Certificate::sign_csr(&csr, &ca, key, None, None, NB, NA)
+        .expect("sign csr without overrides");
     assert_eq!(ca_leaf.subject().common_name.as_deref(), None);
     assert_eq!(
         ca_leaf.subject().organizational_unit.as_deref(),
@@ -238,7 +231,8 @@ fn apple_push_csr_signing_and_plist() {
     );
 
     let plist_bytes = apple_push_csr_plist(&chain, &csr, &signature).expect("plist");
-    let value = plist::Value::from_reader_xml(std::io::Cursor::new(&plist_bytes)).expect("parse plist");
+    let value =
+        plist::Value::from_reader_xml(std::io::Cursor::new(&plist_bytes)).expect("parse plist");
     let dict = value.as_dictionary().expect("dict");
     assert_eq!(
         dict.get("PushCertCertificateChain")
@@ -280,7 +274,10 @@ fn cms_sign_parse_and_verify() {
     let transaction_oid = ber::parse_oid_str("1.2.840.113733.1.9.7").expect("oid");
     let message_type_oid = ber::parse_oid_str("1.2.840.113733.1.9.2").expect("oid");
     let custom = vec![
-        (transaction_oid.clone(), ber::printable_string_bytes("tx-1234")),
+        (
+            transaction_oid.clone(),
+            ber::printable_string_bytes("tx-1234"),
+        ),
         (message_type_oid.clone(), ber::printable_string_bytes("19")),
     ];
     let with_attrs =
@@ -292,12 +289,14 @@ fn cms_sign_parse_and_verify() {
     let parsed = cms_parse_signed_data(&with_attrs).expect("parse attrs");
     assert_eq!(parsed.signer_certificate.as_ref(), Some(&cert));
     assert!(parsed.attributes.iter().any(|(oid, value)| {
-        *oid == transaction_oid
-            && value == &ber::printable_string_bytes("tx-1234")
+        *oid == transaction_oid && value == &ber::printable_string_bytes("tx-1234")
     }));
-    assert!(parsed.attributes.iter().any(|(oid, _)| {
-        *oid == ber::parse_oid_str("1.2.840.113549.1.9.4").expect("oid")
-    }));
+    assert!(
+        parsed
+            .attributes
+            .iter()
+            .any(|(oid, _)| { *oid == ber::parse_oid_str("1.2.840.113549.1.9.4").expect("oid") })
+    );
     assert_eq!(
         cms_verify_detached(&with_attrs, content).expect("verify attrs"),
         cert
@@ -306,7 +305,10 @@ fn cms_sign_parse_and_verify() {
 
     let detached =
         cms_sign_with_attributes(content, &cert, key, &custom, false).expect("sign detached");
-    assert_eq!(cms_signed_data_content(&detached).expect("no content"), None);
+    assert_eq!(
+        cms_signed_data_content(&detached).expect("no content"),
+        None
+    );
     assert_eq!(
         cms_verify_detached(&detached, content).expect("verify detached attrs"),
         cert

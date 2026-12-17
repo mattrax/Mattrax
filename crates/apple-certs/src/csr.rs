@@ -18,7 +18,9 @@ pub(crate) fn parse_csr(csr_der: &[u8]) -> Result<CsrParts<'_>> {
     ber::expect_universal(&outer, true, 16)?;
     let parts = ber::parse_children(&outer)?;
     if parts.len() != 3 {
-        return Err(Error::Csr("CertificationRequest must have three fields".into()));
+        return Err(Error::Csr(
+            "CertificationRequest must have three fields".into(),
+        ));
     }
     let cri = &parts[0];
     ber::expect_universal(cri, true, 16)?;
@@ -35,9 +37,7 @@ pub(crate) fn parse_csr(csr_der: &[u8]) -> Result<CsrParts<'_>> {
     let spki = &cri_fields[2];
     ber::expect_universal(spki, true, 16)?;
     if let Some(attrs) = cri_fields.get(3) {
-        if attrs.tag.class != ber::CLASS_CONTEXT
-            || attrs.tag.number != 0
-            || !attrs.tag.constructed
+        if attrs.tag.class != ber::CLASS_CONTEXT || attrs.tag.number != 0 || !attrs.tag.constructed
         {
             return Err(Error::Csr("invalid CSR attributes field".into()));
         }
@@ -137,17 +137,9 @@ pub fn generate_csr_with_challenge(
         attr_bytes.extend_from_slice(&attr);
     }
     let attributes = ber::context_constructed(0, &attr_bytes);
-    let cri = ber::sequence(&[
-        ber::integer_u64(0),
-        subject,
-        spki,
-        attributes,
-    ]);
+    let cri = ber::sequence(&[ber::integer_u64(0), subject, spki, attributes]);
     let signature = key.sign_pkcs1v15_sha256(&cri)?;
-    let sig_alg = ber::sequence(&[
-        ber::oid_from_str("1.2.840.113549.1.1.11")?,
-        ber::null(),
-    ]);
+    let sig_alg = ber::sequence(&[ber::oid_from_str("1.2.840.113549.1.1.11")?, ber::null()]);
     Ok(ber::sequence(&[
         cri,
         sig_alg,

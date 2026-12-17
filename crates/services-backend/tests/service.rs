@@ -67,12 +67,7 @@ impl TestEmail {
     }
 
     fn latest(&self) -> Option<SentEmail> {
-        self.inner
-            .sent
-            .lock()
-            .expect("email lock")
-            .last()
-            .cloned()
+        self.inner.sent.lock().expect("email lock").last().cloned()
     }
 }
 
@@ -223,7 +218,12 @@ impl TestStore {
     }
 
     fn link(&self, id: &str) -> Option<LinkRecord> {
-        self.state.lock().expect("store lock").links.get(id).cloned()
+        self.state
+            .lock()
+            .expect("store lock")
+            .links
+            .get(id)
+            .cloned()
     }
 
     fn codes(&self) -> Vec<CodeRecord> {
@@ -291,16 +291,20 @@ impl ApnsLinkStore for TestStore {
     }
 
     async fn code_create(&self, code: NewCode) -> StoreResult<()> {
-        self.state.lock().expect("store lock").codes.push(CodeRecord {
-            id: code.id,
-            link_id: code.link_id,
-            email: code.email,
-            code_hash: code.code_hash,
-            attempts: 0,
-            created_at: code.created_at,
-            expires_at: code.expires_at,
-            consumed_at: None,
-        });
+        self.state
+            .lock()
+            .expect("store lock")
+            .codes
+            .push(CodeRecord {
+                id: code.id,
+                link_id: code.link_id,
+                email: code.email,
+                code_hash: code.code_hash,
+                attempts: 0,
+                created_at: code.created_at,
+                expires_at: code.expires_at,
+                consumed_at: None,
+            });
         Ok(())
     }
 
@@ -326,9 +330,7 @@ impl ApnsLinkStore for TestStore {
             .iter()
             .enumerate()
             .filter(|(_, code)| {
-                code.link_id == link_id
-                    && code.email == email
-                    && code.consumed_at.is_none()
+                code.link_id == link_id && code.email == email && code.consumed_at.is_none()
             })
             .max_by_key(|(_, code)| (code.created_at, code.id.clone()))
             .map(|(index, _)| index)
@@ -452,7 +454,11 @@ async fn create_link(h: &Harness) -> CreateLinkResponse {
         .expect("create link")
 }
 
-async fn send_email(h: &Harness, link_id: &str, email: &str) -> Result<SendEmailResponse, ServiceError> {
+async fn send_email(
+    h: &Harness,
+    link_id: &str,
+    email: &str,
+) -> Result<SendEmailResponse, ServiceError> {
     h.turnstile.set_allow(true);
     h.service
         .send_email(
@@ -565,7 +571,11 @@ async fn create_link_validates_and_stores_only_token_hashes() {
         .expect_err("long tenant");
     assert_eq!(err.status, 400);
 
-    for origin in ["ftp://example.com", "https://example.com/path", "https://example.com?x=1"] {
+    for origin in [
+        "ftp://example.com",
+        "https://example.com/path",
+        "https://example.com?x=1",
+    ] {
         let mut bad = create_request();
         bad.server_origin = origin.into();
         let err = h
@@ -615,7 +625,9 @@ async fn send_email_validates_input_turnstile_and_hashes_code() {
     let h = harness();
     let link = create_link(&h).await;
 
-    let err = send_email(&h, &link.link_id, "not-an-email").await.expect_err("bad email");
+    let err = send_email(&h, &link.link_id, "not-an-email")
+        .await
+        .expect_err("bad email");
     assert_eq!(err.status, 400);
     assert_eq!(err.code, "invalid_email");
     assert_eq!(h.turnstile.calls(), 0);
@@ -700,12 +712,13 @@ async fn send_email_validates_input_turnstile_and_hashes_code() {
         .expect_err("email failure");
     assert_eq!(err.status, 502);
     assert_eq!(err.code, "email_failed");
-    assert!(h
-        .store
-        .codes()
-        .iter()
-        .filter(|code| code.email == "other@example.com")
-        .all(|code| code.consumed_at.is_some()));
+    assert!(
+        h.store
+            .codes()
+            .iter()
+            .filter(|code| code.email == "other@example.com")
+            .all(|code| code.consumed_at.is_some())
+    );
 }
 
 #[tokio::test]
@@ -800,7 +813,10 @@ async fn verify_code_counts_attempts_and_creates_hashed_session() {
     assert_eq!(h.store.session_count(), 1);
 
     let stored_link = h.store.link(&link.link_id).expect("link");
-    assert_eq!(stored_link.verified_email.as_deref(), Some("admin@example.com"));
+    assert_eq!(
+        stored_link.verified_email.as_deref(),
+        Some("admin@example.com")
+    );
     assert_eq!(h.store.codes()[0].consumed_at, Some(START_TIME));
     assert_ne!(h.store.codes()[0].code_hash, session.session_token);
 
@@ -896,7 +912,12 @@ async fn approve_signs_once_and_status_requires_poll_token() {
 
     let err = h
         .service
-        .approve(&link.link_id, &ApproveRequest { session_token: String::new() })
+        .approve(
+            &link.link_id,
+            &ApproveRequest {
+                session_token: String::new(),
+            },
+        )
         .await
         .expect_err("missing session");
     assert_eq!(err.status, 401);
@@ -947,7 +968,10 @@ async fn approve_signs_once_and_status_requires_poll_token() {
         .expect("approve idempotent");
     assert_eq!(again.state, LINK_STATE_SIGNED);
     assert_eq!(h.signer.calls(), 1);
-    assert_eq!(h.store.link(&link.link_id).expect("link").plist, stored.plist);
+    assert_eq!(
+        h.store.link(&link.link_id).expect("link").plist,
+        stored.plist
+    );
 
     let status = h
         .service
@@ -1028,7 +1052,10 @@ async fn approve_rejects_expired_link_with_valid_session() {
     assert_eq!(err.status, 410);
     assert_eq!(err.code, "link_expired");
     assert_eq!(h.signer.calls(), 0);
-    assert_eq!(h.store.link(&link.link_id).expect("link").state, LINK_STATE_EXPIRED);
+    assert_eq!(
+        h.store.link(&link.link_id).expect("link").state,
+        LINK_STATE_EXPIRED
+    );
 }
 
 #[tokio::test]
@@ -1042,7 +1069,10 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
         .expect_err("expired link");
     assert_eq!(err.status, 410);
     assert_eq!(err.code, "link_expired");
-    assert_eq!(h.store.link(&link.link_id).expect("link").state, LINK_STATE_EXPIRED);
+    assert_eq!(
+        h.store.link(&link.link_id).expect("link").state,
+        LINK_STATE_EXPIRED
+    );
     assert!(h.email.sent().is_empty());
 
     let status = h
@@ -1062,7 +1092,10 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
         .await
         .expect("status marks expired");
     assert_eq!(status.state, LINK_STATE_EXPIRED);
-    assert_eq!(h.store.link(&link.link_id).expect("link").state, LINK_STATE_EXPIRED);
+    assert_eq!(
+        h.store.link(&link.link_id).expect("link").state,
+        LINK_STATE_EXPIRED
+    );
 }
 
 #[tokio::test]
@@ -1086,7 +1119,10 @@ async fn approve_propagates_signer_failure_without_signing() {
         .expect_err("signing failure");
     assert_eq!(err.status, 502);
     assert_eq!(err.code, "signing_failed");
-    assert_eq!(h.store.link(&link.link_id).expect("link").state, LINK_STATE_PENDING);
+    assert_eq!(
+        h.store.link(&link.link_id).expect("link").state,
+        LINK_STATE_PENDING
+    );
 }
 
 fn valid_vendor_chain() -> String {

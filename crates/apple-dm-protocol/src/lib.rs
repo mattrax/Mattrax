@@ -343,7 +343,11 @@ pub struct StatusReason {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile<T> {
-    #[serde(default, rename = "PayloadDisplayName", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "PayloadDisplayName",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
     #[serde(rename = "PayloadIdentifier")]
     pub identifier: String,
@@ -431,8 +435,7 @@ where
                         let _ = map.next_value::<de::IgnoredAny>()?;
                     }
                 }
-                let content =
-                    content.ok_or_else(|| de::Error::missing_field("PayloadContent"))?;
+                let content = content.ok_or_else(|| de::Error::missing_field("PayloadContent"))?;
                 Ok(ProfileContent(content))
             }
         }

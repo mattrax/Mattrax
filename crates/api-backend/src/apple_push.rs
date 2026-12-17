@@ -6,14 +6,12 @@
 use std::time::Duration;
 
 use mttx_config::ResolvedConfig;
-use mttx_depot::{AppleDeviceRecord, AppleDeviceFilter};
+use mttx_depot::{AppleDeviceFilter, AppleDeviceRecord};
 use mttx_domain::{DeploymentVersion, SecretRef, TenantId, Timestamp};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::deployment_secrets::load_secret_map;
 use crate::state::ApiState;
-
-
 
 #[derive(Clone, Debug)]
 pub struct ApnsCredentials {
@@ -33,7 +31,12 @@ pub async fn credentials_from_config(
     version: DeploymentVersion,
     config: &ResolvedConfig,
 ) -> Result<Option<ApnsCredentials>, String> {
-    let Some(apns) = &config.tenant.apple.as_ref().and_then(|apple| apple.apns.as_ref()) else {
+    let Some(apns) = &config
+        .tenant
+        .apple
+        .as_ref()
+        .and_then(|apple| apple.apns.as_ref())
+    else {
         return Ok(None);
     };
     let cert_ref = apns.certificate.to_domain();
@@ -59,7 +62,9 @@ pub async fn credentials_from_config(
         .user_id
         .ok_or_else(|| "APNs certificate is missing its topic".to_owned())?;
     if !topic.starts_with("com.apple.mgmt.") {
-        return Err(format!("APNs certificate topic '{topic}' is not a com.apple.mgmt topic"));
+        return Err(format!(
+            "APNs certificate topic '{topic}' is not a com.apple.mgmt topic"
+        ));
     }
     let now = Timestamp::now().unix_timestamp();
     if cert.not_before() > now || cert.not_after() <= now {
@@ -158,7 +163,15 @@ async fn send_with_retries(
     let client = client_with_identity(credentials)?;
     let mut last_error = String::new();
     for attempt in 0..3u32 {
-        match send_once(&client, &state.apns_url, &credentials.topic, token, push_magic).await {
+        match send_once(
+            &client,
+            &state.apns_url,
+            &credentials.topic,
+            token,
+            push_magic,
+        )
+        .await
+        {
             Ok(_) => return Ok(()),
             Err(error) => {
                 if error.starts_with("APNS_TOKEN_REJECTED:") {
@@ -200,11 +213,18 @@ pub async fn push_device(state: &ApiState, tenant: &TenantId, device: &AppleDevi
                 "apple push: clearing rejected token for device {}: {error}",
                 device.id
             );
-            if let Err(error) = state.depot.apple_device_clear_push(tenant, &device.id).await {
+            if let Err(error) = state
+                .depot
+                .apple_device_clear_push(tenant, &device.id)
+                .await
+            {
                 eprintln!("apple push: could not clear push token: {error}");
             }
         }
-        Err(error) => eprintln!("apple push: could not push to device {}: {error}", device.id),
+        Err(error) => eprintln!(
+            "apple push: could not push to device {}: {error}",
+            device.id
+        ),
     }
 }
 
@@ -235,9 +255,9 @@ pub async fn push_user_channel(
                 .apple_user_channel_clear_push(tenant, device_id, user_id)
                 .await;
         }
-        Err(error) => eprintln!(
-            "apple push: could not push to device {device_id} user {user_id}: {error}"
-        ),
+        Err(error) => {
+            eprintln!("apple push: could not push to device {device_id} user {user_id}: {error}")
+        }
     }
 }
 
@@ -263,7 +283,11 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
                 continue;
             }
             push_device(&state, &tenant, device).await;
-            if let Ok(channels) = state.depot.apple_user_channel_list(&tenant, &device.id).await {
+            if let Ok(channels) = state
+                .depot
+                .apple_user_channel_list(&tenant, &device.id)
+                .await
+            {
                 for channel in channels {
                     push_user_channel(
                         &state,

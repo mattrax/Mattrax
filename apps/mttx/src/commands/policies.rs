@@ -42,7 +42,7 @@ const APPLY: Action = Action {
 const VALIDATE: Action = Action {
     name: "validate",
     about: "Validate a portable policy document",
-    usage: "mttx policies validate <file>",
+    usage: "mttx policies validate [--kind profile|declaration|certificate] <file>",
     run: validate,
 };
 

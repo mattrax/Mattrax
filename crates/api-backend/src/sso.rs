@@ -172,8 +172,7 @@ async fn tenant_providers(
     let Some(sso) = &config.tenant.sso else {
         return Ok(Vec::new());
     };
-    let secrets =
-        crate::deployment_secrets::load_secret_map(state, tenant, version).await?;
+    let secrets = crate::deployment_secrets::load_secret_map(state, tenant, version).await?;
     let mut out = Vec::new();
     for provider in &sso.providers {
         if provider.id.trim().is_empty() {

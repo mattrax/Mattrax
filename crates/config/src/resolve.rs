@@ -341,7 +341,9 @@ impl Resolver {
                 for entry in entries {
                     match entry.key.as_str() {
                         "path" => match entry.value.as_string() {
-                            Some(path) => raw_path = Some((path.to_owned(), entry.value.span.clone())),
+                            Some(path) => {
+                                raw_path = Some((path.to_owned(), entry.value.span.clone()))
+                            }
                             None => {
                                 self.diagnostics.push(Diagnostic::new(
                                     "schema",
@@ -351,16 +353,18 @@ impl Resolver {
                             }
                         },
                         "kind" => match entry.value.as_string() {
-                            Some(value) => match value.parse::<apple_dm_policy::ApplePolicyKind>() {
-                                Ok(kind) => explicit_kind = Some(kind),
-                                Err(error) => {
-                                    self.diagnostics.push(Diagnostic::new(
-                                        "policy-invalid-kind",
-                                        error,
-                                        entry.value.span.clone(),
-                                    ));
+                            Some(value) => {
+                                match value.parse::<apple_dm_policy::ApplePolicyKind>() {
+                                    Ok(kind) => explicit_kind = Some(kind),
+                                    Err(error) => {
+                                        self.diagnostics.push(Diagnostic::new(
+                                            "policy-invalid-kind",
+                                            error,
+                                            entry.value.span.clone(),
+                                        ));
+                                    }
                                 }
-                            },
+                            }
                             None => {
                                 self.diagnostics.push(Diagnostic::new(
                                     "schema",
@@ -430,9 +434,7 @@ impl Resolver {
                     is_android = true;
                     None
                 }
-                Some("mobileconfig" | "plist") => {
-                    Some(apple_dm_policy::ApplePolicyKind::Profile)
-                }
+                Some("mobileconfig" | "plist") => Some(apple_dm_policy::ApplePolicyKind::Profile),
                 _ => {
                     self.diagnostics.push(
                         Diagnostic::new(
@@ -507,10 +509,7 @@ impl Resolver {
                     return None;
                 }
             };
-            let source_key = document
-                .id
-                .clone()
-                .unwrap_or_else(|| source.clone());
+            let source_key = document.id.clone().unwrap_or_else(|| source.clone());
             let value = serde_json::json!({
                 "source": source_key,
                 "document": serde_json::to_value(&document).ok()?,
@@ -591,10 +590,7 @@ impl Resolver {
             );
         }
         value.insert("content".to_owned(), content);
-        Some(json_to_node(
-            &serde_json::Value::Object(value),
-            &entry_span,
-        ))
+        Some(json_to_node(&serde_json::Value::Object(value), &entry_span))
     }
 
     fn parse_policy_conditions(&mut self, node: Node) -> Option<apple_dm_policy::PolicyConditions> {
@@ -651,11 +647,8 @@ impl Resolver {
             Ok(conditions) if ok => Some(conditions),
             Ok(_) => None,
             Err(error) => {
-                self.diagnostics.push(Diagnostic::new(
-                    "policy-invalid-condition",
-                    error,
-                    span,
-                ));
+                self.diagnostics
+                    .push(Diagnostic::new("policy-invalid-condition", error, span));
                 None
             }
         }
@@ -894,9 +887,7 @@ impl Resolver {
                     "`$secret` expects a secret name string",
                     node_span.clone(),
                 )
-                .with_help(
-                    "write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1",
-                ),
+                .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
             );
             return Node::new(NodeKind::Null, node_span);
         };
@@ -928,12 +919,8 @@ impl Resolver {
             return Node::new(NodeKind::Null, node_span);
         };
         let version = match &version_entry.value.kind {
-            NodeKind::Int(value) if *value >= 1 && *value <= i64::from(u32::MAX) => {
-                *value as u32
-            }
-            NodeKind::Uint(value) if *value >= 1 && *value <= u64::from(u32::MAX) => {
-                *value as u32
-            }
+            NodeKind::Int(value) if *value >= 1 && *value <= i64::from(u32::MAX) => *value as u32,
+            NodeKind::Uint(value) if *value >= 1 && *value <= u64::from(u32::MAX) => *value as u32,
             _ => {
                 self.diagnostics.push(
                     Diagnostic::new(
@@ -964,7 +951,10 @@ impl Resolver {
                 MapEntry {
                     key: "version".to_owned(),
                     key_span: node_span.clone(),
-                    value: Node::new(NodeKind::Uint(u64::from(reference.version)), node_span.clone()),
+                    value: Node::new(
+                        NodeKind::Uint(u64::from(reference.version)),
+                        node_span.clone(),
+                    ),
                 },
             ]),
             node_span,
@@ -973,13 +963,14 @@ impl Resolver {
 
     fn resolve_dollar(&mut self, entry: MapEntry, node_span: Span, path: &mut Vec<String>) -> Node {
         match entry.key.as_str() {
-            "$secret" => match entry.value.as_string() {
-                Some(raw) => {
-                    let raw = raw.to_owned();
-                    self.resolve_secret_text(&raw, node_span)
-                }
-                None => {
-                    self.diagnostics.push(
+            "$secret" => {
+                match entry.value.as_string() {
+                    Some(raw) => {
+                        let raw = raw.to_owned();
+                        self.resolve_secret_text(&raw, node_span)
+                    }
+                    None => {
+                        self.diagnostics.push(
                         Diagnostic::new(
                             "invalid-tag",
                             "`$secret` expects a secret name string",
@@ -987,9 +978,10 @@ impl Resolver {
                         )
                         .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
                     );
-                    Node::new(NodeKind::Null, node_span)
+                        Node::new(NodeKind::Null, node_span)
+                    }
                 }
-            },
+            }
             "$file" => match entry.value.as_string() {
                 Some(raw) => {
                     let raw = raw.to_owned();
@@ -1145,10 +1137,7 @@ impl Resolver {
                 MapEntry {
                     key: "$secret".to_owned(),
                     key_span: span.clone(),
-                    value: Node::new(
-                        NodeKind::String(reference.name.to_string()),
-                        span.clone(),
-                    ),
+                    value: Node::new(NodeKind::String(reference.name.to_string()), span.clone()),
                 },
                 MapEntry {
                     key: "version".to_owned(),

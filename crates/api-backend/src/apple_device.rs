@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use apple_dm_protocol::{
     BootstrapToken, CheckinRequest, Command, CommandCommand, CommandResults,
-    DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams,
-    StatusReport, TokensResponse, SynchronizationTokens, enrollment_profile_plist,
+    DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams, StatusReport,
+    SynchronizationTokens, TokensResponse, enrollment_profile_plist,
 };
 use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
@@ -106,31 +106,70 @@ async fn verify_mdm(
             "missing Mdm-Signature header",
         ));
     };
-    let encoded = header
-        .to_str()
-        .map_err(|_| problem(StatusCode::BAD_REQUEST, "invalid-signature", "invalid Mdm-Signature header"))?;
+    let encoded = header.to_str().map_err(|_| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-signature",
+            "invalid Mdm-Signature header",
+        )
+    })?;
     let signature = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
-        .map_err(|_| problem(StatusCode::BAD_REQUEST, "invalid-signature", "Mdm-Signature is not valid base64"))?;
-    let certificate = apple_certs::cms_verify_detached(&signature, body)
-        .map_err(|error| problem(StatusCode::BAD_REQUEST, "invalid-signature", error.to_string()))?;
+        .map_err(|_| {
+            problem(
+                StatusCode::BAD_REQUEST,
+                "invalid-signature",
+                "Mdm-Signature is not valid base64",
+            )
+        })?;
+    let certificate = apple_certs::cms_verify_detached(&signature, body).map_err(|error| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-signature",
+            error.to_string(),
+        )
+    })?;
     let now = Timestamp::now();
     let issuance = state
         .depot
         .apple_certificate_find_by_serial(&certificate.serial())
         .await
-        .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()))?
-        .ok_or_else(|| problem(StatusCode::BAD_REQUEST, "unknown-certificate", "certificate has no issuance record"))?;
+        .map_err(|error| {
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-error",
+                error.to_string(),
+            )
+        })?
+        .ok_or_else(|| {
+            problem(
+                StatusCode::BAD_REQUEST,
+                "unknown-certificate",
+                "certificate has no issuance record",
+            )
+        })?;
     state
         .apple_pki
         .verify_issued_certificate(&issuance.tenant_id, certificate.to_der(), now)
         .await
-        .map_err(|error| problem(StatusCode::BAD_REQUEST, "invalid-certificate", error.to_string()))?;
+        .map_err(|error| {
+            problem(
+                StatusCode::BAD_REQUEST,
+                "invalid-certificate",
+                error.to_string(),
+            )
+        })?;
     let device = state
         .depot
         .apple_device_get_by_certificate(&issuance.id)
         .await
-        .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()))?;
+        .map_err(|error| {
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-error",
+                error.to_string(),
+            )
+        })?;
     Ok(VerifiedMdm {
         tenant: issuance.tenant_id.clone(),
         issuance_id: issuance.id,
@@ -139,40 +178,43 @@ async fn verify_mdm(
 }
 
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
-    let enroll_page = Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
-        "appleEnrollPage",
-        "/enroll/apple/:token",
-    )
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
+    let enroll_page =
+        Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+            "appleEnrollPage",
+            "/enroll/apple/:token",
+        )
+        .handle({
             let state = Arc::clone(&state);
-            async move {
-                let response = enroll_page_response(&state, &req.path.token, req.raw().uri.query()).await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            move |req| {
+                let state = Arc::clone(&state);
+                async move {
+                    let response =
+                        enroll_page_response(&state, &req.path.token, req.raw().uri.query()).await;
+                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+                }
             }
-        }
-    });
-    let enroll_profile = Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
-        "appleEnrollProfile",
-        "/enroll/apple/:token/profile",
-    )
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
+        });
+    let enroll_profile =
+        Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+            "appleEnrollProfile",
+            "/enroll/apple/:token/profile",
+        )
+        .handle({
             let state = Arc::clone(&state);
-            async move {
-                let response = enroll_profile_response(
-                    &state,
-                    &req.path.token,
-                    req.raw().uri.query(),
-                    &req.raw().headers,
-                )
-                .await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            move |req| {
+                let state = Arc::clone(&state);
+                async move {
+                    let response = enroll_profile_response(
+                        &state,
+                        &req.path.token,
+                        req.raw().uri.query(),
+                        &req.raw().headers,
+                    )
+                    .await;
+                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+                }
             }
-        }
-    });
+        });
     let scep_get = Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
         "appleScepGet",
         "/mdm/apple/scep/:token",
@@ -188,10 +230,10 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             }
         }
     });
-    let scep_post = Endpoint::<(Path<EnrollTokenPath>, Body), ruse::Response<status::Code<200>, Body>>::post(
-        "appleScepPost",
-        "/mdm/apple/scep/:token",
-    )
+    let scep_post = Endpoint::<
+        (Path<EnrollTokenPath>, Body),
+        ruse::Response<status::Code<200>, Body>,
+    >::post("appleScepPost", "/mdm/apple/scep/:token")
     .handle({
         let state = Arc::clone(&state);
         move |req| {
@@ -287,7 +329,13 @@ async fn enrollment_for_token(
         .depot
         .apple_enrollment_get_by_token(&hash)
         .await
-        .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()))?
+        .map_err(|error| {
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-error",
+                error.to_string(),
+            )
+        })?
     else {
         return Err(problem(
             StatusCode::NOT_FOUND,
@@ -314,7 +362,13 @@ async fn enrollment_for_scep_token(
         .depot
         .apple_enrollment_get_by_token(&hash)
         .await
-        .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()))?
+        .map_err(|error| {
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-error",
+                error.to_string(),
+            )
+        })?
         .ok_or_else(|| {
             problem(
                 StatusCode::NOT_FOUND,
@@ -370,8 +424,20 @@ async fn enrollment_config(
         .depot
         .tenant_get(tenant)
         .await
-        .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()))?
-        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "tenant not found"))?;
+        .map_err(|error| {
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal-error",
+                error.to_string(),
+            )
+        })?
+        .ok_or_else(|| {
+            problem(
+                StatusCode::NOT_FOUND,
+                "tenant-not-found",
+                "tenant not found",
+            )
+        })?;
     let Some(version) = record.active_deployment else {
         return Err(problem(
             StatusCode::NOT_FOUND,
@@ -400,7 +466,12 @@ async fn verify_enrollment_code(
     config: &mttx_config::ResolvedConfig,
     code: Option<&str>,
 ) -> Result<bool, Response<Body>> {
-    let Some(enrollment) = config.tenant.apple.as_ref().and_then(|apple| apple.enrollment.as_ref()) else {
+    let Some(enrollment) = config
+        .tenant
+        .apple
+        .as_ref()
+        .and_then(|apple| apple.enrollment.as_ref())
+    else {
         return Err(problem(
             StatusCode::FORBIDDEN,
             "enrollment-disabled",
@@ -415,14 +486,19 @@ async fn verify_enrollment_code(
     };
     let expected_value = match expected {
         mttx_config::Text::Plain(value) => value.clone(),
-        mttx_config::Text::Secret { name, version: secret_version } => {
+        mttx_config::Text::Secret {
+            name,
+            version: secret_version,
+        } => {
             let reference = SecretRef {
                 name: name.clone(),
                 version: *secret_version,
             };
             let secrets = crate::deployment_secrets::load_secret_map(state, tenant, version)
                 .await
-                .map_err(|error| problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error))?;
+                .map_err(|error| {
+                    problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error)
+                })?;
             secrets.get(&reference).cloned().ok_or_else(|| {
                 problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -432,10 +508,17 @@ async fn verify_enrollment_code(
             })?
         }
     };
-    Ok(crypto::constant_time_eq(provided.as_bytes(), expected_value.as_bytes()))
+    Ok(crypto::constant_time_eq(
+        provided.as_bytes(),
+        expected_value.as_bytes(),
+    ))
 }
 
-async fn enroll_page_response(state: &ApiState, token: &str, query: Option<&str>) -> Response<Body> {
+async fn enroll_page_response(
+    state: &ApiState,
+    token: &str,
+    query: Option<&str>,
+) -> Response<Body> {
     let enrollment = match enrollment_for_token(state, token).await {
         Ok(enrollment) => enrollment,
         Err(response) => return response,
@@ -479,7 +562,11 @@ async fn enroll_page_response(state: &ApiState, token: &str, query: Option<&str>
             percent_encode(token),
         )
     };
-    response(StatusCode::OK, "text/html; charset=utf-8", body.into_bytes())
+    response(
+        StatusCode::OK,
+        "text/html; charset=utf-8",
+        body.into_bytes(),
+    )
 }
 
 async fn enroll_profile_response(
@@ -516,16 +603,14 @@ async fn enroll_profile_response(
         }
         Err(response) => return response,
     }
-    let max_devices = enrollment
-        .max_devices
-        .or_else(|| {
-            config
-                .tenant
-                .apple
-                .as_ref()
-                .and_then(|apple| apple.enrollment.as_ref())
-                .and_then(|enrollment| enrollment.max_devices)
-        });
+    let max_devices = enrollment.max_devices.or_else(|| {
+        config
+            .tenant
+            .apple
+            .as_ref()
+            .and_then(|apple| apple.enrollment.as_ref())
+            .and_then(|enrollment| enrollment.max_devices)
+    });
     if let Some(max) = max_devices {
         let count = match state.depot.apple_device_count(&enrollment.tenant_id).await {
             Ok(count) => count,
@@ -545,34 +630,30 @@ async fn enroll_profile_response(
             );
         }
     }
-    let credentials = match apple_push::credentials_from_config(
-        state,
-        &enrollment.tenant_id,
-        version,
-        &config,
-    )
-    .await
-    {
-        Ok(Some(credentials)) => credentials,
-        Ok(None) => {
-            return problem(
-                StatusCode::CONFLICT,
-                "missing-apns",
-                "Apple management requires a valid APNs certificate in the active deployment",
-            );
-        }
-        Err(error) => {
-            return problem(
-                StatusCode::CONFLICT,
-                "invalid-apns",
-                error,
-            );
-        }
-    };
+    let credentials =
+        match apple_push::credentials_from_config(state, &enrollment.tenant_id, version, &config)
+            .await
+        {
+            Ok(Some(credentials)) => credentials,
+            Ok(None) => {
+                return problem(
+                    StatusCode::CONFLICT,
+                    "missing-apns",
+                    "Apple management requires a valid APNs certificate in the active deployment",
+                );
+            }
+            Err(error) => {
+                return problem(StatusCode::CONFLICT, "invalid-apns", error);
+            }
+        };
     let tenant_record = match state.depot.tenant_get(&enrollment.tenant_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return problem(StatusCode::NOT_FOUND, "tenant-not-found", "tenant not found");
+            return problem(
+                StatusCode::NOT_FOUND,
+                "tenant-not-found",
+                "tenant not found",
+            );
         }
     };
     let challenge = crypto::SecretCrypto::base64url(&random_bytes::<24>());
@@ -606,11 +687,7 @@ async fn enroll_profile_response(
     let plist = match enrollment_profile_plist(&params) {
         Ok(plist) => plist,
         Err(error) => {
-            return problem(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal-error",
-                error,
-            );
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error);
         }
     };
     let (_, ca_cert, ca_key) = match state.apple_pki.current_ca(&enrollment.tenant_id).await {
@@ -633,11 +710,7 @@ async fn enroll_profile_response(
             );
         }
     };
-    let mut response = response(
-        StatusCode::OK,
-        "application/x-apple-aspen-config",
-        signed,
-    );
+    let mut response = response(StatusCode::OK, "application/x-apple-aspen-config", signed);
     let _ = response.headers_mut().insert(
         http::header::CONTENT_DISPOSITION,
         http::HeaderValue::from_static("attachment; filename=mattrax.mobileconfig"),
@@ -652,12 +725,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
-async fn scep_response(
-    state: &ApiState,
-    token: &str,
-    query: &str,
-    body: &[u8],
-) -> Response<Body> {
+async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) -> Response<Body> {
     let enrollment = match enrollment_for_scep_token(state, token).await {
         Ok(enrollment) => enrollment,
         Err(response) => return response,
@@ -666,7 +734,8 @@ async fn scep_response(
         Ok(operation) => operation,
         Err(error) => return problem(StatusCode::BAD_REQUEST, "invalid-scep", error.to_string()),
     };
-    let (ca_record, ca_cert, ca_key) = match state.apple_pki.current_ca(&enrollment.tenant_id).await {
+    let (ca_record, ca_cert, ca_key) = match state.apple_pki.current_ca(&enrollment.tenant_id).await
+    {
         Ok(ca) => ca,
         Err(error) => {
             return problem(
@@ -749,16 +818,10 @@ async fn scep_response(
                     "2",
                 );
                 return match failure_response {
-                    Ok(bytes) => response(
-                        StatusCode::OK,
-                        "application/x-pki-message",
-                        bytes,
-                    ),
-                    Err(error) => problem(
-                        StatusCode::BAD_REQUEST,
-                        "invalid-scep",
-                        error.to_string(),
-                    ),
+                    Ok(bytes) => response(StatusCode::OK, "application/x-pki-message", bytes),
+                    Err(error) => {
+                        problem(StatusCode::BAD_REQUEST, "invalid-scep", error.to_string())
+                    }
                 };
             }
             let issued = match state
@@ -775,16 +838,17 @@ async fn scep_response(
                     );
                 }
             };
-            let chain = match apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem) {
-                Ok(chain) if !chain.is_empty() => chain,
-                _ => {
-                    return problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal-error",
-                        "issued certificate chain is empty",
-                    );
-                }
-            };
+            let chain =
+                match apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem) {
+                    Ok(chain) if !chain.is_empty() => chain,
+                    _ => {
+                        return problem(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal-error",
+                            "issued certificate chain is empty",
+                        );
+                    }
+                };
             match scep::build_cert_rep_success(
                 &ca_cert,
                 &ca_key,
@@ -794,7 +858,11 @@ async fn scep_response(
                 &request.sender_nonce,
             ) {
                 Ok(bytes) => response(StatusCode::OK, "application/x-pki-message", bytes),
-                Err(error) => problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string()),
+                Err(error) => problem(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal-error",
+                    error.to_string(),
+                ),
             }
         }
     }
@@ -845,7 +913,11 @@ async fn handle_checkin(
     match request {
         CheckinRequest::Authenticate(message) => {
             let Some(udid) = message.udid.clone() else {
-                return problem(StatusCode::BAD_REQUEST, "missing-udid", "Authenticate is missing UDID");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "missing-udid",
+                    "Authenticate is missing UDID",
+                );
             };
             let new_device_id = format!("apd_{}", ulid::Ulid::new());
             let device = match state
@@ -869,7 +941,11 @@ async fn handle_checkin(
             {
                 Ok(device) => device,
                 Err(error) => {
-                    return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string());
+                    return problem(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal-error",
+                        error.to_string(),
+                    );
                 }
             };
             if let Err(error) = state
@@ -877,7 +953,11 @@ async fn handle_checkin(
                 .apple_certificate_bind_device(&tenant, &verified.issuance_id, &device.id)
                 .await
             {
-                return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string());
+                return problem(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal-error",
+                    error.to_string(),
+                );
             }
             let facts = device_facts_from_auth(
                 message.product_name.as_deref(),
@@ -900,7 +980,11 @@ async fn handle_checkin(
         }
         CheckinRequest::UserAuthenticate(message) => {
             if verified.device.is_none() {
-                return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                );
             }
             if message.digest_response.is_empty() {
                 response(
@@ -914,7 +998,11 @@ async fn handle_checkin(
         }
         CheckinRequest::CheckOut(_) => {
             if let Some(device) = verified.device {
-                match state.depot.apple_device_checkout(&tenant, &device.id, now).await {
+                match state
+                    .depot
+                    .apple_device_checkout(&tenant, &device.id, now)
+                    .await
+                {
                     Ok(_) => {
                         let _ = state
                             .depot
@@ -929,7 +1017,11 @@ async fn handle_checkin(
                     ),
                 }
             } else {
-                problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled")
+                problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                )
             }
         }
         CheckinRequest::GetToken(_) => problem(
@@ -939,7 +1031,11 @@ async fn handle_checkin(
         ),
         CheckinRequest::TokenUpdate(message) => {
             let Some(device) = verified.device else {
-                return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                );
             };
             let token = message.token.as_ref().to_vec();
             if let Some(user_id) = message.user_id.clone() {
@@ -958,7 +1054,10 @@ async fn handle_checkin(
                         topic: Some(message.topic.clone()),
                         push_token: Some(token.clone()),
                         push_magic: Some(message.push_magic.clone()),
-                        configured: message.awaiting_configuration.map(|value| !value).unwrap_or(true),
+                        configured: message
+                            .awaiting_configuration
+                            .map(|value| !value)
+                            .unwrap_or(true),
                         now,
                     })
                     .await
@@ -995,7 +1094,10 @@ async fn handle_checkin(
                             topic: message.topic.clone(),
                             token: token.clone(),
                             push_magic: message.push_magic.clone(),
-                            unlock_token: message.unlock_token.as_ref().map(|data| data.as_ref().to_vec()),
+                            unlock_token: message
+                                .unlock_token
+                                .as_ref()
+                                .map(|data| data.as_ref().to_vec()),
                             awaiting_configuration: message.awaiting_configuration,
                             now,
                         },
@@ -1010,7 +1112,11 @@ async fn handle_checkin(
                         });
                         ok()
                     }
-                    Ok(None) => problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled"),
+                    Ok(None) => problem(
+                        StatusCode::BAD_REQUEST,
+                        "unknown-device",
+                        "device is not enrolled",
+                    ),
                     Err(error) => problem(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "internal-error",
@@ -1021,13 +1127,21 @@ async fn handle_checkin(
         }
         CheckinRequest::DeclarativeManagement(message) => {
             let Some(device) = verified.device else {
-                return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                );
             };
             declarative_management(&state, &tenant, &device, message, now).await
         }
         CheckinRequest::GetBootstrapToken(_) => {
             let Some(device) = verified.device else {
-                return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                );
             };
             match device.bootstrap_token {
                 Some(bytes) => {
@@ -1049,9 +1163,16 @@ async fn handle_checkin(
         }
         CheckinRequest::SetBootstrapToken(message) => {
             let Some(device) = verified.device else {
-                return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "unknown-device",
+                    "device is not enrolled",
+                );
             };
-            let token = message.bootstrap_token.as_ref().map(|data| data.as_ref().to_vec());
+            let token = message
+                .bootstrap_token
+                .as_ref()
+                .map(|data| data.as_ref().to_vec());
             match state
                 .depot
                 .apple_device_set_bootstrap_token(&tenant, &device.id, token, now)
@@ -1105,7 +1226,11 @@ async fn declarative_management(
                     },
                 },
             ),
-            _ => problem(StatusCode::NOT_FOUND, "not-found", "unknown declarative management endpoint"),
+            _ => problem(
+                StatusCode::NOT_FOUND,
+                "not-found",
+                "unknown declarative management endpoint",
+            ),
         };
     }
     let manifest = match active_manifest_for_device(state, tenant, device).await {
@@ -1156,7 +1281,11 @@ async fn declarative_management(
         }
         "status" => {
             let Some(data) = message.data else {
-                return problem(StatusCode::BAD_REQUEST, "missing-data", "status report has no data");
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "missing-data",
+                    "status report has no data",
+                );
             };
             let report: StatusReport = match serde_json::from_slice(data.as_ref()) {
                 Ok(report) => report,
@@ -1192,14 +1321,22 @@ async fn declarative_management(
         endpoint if endpoint.starts_with("declaration/") => {
             let rest = endpoint.strip_prefix("declaration/").unwrap_or_default();
             let Some((kind, identifier)) = rest.split_once('/') else {
-                return problem(StatusCode::NOT_FOUND, "not-found", "invalid declaration path");
+                return problem(
+                    StatusCode::NOT_FOUND,
+                    "not-found",
+                    "invalid declaration path",
+                );
             };
             match manifest.declaration(kind, identifier) {
                 Some(declaration) => json_response(StatusCode::OK, &declaration),
                 None => problem(StatusCode::NOT_FOUND, "not-found", "declaration not found"),
             }
         }
-        _ => problem(StatusCode::NOT_FOUND, "not-found", "unknown declarative management endpoint"),
+        _ => problem(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            "unknown declarative management endpoint",
+        ),
     }
 }
 
@@ -1210,7 +1347,11 @@ async fn handle_command_results(
 ) -> Response<Body> {
     let tenant = verified.tenant.clone();
     let Some(device) = verified.device else {
-        return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "unknown-device",
+            "device is not enrolled",
+        );
     };
     let now = Timestamp::now();
     if let Some(command_uuid) = report.command_uuid.clone() {
@@ -1221,17 +1362,14 @@ async fn handle_command_results(
             .await;
         if report.status == "Acknowledged" {
             if let Ok(commands) = state.depot.apple_command_list(&tenant, &device.id).await
-                && let Some(command) = commands.into_iter().find(|command| command.id == command_uuid)
+                && let Some(command) = commands
+                    .into_iter()
+                    .find(|command| command.id == command_uuid)
                 && command.command_type == "unenroll"
             {
                 let _ = state
                     .depot
-                    .apple_device_set_state(
-                        &tenant,
-                        &device.id,
-                        AppleDeviceState::Unenrolled,
-                        now,
-                    )
+                    .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolled, now)
                     .await;
             }
         }
@@ -1315,7 +1453,9 @@ async fn handle_command_results(
         command_uuid: format!("cmd_{}", ulid::Ulid::new()),
         command: CommandCommand {
             request_type: "DeclarativeManagement".to_owned(),
-            data: Some(plist::Data::new(serde_json::to_vec(&payload).unwrap_or_default())),
+            data: Some(plist::Data::new(
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )),
             extra: std::collections::BTreeMap::new(),
         },
     };
@@ -1340,7 +1480,11 @@ async fn asset_response(state: &ApiState, headers: &HeaderMap, policy: &str) -> 
         Err(response) => return response,
     };
     let Some(device) = verified.device else {
-        return problem(StatusCode::BAD_REQUEST, "unknown-device", "device is not enrolled");
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "unknown-device",
+            "device is not enrolled",
+        );
     };
     let manifest = match active_manifest_for_device(state, &verified.tenant, &device).await {
         Ok(Some(manifest)) => manifest,
@@ -1361,7 +1505,11 @@ async fn asset_response(state: &ApiState, headers: &HeaderMap, policy: &str) -> 
         .ok()
         .flatten()
     else {
-        return problem(StatusCode::NOT_FOUND, "not-found", "asset bytes are missing");
+        return problem(
+            StatusCode::NOT_FOUND,
+            "not-found",
+            "asset bytes are missing",
+        );
     };
     response(StatusCode::OK, &asset.content_type, bytes)
 }
