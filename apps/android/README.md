@@ -8,7 +8,7 @@ Rust snapshot.
 ## Build
 
 Requires JDK 17+ (for example `/opt/homebrew/opt/openjdk@21`), Android SDK
-platform 35 with build-tools 35.0.0, NDK 27.2.12479018 and `cargo-ndk`.
+platform 36 with build-tools 36.0.0, NDK 27.2.12479018 and `cargo-ndk`.
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21 ANDROID_HOME=$HOME/Library/Android/sdk
