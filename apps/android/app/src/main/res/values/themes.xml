@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Mattrax" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#FFF8F7FF</item>
+        <item name="android:navigationBarColor">#FFF8F7FF</item>
+        <item name="android:windowBackground">#FFF8F7FF</item>
+    </style>
+</resources>
