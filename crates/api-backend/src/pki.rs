@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256 as Sha256Digest};
 use time::OffsetDateTime;
 use x509_parser::prelude::FromDer;
 
-use crate::crypto::SecretCrypto;
+use crate::crypto::{SecretCrypto, random_bytes};
 
 /// A PKI operation failed.
 #[derive(Debug)]
@@ -48,17 +48,6 @@ impl fmt::Display for PkiError {
 impl std::error::Error for PkiError {}
 
 type PkiResult<T> = Result<T, PkiError>;
-
-fn b64url(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn random_bytes<const N: usize>() -> [u8; N] {
-    use rand::Rng as _;
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
-}
 
 fn to_dt(ts: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(ts.unix_timestamp()).unwrap_or(OffsetDateTime::UNIX_EPOCH)
@@ -91,7 +80,9 @@ fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
 pub fn certificate_spki_pin(der: &[u8]) -> PkiResult<String> {
     let (_, cert) = x509_parser::parse_x509_certificate(der)
         .map_err(|error| PkiError::new(format!("invalid certificate: {error}")))?;
-    Ok(b64url(&Sha256Digest::digest(cert.public_key().raw)))
+    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
+        cert.public_key().raw,
+    )))
 }
 
 /// Extract the issuer common name and serial from a DER certificate.
@@ -127,7 +118,7 @@ pub struct CertificateIdentity {
 pub fn csr_spki_pin(csr_der: &[u8]) -> PkiResult<String> {
     let (_, csr) = x509_parser::certification_request::X509CertificationRequest::from_der(csr_der)
         .map_err(|error| PkiError::new(format!("invalid CSR: {error}")))?;
-    Ok(b64url(&Sha256Digest::digest(
+    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
         csr.certification_request_info.subject_pki.raw,
     )))
 }

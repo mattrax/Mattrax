@@ -173,17 +173,6 @@ fn percent_decode(input: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "not UTF-8".to_owned())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in a.iter().zip(b) {
-        diff |= left ^ right;
-    }
-    diff == 0
-}
-
 fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response<RespBody>> {
     serde_json::from_slice(body).map_err(|error| bad_request("invalid-request", error.to_string()))
 }
@@ -568,7 +557,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
     let Some(csr) = verify_csr(&csr_der)? else {
         return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
     };
-    if !constant_time_eq(csr.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
+    if !crypto::constant_time_eq(csr.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
         return Err(bad_request(
             "csr-key-mismatch",
             "the CSR public key does not match the declared hash",
@@ -772,7 +761,7 @@ fn verify_pkce(session: &mttx_depot::EnrollmentSessionRecord, verifier: &str) ->
         return false;
     }
     let digest = sha256_digest(verifier.as_bytes());
-    constant_time_eq(
+    crypto::constant_time_eq(
         crypto::SecretCrypto::base64url(&digest).as_bytes(),
         session.pkce_challenge.as_bytes(),
     )
@@ -1074,7 +1063,7 @@ async fn renew_certificate(
     let Some(csr_pin) = verify_csr(&csr_der)? else {
         return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
     };
-    if !constant_time_eq(csr_pin.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
+    if !crypto::constant_time_eq(csr_pin.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
         return Err(bad_request(
             "csr-key-mismatch",
             "the CSR public key does not match the declared hash",

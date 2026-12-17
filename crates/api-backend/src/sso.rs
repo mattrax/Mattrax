@@ -28,6 +28,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::auth::internal;
 use crate::auth_ui::{create_browser_session_with, session_cookie};
+use crate::crypto;
 use crate::oauth::{parse_form, redirect_response};
 use crate::state::ApiState;
 
@@ -554,8 +555,8 @@ async fn start_inner(
         .as_deref()
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let pkce_verifier = URL_SAFE_NO_PAD.encode(rand_bytes(32));
-    let nonce = URL_SAFE_NO_PAD.encode(rand_bytes(16));
+    let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
+    let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
     let sso_state = SsoState {
         provider: key.to_owned(),
         nonce: nonce.clone(),
@@ -650,13 +651,6 @@ fn start(state: Arc<ApiState>) -> Handled<Sso> {
             Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
-}
-
-fn rand_bytes(len: usize) -> Vec<u8> {
-    use rand::Rng as _;
-    let mut bytes = vec![0u8; len];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
 }
 
 async fn principal_for_email(

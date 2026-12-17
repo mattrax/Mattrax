@@ -116,8 +116,7 @@ impl SecretCrypto {
                     source,
                 })?;
             }
-            let mut key = [0u8; KEY_LEN];
-            rand::rng().fill_bytes(&mut key);
+            let key = random_bytes::<KEY_LEN>();
             let encoded = STANDARD.encode(key);
             std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
                 path: path.clone(),
@@ -344,11 +343,16 @@ impl TokenPrefix {
     }
 }
 
+/// Generate `N` cryptographically random bytes from the thread RNG.
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes
+}
+
 /// Generate a random 32-byte secret encoded as lowercase base32.
 pub fn generate_secret() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    base32_encode(&bytes)
+    base32_encode(&random_bytes::<32>())
 }
 
 /// Build a bearer token string.
@@ -402,15 +406,11 @@ pub fn encode_standard(bytes: &[u8]) -> String {
 
 /// Generate a random 32-byte key (used in tests and tooling).
 pub fn random_key() -> [u8; KEY_LEN] {
-    let mut key = [0u8; KEY_LEN];
-    rand::rng().fill_bytes(&mut key);
-    key
+    random_bytes::<KEY_LEN>()
 }
 
 fn random_nonce() -> XNonce {
-    let mut bytes = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut bytes);
-    XNonce::from(bytes)
+    XNonce::from(random_bytes::<NONCE_LEN>())
 }
 
 fn base32_encode(bytes: &[u8]) -> String {

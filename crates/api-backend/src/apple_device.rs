@@ -22,6 +22,7 @@ use crate::apple_deploy::{
     facts_from_record, facts_from_status_items,
 };
 use crate::apple_push;
+use crate::auth::percent_encode;
 use crate::crypto;
 use crate::state::ApiState;
 
@@ -65,19 +66,6 @@ fn ok() -> Response<Body> {
         .status(StatusCode::OK)
         .body(Body::empty())
         .unwrap_or_else(|_| Response::new(Body::empty()))
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 fn html_escape(input: &str) -> String {
@@ -662,7 +650,7 @@ async fn enroll_profile_response(
             );
         }
     };
-    let challenge = crypto::SecretCrypto::base64url(&random_bytes::<24>());
+    let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>());
     let challenge_hash = crypto::hash_secret(&challenge);
     let now = Timestamp::now();
     if let Err(error) = state
@@ -722,13 +710,6 @@ async fn enroll_profile_response(
         http::HeaderValue::from_static("attachment; filename=mattrax.mobileconfig"),
     );
     response
-}
-
-fn random_bytes<const N: usize>() -> [u8; N] {
-    use rand::Rng as _;
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
 }
 
 async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) -> Response<Body> {

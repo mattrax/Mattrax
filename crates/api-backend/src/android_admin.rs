@@ -20,7 +20,7 @@ use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantScopeLayer, internal, problem, tenant_not_found};
+use crate::auth::{TenantScopeLayer, internal, percent_encode, problem, tenant_not_found};
 use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
@@ -676,19 +676,6 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
             }))
         }
     })
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 /// Build the discovery document for a tenant matching the requested domain.
