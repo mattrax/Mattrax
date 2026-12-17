@@ -16,6 +16,7 @@ use mttx_domain::{
 };
 
 pub mod android;
+pub mod apple;
 pub mod conformance;
 mod oauth_sql;
 
@@ -29,6 +30,13 @@ pub use android::{
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
+pub use apple::{
+    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
+    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState, AppleEnrollmentRecord,
+    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleDevice,
+    NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+};
 
 /// Metadata about an API token.
 ///
@@ -173,6 +181,18 @@ pub trait Depot: Send + Sync {
     ) -> Result<SecretVersionInfo, Error>;
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
+
+    /// The stored envelope for an exact secret version, including soft-deleted
+    /// secrets whose version is still kept.
+    async fn secret_version_get(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+        version: u32,
+    ) -> Result<Option<Envelope>, Error> {
+        let _ = (tenant, name, version);
+        Err(unsupported("secret version get"))
+    }
 
     // Deployments
     async fn deployment_create(
@@ -556,6 +576,397 @@ pub trait Depot: Send + Sync {
     ) -> Result<CleanupCounts, Error> {
         let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
         Err(unsupported("android cleanup"))
+    }
+
+    // -----------------------------------------------------------------------
+    // Apple device management
+    // -----------------------------------------------------------------------
+
+    async fn apple_device_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("apple device get"))
+    }
+
+    async fn apple_device_get_by_udid(
+        &self,
+        tenant: &TenantId,
+        udid: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, udid);
+        Err(unsupported("apple device get by udid"))
+    }
+
+    async fn apple_device_get_by_certificate(
+        &self,
+        certificate_id: &str,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = certificate_id;
+        Err(unsupported("apple device get by certificate"))
+    }
+
+    async fn apple_device_list(
+        &self,
+        tenant: &TenantId,
+        filter: AppleDeviceFilter,
+    ) -> Result<AppleDevicePage, Error> {
+        let _ = (tenant, filter);
+        Err(unsupported("apple device list"))
+    }
+
+    async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
+        let _ = tenant;
+        Err(unsupported("apple device count"))
+    }
+
+    async fn apple_device_authenticate(
+        &self,
+        input: AppleAuthenticateInput,
+    ) -> Result<AppleDeviceRecord, Error> {
+        let _ = input;
+        Err(unsupported("apple device authenticate"))
+    }
+
+    async fn apple_device_token_update(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        input: AppleTokenUpdateInput,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, device_id, input);
+        Err(unsupported("apple device token update"))
+    }
+
+    async fn apple_device_checkout(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple device checkout"))
+    }
+
+    async fn apple_device_set_bootstrap_token(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        token: Option<Vec<u8>>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, token, now);
+        Err(unsupported("apple device set bootstrap token"))
+    }
+
+    async fn apple_device_set_facts(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        facts: &str,
+        manifest_token: Option<&Sha256>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, facts, manifest_token, now);
+        Err(unsupported("apple device set facts"))
+    }
+
+    async fn apple_device_set_manifest(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        manifest_token: &Sha256,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, manifest_token, now);
+        Err(unsupported("apple device set manifest"))
+    }
+
+    async fn apple_device_touch(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple device touch"))
+    }
+
+    async fn apple_device_clear_push(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id);
+        Err(unsupported("apple device clear push"))
+    }
+
+    async fn apple_device_set_state(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        state: AppleDeviceState,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, device_id, state, now);
+        Err(unsupported("apple device set state"))
+    }
+
+    async fn apple_user_channel_upsert(
+        &self,
+        channel: NewAppleUserChannel,
+    ) -> Result<AppleUserChannelRecord, Error> {
+        let _ = channel;
+        Err(unsupported("apple user channel upsert"))
+    }
+
+    async fn apple_user_channel_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<AppleUserChannelRecord>, Error> {
+        let _ = (tenant, device_id);
+        Err(unsupported("apple user channel list"))
+    }
+
+    async fn apple_user_channel_get(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        user_id: &str,
+    ) -> Result<Option<AppleUserChannelRecord>, Error> {
+        let _ = (tenant, device_id, user_id);
+        Err(unsupported("apple user channel get"))
+    }
+
+    async fn apple_user_channel_clear_push(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        user_id: &str,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, user_id);
+        Err(unsupported("apple user channel clear push"))
+    }
+
+    async fn apple_enrollment_create(
+        &self,
+        enrollment: NewAppleEnrollment,
+    ) -> Result<AppleEnrollmentRecord, Error> {
+        let _ = enrollment;
+        Err(unsupported("apple enrollment create"))
+    }
+
+    async fn apple_enrollment_get_by_token(
+        &self,
+        token_sha256: &[u8; 32],
+    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
+        let _ = token_sha256;
+        Err(unsupported("apple enrollment get by token"))
+    }
+
+    async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("apple enrollment delete"))
+    }
+
+    async fn apple_scep_challenge_create(
+        &self,
+        challenge: NewAppleScepChallenge,
+    ) -> Result<(), Error> {
+        let _ = challenge;
+        Err(unsupported("apple scep challenge create"))
+    }
+
+    async fn apple_scep_challenge_consume(
+        &self,
+        challenge_sha256: &[u8; 32],
+        now: Timestamp,
+    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
+        let _ = (challenge_sha256, now);
+        Err(unsupported("apple scep challenge consume"))
+    }
+
+    async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
+        let _ = tenant;
+        Err(unsupported("apple ca current"))
+    }
+
+    async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error> {
+        let _ = tenant;
+        Err(unsupported("apple ca history"))
+    }
+
+    async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
+        let _ = ca;
+        Err(unsupported("apple ca add"))
+    }
+
+    async fn apple_certificate_create(
+        &self,
+        cert: NewAppleIssuedCertificate,
+    ) -> Result<AppleIssuedCertificateRecord, Error> {
+        let _ = cert;
+        Err(unsupported("apple certificate create"))
+    }
+
+    async fn apple_certificate_find_by_serial(
+        &self,
+        serial: &str,
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
+        let _ = serial;
+        Err(unsupported("apple certificate find by serial"))
+    }
+
+    async fn apple_certificate_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("apple certificate get"))
+    }
+
+    async fn apple_certificate_bind_device(
+        &self,
+        tenant: &TenantId,
+        certificate_id: &str,
+        device_id: &str,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, certificate_id, device_id);
+        Err(unsupported("apple certificate bind device"))
+    }
+
+    async fn apple_certificate_revoke_for_device(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple certificate revoke for device"))
+    }
+
+    async fn apple_command_queue(
+        &self,
+        command: NewAppleCommand,
+    ) -> Result<AppleCommandRecord, Error> {
+        let _ = command;
+        Err(unsupported("apple command queue"))
+    }
+
+    async fn apple_command_next(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleCommandRecord>, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple command next"))
+    }
+
+    async fn apple_command_complete(
+        &self,
+        tenant: &TenantId,
+        command_id: &str,
+        status: &str,
+        result: Option<&str>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, command_id, status, result, now);
+        Err(unsupported("apple command complete"))
+    }
+
+    async fn apple_command_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<AppleCommandRecord>, Error> {
+        let _ = (tenant, device_id);
+        Err(unsupported("apple command list"))
+    }
+
+    async fn apple_apns_request_create(
+        &self,
+        request: NewAppleApnsRequest,
+    ) -> Result<AppleApnsRequestRecord, Error> {
+        let _ = request;
+        Err(unsupported("apple apns request create"))
+    }
+
+    async fn apple_apns_request_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<AppleApnsRequestRecord>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("apple apns request get"))
+    }
+
+    async fn apple_apns_request_list(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
+        let _ = tenant;
+        Err(unsupported("apple apns request list"))
+    }
+
+    async fn apple_apns_request_update_worker(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        link_id: &str,
+        poll_token: &str,
+        verification_url: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, id, link_id, poll_token, verification_url, now);
+        Err(unsupported("apple apns request update worker"))
+    }
+
+    async fn apple_apns_request_set_state(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        state: &str,
+        plist: Option<&[u8]>,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, id, state, plist, now);
+        Err(unsupported("apple apns request set state"))
+    }
+
+    async fn apple_apns_request_complete(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+        topic: &str,
+        fingerprint: &str,
+        not_before: Timestamp,
+        not_after: Timestamp,
+        certificate_version: u32,
+        private_key_version: u32,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (
+            tenant,
+            id,
+            topic,
+            fingerprint,
+            not_before,
+            not_after,
+            certificate_version,
+            private_key_version,
+            now,
+        );
+        Err(unsupported("apple apns request complete"))
+    }
+
+    async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("apple apns request delete"))
     }
 }
 
