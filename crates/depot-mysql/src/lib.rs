@@ -2070,11 +2070,13 @@ impl Depot for MysqlDepot {
         let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
         let mut tx = self.pool.begin().await.db(OP)?;
         let max: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ? FOR UPDATE",
+            "SELECT version FROM secret_versions
+             WHERE tenant_id = ? AND name = ?
+             ORDER BY version DESC LIMIT 1 FOR UPDATE",
         )
         .bind(tenant.as_str())
         .bind(name.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
         let version = max.map_or(1, |value| value.saturating_add(1));

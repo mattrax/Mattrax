@@ -13,7 +13,8 @@ use mttx_api::{
     QUEUE_DEVICE_UNENROLL, SET_DEVICE_USER_UNENROLL,
 };
 use mttx_depot::{
-    DeviceFilter, DeviceRecord, DeviceState, NewEnrollmentToken, UnenrollCancelOutcome,
+    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
+    DeviceState, NewAppleCommand, NewEnrollmentToken, UnenrollCancelOutcome,
     UnenrollQueueOutcome,
 };
 use mttx_domain::Timestamp;
@@ -40,7 +41,8 @@ use mttx_api::Devices;
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
     Group::<Enrollment>::new()
         .annotate(OpenAPI::Description("Enroll devices into a tenant."))
-        .with(create_enrollment(state))
+        .with(create_enrollment(Arc::clone(&state)))
+        .with(crate::apple_admin::create_apple_enrollment(state))
 }
 
 pub fn mode_to_wire(mode: ManagementMode) -> DeviceMode {
@@ -69,6 +71,7 @@ fn state_to_wire(state: DeviceState) -> DeviceStatus {
 
 fn state_from_wire(state: DeviceStatus) -> DeviceState {
     match state {
+        DeviceStatus::Enrolling => DeviceState::Enrolled,
         DeviceStatus::Enrolled => DeviceState::Enrolled,
         DeviceStatus::Unenrolling => DeviceState::Unenrolling,
         DeviceStatus::Unenrolled => DeviceState::Unenrolled,
@@ -131,7 +134,8 @@ fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha25
 fn summary(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>) -> DeviceSummary {
     DeviceSummary {
         id: device.id.to_string(),
-        mode: mode_to_wire(device.mode),
+        platform: mttx_api::DevicePlatform::Android,
+        mode: Some(mode_to_wire(device.mode)),
         state: state_to_wire(device.state),
         enrolled_at: device.enrolled_at,
         last_check_in_at: device.last_check_in_at,
@@ -146,6 +150,11 @@ fn summary(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>
         unenroll_acknowledged_at: device.unenroll_acknowledged_at,
         unenroll_completed_at: device.unenroll_completed_at,
         last_error: device.last_error.clone(),
+        name: None,
+        udid: None,
+        serial_number: None,
+        model: None,
+        push_topic: None,
     }
 }
 
@@ -155,6 +164,7 @@ fn detail(
     certificate: Option<mttx_depot::IssuedCertificateRecord>,
 ) -> DeviceDetail {
     let facts = DeviceFactsReport {
+        os: Some("android".to_owned()),
         os_version: device.facts.os_version.clone(),
         sdk_int: device.facts.sdk_int,
         management_mode: device
@@ -162,6 +172,9 @@ fn detail(
             .management_mode
             .map(|mode| mode.as_str().to_owned()),
         capabilities: device.facts.capabilities.iter().cloned().collect(),
+        model: None,
+        serial_number: None,
+        udid: None,
     };
     let certificate = certificate.map(|cert| mttx_api::DeviceCertificateInfo {
         certificate_id: cert.id.to_string(),
@@ -218,6 +231,97 @@ async fn load_detail<L>(
     Ok(detail(device, desired.as_ref(), certificate))
 }
 
+fn apple_state_to_wire(state: AppleDeviceState) -> DeviceStatus {
+    match state {
+        AppleDeviceState::Enrolling => DeviceStatus::Enrolling,
+        AppleDeviceState::Enrolled => DeviceStatus::Enrolled,
+        AppleDeviceState::Unenrolling => DeviceStatus::Unenrolling,
+        AppleDeviceState::Unenrolled => DeviceStatus::Unenrolled,
+        AppleDeviceState::Revoked => DeviceStatus::Revoked,
+    }
+}
+
+fn apple_state_from_wire(state: DeviceStatus) -> Option<AppleDeviceState> {
+    match state {
+        DeviceStatus::Enrolling => Some(AppleDeviceState::Enrolling),
+        DeviceStatus::Enrolled => Some(AppleDeviceState::Enrolled),
+        DeviceStatus::Unenrolling => Some(AppleDeviceState::Unenrolling),
+        DeviceStatus::Unenrolled | DeviceStatus::UnenrollUnconfirmed => {
+            Some(AppleDeviceState::Unenrolled)
+        }
+        DeviceStatus::Revoked => Some(AppleDeviceState::Revoked),
+    }
+}
+
+fn apple_summary(device: &AppleDeviceRecord) -> DeviceSummary {
+    DeviceSummary {
+        id: device.id.clone(),
+        platform: mttx_api::DevicePlatform::Apple,
+        mode: None,
+        state: apple_state_to_wire(device.state),
+        enrolled_at: device.enrolled_at.unwrap_or(device.created_at),
+        last_check_in_at: device.last_check_in_at,
+        manifest_token: device.manifest_token.clone(),
+        desired_manifest_token: None,
+        converged: device.manifest_token.is_some(),
+        user_unenroll_allowed: false,
+        pending_commands: Vec::new(),
+        unenroll_requested_at: None,
+        unenroll_factory_reset: false,
+        unenroll_delivered_at: None,
+        unenroll_acknowledged_at: None,
+        unenroll_completed_at: device.unenrolled_at,
+        last_error: None,
+        name: device.device_name.clone(),
+        udid: Some(device.udid.clone()),
+        serial_number: device.serial_number.clone(),
+        model: device.model.clone(),
+        push_topic: device.topic.clone(),
+    }
+}
+
+async fn load_apple_detail<L>(
+    state: &ApiState,
+    tenant: &mttx_domain::TenantId,
+    device: &AppleDeviceRecord,
+) -> Result<DeviceDetail, ruse::Errors<L>> {
+    let commands = state
+        .depot
+        .apple_command_list(tenant, &device.id)
+        .await
+        .map_err(internal)?;
+    let mut summary = apple_summary(device);
+    summary.pending_commands = commands
+        .iter()
+        .filter(|command| command.acknowledged_at.is_none())
+        .map(|command| command.id.clone())
+        .collect();
+    let certificate = match &device.certificate_id {
+        Some(id) => state
+            .depot
+            .apple_certificate_get(tenant, id)
+            .await
+            .map_err(internal)?
+            .map(|cert| mttx_api::DeviceCertificateInfo {
+                certificate_id: cert.id,
+                serial: cert.serial,
+                issued_at: cert.issued_at,
+                expires_at: cert.expires_at,
+                revoked_at: cert.revoked_at,
+                retired_at: None,
+                pending_certificate_id: None,
+            }),
+        None => None,
+    };
+    Ok(DeviceDetail {
+        summary,
+        facts: crate::apple_deploy::device_facts_report(device),
+        declarations: Vec::new(),
+        certificate,
+        approved_by: None,
+    })
+}
+
 fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesRead>::new(&state);
     LIST_DEVICES.handle_with((layer,), move |req| {
@@ -233,12 +337,30 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     })?),
                     None => None,
                 };
+            if query.platform == Some(mttx_api::DevicePlatform::Apple) {
+                let filter = AppleDeviceFilter {
+                    state: query.state.and_then(apple_state_from_wire),
+                    search: query.search.clone(),
+                    limit,
+                    cursor: query.cursor.clone(),
+                };
+                let page = state
+                    .depot
+                    .apple_device_list(&tenant, filter)
+                    .await
+                    .map_err(internal)?;
+                let items = page.items.iter().map(apple_summary).collect();
+                return Ok(Responses::new(DeviceList {
+                    items,
+                    next_cursor: page.next_cursor,
+                }));
+            }
             let filter = DeviceFilter {
                 mode: query.mode.map(mode_from_wire),
                 state: query.state.map(state_from_wire),
                 search: query.search.clone(),
                 limit,
-                cursor,
+                cursor: cursor.clone(),
             };
             let page = state
                 .depot
@@ -246,15 +368,34 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .map_err(internal)?;
             let desired = desired_manifest_token(&state, &tenant).await?;
-            let items = page
+            let mut items: Vec<DeviceSummary> = page
                 .items
                 .iter()
                 .map(|device| summary(device, desired.as_ref()))
                 .collect();
-            Ok(Responses::new(DeviceList {
-                items,
-                next_cursor: page.next_cursor.map(|id| id.to_string()),
-            }))
+            let mut next_cursor = page.next_cursor.map(|id| id.to_string());
+            if query.platform.is_none() {
+                let apple_filter = AppleDeviceFilter {
+                    state: query.state.and_then(apple_state_from_wire),
+                    search: query.search.clone(),
+                    limit,
+                    cursor: query.cursor.clone(),
+                };
+                let apple_page = state
+                    .depot
+                    .apple_device_list(&tenant, apple_filter)
+                    .await
+                    .map_err(internal)?;
+                items.extend(apple_page.items.iter().map(apple_summary));
+                items.sort_by(|a, b| a.id.cmp(&b.id));
+                if items.len() > limit as usize {
+                    items.truncate(limit as usize);
+                    next_cursor = items.last().map(|device| device.id.clone());
+                } else if apple_page.next_cursor.is_some() && next_cursor.is_none() {
+                    next_cursor = items.last().map(|device| device.id.clone());
+                }
+            }
+            Ok(Responses::new(DeviceList { items, next_cursor }))
         }
     })
 }
@@ -266,9 +407,17 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
         async move {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            let Some(device) = state
+            if let Some(device) = state
                 .depot
                 .device_get(&tenant, &id)
+                .await
+                .map_err(internal)?
+            {
+                return Ok(Responses::new(load_detail(&state, &tenant, &device).await?));
+            }
+            let Some(apple) = state
+                .depot
+                .apple_device_get(&tenant, req.path.device.as_str())
                 .await
                 .map_err(internal)?
             else {
@@ -278,7 +427,9 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
                     "device not found",
                 ));
             };
-            Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
+            Ok(Responses::new(
+                load_apple_detail(&state, &tenant, &apple).await?,
+            ))
         }
     })
 }
@@ -291,9 +442,10 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
             let factory_reset = req.payload.factory_reset.unwrap_or(false);
+            let now = Timestamp::now();
             match state
                 .depot
-                .device_queue_unenroll(&tenant, &id, factory_reset, Timestamp::now())
+                .device_queue_unenroll(&tenant, &id, factory_reset, now)
                 .await
                 .map_err(internal)?
             {
@@ -301,11 +453,64 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                 | UnenrollQueueOutcome::AlreadyQueued(device) => {
                     Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
                 }
-                UnenrollQueueOutcome::NotFound => Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "device-not-found",
-                    "device not found",
-                )),
+                UnenrollQueueOutcome::NotFound => {
+                    let Some(apple) = state
+                        .depot
+                        .apple_device_get(&tenant, req.path.device.as_str())
+                        .await
+                        .map_err(internal)?
+                    else {
+                        return Err(problem(
+                            StatusCode::NOT_FOUND,
+                            "device-not-found",
+                            "device not found",
+                        ));
+                    };
+                    if !matches!(
+                        apple.state,
+                        AppleDeviceState::Enrolling | AppleDeviceState::Enrolled
+                    ) {
+                        return Err(problem(
+                            StatusCode::CONFLICT,
+                            "invalid-device-state",
+                            "device cannot be unenrolled in its current state",
+                        ));
+                    }
+                    state
+                        .depot
+                        .apple_command_queue(NewAppleCommand {
+                            id: format!("acmd_{}", ulid::Ulid::new()),
+                            tenant_id: tenant.clone(),
+                            device_id: apple.id.clone(),
+                            user_id: None,
+                            command_type: "unenroll".to_owned(),
+                            payload: "{}".to_owned(),
+                            created_at: now,
+                        })
+                        .await
+                        .map_err(internal)?;
+                    let updated = state
+                        .depot
+                        .apple_device_set_state(
+                            &tenant,
+                            &apple.id,
+                            AppleDeviceState::Unenrolling,
+                            now,
+                        )
+                        .await
+                        .map_err(internal)?
+                        .unwrap_or(apple);
+                    let push_state = Arc::clone(&state);
+                    let push_tenant = tenant.clone();
+                    let push_device = updated.clone();
+                    tokio::spawn(async move {
+                        crate::apple_push::push_device(&push_state, &push_tenant, &push_device)
+                            .await;
+                    });
+                    Ok(Responses::new(
+                        load_apple_detail(&state, &tenant, &updated).await?,
+                    ))
+                }
                 UnenrollQueueOutcome::InvalidState(device) => {
                     let message = format!(
                         "device cannot be unenrolled from state '{}'",
@@ -329,6 +534,7 @@ trait DeviceStatusStr {
 impl DeviceStatusStr for DeviceStatus {
     fn as_str(&self) -> &'static str {
         match self {
+            DeviceStatus::Enrolling => "enrolling",
             DeviceStatus::Enrolled => "enrolled",
             DeviceStatus::Unenrolling => "unenrolling",
             DeviceStatus::Unenrolled => "unenrolled",

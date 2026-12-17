@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use lexopt::prelude::*;
 use mttx_api_backend::{
-    ApiState, android_admin, auth_ui, enrollment, management, oauth, purge, router, sso,
-    validate_access_control, worker,
+    ApiState, android_admin, apple_device, auth_ui, enrollment, management, oauth, purge, router,
+    sso, validate_access_control, worker,
 };
 use mttx_depot::Depot;
 use mttx_storage::Storage;
@@ -361,12 +361,15 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     )
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
 
-    let router = router
+    let mut router = router
         .layer(SecurityHeaders)
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(well_known(Arc::clone(&state)))
         .with(root());
+    for endpoint in apple_device::routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
     let router = static_assets().attach(router);
 
     // Bind first so a bad address fails before the startup banner.

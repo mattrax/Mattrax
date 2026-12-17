@@ -30,6 +30,7 @@ pub async fn create(
     resolved: &Resolved,
     message: Option<String>,
     jobs: usize,
+    allow_topic_change: bool,
 ) -> Result<Deployment, Error> {
     let diagnostics = check_secrets(client, tenant, resolved).await?;
     if !diagnostics.is_empty() {
@@ -38,7 +39,12 @@ pub async fn create(
 
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
-        .create_deployment(tenant, resolved.config.clone(), message)
+        .create_deployment(
+            tenant,
+            resolved.config.clone(),
+            message,
+            allow_topic_change,
+        )
         .await
 }
 

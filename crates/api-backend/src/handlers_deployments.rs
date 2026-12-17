@@ -9,7 +9,7 @@ use mttx_api::{
     DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
     LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, TenantCaller,
 };
-use mttx_config::ResolvedConfig;
+use mttx_config::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
 use mttx_domain::{Email, FileInfo, SecretName, SecretRef, Sha256, TenantId};
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -18,6 +18,9 @@ use serde_json::Value;
 
 use crate::android_deploy::{
     prepare_android_compilation, store_android_compilation, sync_tenant_domain,
+};
+use crate::apple_deploy::{
+    prepare_apple_compilation, store_apple_compilation,
 };
 use crate::auth::{TenantScopeLayer, internal, invalid_config, problem, tenant_not_found};
 use crate::state::{ApiState, config_key, file_key};
@@ -265,7 +268,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
             let actor = caller.actor();
             let tenant = req.path.tenant.clone();
-            let CreateDeploymentRequest { config, message } = req.payload;
+            let origin = state.base_url(&req.raw().headers);
+            let CreateDeploymentRequest {
+                config,
+                message,
+                allow_topic_change,
+            } = req.payload;
+            let allow_topic_change = allow_topic_change.unwrap_or(false);
 
             let mut issues = Vec::new();
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
@@ -322,6 +331,141 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 ));
             }
 
+            // Validate Apple APNs settings when Apple management is used.
+            let has_apple_policy = config
+                .policies
+                .iter()
+                .any(|entry| matches!(entry, PolicyEntry::Apple(_)));
+            let has_apple_enrollment = config
+                .tenant
+                .apple
+                .as_ref()
+                .and_then(|apple| apple.enrollment.as_ref())
+                .is_some();
+            if has_apple_policy || has_apple_enrollment {
+                match config
+                    .tenant
+                    .apple
+                    .as_ref()
+                    .and_then(|apple| apple.apns.as_ref())
+                {
+                    None => {
+                        return Err(crate::auth::problem_with(
+                            mttx_api::Problem::new(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "missing-apns",
+                                "Apple policies and enrollment require tenant.apple.apns",
+                            )
+                            .with_issues(vec![Issue {
+                                code: "missing-apns".to_owned(),
+                                pointer: "/tenant/apple/apns".to_owned(),
+                                message: "add an apns block with certificate and private_key secrets"
+                                    .to_owned(),
+                            }]),
+                            &[],
+                        ));
+                    }
+                    Some(apns) => {
+                        let cert_ref = apns.certificate.to_domain();
+                        let key_ref = apns.private_key.to_domain();
+                        let mut apns_issues = Vec::new();
+                        let cert_env = state
+                            .depot
+                            .secret_version_get(&tenant, &cert_ref.name, cert_ref.version)
+                            .await
+                            .map_err(internal)?;
+                        let key_env = state
+                            .depot
+                            .secret_version_get(&tenant, &key_ref.name, key_ref.version)
+                            .await
+                            .map_err(internal)?;
+                        let (Some(cert_env), Some(key_env)) = (cert_env, key_env) else {
+                            return Err(crate::auth::problem_with(
+                                mttx_api::Problem::new(
+                                    StatusCode::UNPROCESSABLE_ENTITY,
+                                    "invalid-secrets",
+                                    "APNs certificate or private key secret version is missing",
+                                ),
+                                &[],
+                            ));
+                        };
+                        let cert_pem = state
+                            .crypto
+                            .decrypt(&tenant, &cert_ref.name, &cert_env)
+                            .map_err(|error| internal(format!("decrypt APNs certificate: {error}")))?;
+                        let key_pem = state
+                            .crypto
+                            .decrypt(&tenant, &key_ref.name, &key_env)
+                            .map_err(|error| internal(format!("decrypt APNs private key: {error}")))?;
+                        match (
+                            apple_certs::Certificate::from_pem(&cert_pem),
+                            apple_certs::PrivateKey::from_pem(&key_pem),
+                        ) {
+                            (Ok(cert), Ok(key)) => {
+                                let now = mttx_domain::Timestamp::now();
+                                match apple_certs::validate_apns_certificate(
+                                    cert.to_der(),
+                                    &key,
+                                    now.unix_timestamp(),
+                                ) {
+                                    Ok(info) => {
+                                        if info.not_after < now.add_days(30).unix_timestamp() {
+                                            eprintln!(
+                                                "warning: tenant {tenant} APNs certificate expires soon"
+                                            );
+                                        }
+                                        if let Ok(Some(active)) = state.depot.tenant_get(&tenant).await
+                                            && let Some(active_version) = active.active_deployment
+                                            && let Ok(Some(active_config)) =
+                                                state.active_config(&tenant, active_version).await
+                                            && let Ok(Some(active_credentials)) =
+                                                crate::apple_push::credentials_from_config(
+                                                    &state,
+                                                    &tenant,
+                                                    active_version,
+                                                    &active_config,
+                                                )
+                                                .await
+                                            && active_credentials.topic != info.topic
+                                            && !allow_topic_change
+                                        {
+                                            apns_issues.push(Issue {
+                                                code: "topic-change".to_owned(),
+                                                pointer: "/tenant/apple/apns/certificate".to_owned(),
+                                                message: format!(
+                                                    "the APNs topic '{}' differs from the active deployment's topic '{}'; pass --allow-topic-change to replace it",
+                                                    info.topic, active_credentials.topic
+                                                ),
+                                            });
+                                        }
+                                    }
+                                    Err(error) => {
+                                        apns_issues.push(Issue {
+                                            code: "invalid-apns-certificate".to_owned(),
+                                            pointer: "/tenant/apple/apns".to_owned(),
+                                            message: error.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                            (Err(error), _) => apns_issues.push(Issue {
+                                code: "invalid-apns-certificate".to_owned(),
+                                pointer: "/tenant/apple/apns/certificate".to_owned(),
+                                message: format!("invalid APNs certificate: {error}"),
+                            }),
+                            (_, Err(error)) => apns_issues.push(Issue {
+                                code: "invalid-apns-key".to_owned(),
+                                pointer: "/tenant/apple/apns/private_key".to_owned(),
+                                message: format!("invalid APNs private key: {error}"),
+                            }),
+                        }
+                        if !apns_issues.is_empty() {
+                            return Err(invalid_config(apns_issues));
+                        }
+                    }
+                }
+            }
+
             // Check files.
             let unresolved = ensure_files_present(&state, &tenant, &collected.files).await?;
             if !unresolved.is_empty() {
@@ -353,6 +497,10 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             }
 
             let prepared = match prepare_android_compilation(&state, &tenant, &config).await {
+                Ok(prepared) => prepared,
+                Err(issues) => return Err(invalid_config(issues)),
+            };
+            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, &origin).await {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
@@ -396,6 +544,9 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             match result {
                 DeploymentCreate::Created(deployment) => {
                     store_android_compilation(&state, &tenant, deployment.version, &prepared)
+                        .await
+                        .map_err(internal)?;
+                    store_apple_compilation(&state, &tenant, deployment.version, &prepared_apple)
                         .await
                         .map_err(internal)?;
                     Ok(Responses::new(deployment))
@@ -553,6 +704,11 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     {
                         eprintln!("could not update tenant domain: {error}");
                     }
+                    let push_state = Arc::clone(&state);
+                    let push_tenant = tenant.clone();
+                    tokio::spawn(async move {
+                        crate::apple_push::push_all(push_state, push_tenant).await;
+                    });
                     Ok(Responses::new(deployment))
                 }
                 DeploymentApprove::NotFound => Err(problem(
@@ -599,6 +755,11 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     {
                         eprintln!("could not update tenant domain: {error}");
                     }
+                    let push_state = Arc::clone(&state);
+                    let push_tenant = tenant.clone();
+                    tokio::spawn(async move {
+                        crate::apple_push::push_all(push_state, push_tenant).await;
+                    });
                     Ok(Responses::new(deployment))
                 }
                 DeploymentPromote::NotFound => Err(problem(

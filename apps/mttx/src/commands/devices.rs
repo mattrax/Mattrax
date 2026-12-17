@@ -1,7 +1,7 @@
 //! mttx devices: search, inspect and act on devices.
 
 use lexopt::prelude::*;
-use mttx_api::{DeviceDetail, DeviceMode, DeviceStatus};
+use mttx_api::{DeviceDetail, DeviceMode, DevicePlatform, DeviceStatus};
 use mttx_client::Client;
 use mttx_client::config as config_file;
 
@@ -18,7 +18,7 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List devices",
-    usage: "mttx devices list [--mode <mode>] [--state <state>] [--search <text>] [--limit <n>] [--cursor <id>]",
+    usage: "mttx devices list [--platform android|apple] [--mode <mode>] [--state <state>] [--search <text>] [--limit <n>] [--cursor <id>]",
     run: list,
 };
 
@@ -68,8 +68,20 @@ fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
     }
 }
 
+fn parse_platform(value: &str) -> Result<DevicePlatform, Error> {
+    match value {
+        "android" => Ok(DevicePlatform::Android),
+        "apple" | "ios" | "macos" => Ok(DevicePlatform::Apple),
+        other => Err(Usage::new(format!(
+            "unknown platform '{other}'; expected android or apple"
+        ))
+        .into()),
+    }
+}
+
 fn parse_state(value: &str) -> Result<DeviceStatus, Error> {
     match value {
+        "enrolling" => Ok(DeviceStatus::Enrolling),
         "enrolled" => Ok(DeviceStatus::Enrolled),
         "unenrolling" => Ok(DeviceStatus::Unenrolling),
         "unenrolled" => Ok(DeviceStatus::Unenrolled),
@@ -79,15 +91,24 @@ fn parse_state(value: &str) -> Result<DeviceStatus, Error> {
     }
 }
 
-fn mode_text(mode: DeviceMode) -> &'static str {
+fn mode_text(mode: Option<DeviceMode>) -> &'static str {
     match mode {
-        DeviceMode::DeviceOwner => "device_owner",
-        DeviceMode::WorkProfile => "work_profile",
+        Some(DeviceMode::DeviceOwner) => "device_owner",
+        Some(DeviceMode::WorkProfile) => "work_profile",
+        None => "-",
+    }
+}
+
+fn platform_text(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Android => "android",
+        DevicePlatform::Apple => "apple",
     }
 }
 
 fn state_text(state: DeviceStatus) -> &'static str {
     match state {
+        DeviceStatus::Enrolling => "enrolling",
         DeviceStatus::Enrolled => "enrolled",
         DeviceStatus::Unenrolling => "unenrolling",
         DeviceStatus::Unenrolled => "unenrolled",
@@ -97,6 +118,7 @@ fn state_text(state: DeviceStatus) -> &'static str {
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut platform = None;
     let mut mode = None;
     let mut state = None;
     let mut search = None;
@@ -108,6 +130,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 print_action_help(action);
                 return Ok(());
             }
+            Long("platform") => platform = Some(parse_platform(&parser.value()?.string()?)?),
             Long("mode") => mode = Some(parse_mode(&parser.value()?.string()?)?),
             Long("state") => state = Some(parse_state(&parser.value()?.string()?)?),
             Long("search") => search = Some(parser.value()?.string()?),
@@ -129,15 +152,16 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
         let page = client
-            .list_devices(&tenant, mode, state, search, limit, cursor)
+            .list_devices(&tenant, platform, mode, state, search, limit, cursor)
             .await?;
         if page.items.is_empty() {
             println!("No devices.");
             return Ok(());
         }
         println!(
-            "{:<32} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
-            "ID", "MODE", "STATE", "LAST CHECK-IN", "CONVERGED", "USER UNENROLL", "LAST ERROR"
+            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
+            "ID", "PLATFORM", "MODE", "STATE", "LAST CHECK-IN", "CONVERGED", "USER UNENROLL",
+            "LAST ERROR", "NAME"
         );
         for device in &page.items {
             let check_in = device
@@ -151,8 +175,9 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                     state_text(device.state)
                 };
             println!(
-                "{:<32} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
+                "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
                 device.id,
+                platform_text(device.platform),
                 mode_text(device.mode),
                 state_label,
                 check_in,
@@ -163,6 +188,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                     "server-only"
                 },
                 device.last_error.clone().unwrap_or_default(),
+                device.name.clone().unwrap_or_default(),
             );
         }
         if let Some(cursor) = page.next_cursor {
@@ -174,6 +200,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 
 fn print_detail(device: &DeviceDetail) {
     println!("Device: {}", device.summary.id);
+    println!("Platform: {}", platform_text(device.summary.platform));
     println!("Mode: {}", mode_text(device.summary.mode));
     println!("State: {}", state_text(device.summary.state));
     println!("Enrolled: {}", device.summary.enrolled_at);
@@ -256,6 +283,33 @@ fn print_detail(device: &DeviceDetail) {
     }
     if let Some(error) = &device.summary.last_error {
         println!("Last error: {error}");
+    }
+    if let Some(name) = &device.summary.name {
+        println!("Name: {name}");
+    }
+    if let Some(udid) = &device.summary.udid {
+        println!("UDID: {udid}");
+    }
+    if let Some(serial) = &device.summary.serial_number {
+        println!("Serial: {serial}");
+    }
+    if let Some(model) = &device.summary.model {
+        println!("Model: {model}");
+    }
+    if let Some(topic) = &device.summary.push_topic {
+        println!("Push topic: {topic}");
+    }
+    if let Some(os) = &device.facts.os {
+        println!(
+            "OS: {}{}",
+            os,
+            device
+                .facts
+                .os_version
+                .as_ref()
+                .map(|version| format!(" {version}"))
+                .unwrap_or_default()
+        );
     }
     println!(
         "Facts: android {}, sdk {}, mode {}, capabilities {}",

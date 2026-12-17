@@ -9,6 +9,7 @@ use mttx_depot::Depot;
 use mttx_domain::{Sha256, TenantId};
 use mttx_storage::Storage;
 
+use crate::apple_pki::ApplePki;
 use crate::crypto::SecretCrypto;
 use crate::login::RateLimiter;
 use crate::mail::{self, Mailer};
@@ -28,6 +29,9 @@ pub struct ApiState {
     pub oidc: OidcVerifier,
     pub oauth: crate::oauth::OAuthService,
     pub pki: Pki,
+    pub apple_pki: ApplePki,
+    pub services_url: String,
+    pub apns_url: String,
     pub mdm: MdmConfig,
 }
 
@@ -124,6 +128,15 @@ impl ApiState {
         };
 
         let pki = Pki::from_env(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
+        let apple_pki = ApplePki::new(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
+        let services_url = env_trimmed("MATTRAX_SERVICES_URL")
+            .unwrap_or_else(|| "https://services.mattrax.app".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let apns_url = env_trimmed("MATTRAX_APNS_URL")
+            .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
         Ok(Arc::new(Self {
             storage,
             depot,
@@ -136,6 +149,9 @@ impl ApiState {
             oidc: OidcVerifier::new(),
             oauth: crate::oauth::OAuthService::from_env(),
             pki,
+            apple_pki,
+            services_url,
+            apns_url,
             mdm: MdmConfig::from_env(),
         }))
     }
@@ -150,12 +166,39 @@ impl ApiState {
         admin_token: Option<String>,
         registration: Registration,
     ) -> Arc<Self> {
+        Self::new_with_urls(
+            storage,
+            depot,
+            crypto,
+            mailer,
+            public_url,
+            admin_token,
+            registration,
+            "https://services.mattrax.app".to_owned(),
+            "https://api.push.apple.com".to_owned(),
+        )
+    }
+
+    /// Build state for tests or embedding with explicit service URLs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_urls(
+        storage: Arc<dyn Storage>,
+        depot: Arc<dyn Depot>,
+        crypto: SecretCrypto,
+        mailer: Option<Arc<dyn Mailer>>,
+        public_url: Option<String>,
+        admin_token: Option<String>,
+        registration: Registration,
+        services_url: String,
+        apns_url: String,
+    ) -> Arc<Self> {
         let pki = Pki::new(
             Arc::clone(&storage),
             Arc::clone(&depot),
             crypto.clone(),
             vec!["localhost".to_owned()],
         );
+        let apple_pki = ApplePki::new(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
         Arc::new(Self {
             storage,
             depot,
@@ -168,6 +211,9 @@ impl ApiState {
             oidc: OidcVerifier::new(),
             oauth: crate::oauth::OAuthService::from_env(),
             pki,
+            apple_pki,
+            services_url: services_url.trim_end_matches('/').to_owned(),
+            apns_url: apns_url.trim_end_matches('/').to_owned(),
             mdm: MdmConfig::default_for_tests(),
         })
     }

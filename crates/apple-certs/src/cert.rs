@@ -370,6 +370,47 @@ impl Certificate {
         Certificate::from_der(&cert)
     }
 
+    pub fn self_signed_with_uid(
+        key: &PrivateKey,
+        common_name: &str,
+        user_id: &str,
+        not_before: i64,
+        not_after: i64,
+    ) -> Result<Certificate> {
+        if not_before >= not_after {
+            return Err(Error::Certificate(
+                "not_before must be earlier than not_after".into(),
+            ));
+        }
+        let cn = ber::set_sorted(vec![ber::sequence(&[
+            ber::oid_from_str("2.5.4.3")?,
+            ber::utf8_string(common_name),
+        ])]);
+        let uid = ber::set_sorted(vec![ber::sequence(&[
+            ber::oid_from_str("0.9.2342.19200300.100.1.1")?,
+            ber::utf8_string(user_id),
+        ])]);
+        let name = ber::sequence(&[cn, uid]);
+        let spki = key.public_key_spki_der()?;
+        let serial = random_serial()?;
+        let exts = vec![
+            extension(OID_BASIC_CONSTRAINTS, true, &ber::sequence(&[]))?,
+            extension(OID_KEY_USAGE, true, &key_usage_value(&[0, 2]))?,
+            subject_key_identifier_extension(&spki)?,
+        ];
+        let cert = build_certificate(
+            &serial,
+            &name,
+            &name,
+            &spki,
+            not_before,
+            not_after,
+            &exts,
+            key,
+        )?;
+        Certificate::from_der(&cert)
+    }
+
     pub fn sign_csr(
         csr_der: &[u8],
         ca_cert: &Certificate,

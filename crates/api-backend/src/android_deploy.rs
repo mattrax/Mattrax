@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use android_dm_declarations::{PolicyId, compile_policy_set};
 use mttx_api::Issue;
-use mttx_config::{AndroidPolicy, ResolvedConfig};
+use mttx_config::{AndroidPolicy, PolicyEntry, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
 use crate::state::ApiState;
@@ -32,7 +32,10 @@ pub async fn prepare_android_compilation(
     let mut validated = Vec::new();
     let mut mappings: BTreeMap<String, PolicyId> = BTreeMap::new();
 
-    for (index, policy) in config.policies.iter().enumerate() {
+    for (index, entry) in config.policies.iter().enumerate() {
+        let PolicyEntry::Android(policy) = entry else {
+            continue;
+        };
         let policy_issues = validate_policy_entry(policy, index);
         if !policy_issues.is_empty() {
             issues.extend(policy_issues);

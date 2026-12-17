@@ -104,12 +104,15 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
             support: None,
             ci: None,
             sso: None,
+            apple: None,
         },
         accounts: vec![],
-        policies: vec![mttx_config::AndroidPolicy {
-            source: "policies/hello_android.yaml".to_owned(),
-            document: policy,
-        }],
+        policies: vec![mttx_config::PolicyEntry::Android(
+            mttx_config::AndroidPolicy {
+                source: "policies/hello_android.yaml".to_owned(),
+                document: policy,
+            },
+        )],
     };
     let config_bytes = serde_json::to_vec(&config).unwrap();
     let sha = Sha256::from_bytes(&config_bytes);

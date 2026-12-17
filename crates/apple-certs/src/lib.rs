@@ -14,7 +14,10 @@ pub use cms::{
     cms_enveloped_encrypt_with_key, cms_parse_signed_data, cms_sign_inline,
     cms_sign_with_attributes, cms_signed_data_content, cms_verify_detached,
 };
-pub use csr::{csr_public_key_sha256, csr_public_key_spki, generate_csr, validate_rsa_csr};
+pub use csr::{
+    csr_public_key_sha256, csr_public_key_spki, generate_csr, generate_csr_with_challenge,
+    validate_rsa_csr,
+};
 pub use key::PrivateKey;
 
 mod apple;

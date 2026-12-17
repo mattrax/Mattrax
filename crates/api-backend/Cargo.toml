@@ -23,13 +23,21 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 android-dm-declarations = { path = "../android-dm-declarations" }
 android-dm-policy = { path = "../android-dm-policy" }
 android-dm-protocol = { path = "../android-dm-protocol" }
+apple-certs = { path = "../apple-certs" }
+apple-dm-policy = { path = "../apple-dm-policy" }
+apple-dm-protocol = { path = "../apple-dm-protocol" }
+scep = { path = "../scep" }
+services-api = { path = "../services-api" }
+services-client = { path = "../services-client" }
+plist = "1.8"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
 mttx-config.workspace = true
 mttx-depot.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream", "http2"] }
 ruse.workspace = true
 ruse-openapi.workspace = true
 serde = { version = "1", features = ["derive"] }

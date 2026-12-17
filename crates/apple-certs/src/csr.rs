@@ -108,6 +108,15 @@ pub fn generate_csr(
     organization: Option<&str>,
     organizational_unit: Option<&str>,
 ) -> Result<Vec<u8>> {
+    generate_csr_with_challenge(key, organization, organizational_unit, None)
+}
+
+pub fn generate_csr_with_challenge(
+    key: &PrivateKey,
+    organization: Option<&str>,
+    organizational_unit: Option<&str>,
+    challenge: Option<&str>,
+) -> Result<Vec<u8>> {
     let spki = key.public_key_spki_der()?;
     let mut rdns = Vec::new();
     if let Some(org) = organization {
@@ -119,7 +128,15 @@ pub fn generate_csr(
         rdns.push(ber::set_sorted(vec![attr]));
     }
     let subject = ber::sequence(&rdns);
-    let attributes = ber::context_constructed(0, &[]);
+    let mut attr_bytes = Vec::new();
+    if let Some(challenge) = challenge {
+        let attr = ber::sequence(&[
+            ber::oid_from_str("1.2.840.113549.1.9.7")?,
+            ber::set_sorted(vec![ber::utf8_string(challenge)]),
+        ]);
+        attr_bytes.extend_from_slice(&attr);
+    }
+    let attributes = ber::context_constructed(0, &attr_bytes);
     let cri = ber::sequence(&[
         ber::integer_u64(0),
         subject,

@@ -7,9 +7,11 @@ use mttx_api::{
     CreateEnrollmentRequest, CreateFileDownloadsRequest, CreateFileDownloadsResponse,
     CreateFileUploadPartsRequest, CreateFileUploadPartsResponse, CreateFileUploadsRequest,
     CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse, DeploymentList,
-    DeviceDetail, DeviceList, DeviceMode, DeviceStatus, EnrollmentTokenCreated, Health,
-    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
-    SecretList, TenantList, Unhealthy, UploadedPartInput,
+    AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, AppleEnrollmentCreated,
+    CreateAppleEnrollmentRequest, DeviceDetail, DeviceList, DeviceMode, DevicePlatform,
+    DeviceStatus, EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery,
+    ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList,
+    StartAppleApnsRequest, StartAppleApnsResponse, TenantList, Unhealthy, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -542,11 +544,16 @@ impl Client {
         tenant: &TenantId,
         config: ResolvedConfig,
         message: Option<String>,
+        allow_topic_change: bool,
     ) -> Result<Deployment, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/deployments"),
-            Some(&CreateDeploymentRequest { config, message }),
+            Some(&CreateDeploymentRequest {
+                config,
+                message,
+                allow_topic_change: allow_topic_change.then_some(true),
+            }),
         )
         .await
     }
@@ -703,6 +710,7 @@ impl Client {
     pub async fn list_devices(
         &mut self,
         tenant: &TenantId,
+        platform: Option<DevicePlatform>,
         mode: Option<DeviceMode>,
         state: Option<DeviceStatus>,
         search: Option<String>,
@@ -710,6 +718,13 @@ impl Client {
         cursor: Option<String>,
     ) -> Result<DeviceList, Error> {
         let mut parts = Vec::new();
+        if let Some(platform) = platform {
+            let text = match platform {
+                DevicePlatform::Android => "android",
+                DevicePlatform::Apple => "apple",
+            };
+            parts.push(format!("platform={text}"));
+        }
         if let Some(mode) = mode {
             let text = match mode {
                 DeviceMode::DeviceOwner => "device_owner",
@@ -719,6 +734,7 @@ impl Client {
         }
         if let Some(state) = state {
             let text = match state {
+                DeviceStatus::Enrolling => "enrolling",
                 DeviceStatus::Enrolled => "enrolled",
                 DeviceStatus::Unenrolling => "unenrolling",
                 DeviceStatus::Unenrolled => "unenrolled",
@@ -814,6 +830,84 @@ impl Client {
                 mode,
                 expires_in_seconds,
             }),
+        )
+        .await
+    }
+
+    pub async fn create_apple_enrollment(
+        &mut self,
+        tenant: &TenantId,
+        expires_in_seconds: Option<u32>,
+    ) -> Result<AppleEnrollmentCreated, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/enrollments/apple"),
+            Some(&CreateAppleEnrollmentRequest {
+                expires_in_seconds,
+            }),
+        )
+        .await
+    }
+
+    // ----- Apple APNs -----------------------------------------------------
+
+    pub async fn start_apple_apns_request(
+        &mut self,
+        tenant: &TenantId,
+        apple_id: &str,
+        certificate_secret: Option<SecretName>,
+        private_key_secret: Option<SecretName>,
+    ) -> Result<StartAppleApnsResponse, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/apple/apns/requests"),
+            Some(&StartAppleApnsRequest {
+                apple_id: apple_id.to_owned(),
+                certificate_secret,
+                private_key_secret,
+            }),
+        )
+        .await
+    }
+
+    pub async fn get_apple_apns_request(
+        &mut self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<AppleApnsRequestStatus, Error> {
+        self.send_json::<AppleApnsRequestStatus, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/apple/apns/requests/{id}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn import_apple_apns(
+        &mut self,
+        tenant: &TenantId,
+        certificate: &str,
+        allow_topic_change: bool,
+    ) -> Result<AppleApnsImported, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/apple/apns/import"),
+            Some(&ImportAppleApnsRequest {
+                certificate: certificate.to_owned(),
+                allow_topic_change: allow_topic_change.then_some(true),
+            }),
+        )
+        .await
+    }
+
+    pub async fn get_apple_apns(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<AppleApnsStatus, Error> {
+        self.send_json::<AppleApnsStatus, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/apple/apns"),
+            None,
         )
         .await
     }

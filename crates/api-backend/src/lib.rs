@@ -6,6 +6,11 @@ use ruse::{Api, Router};
 
 pub mod android_admin;
 pub mod android_deploy;
+pub mod apple_admin;
+pub mod apple_deploy;
+pub mod apple_device;
+pub mod apple_pki;
+pub mod apple_push;
 pub mod auth;
 pub mod auth_ui;
 pub mod blob_token;
@@ -42,6 +47,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
         .group(android_admin::enrollment(Arc::clone(&state)))
+        .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()
 }

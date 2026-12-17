@@ -540,6 +540,7 @@ pub fn cms_signed_data_content(der: &[u8]) -> Result<Option<Vec<u8>>> {
 pub struct CmsSignedData {
     pub content: Option<Vec<u8>>,
     pub signer_certificate: Option<Certificate>,
+    pub certificates: Vec<Certificate>,
     pub attributes: Vec<(Vec<u64>, Vec<u8>)>,
 }
 
@@ -561,6 +562,7 @@ pub fn cms_parse_signed_data(der: &[u8]) -> Result<CmsSignedData> {
     Ok(CmsSignedData {
         content: signed.content,
         signer_certificate,
+        certificates: signed.certificates.clone(),
         attributes,
     })
 }

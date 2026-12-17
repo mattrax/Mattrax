@@ -1,0 +1,200 @@
+# Apple MDM
+
+Mattrax manages Apple devices through Apple's native MDM protocol, including
+Declarative Device Management (DDM), SCEP identity certificates and APNs
+wake-ups. Apple settings are configured in `mdm/mattrax.yaml` alongside
+Android policies.
+
+## Configuration
+
+```yaml
+tenant:
+  name: Acme School Inc.
+  apple:
+    enrollment:
+      max_devices: 100        # omit for unlimited
+      asset_tag: false
+      # code: !Secret acme-apple-enrollment-code@1
+    apns:
+      apple_id: it@acme.example
+      certificate: !Secret apple-apns-cert@2
+      private_key: !Secret apple-apns-key@2
+
+policies:
+  - policies/hello_android.yaml
+  - path: policies/apple/wifi.mobileconfig
+    conditions:
+      os: ios
+      os_version: ">= 17"
+  - path: policies/apple/restrictions.mobileconfig
+    raw: true
+  - path: policies/apple/custom.json
+    kind: declaration
+  - path: policies/apple/root.pem
+    kind: certificate
+```
+
+- Apple management is enabled by `tenant.apple`. Enrollment is enabled when
+  `tenant.apple.enrollment` is present.
+- A deployment with Apple policies or Apple enrollment requires
+  `tenant.apple.apns` with valid certificate and private key secret versions.
+- Policy entries are either a file path (the type comes from the extension:
+  `.yaml`/`.yml`/`.json` are Android, `.mobileconfig`/`.plist` are Apple
+  profiles) or an object with `path`, optional `kind`, `raw` and
+  `conditions`.
+- `kind` is `profile`, `declaration` or `certificate`. Declarations and
+  certificates always need an explicit `kind`.
+- Unsigned profiles are signed by the tenant's Apple CA. Devices show profiles
+  signed by a private CA as unverified; use `raw: true` to send the bytes
+  unchanged (for example after signing with a trusted certificate).
+- Profile validation runs even with `raw: true`: files must be valid plists
+  (or CMS-signed plists), stay under 1 MiB and must not contain a
+  `com.apple.mdm` payload.
+- Conditions support `os` (`macos`, `ios`, `ipados`, `tvos`,
+  `visionos`) and `os_version` constraints such as `">= 14, < 18"`.
+  Conditions choose which policies apply; they are never used for
+  authorisation.
+- Secrets are immutable and versioned. Every reference must name a version
+  (`!Secret name@version` or `{"$secret": "name", "version": 2}`), and new
+  deployments may only reference the latest live version. `mttx secret create
+  name` prints the new reference.
+
+## Linking an APNs certificate
+
+Apple only accepts a push certificate request when it is signed by an Apple
+MDM vendor certificate. Mattrax hosts `services.mattrax.app` which keeps the
+vendor key in the Worker and signs each tenant's public CSR after verifying a
+person by email code and Turnstile. The tenant's private key never leaves the
+tenant's server or its secrets.
+
+1. `mttx apple apns setup` asks for the Apple ID (or reuses `apple_id` from
+   `tenant.apple.apns`), generates an RSA-2048 key and CSR, and opens a
+   verification link.
+2. In the browser, enter an email address, the emailed code, complete
+   Turnstile and approve the request after checking the tenant, server origin
+   and CSR fingerprint.
+3. The CLI writes `apple-apns-csr.plist`. Upload it at
+   <https://identity.apple.com/pushcert> with the same Apple ID, then download
+   the resulting certificate.
+4. `mttx apple apns import cert.pem` validates the certificate chain, dates,
+   topic (`com.apple.mgmt.*`) and that it matches the pending key. It creates
+   new versions of both secrets and offers to update `tenant.apple.apns` in
+   `mdm/mattrax.yaml`.
+5. Commit the config change, then run `mttx deployment create`, approve it and
+   promote it.
+
+A topic change means every enrolled device would have to re-enroll. Import and
+deployment validation refuse a different topic unless `--allow-topic-change`
+is passed explicitly.
+
+An admin who already has a certificate and key can skip setup: store them with
+`mttx secret create apple-apns-cert` and `mttx secret create apple-apns-key`
+and point `tenant.apple.apns` at the new versions.
+
+`mttx apple apns status` (and `GET /api/v1/tenants/:tenant/apple/apns`) shows
+the active topic, fingerprint, dates, any pending request and certificate
+history. It warns when the certificate expires within 30 days or when an
+imported certificate is not in the active deployment yet.
+
+## Self-hosting
+
+The server talks to Apple directly over HTTP/2 for push notifications. Set:
+
+- `MATTRAX_PUBLIC_URL` to the public HTTPS origin of the server. This is used
+  in enrollment profile URLs, DDM declaration URLs and asset URLs.
+- `MATTRAX_SERVICES_URL` to the CSR signing service. Defaults to
+  `https://services.mattrax.app`. Point it at your own deployment of
+  `apps/services` if you do not want to use the hosted service.
+- `MATTRAX_DATABASE_URL` and `MATTRAX_STORAGE_URL` as usual. Apple CA keys,
+  APNs pending keys and deployment declarations/assets are stored under
+  `tenants/{tenant}/apple/`, so deleting a tenant removes them.
+
+Each tenant gets its own RSA CA for Apple, generated on first use under a depot
+lease and valid for five years. Its key is encrypted with the server master
+key. When it rotates, old CAs stay trusted for existing identities.
+
+## Running the CSR signing Worker
+
+The Worker lives in `apps/services` and uses a D1 database, Cloudflare
+`send_email` binding and Turnstile. Its code is shared through
+`crates/services-api`, `crates/services-backend` and
+`crates/services-client`.
+
+1. Create a D1 database and apply `apps/services/migrations/0001_init.sql`.
+2. Configure the bindings in `apps/services/wrangler.toml` (`DB` D1 binding,
+   `EMAIL` send_email binding, and the public `TURNSTILE_SITE_KEY` and
+   `PUBLIC_URL` vars).
+3. Set secrets:
+   `wrangler secret put APPLE_VENDOR_CERT`,
+   `wrangler secret put APPLE_VENDOR_KEY`,
+   `wrangler secret put TURNSTILE_SECRET`.
+   The vendor certificate and key are the Apple MDM vendor identity that signs
+   tenant CSRs; they never leave the Worker.
+4. Deploy with `wrangler deploy` from `apps/services`. Check `GET /health`
+   returns 200; it fails if the vendor identity is missing or invalid.
+
+The Worker rate limits link creation, email sends and code attempts per email,
+per link and per IP. Codes, poll tokens and session tokens are stored only as
+hashes, expire quickly, and are never logged.
+
+## Protocol routes
+
+Device-facing (outside bearer auth):
+
+- `GET /enroll/apple/:token` and `GET /enroll/apple/:token/profile` — asks
+  for the enrollment code if configured, then serves the tenant-CA-signed
+  enrollment profile.
+- `GET/POST /mdm/apple/scep/:token` — SCEP GetCACert, GetCACaps and
+  PKIOperation. Challenges are single-use, short-lived and tied to one tenant
+  and enrollment link.
+- `GET/POST/PUT /mdm/apple/mdm` — check-in, command results and DDM. Every
+  request must carry a valid `Mdm-Signature` CMS signature over the body; the
+  signer certificate must chain to the tenant Apple CA and match an issuance
+  record.
+- `GET /mdm/apple/assets/:policy` — legacy profiles and certificate assets
+  referenced by declarations. Authenticated with the same MDM request
+  signature; URLs carry no device token.
+
+Unknown or revoked certificates are rejected without unenrolling the device,
+and transient server errors never unenroll a device.
+
+## Observability
+
+- `GET /api/v1/tenants/:tenant/apple/apns` reports active certificate health,
+  expiry warnings and pending requests.
+- `GET /api/v1/tenants/:tenant/devices` shows Apple devices, their enrollment
+  state, push topic, certificate and reported facts.
+- Server logs report APNs push failures, rejected tokens (which are cleared
+  automatically), missing or invalid APNs certificates and tenant CA errors.
+- Pending APNs requests and certificate history are in the depot; per-deployment
+  compiled Apple declarations and assets are stored under
+  `tenants/{tenant}/apple/` in blob storage.
+
+## Real-device checklist
+
+Manual checks on a real Mac and iPhone/iPad:
+
+- [ ] `mttx validate` passes, shows the unverified-profile warning for unsigned
+      profiles and rejects bad conditions and missing APNs blocks.
+- [ ] `mttx apple apns setup` opens the verification page; wrong code and
+      failed Turnstile are rejected; approval produces a plist that Apple's
+      Push Certificates Portal accepts.
+- [ ] `mttx apple apns import cert.pem` validates the certificate, creates new
+      secret versions and prints the topic, fingerprint and dates.
+- [ ] After creating, approving and promoting a deployment, devices receive a
+      push and check in.
+- [ ] Enrollment page requires the configured code; the profile installs, SCEP
+      issues a device identity certificate and the device completes
+      `Authenticate` / `TokenUpdate`.
+- [ ] DDM tokens and declaration-items include matching policies, and a device
+      that changes OS version sees a new manifest token on its next sync.
+- [ ] Legacy profiles and certificate assets fetch successfully with
+      `Mdm-Signature`; a URL fetched without a signature or by a device that no
+      longer matches conditions is rejected.
+- [ ] Unenrolling from the dashboard/CLI sends the queued command once and the
+      device checks out.
+- [ ] Renewing the APNs certificate creates new secret versions; promoting the
+      deployment with the new certificate keeps the same topic and devices keep
+      checking in without re-enrolling.
+- [ ] Certificate renewal on the device (SCEP RenewalReq) issues a new
+      certificate from the same tenant CA.

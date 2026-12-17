@@ -24,8 +24,8 @@ const SHOW: Action = Action {
 
 const CREATE: Action = Action {
     name: "create",
-    about: "Create a one-time Android enrollment token and link",
-    usage: "mttx enrollment create [--mode device_owner|work_profile] [--expires <seconds>]",
+    about: "Create a one-time enrollment token or link",
+    usage: "mttx enrollment create [--platform android|apple] [--mode device_owner|work_profile] [--expires <seconds>]",
     run: create,
 };
 
@@ -99,11 +99,35 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
     }
     if resolved.config.policies.is_empty() {
-        println!(
-            "Warning: no Android policies are configured; enrolled devices will have an empty manifest."
-        );
+        println!("Warning: no policies are configured; enrolled devices will have an empty manifest.");
     } else {
         println!("Policies: {}", resolved.config.policies.len());
+    }
+    if let Some(apple) = &resolved.config.tenant.apple {
+        println!(
+            "Apple enrollment: {}",
+            if apple.enrollment.is_some() { "enabled" } else { "disabled" }
+        );
+        if let Some(enrollment) = &apple.enrollment {
+            if let Some(max) = enrollment.max_devices {
+                println!("Apple device limit: {max}");
+            }
+            println!(
+                "Apple enrollment code: {}",
+                if enrollment.code.is_some() { "required" } else { "not required" }
+            );
+        }
+        match &apple.apns {
+            Some(apns) => println!(
+                "Apple APNs: certificate {}@{}, private key {}@{} (Apple ID {})",
+                apns.certificate.name,
+                apns.certificate.version,
+                apns.private_key.name,
+                apns.private_key.version,
+                apns.apple_id
+            ),
+            None => println!("Apple APNs: not configured"),
+        }
     }
     Ok(())
 }
@@ -139,6 +163,7 @@ fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
 }
 
 fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut platform = "android".to_owned();
     let mut mode = None;
     let mut expires = None;
     while let Some(arg) = parser.next()? {
@@ -147,6 +172,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 print_action_help(action);
                 return Ok(());
             }
+            Long("platform") => platform = parser.value()?.string()?.to_ascii_lowercase(),
             Long("mode") => mode = Some(parse_mode(&parser.value()?.string()?)?),
             Long("expires") => {
                 expires = Some(
@@ -162,6 +188,31 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let metadata = config_file::load_metadata()?;
     let tenant = metadata.tenant_id()?;
     let server = metadata.server_url();
+    if platform == "apple" {
+        return runtime()?.block_on(async {
+            let mut client = Client::new(&server)?;
+            let created = client.create_apple_enrollment(&tenant, expires).await?;
+            println!("Token: {}", created.token);
+            println!("Expires: {}", created.expires_at);
+            println!("Enrollment link: {}", created.enroll_url);
+            println!("Profile URL: {}", created.profile_url);
+            println!(
+                "Enrollment code: {}",
+                if created.code_required { "required" } else { "not required" }
+            );
+            if let Some(max) = created.max_devices {
+                println!("Device limit: {max}");
+            }
+            println!("The token is shown once and is stored hashed at rest.");
+            Ok::<(), Error>(())
+        });
+    }
+    if platform != "android" {
+        return Err(Usage::new(format!(
+            "unknown platform '{platform}'; expected android or apple"
+        ))
+        .into());
+    }
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
         let created = client

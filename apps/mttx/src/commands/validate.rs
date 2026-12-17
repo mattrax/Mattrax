@@ -60,6 +60,14 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
     let resolved =
         mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
 
+    if !resolved.warnings.is_empty() {
+        let warnings = mttx_config::Diagnostics::from_parts(
+            resolved.warnings.clone(),
+            resolved.sources.clone(),
+        );
+        eprintln!("{}", warnings.render());
+    }
+
     if offline {
         println!("warning: --offline: skipping secret checks");
     } else {
@@ -79,16 +87,36 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         if !has_credentials {
             println!("warning: not signed in to {normalised}: skipping secret checks");
         } else if let Some(tenant_id) = resolved.config.tenant.id.clone() {
-            let diagnostics = tokio::runtime::Builder::new_current_thread()
+            let (diagnostics, status_warnings) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|error| format!("could not start async runtime: {error}"))?
                 .block_on(async {
                     let mut client = Client::new(&server)?;
-                    deployment::check_secrets(&mut client, &tenant_id, &resolved).await
+                    let diagnostics =
+                        deployment::check_secrets(&mut client, &tenant_id, &resolved).await?;
+                    let warnings = if resolved
+                        .config
+                        .tenant
+                        .apple
+                        .as_ref()
+                        .and_then(|apple| apple.apns.as_ref())
+                        .is_some()
+                    {
+                        match client.get_apple_apns(&tenant_id).await {
+                            Ok(status) => status.warnings,
+                            Err(error) => vec![format!("could not check APNs status: {error}")],
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    Ok::<_, mttx_client::Error>((diagnostics, warnings))
                 })?;
             if !diagnostics.is_empty() {
                 return Err(Reported(diagnostics.render()).into());
+            }
+            for warning in status_warnings {
+                eprintln!("warning: {warning}");
             }
         } else {
             println!("warning: tenant.id is not set: skipping secret checks");

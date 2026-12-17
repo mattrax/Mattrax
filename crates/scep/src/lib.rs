@@ -381,3 +381,144 @@ pub fn build_cert_rep_failure(
         &[],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operations_and_caps() {
+        assert!(matches!(
+            parse_operation("operation=GetCACert", &[]).expect("parse"),
+            Operation::GetCACert
+        ));
+        assert!(matches!(
+            parse_operation("operation=GetCACaps", &[]).expect("parse"),
+            Operation::GetCACaps
+        ));
+        assert!(matches!(
+            parse_operation("operation=GetNextCACert", &[]).expect("parse"),
+            Operation::GetNextCACert
+        ));
+        assert!(matches!(
+            parse_operation("operation=PKIOperation", &[1, 2, 3]).expect("parse"),
+            Operation::PkiOperation { .. }
+        ));
+        assert!(parse_operation("operation=Nope", &[]).is_err());
+        assert!(parse_operation("", &[]).is_err());
+        let caps = String::from_utf8_lossy(cacaps());
+        assert!(caps.contains("POSTPKIOperation"));
+        assert!(caps.contains("Renewal"));
+    }
+
+    #[test]
+    fn pkcs_req_and_cert_rep_roundtrip() {
+        let ca_key = apple_certs::PrivateKey::generate_rsa_2048().expect("ca key");
+        let ca_cert = apple_certs::Certificate::self_signed_ca(
+            &ca_key,
+            "Test Apple CA",
+            1_700_000_000,
+            2_000_000_000,
+        )
+        .expect("ca cert");
+        let device_key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
+        let csr = apple_certs::generate_csr(&device_key, Some("Acme"), Some("tenant"))
+            .expect("csr");
+        let device_cert = apple_certs::Certificate::sign_csr(
+            &csr,
+            &ca_cert,
+            &ca_key,
+            None,
+            Some("tenant"),
+            1_700_000_000,
+            2_000_000_000,
+        )
+        .expect("device cert");
+        assert!(csr_challenge_password(&csr).is_none());
+
+        let encrypted = apple_certs::cms_enveloped_encrypt(&csr, &ca_cert)
+            .expect("encrypt request");
+        let nonce = vec![1u8; 16];
+        let attributes = vec![
+            (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8("tx-1")),
+            (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("19")),
+            (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&nonce)),
+        ];
+        let body = apple_certs::cms_sign_with_attributes(
+            &encrypted,
+            &device_cert,
+            &device_key,
+            &attributes,
+            true,
+        )
+        .expect("sign request");
+        let request = parse_request(&body).expect("parse request");
+        assert_eq!(request.message_type, MessageType::PKCSReq);
+        assert_eq!(request.transaction_id, "tx-1");
+        assert_eq!(request.sender_nonce, nonce);
+        assert_eq!(request.signer_certificate.to_der(), device_cert.to_der());
+        let decrypted = decrypt_csr(&request, &ca_cert, &ca_key).expect("decrypt csr");
+        assert_eq!(decrypted, csr);
+
+        let issued = apple_certs::Certificate::sign_csr(
+            &csr,
+            &ca_cert,
+            &ca_key,
+            None,
+            Some("tenant"),
+            1_700_000_000,
+            2_000_000_000,
+        )
+        .expect("issue");
+        let response = build_cert_rep_success(
+            &ca_cert,
+            &ca_key,
+            &issued,
+            &device_cert,
+            "tx-1",
+            &nonce,
+        )
+        .expect("cert rep");
+        let parsed = apple_certs::cms_parse_signed_data(&response).expect("parse rep");
+        assert_eq!(
+            attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            attribute_string(&parsed.attributes, &OID_SCEP_MESSAGE_TYPE).as_deref(),
+            Some("3")
+        );
+        assert_eq!(
+            attribute_string(&parsed.attributes, &OID_SCEP_TRANSACTION_ID).as_deref(),
+            Some("tx-1")
+        );
+        assert_eq!(
+            attribute_bytes(&parsed.attributes, &OID_SCEP_RECIPIENT_NONCE),
+            Some(nonce.clone())
+        );
+        let envelope = parsed.content.expect("enveloped content");
+        let inner = apple_certs::cms_enveloped_decrypt(&envelope, &device_cert, &device_key)
+            .expect("decrypt response");
+        assert!(apple_certs::cms_parse_signed_data(&inner).is_ok());
+
+        let failure = build_cert_rep_failure(
+            &ca_cert,
+            &ca_key,
+            &device_cert,
+            "tx-1",
+            &nonce,
+            "2",
+        )
+        .expect("failure");
+        let parsed = apple_certs::cms_parse_signed_data(&failure).expect("parse failure");
+        assert_eq!(
+            attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            attribute_string(&parsed.attributes, &OID_SCEP_FAIL_INFO).as_deref(),
+            Some("2")
+        );
+    }
+}
+

@@ -13,6 +13,7 @@ use lexopt::prelude::*;
 
 use crate::error::{Error, Usage, not_implemented};
 
+mod apple;
 mod auth;
 mod deployment;
 mod devices;
@@ -49,6 +50,7 @@ pub struct Command {
 
 /// Every top-level command, in help order.
 const COMMANDS: &[Command] = &[
+    apple::COMMAND,
     auth::COMMAND,
     init::COMMAND,
     validate::COMMAND,

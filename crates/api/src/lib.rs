@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant,
-    TenantId, Timestamp, TokenInfo, UploadTarget,
+    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo, Sha256,
+    Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With,
@@ -657,6 +657,9 @@ pub struct CreateDeploymentRequest {
     pub config: ResolvedConfig,
     /// Note describing the change, such as a commit message.
     pub message: Option<String>,
+    /// Allow changing the Apple APNs topic. Defaults to `false`.
+    #[serde(default)]
+    pub allow_topic_change: Option<bool>,
 }
 
 /// Path addressing one deployment.
@@ -871,6 +874,14 @@ public_group!(Devices, "Devices", V1);
 
 public_group!(Enrollment, "Enrollment", V1);
 
+/// The platform a device runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DevicePlatform {
+    Android,
+    Apple,
+}
+
 /// How an Android device is managed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -885,6 +896,8 @@ pub enum DeviceMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceStatus {
+    /// The device is still enrolling.
+    Enrolling,
     /// The device is managed.
     Enrolled,
     /// An unenroll has been requested and the device has not finished it.
@@ -916,8 +929,11 @@ pub struct DeclarationReport {
 pub struct DeviceSummary {
     /// The device's identifier.
     pub id: String,
-    /// How the device is managed.
-    pub mode: DeviceMode,
+    /// The device's platform.
+    pub platform: DevicePlatform,
+    /// How an Android device is managed. Absent for Apple devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DeviceMode>,
     /// Where the device is in its management lifecycle.
     pub state: DeviceStatus,
     /// When the device enrolled.
@@ -946,6 +962,21 @@ pub struct DeviceSummary {
     pub unenroll_completed_at: Option<Timestamp>,
     /// The most recent error the device reported.
     pub last_error: Option<String>,
+    /// Apple device name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Apple device UDID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udid: Option<String>,
+    /// Apple device serial number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    /// Apple device model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Apple push notification topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_topic: Option<String>,
 }
 
 /// The certificate a device uses to authenticate.
@@ -985,6 +1016,9 @@ pub struct DeviceDetail {
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceFactsReport {
+    /// The operating system family, such as `ios` or `macos`.
+    #[serde(default)]
+    pub os: Option<String>,
     /// The Android version, such as `15`.
     pub os_version: Option<String>,
     /// The Android API level.
@@ -993,11 +1027,22 @@ pub struct DeviceFactsReport {
     pub management_mode: Option<String>,
     /// Management features the device supports.
     pub capabilities: Vec<String>,
+    /// Apple device model.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Apple device serial number.
+    #[serde(default)]
+    pub serial_number: Option<String>,
+    /// Apple device UDID.
+    #[serde(default)]
+    pub udid: Option<String>,
 }
 
 /// Filters and paging for listing devices.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListDevicesQuery {
+    /// Only return devices on this platform.
+    pub platform: Option<DevicePlatform>,
     /// Only return devices managed in this mode.
     pub mode: Option<DeviceMode>,
     /// Only return devices in this state.
@@ -1649,3 +1694,173 @@ pub const GET_SSO_CALLBACK: Endpoint<
     .annotate(OpenAPI::Summary("Receive an OpenID Connect response"))
 .annotate(OpenAPI::Description("OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards."))
 .responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
+
+
+// ---------------------------------------------------------------------------
+// Apple device management admin DTOs and endpoints
+// ---------------------------------------------------------------------------
+
+public_group!(Apple, "Apple", V1);
+
+/// Path addressing one Apple APNs signing request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsRequestPath {
+    pub tenant: TenantId,
+    pub id: String,
+}
+
+/// Request to start an Apple APNs CSR signing request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct StartAppleApnsRequest {
+    /// The Apple ID the certificate will be created with.
+    pub apple_id: String,
+    /// Secret name for the certificate. Defaults to \`apple-apns-cert\`.
+    #[serde(default)]
+    pub certificate_secret: Option<SecretName>,
+    /// Secret name for the private key. Defaults to \`apple-apns-key\`.
+    #[serde(default)]
+    pub private_key_secret: Option<SecretName>,
+}
+
+/// A newly started APNs signing request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct StartAppleApnsResponse {
+    pub id: String,
+    pub verification_url: String,
+    pub csr_fingerprint: String,
+}
+
+/// The state of an APNs signing request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsRequestStatus {
+    pub id: String,
+    pub state: String,
+    pub verification_url: String,
+    /// Signed plist, base64 encoded, once the Worker has signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request to import an Apple APNs certificate.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ImportAppleApnsRequest {
+    /// The certificate in PEM format.
+    pub certificate: String,
+    /// Allow changing the tenant's APNs topic. Defaults to \`false\`.
+    #[serde(default)]
+    pub allow_topic_change: Option<bool>,
+}
+
+/// The result of importing an APNs certificate.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsImported {
+    pub topic: String,
+    pub fingerprint: String,
+    pub not_before: Timestamp,
+    pub not_after: Timestamp,
+    pub certificate: SecretRef,
+    pub private_key: SecretRef,
+}
+
+/// A certificate recorded in a tenant's APNs history.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsCertificateSummary {
+    pub topic: String,
+    pub fingerprint: String,
+    pub not_before: Timestamp,
+    pub not_after: Timestamp,
+    pub certificate: Option<SecretRef>,
+    pub private_key: Option<SecretRef>,
+    pub imported_at: Timestamp,
+}
+
+/// A pending APNs signing request shown in status.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsPending {
+    pub id: String,
+    pub apple_id: String,
+    pub verification_url: String,
+    pub state: String,
+    pub created_at: Timestamp,
+}
+
+/// A tenant's Apple APNs status.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleApnsStatus {
+    pub active: Option<AppleApnsCertificateSummary>,
+    pub pending: Option<AppleApnsPending>,
+    pub history: Vec<AppleApnsCertificateSummary>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Request to create an Apple enrollment link.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct CreateAppleEnrollmentRequest {
+    /// How long the link is valid, in seconds.
+    #[serde(default)]
+    pub expires_in_seconds: Option<u32>,
+}
+
+/// A new Apple enrollment link.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct AppleEnrollmentCreated {
+    pub token: String,
+    pub expires_at: Timestamp,
+    pub enroll_url: String,
+    pub profile_url: String,
+    pub code_required: bool,
+    pub max_devices: Option<u32>,
+}
+
+pub const START_APPLE_APNS_REQUEST: Endpoint<
+    (Path<TenantPath>, Json<StartAppleApnsRequest>),
+    response::Created<StartAppleApnsResponse>,
+    (),
+    With<Apple, (TenantScope<DevicesManage>,)>,
+> = Endpoint::post("startAppleApnsRequest", "/tenants/:tenant/apple/apns/requests")
+    .annotate(OpenAPI::Summary("Start an Apple APNs signing request"))
+    .annotate(OpenAPI::Description("Generates a tenant RSA key and CSR and starts a verification link at services.mattrax.app."))
+    .responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
+
+pub const GET_APPLE_APNS_REQUEST: Endpoint<
+    Path<AppleApnsRequestPath>,
+    response::Ok<AppleApnsRequestStatus>,
+    (),
+    With<Apple, (TenantScope<DevicesManage>,)>,
+> = Endpoint::get("getAppleApnsRequest", "/tenants/:tenant/apple/apns/requests/:id")
+    .annotate(OpenAPI::Summary("Poll an Apple APNs signing request"))
+    .annotate(OpenAPI::Description("Polls the signing service on demand and returns the signed plist once available."))
+    .responses(Response::new().annotate(OpenAPI::Description("The signing request status.")));
+
+pub const IMPORT_APPLE_APNS: Endpoint<
+    (Path<TenantPath>, Json<ImportAppleApnsRequest>),
+    response::Ok<AppleApnsImported>,
+    (),
+    With<Apple, (TenantScope<DevicesManage>,)>,
+> = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
+    .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
+    .annotate(OpenAPI::Description("Validates the certificate and creates new versions of the certificate and key secrets."))
+    .responses(Response::new().annotate(OpenAPI::Description("The imported certificate.")));
+
+pub const GET_APPLE_APNS: Endpoint<
+    Path<TenantPath>,
+    response::Ok<AppleApnsStatus>,
+    (),
+    With<Apple, (TenantScope<DevicesRead>,)>,
+> = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
+    .annotate(OpenAPI::Summary("Get Apple APNs status"))
+    .annotate(OpenAPI::Description("Returns the active APNs certificate, any pending request and certificate history."))
+    .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));
+
+pub const CREATE_APPLE_ENROLLMENT: Endpoint<
+    (Path<TenantPath>, Json<CreateAppleEnrollmentRequest>),
+    response::Created<AppleEnrollmentCreated>,
+    (),
+    With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
+> = Endpoint::post("createAppleEnrollment", "/tenants/:tenant/enrollments/apple")
+    .annotate(OpenAPI::Summary("Create an Apple enrollment link"))
+    .annotate(OpenAPI::Description("Creates an enrollment link for Apple devices. The token is only returned once."))
+    .responses(Response::new().annotate(OpenAPI::Description("The enrollment link.")));

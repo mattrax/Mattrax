@@ -206,7 +206,7 @@ pub struct CommandResults {
     pub error_chain: Vec<ErrorChain>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ErrorChain {
     #[serde(rename = "ErrorCode", default)]
     pub error_code: usize,
@@ -497,51 +497,45 @@ pub struct EnrollmentProfileParams {
 /// Build the unsigned enrollment profile plist containing the SCEP and MDM
 /// payloads. The server signs it with the tenant CA.
 pub fn enrollment_profile_plist(params: &EnrollmentProfileParams) -> Result<Vec<u8>, String> {
-    let profile = Profile {
-        name: Some(params.organization.clone()),
-        identifier: ENROLLMENT_PROFILE_IDENTIFIER.to_owned(),
-        ty: "Configuration".to_owned(),
-        uuid: ENROLLMENT_PROFILE_UUID.to_owned(),
-        version: 1,
-        content: ProfileContent(vec![
-            Profile {
-                name: None,
-                identifier: ENROLLMENT_SCEP_PAYLOAD_IDENTIFIER.to_owned(),
-                ty: "com.apple.security.scep".to_owned(),
-                uuid: ENROLLMENT_SCEP_PAYLOAD_UUID.to_owned(),
-                version: 1,
-                content: ProfileContent(ScepConfiguration {
-                    key_type: "RSA".to_owned(),
-                    challenge: params.scep_challenge.clone(),
-                    key_usage: 5,
-                    keysize: 2048,
-                    url: params.scep_url.clone(),
-                    subject: vec![vec![vec!["C".to_owned(), "mattrax.app".to_owned()]]],
-                }),
-            }
-            .to_value(),
-            Profile {
-                name: None,
-                identifier: ENROLLMENT_MDM_PAYLOAD_IDENTIFIER.to_owned(),
-                ty: "com.apple.mdm".to_owned(),
-                uuid: ENROLLMENT_MDM_PAYLOAD_UUID.to_owned(),
-                version: 1,
-                content: MdmConfiguration {
-                    access_rights: 8191,
-                    check_out_when_removed: true,
-                    identity_certificate_uuid: ENROLLMENT_SCEP_PAYLOAD_UUID.to_owned(),
-                    server_capabilities: vec![
-                        "com.apple.mdm.per-user-connections".to_owned(),
-                        "com.apple.mdm.bootstraptoken".to_owned(),
-                        "com.apple.mdm.token".to_owned(),
-                    ],
-                    server_url: params.server_url.clone(),
-                    sign_message: true,
-                    topic: params.topic.clone(),
-                },
-            }
-            .to_value(),
-        ]),
-    };
-    profile.to_plist()
+    let scep = serde_json::json!({
+        "PayloadType": "com.apple.security.scep",
+        "PayloadIdentifier": ENROLLMENT_SCEP_PAYLOAD_IDENTIFIER,
+        "PayloadUUID": ENROLLMENT_SCEP_PAYLOAD_UUID,
+        "PayloadVersion": 1,
+        "Key Type": "RSA",
+        "Challenge": params.scep_challenge,
+        "Key Usage": 5,
+        "Keysize": 2048,
+        "URL": params.scep_url,
+        "Subject": [[["C", "mattrax.app"]]],
+    });
+    let mdm = serde_json::json!({
+        "PayloadType": "com.apple.mdm",
+        "PayloadIdentifier": ENROLLMENT_MDM_PAYLOAD_IDENTIFIER,
+        "PayloadUUID": ENROLLMENT_MDM_PAYLOAD_UUID,
+        "PayloadVersion": 1,
+        "AccessRights": 8191,
+        "CheckOutWhenRemoved": true,
+        "IdentityCertificateUUID": ENROLLMENT_SCEP_PAYLOAD_UUID,
+        "ServerCapabilities": [
+            "com.apple.mdm.per-user-connections",
+            "com.apple.mdm.bootstraptoken",
+            "com.apple.mdm.token",
+        ],
+        "ServerURL": params.server_url,
+        "SignMessage": true,
+        "Topic": params.topic,
+    });
+    let profile = serde_json::json!({
+        "PayloadDisplayName": params.organization,
+        "PayloadIdentifier": ENROLLMENT_PROFILE_IDENTIFIER,
+        "PayloadType": "Configuration",
+        "PayloadUUID": ENROLLMENT_PROFILE_UUID,
+        "PayloadVersion": 1,
+        "PayloadContent": [scep, mdm],
+    });
+    let mut plist = Vec::new();
+    plist::to_writer_xml(&mut plist, &profile)
+        .map_err(|error| format!("could not encode profile plist: {error}"))?;
+    Ok(plist)
 }

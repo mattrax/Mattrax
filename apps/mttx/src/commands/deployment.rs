@@ -24,7 +24,7 @@ pub const COMMAND: Command = Command {
 const CREATE: Action = Action {
     name: "create",
     about: "Resolve, validate and stage a new deployment",
-    usage: "mttx deployment create [-m <message>] [--jobs <n>]",
+    usage: "mttx deployment create [-m <message>] [--jobs <n>] [--allow-topic-change]",
     run: create,
 };
 const LIST: Action = Action {
@@ -85,6 +85,7 @@ fn default_jobs(value: Option<usize>) -> usize {
 fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut message = None;
     let mut jobs = None;
+    let mut allow_topic_change = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -92,6 +93,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 return Ok(());
             }
             Short('m') | Long("message") => message = Some(parser.value()?.string()?),
+            Long("allow-topic-change") => allow_topic_change = true,
             Long("jobs") => {
                 jobs = Some(
                     parser
@@ -108,6 +110,13 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let path = config_file::load_path().map_err(crate::error::msg)?;
     let resolved =
         mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
+    if !resolved.warnings.is_empty() {
+        let warnings = mttx_config::Diagnostics::from_parts(
+            resolved.warnings.clone(),
+            resolved.sources.clone(),
+        );
+        eprintln!("{}", warnings.render());
+    }
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
         format!(
             "{} does not set `tenant.id`; run `mttx init` or add it",
@@ -123,9 +132,29 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let deployment = deployment::create(&mut client, &tenant, &resolved, message, jobs)
-            .await
-            .map_err(crate::error::client)?;
+        if resolved
+            .config
+            .tenant
+            .apple
+            .as_ref()
+            .and_then(|apple| apple.apns.as_ref())
+            .is_some()
+            && let Ok(status) = client.get_apple_apns(&tenant).await
+        {
+            for warning in status.warnings {
+                eprintln!("warning: {warning}");
+            }
+        }
+        let deployment = deployment::create(
+            &mut client,
+            &tenant,
+            &resolved,
+            message,
+            jobs,
+            allow_topic_change,
+        )
+        .await
+        .map_err(crate::error::client)?;
         println!(
             "Created deployment v{} (pending approval)",
             deployment.version

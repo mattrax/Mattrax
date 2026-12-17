@@ -691,3 +691,158 @@ pub fn manifest_token(declarations: &[(String, String)]) -> String {
     let joined = entries.join("|");
     Sha256::from_bytes(joined.as_bytes()).as_hex().to_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile_plist(payload_type: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.wifi.managed</string>
+  </dict></array>
+  <key>PayloadDisplayName</key><string>Wi-Fi</string>
+  <key>PayloadIdentifier</key><string>com.acme.wifi</string>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABC</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  {payload_type}
+</dict></plist>"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn version_constraints() {
+        let constraint = VersionConstraint::parse(">= 14, < 18").expect("valid");
+        assert!(constraint.matches("14"));
+        assert!(constraint.matches("17.5.1"));
+        assert!(!constraint.matches("13.9"));
+        assert!(!constraint.matches("18.0"));
+        assert!(!constraint.matches("not-a-version"));
+        assert!(VersionConstraint::parse(">= 17").expect("valid").matches("17.0.1"));
+        assert!(VersionConstraint::parse("!= 15.1").expect("valid").matches("15.2"));
+        assert!(VersionConstraint::parse(">= 14, < 18").is_ok());
+        assert!(VersionConstraint::parse("").is_err());
+        assert!(VersionConstraint::parse(">= banana").is_err());
+        assert!(VersionConstraint::parse(">= 14,").is_err());
+    }
+
+    #[test]
+    fn conditions_match_device_facts() {
+        let conditions = PolicyConditions::parse(Some("ios"), Some(">= 17")).expect("valid");
+        let mut facts = DeviceFacts {
+            os: Some("ios".to_owned()),
+            os_version: Some("17.4".to_owned()),
+            ..Default::default()
+        };
+        assert!(facts.matches(&conditions));
+        facts.os_version = Some("16.7".to_owned());
+        assert!(!facts.matches(&conditions));
+        facts.os = Some("macos".to_owned());
+        assert!(!facts.matches(&conditions));
+        assert!(DeviceFacts::default().matches(&PolicyConditions::default()));
+        assert!(PolicyConditions::parse(Some("plan9"), None).is_err());
+        assert!(PolicyConditions::parse(None, Some("nope")).is_err());
+    }
+
+    #[test]
+    fn profile_validation_rejects_mdm_and_large_profiles() {
+        let info = validate_profile(&profile_plist("")).expect("valid profile");
+        assert_eq!(info.display_name.as_deref(), Some("Wi-Fi"));
+        assert_eq!(info.identifier.as_deref(), Some("com.acme.wifi"));
+        assert!(!info.is_signed);
+
+        let mdm = String::from_utf8(profile_plist("")).unwrap().replace(
+            "com.apple.wifi.managed",
+            "com.apple.mdm",
+        );
+        assert!(validate_profile(mdm.as_bytes()).is_err());
+
+        let too_large = vec![b'a'; MAX_PROFILE_BYTES + 1];
+        let issues = validate_profile(&too_large).expect_err("too large");
+        assert_eq!(issues[0].code, "profile-too-large");
+    }
+
+    #[test]
+    fn declarations_and_certificates_validate() {
+        let declaration = br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
+        let parsed = validate_declaration(declaration).expect("valid declaration");
+        assert_eq!(parsed.ty, "com.apple.configuration.custom");
+        assert_eq!(parsed.payload["Enabled"], serde_json::json!(true));
+        assert!(validate_declaration(b"{}").is_err());
+
+        let root = apple_certs::APPLE_ROOT_CA;
+        assert!(validate_certificate(root.as_bytes()).is_ok());
+        assert!(validate_certificate(b"not a cert").is_err());
+    }
+
+    #[test]
+    fn compiles_policies_and_manifest_tokens() {
+        let profile = profile_plist("");
+        let compiled = compile_policy(
+            "policies/wifi.mobileconfig",
+            ApplePolicyKind::Profile,
+            &profile,
+            "https://mattrax.test",
+        )
+        .expect("compile profile");
+        assert_eq!(compiled.declaration.ty, "com.apple.configuration.legacy");
+        assert_eq!(
+            compiled.declaration.payload["Authentication"]["Type"],
+            serde_json::json!("MDM")
+        );
+        assert!(
+            compiled.declaration.payload["ProfileURL"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("https://mattrax.test/mdm/apple/assets/")
+        );
+        assert!(compiled.asset.is_some());
+
+        let declaration = br#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#;
+        let compiled_decl = compile_policy(
+            "policies/custom.json",
+            ApplePolicyKind::Declaration,
+            declaration,
+            "https://mattrax.test",
+        )
+        .expect("compile declaration");
+        assert_eq!(compiled_decl.declaration.ty, "com.apple.configuration.custom");
+        assert!(compiled_decl.asset.is_none());
+
+        let cert = compile_policy(
+            "policies/root.pem",
+            ApplePolicyKind::Certificate,
+            apple_certs::APPLE_ROOT_CA.as_bytes(),
+            "https://mattrax.test",
+        )
+        .expect("compile certificate");
+        assert_eq!(
+            compiled_cert_ty(&cert),
+            "com.apple.configuration.security.certificate"
+        );
+        assert_eq!(
+            cert.asset
+                .as_ref()
+                .and_then(|asset| asset.declaration.as_ref())
+                .map(|declaration| declaration.ty.as_str()),
+            Some("com.apple.asset.credential.certificate")
+        );
+
+        let a = manifest_token(&[("a".to_owned(), "1".to_owned())]);
+        let b = manifest_token(&[("a".to_owned(), "1".to_owned())]);
+        let c = manifest_token(&[("a".to_owned(), "2".to_owned())]);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a.len(), 64);
+    }
+
+    fn compiled_cert_ty(compiled: &CompiledPolicy) -> &str {
+        &compiled.declaration.ty
+    }
+}
+
