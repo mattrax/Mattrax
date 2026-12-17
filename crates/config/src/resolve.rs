@@ -76,6 +76,7 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
         secret_refs: Vec::new(),
         assets: Vec::new(),
         asset_paths: Vec::new(),
+        root_path: path.to_path_buf(),
     };
 
     let merged = resolver.resolve_file(path, None);
@@ -86,8 +87,9 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
         let resolved_node = resolver.resolve_tags(root, &mut path_stack);
 
         let mut conversion_diagnostics = Vec::new();
-        if let Some(value) = resolved_node.to_json(&mut conversion_diagnostics) {
+        if let Some(mut value) = resolved_node.to_json(&mut conversion_diagnostics) {
             resolver.diagnostics.extend(conversion_diagnostics);
+            resolver.expand_policies(&mut value);
             match deserialize_config(value) {
                 Ok(parsed) => config = Some(parsed),
                 Err(error) => {
@@ -212,9 +214,106 @@ struct Resolver {
     secret_refs: Vec<SecretRefSite>,
     assets: Vec<AssetFile>,
     asset_paths: Vec<AssetPath>,
+    root_path: PathBuf,
 }
 
 impl Resolver {
+    /// Load every file listed in the root `policies:` array and replace the
+    /// string entries with `{ source, document }` objects for the schema.
+    fn expand_policies(&mut self, value: &mut Value) {
+        let Some(policies) = value
+            .as_object_mut()
+            .and_then(|root| root.get_mut("policies"))
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        let base = self
+            .root_path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
+        for entry in policies.iter_mut() {
+            let Some(raw) = entry.as_str().map(str::to_owned) else {
+                self.diagnostics.push(Diagnostic::new(
+                    "schema",
+                    "policy entries must be file paths",
+                    Span::at_file_start(self.root_path.clone()),
+                ));
+                continue;
+            };
+            let joined = if Path::new(&raw).is_absolute() || base.as_os_str().is_empty() {
+                PathBuf::from(&raw)
+            } else {
+                base.join(&raw)
+            };
+            let span = Span::at_file_start(joined.clone());
+            let source = match String::from_utf8(fs::read(&joined).unwrap_or_default()) {
+                Ok(contents) => {
+                    if !self.sources.iter().any(|existing| existing.path == joined) {
+                        self.sources.push(SourceFile::new(joined.clone(), contents.clone()));
+                    }
+                    let json = joined
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                    match android_dm_policy::PolicyDocument::parse(&contents, json) {
+                        Ok(document) => {
+                            let mut failed = false;
+                            if let Err(issues) = document.validate() {
+                                for issue in issues {
+                                    self.diagnostics.push(Diagnostic::new(
+                                        policy_code(&issue.code),
+                                        format!("{}: {}", raw, issue.message),
+                                        span.clone(),
+                                    ));
+                                }
+                                failed = true;
+                            }
+                            if failed {
+                                continue;
+                            }
+                            document.id.clone().unwrap_or_else(|| {
+                                raw.trim_start_matches("./").replace('\\', "/")
+                            })
+                        }
+                        Err(issue) => {
+                            self.diagnostics.push(Diagnostic::new(
+                                policy_code(&issue.code),
+                                format!("{}: {}", raw, issue.message),
+                                span,
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.diagnostics.push(Diagnostic::new(
+                        "io",
+                        format!("could not read policy `{raw}`: {error}"),
+                        span,
+                    ));
+                    continue;
+                }
+            };
+            // Re-read the parsed document; this is a tiny file and keeps the
+            // resolver's error paths simple.
+            let contents = fs::read_to_string(&joined).unwrap_or_default();
+            let json = joined
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            if let Ok(document) = android_dm_policy::PolicyDocument::parse(&contents, json) {
+                if let Ok(document_value) = serde_json::to_value(&document) {
+                    *entry = serde_json::json!({
+                        "source": source,
+                        "document": document_value,
+                    });
+                }
+            }
+        }
+    }
+
     fn resolve_file(&mut self, path: &Path, include_span: Option<Span>) -> Option<Node> {
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
@@ -721,5 +820,19 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
             ));
             Vec::new()
         }
+    }
+}
+
+fn policy_code(code: &str) -> &'static str {
+    match code {
+        "parse" => "policy-parse",
+        "schema" => "policy-schema",
+        "unsupported-platform" => "policy-unsupported-platform",
+        "invalid-id" => "policy-invalid-id",
+        "invalid-condition" => "policy-invalid-condition",
+        "unknown-setting" => "policy-unknown-setting",
+        "invalid-setting" => "policy-invalid-setting",
+        "conflicting-setting" => "policy-conflicting-setting",
+        _ => "policy",
     }
 }

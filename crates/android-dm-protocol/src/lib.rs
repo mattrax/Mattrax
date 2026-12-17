@@ -9,7 +9,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use android_dm_declarations::{
-    Declaration, DeclarationId, DeclarationStatus, Manifest, StatusReport,
+    Declaration, DeclarationStatus, Manifest, StatusReport,
 };
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_domain::{Sha256, TenantId, Timestamp};
@@ -144,7 +144,6 @@ const MAX_URI_LEN: usize = 8192;
 const MAX_PARAM_LEN: usize = 4096;
 
 struct ParsedUri {
-    host: String,
     path: String,
     params: BTreeMap<String, String>,
 }
@@ -190,8 +189,8 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, EnrollUriError> {
             }
         }
     }
+    let _ = authority.to_ascii_lowercase();
     Ok(ParsedUri {
-        host: authority.to_ascii_lowercase(),
         path: path.trim_matches('/').to_owned(),
         params,
     })
@@ -455,6 +454,22 @@ wire_id!(EnrollmentSessionId);
 wire_id!(DeviceId);
 wire_id!(CommandId);
 wire_id!(CertificateId);
+
+macro_rules! prefixed_id {
+    ($name:ident, $prefix:literal) => {
+        impl $name {
+            /// Generate a fresh prefixed ULID identifier.
+            pub fn generate() -> Self {
+                Self(format!("{}{}", $prefix, ulid::Ulid::new()))
+            }
+        }
+    };
+}
+
+prefixed_id!(EnrollmentSessionId, "ens_");
+prefixed_id!(DeviceId, "dev_");
+prefixed_id!(CommandId, "cmd_");
+prefixed_id!(CertificateId, "crt_");
 
 /// Start an enrollment session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

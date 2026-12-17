@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use mttx_api::{
     ApproveDeploymentRequest, CompleteFileUploadRequest, CreateDeploymentRequest,
+    CreateEnrollmentRequest, DeviceDetail, DeviceList, DeviceMode, DeviceStatus, EnrollmentTokenCreated,
     CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
     CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
     CreateTenantRequest, CreateTenantResponse, CreateTokenRequest, DeploymentList, Health,
@@ -706,6 +707,144 @@ impl Client {
         )
         .await
     }
+
+    // ----- Android devices ------------------------------------------------
+
+    pub async fn list_devices(
+        &mut self,
+        tenant: &TenantId,
+        mode: Option<DeviceMode>,
+        state: Option<DeviceStatus>,
+        search: Option<String>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+    ) -> Result<DeviceList, Error> {
+        let mut parts = Vec::new();
+        if let Some(mode) = mode {
+            let text = match mode {
+                DeviceMode::DeviceOwner => "device_owner",
+                DeviceMode::WorkProfile => "work_profile",
+            };
+            parts.push(format!("mode={text}"));
+        }
+        if let Some(state) = state {
+            let text = match state {
+                DeviceStatus::Enrolled => "enrolled",
+                DeviceStatus::Unenrolling => "unenrolling",
+                DeviceStatus::Unenrolled => "unenrolled",
+                DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
+                DeviceStatus::Revoked => "revoked",
+            };
+            parts.push(format!("state={text}"));
+        }
+        if let Some(search) = search {
+            parts.push(format!("search={}", url_escape(&search)));
+        }
+        if let Some(limit) = limit {
+            parts.push(format!("limit={limit}"));
+        }
+        if let Some(cursor) = cursor {
+            parts.push(format!("cursor={}", url_escape(&cursor)));
+        }
+        let mut path = format!("/tenants/{tenant}/devices");
+        if !parts.is_empty() {
+            path.push('?');
+            path.push_str(&parts.join("&"));
+        }
+        self.send_json::<DeviceList, ()>(Method::GET, &path, None, Auth::Required)
+            .await
+    }
+
+    pub async fn get_device(
+        &mut self,
+        tenant: &TenantId,
+        device: &str,
+    ) -> Result<DeviceDetail, Error> {
+        self.send_json::<DeviceDetail, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/devices/{device}"),
+            None,
+            Auth::Required,
+        )
+        .await
+    }
+
+    pub async fn queue_device_unenroll(
+        &mut self,
+        tenant: &TenantId,
+        device: &str,
+        factory_reset: bool,
+    ) -> Result<DeviceDetail, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/devices/{device}/unenroll"),
+            Some(&mttx_api::QueueUnenrollRequest {
+                factory_reset: factory_reset.then_some(true),
+            }),
+            Auth::Required,
+        )
+        .await
+    }
+
+    pub async fn cancel_device_unenroll(
+        &mut self,
+        tenant: &TenantId,
+        device: &str,
+    ) -> Result<DeviceDetail, Error> {
+        self.send_json::<DeviceDetail, ()>(
+            Method::POST,
+            &format!("/tenants/{tenant}/devices/{device}/unenroll/cancel"),
+            None,
+            Auth::Required,
+        )
+        .await
+    }
+
+    pub async fn set_device_user_unenroll(
+        &mut self,
+        tenant: &TenantId,
+        device: &str,
+        allowed: bool,
+    ) -> Result<DeviceDetail, Error> {
+        self.send_json(
+            Method::PUT,
+            &format!("/tenants/{tenant}/devices/{device}/user-unenroll"),
+            Some(&mttx_api::SetUserUnenrollRequest { allowed }),
+            Auth::Required,
+        )
+        .await
+    }
+
+    pub async fn create_android_enrollment(
+        &mut self,
+        tenant: &TenantId,
+        mode: Option<DeviceMode>,
+        expires_in_seconds: Option<u32>,
+    ) -> Result<EnrollmentTokenCreated, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/enrollments/android"),
+            Some(&CreateEnrollmentRequest {
+                mode,
+                expires_in_seconds,
+            }),
+            Auth::Required,
+        )
+        .await
+    }
+}
+
+fn url_escape(input: &str) -> String {
+    let mut out = String::new();
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 pub fn normalise_server(server: &str) -> String {

@@ -765,3 +765,279 @@ pub use ruse::NoPayload;
 /// Keep imports used by downstream crates explicit.
 #[allow(unused_imports)]
 use {Actor as _Actor, Bytes as _Bytes};
+
+// ---------------------------------------------------------------------------
+// Android device management admin DTOs and endpoints
+// ---------------------------------------------------------------------------
+
+/// The `Devices` tag: enrolled devices and device actions.
+#[derive(Debug)]
+pub struct Devices;
+impl GroupDef for Devices {
+    const ID: &'static str = "Devices";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// The `Enrollment` tag: enrollment links and provisioning data.
+#[derive(Debug)]
+pub struct Enrollment;
+impl GroupDef for Enrollment {
+    const ID: &'static str = "Enrollment";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// The device management mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceMode {
+    DeviceOwner,
+    WorkProfile,
+}
+
+/// The lifecycle state of a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceStatus {
+    Enrolled,
+    Unenrolling,
+    Unenrolled,
+    UnenrollUnconfirmed,
+    Revoked,
+}
+
+/// A declaration's reported state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeclarationReport {
+    pub id: String,
+    pub token: String,
+    pub state: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A device summary in a listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub mode: DeviceMode,
+    pub state: DeviceStatus,
+    pub enrolled_at: Timestamp,
+    pub last_check_in_at: Option<Timestamp>,
+    /// The manifest token the device reported on its last sync.
+    pub manifest_token: Option<Sha256>,
+    /// The manifest token of the active deployment, if it has Android policies.
+    pub desired_manifest_token: Option<Sha256>,
+    /// True when the reported manifest matches the desired manifest and no
+    /// declaration is failed or unsupported.
+    pub converged: bool,
+    pub user_unenroll_allowed: bool,
+    pub pending_commands: Vec<String>,
+    pub unenroll_requested_at: Option<Timestamp>,
+    pub unenroll_factory_reset: bool,
+    pub unenroll_delivered_at: Option<Timestamp>,
+    pub unenroll_acknowledged_at: Option<Timestamp>,
+    pub unenroll_completed_at: Option<Timestamp>,
+    pub last_error: Option<String>,
+}
+
+/// Certificate metadata for a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceCertificateInfo {
+    pub certificate_id: String,
+    pub serial: String,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
+    pub retired_at: Option<Timestamp>,
+    pub pending_certificate_id: Option<String>,
+}
+
+/// Detailed state of one device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceDetail {
+    #[serde(flatten)]
+    pub summary: DeviceSummary,
+    pub facts: DeviceFactsReport,
+    pub declarations: Vec<DeclarationReport>,
+    pub certificate: Option<DeviceCertificateInfo>,
+    pub approved_by: Option<Email>,
+}
+
+/// Device facts reported by the device for previews. Never trusted for
+/// authorisation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceFactsReport {
+    pub os_version: Option<String>,
+    pub sdk_int: Option<u32>,
+    pub management_mode: Option<String>,
+    pub capabilities: Vec<String>,
+}
+
+/// Query for listing devices.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListDevicesQuery {
+    pub mode: Option<DeviceMode>,
+    pub state: Option<DeviceStatus>,
+    pub search: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// A page of devices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceList {
+    pub items: Vec<DeviceSummary>,
+    pub next_cursor: Option<String>,
+}
+
+/// Path addressing one device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DevicePath {
+    pub tenant: TenantId,
+    pub device: String,
+}
+
+/// Request to queue device unenroll.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct QueueUnenrollRequest {
+    #[serde(default)]
+    pub factory_reset: Option<bool>,
+}
+
+/// Request to change the per-device user-unenroll permission.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct SetUserUnenrollRequest {
+    pub allowed: bool,
+}
+
+/// Request to create an Android enrollment token.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct CreateEnrollmentRequest {
+    pub mode: Option<DeviceMode>,
+    pub expires_in_seconds: Option<u32>,
+}
+
+/// An enrollment token and the ways to deliver it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EnrollmentTokenCreated {
+    /// The one-time token. Shown once; only its hash is stored.
+    pub token: String,
+    pub expires_at: Timestamp,
+    pub mode: Option<DeviceMode>,
+    pub server_url: String,
+    pub ca_pin: String,
+    /// A `mattrax://enroll` link carrying the server, CA pin, token and mode.
+    pub enroll_uri: String,
+    /// The same provisioning data for QR codes, zero-touch and managed Google
+    /// Play extras.
+    pub qr_payload: String,
+    /// Human-readable provisioning extras.
+    pub provisioning_extras: BTreeMap<String, String>,
+}
+
+/// `GET /tenants/{tenant}/devices`.
+pub const LIST_DEVICES: Endpoint<
+    (Path<TenantPath>, Query<ListDevicesQuery>),
+    response::Ok<DeviceList>,
+    (),
+    Devices,
+> = Endpoint::get("listDevices", "/tenants/:tenant/devices")
+    .annotate(OpenAPI::Summary("List managed devices"));
+
+/// `GET /tenants/{tenant}/devices/{device}`.
+pub const GET_DEVICE: Endpoint<Path<DevicePath>, response::Ok<DeviceDetail>, (), Devices> =
+    Endpoint::get("getDevice", "/tenants/:tenant/devices/:device")
+        .annotate(OpenAPI::Summary("Get one device"));
+
+/// `POST /tenants/{tenant}/devices/{device}/unenroll`.
+pub const QUEUE_DEVICE_UNENROLL: Endpoint<
+    (Path<DevicePath>, Json<QueueUnenrollRequest>),
+    response::Ok<DeviceDetail>,
+    (),
+    Devices,
+> = Endpoint::post("queueDeviceUnenroll", "/tenants/:tenant/devices/:device/unenroll")
+    .annotate(OpenAPI::Summary("Queue a server-initiated unenroll"));
+
+/// `POST /tenants/{tenant}/devices/{device}/unenroll/cancel`.
+pub const CANCEL_DEVICE_UNENROLL: Endpoint<
+    Path<DevicePath>,
+    response::Ok<DeviceDetail>,
+    (),
+    Devices,
+> = Endpoint::post(
+    "cancelDeviceUnenroll",
+    "/tenants/:tenant/devices/:device/unenroll/cancel",
+)
+.annotate(OpenAPI::Summary("Cancel a pending unenroll before delivery"));
+
+/// `PUT /tenants/{tenant}/devices/{device}/user-unenroll`.
+pub const SET_DEVICE_USER_UNENROLL: Endpoint<
+    (Path<DevicePath>, Json<SetUserUnenrollRequest>),
+    response::Ok<DeviceDetail>,
+    (),
+    Devices,
+> = Endpoint::put(
+    "setDeviceUserUnenroll",
+    "/tenants/:tenant/devices/:device/user-unenroll",
+)
+.annotate(OpenAPI::Summary("Set whether the user may unenroll this device"));
+
+/// `POST /tenants/{tenant}/enrollments/android`.
+pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
+    (Path<TenantPath>, Json<CreateEnrollmentRequest>),
+    response::Created<EnrollmentTokenCreated>,
+    (),
+    Enrollment,
+> = Endpoint::post(
+    "createAndroidEnrollment",
+    "/tenants/:tenant/enrollments/android",
+)
+.annotate(OpenAPI::Summary("Create an Android enrollment token"));
+
+/// The `EnrollPages` tag: browser-based enrollment authorization pages.
+#[derive(Debug)]
+pub struct EnrollPages;
+impl GroupDef for EnrollPages {
+    const ID: &'static str = "EnrollPages";
+    const TOP_LEVEL: bool = true;
+    type Api = ();
+    type Middleware = ();
+}
+
+/// Query for the browser enrollment authorization page.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct AuthorizeQuery {
+    pub session: Option<String>,
+    pub state: Option<String>,
+}
+
+/// `GET /android/enroll/authorize`.
+pub const GET_ANDROID_ENROLL_AUTHORIZE: Endpoint<
+    Query<AuthorizeQuery>,
+    response::Ok<Body>,
+    (),
+    EnrollPages,
+> = Endpoint::get("getAndroidEnrollAuthorize", "/android/enroll/authorize")
+    .annotate(OpenAPI::Summary("Enrollment browser authorization page"));
+
+/// `POST /android/enroll/authorize`.
+pub const POST_ANDROID_ENROLL_AUTHORIZE: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
+    Endpoint::post("postAndroidEnrollAuthorize", "/android/enroll/authorize")
+        .annotate(OpenAPI::Summary("Start email sign-in for enrollment"));
+
+/// `POST /android/enroll/verify`.
+pub const POST_ANDROID_ENROLL_VERIFY: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
+    Endpoint::post("postAndroidEnrollVerify", "/android/enroll/verify")
+        .annotate(OpenAPI::Summary("Verify the enrollment sign-in code"));
+
+/// `POST /android/enroll/approve`.
+pub const POST_ANDROID_ENROLL_APPROVE: Endpoint<Body, response::Ok<Body>, (), EnrollPages> =
+    Endpoint::post("postAndroidEnrollApprove", "/android/enroll/approve")
+        .annotate(OpenAPI::Summary("Approve or deny an enrollment session"));
+
+/// Re-export Android policy types for clients.
+pub use android_dm_policy::{DeviceFacts, ManagementMode};

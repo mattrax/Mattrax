@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 annotate-snippets = "0.12"
+android-dm-policy = { path = "../android-dm-policy" }
+serde_norway = "0.9"
 mttx-domain = { workspace = true }
 saphyr = "0.4"
 serde = { version = "1", features = ["derive"] }

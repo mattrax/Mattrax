@@ -20,6 +20,9 @@ hmac = "0.12"
 http = "1"
 jsonwebtoken = "9"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "pool"] }
+android-dm-declarations = { path = "../android-dm-declarations" }
+android-dm-policy = { path = "../android-dm-policy" }
+android-dm-protocol = { path = "../android-dm-protocol" }
 mttx-api.workspace = true
 mttx-config.workspace = true
 mttx-depot.workspace = true
@@ -33,4 +36,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 time = "0.3"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
+x509-parser = { version = "0.18", features = ["verify"] }
+rustls = "0.23"
+rustls-pki-types = "1"
+tokio-rustls = "0.26"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+ulid = "1"
+
+[dev-dependencies]
+mttx-depot-sqlite = { path = "../depot-sqlite" }
+mttx-storage-fs = { path = "../storage-fs" }
+rcgen = { version = "0.14", features = ["x509-parser"] }

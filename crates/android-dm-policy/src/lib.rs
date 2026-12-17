@@ -156,7 +156,7 @@ impl PolicyDocument {
                     match spec.parse(value) {
                         Ok(parsed) => {
                             if let Some(existing) = settings.get(&canonical) {
-                                match registry::merge_settings(&canonical, existing, &parsed) {
+                                match merge_settings(&canonical, existing, &parsed) {
                                     Ok(merged) => {
                                         settings.insert(canonical, merged);
                                     }
@@ -268,6 +268,12 @@ pub struct ConfigPolicy {
     pub document: PolicyDocument,
 }
 
+impl specta::Type for ConfigPolicy {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
 /// Report used when validating a set of policies together before publication.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicySetAudit {
@@ -334,13 +340,13 @@ pub fn audit_policy_set(policies: &[(&str, &ValidatedPolicy)]) -> PolicySetAudit
                 let first = a_policy.settings.get(setting).expect("index recorded");
                 let second = b_policy.settings.get(setting).expect("index recorded");
                 if let Some(spec) = spec {
-                    match registry::merge_settings(setting, first, second) {
+                    match merge_settings(setting, first, second) {
                         Ok(_) => {
-                            if matches!(spec.merge, registry::MergeRule::IntersectNonEmpty) {
+                            if matches!(spec.merge, MergeRule::IntersectNonEmpty) {
                                 // An empty allowlist intersection is a conflict,
                                 // not a setting that silently blocks everything.
                                 if let Ok(SettingValue::Strings(values)) =
-                                    registry::merge_settings(setting, first, second)
+                                    merge_settings(setting, first, second)
                                     && values.is_empty()
                                 {
                                     conflicts.push(PolicyConflict {

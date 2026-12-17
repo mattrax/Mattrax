@@ -1,7 +1,8 @@
 //! `mttx policies ...`: portable policy documents and idempotent apply.
 
+use lexopt::prelude::*;
 use super::{Action, Command, stub};
-use crate::error::Error;
+use crate::error::{Error, Reported, Usage};
 
 pub const COMMAND: Command = Command {
     name: "policies",
@@ -62,5 +63,47 @@ fn apply(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
 }
 
 fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    stub(parser, action, "policies validate")
+    let mut file = None;
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('h') | Long("help") => {
+                super::print_action_help(action);
+                return Ok(());
+            }
+            Value(value) => {
+                if file.is_some() {
+                    return Err(Usage::new("unexpected extra argument").into());
+                }
+                file = Some(std::path::PathBuf::from(value.string()?));
+            }
+            arg => return Err(Usage::unexpected(arg).into()),
+        }
+    }
+    let file = file.ok_or_else(|| Usage::new("a policy file is required"))?;
+    let text = std::fs::read_to_string(&file)
+        .map_err(|error| format!("could not read '{}': {error}", file.display()))?;
+    let json = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    let document = android_dm_policy::PolicyDocument::parse(&text, json)
+        .map_err(|issue| format!("{}: {}", file.display(), issue.message))?;
+    match document.validate() {
+        Ok(validated) => {
+            println!(
+                "Policy {} is valid ({} setting(s), token {})",
+                file.display(),
+                validated.settings.len(),
+                validated.token
+            );
+            Ok(())
+        }
+        Err(issues) => {
+            let mut message = String::new();
+            for issue in issues {
+                message.push_str(&format!("{} {}: {}\n", issue.code, issue.pointer, issue.message));
+            }
+            Err(Reported(message).into())
+        }
+    }
 }
