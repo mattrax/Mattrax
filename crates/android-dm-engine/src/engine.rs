@@ -28,7 +28,7 @@ use android_dm_protocol::{
     SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
     WELL_KNOWN_ENROLLMENT, parse_enroll_callback, parse_enroll_uri,
 };
-use mttx_domain::{Email, Sha256, TenantId, Timestamp};
+use mttx_domain::{Clock, Email, Sha256, SystemClock, TenantId, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +145,7 @@ pub(crate) struct PersistedState {
 
 struct Inner {
     platform: Arc<dyn Platform>,
+    clock: Arc<dyn Clock>,
     runtime: tokio::runtime::Runtime,
     store: Mutex<Store>,
     state: Mutex<PersistedState>,
@@ -167,6 +168,15 @@ pub struct Engine {
 impl Engine {
     /// Open the engine with app-private storage under `data_dir`.
     pub fn new(data_dir: PathBuf, platform: Arc<dyn Platform>) -> Result<Self, EngineError> {
+        Self::new_with_clock(data_dir, platform, Arc::new(SystemClock))
+    }
+
+    /// Open the engine with an injected clock for deterministic testing.
+    pub fn new_with_clock(
+        data_dir: PathBuf,
+        platform: Arc<dyn Platform>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, EngineError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -198,6 +208,7 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(Inner {
                 platform,
+                clock,
                 runtime,
                 store: Mutex::new(store),
                 state: Mutex::new(state),
@@ -386,7 +397,8 @@ impl Inner {
                 serde_json::to_string(declaration)?,
             ));
         }
-        self.lock_store()?.save_manifest_state(&json, &rows)
+        self.lock_store()?
+            .save_manifest_state(&json, &rows, &self.clock.now().to_string())
     }
 
     fn update_state<R>(&self, f: impl FnOnce(&mut PersistedState) -> R) -> Result<R, EngineError> {
@@ -737,7 +749,7 @@ impl Inner {
                 state.reported_status_token = Some(token.clone());
             }
             state.force_status_report = response.request_status;
-            state.last_sync_at = Some(Timestamp::now());
+            state.last_sync_at = Some(self.clock.now());
             state.last_error = None;
             state.last_error_detail = None;
         })?;
@@ -1480,7 +1492,7 @@ impl Inner {
         }
         if pending
             .expires_at
-            .is_some_and(|expires_at| expires_at <= Timestamp::now())
+            .is_some_and(|expires_at| expires_at <= self.clock.now())
         {
             self.cleanup_pending_enrollment().await;
             return Err(EngineError::new(
@@ -1974,7 +1986,7 @@ impl Inner {
         let Some(enrollment) = state.enrollment.clone() else {
             return Ok(());
         };
-        let now = Timestamp::now();
+        let now = self.clock.now();
         if let Some(pending) = state.pending_certificate.clone() {
             if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
                 return Ok(());
@@ -2110,7 +2122,7 @@ impl Inner {
         self.update_state(|state| {
             state.certificate_retry_attempts = state.certificate_retry_attempts.saturating_add(1);
             let seconds = retry_backoff_seconds(state.certificate_retry_attempts);
-            state.next_renewal_attempt_at = Some(Timestamp::now().add_seconds(seconds));
+            state.next_renewal_attempt_at = Some(self.clock.now().add_seconds(seconds));
             state.last_error = Some(error.code.clone());
             state.last_error_detail =
                 Some(error.message.clone()).filter(|message| !message.is_empty());
