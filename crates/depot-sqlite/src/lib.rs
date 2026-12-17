@@ -1,9 +1,9 @@
 //! SQLite implementation of the Mattrax storage depot.
 
-use std::future::Future;
 use std::str::FromStr;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use mttx_depot::{Depot, Entry, Error, validate_key, validate_namespace};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
@@ -25,6 +25,13 @@ impl SqliteDepot {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
             .journal_mode(SqliteJournalMode::Wal);
+
+        if let Some(parent) = options.get_filename().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| Error::backend("create SQLite depot directory", error))?;
+        }
 
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -54,6 +61,7 @@ impl SqliteDepot {
     }
 }
 
+#[async_trait]
 impl Depot for SqliteDepot {
     fn kind(&self) -> &'static str {
         "sqlite"
@@ -67,114 +75,73 @@ impl Depot for SqliteDepot {
             .map_err(|error| Error::backend("check SQLite depot", error))
     }
 
-    fn get(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
-
-            let value = sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT value FROM depot_entries WHERE namespace = ? AND entry_key = ?",
-            )
-            .bind(&namespace)
-            .bind(&key)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| Error::backend("read from SQLite depot", error))?;
-
-            Ok(value)
-        }
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT value FROM depot_entries WHERE namespace = ? AND entry_key = ?",
+        )
+        .bind(namespace)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| Error::backend("read from SQLite depot", error))
     }
 
-    fn put(
-        &self,
-        namespace: &str,
-        key: &str,
-        value: &[u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
-        let value = value.to_vec();
+    async fn put(&self, namespace: &str, key: &str, value: &[u8]) -> Result<(), Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
+        sqlx::query(
+            "INSERT INTO depot_entries (namespace, entry_key, value)
+             VALUES (?, ?, ?)
+             ON CONFLICT (namespace, entry_key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(namespace)
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| Error::backend("write to SQLite depot", error))?;
 
-            sqlx::query(
-                "INSERT INTO depot_entries (namespace, entry_key, value)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT (namespace, entry_key) DO UPDATE SET value = excluded.value",
-            )
-            .bind(&namespace)
-            .bind(&key)
-            .bind(&value)
+        Ok(())
+    }
+
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+
+        let result = sqlx::query("DELETE FROM depot_entries WHERE namespace = ? AND entry_key = ?")
+            .bind(namespace)
+            .bind(key)
             .execute(&self.pool)
             .await
-            .map_err(|error| Error::backend("write to SQLite depot", error))?;
+            .map_err(|error| Error::backend("delete from SQLite depot", error))?;
 
-            Ok(())
-        }
+        Ok(result.rows_affected() > 0)
     }
 
-    fn delete(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<bool, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
+    async fn list(&self, namespace: &str, prefix: &str) -> Result<Vec<Entry>, Error> {
+        validate_namespace(namespace)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
+        let chars = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
+        let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
+            "SELECT entry_key, value
+             FROM depot_entries
+             WHERE namespace = ? AND substr(entry_key, 1, ?) = ?
+             ORDER BY entry_key",
+        )
+        .bind(namespace)
+        .bind(chars)
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| Error::backend("list SQLite depot", error))?;
 
-            let result =
-                sqlx::query("DELETE FROM depot_entries WHERE namespace = ? AND entry_key = ?")
-                    .bind(&namespace)
-                    .bind(&key)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|error| Error::backend("delete from SQLite depot", error))?;
-
-            Ok(result.rows_affected() > 0)
-        }
-    }
-
-    fn list(
-        &self,
-        namespace: &str,
-        prefix: &str,
-    ) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let prefix = prefix.to_owned();
-
-        async move {
-            validate_namespace(&namespace)?;
-
-            let chars = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
-            let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
-                "SELECT entry_key, value
-                 FROM depot_entries
-                 WHERE namespace = ? AND substr(entry_key, 1, ?) = ?
-                 ORDER BY entry_key",
-            )
-            .bind(&namespace)
-            .bind(chars)
-            .bind(&prefix)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| Error::backend("list SQLite depot", error))?;
-
-            Ok(rows
-                .into_iter()
-                .map(|(key, value)| Entry { key, value })
-                .collect())
-        }
+        Ok(rows
+            .into_iter()
+            .map(|(key, value)| Entry { key, value })
+            .collect())
     }
 }

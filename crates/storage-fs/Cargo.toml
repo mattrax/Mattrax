@@ -9,5 +9,6 @@ publish = false
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 mttx-storage.workspace = true
 tokio = { version = "1", features = ["fs", "rt"] }

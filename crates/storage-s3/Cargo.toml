@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 mttx-storage.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }

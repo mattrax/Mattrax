@@ -1095,11 +1095,15 @@ dependencies = [
 [[package]]
 name = "mttx-depot"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+]
 
 [[package]]
 name = "mttx-depot-mysql"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "mttx-depot",
  "sqlx",
 ]
@@ -1108,6 +1112,7 @@ dependencies = [
 name = "mttx-depot-sqlite"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "mttx-depot",
  "sqlx",
 ]
@@ -1115,11 +1120,15 @@ dependencies = [
 [[package]]
 name = "mttx-storage"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+]
 
 [[package]]
 name = "mttx-storage-fs"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "mttx-storage",
  "tokio",
 ]
@@ -1128,6 +1137,7 @@ dependencies = [
 name = "mttx-storage-s3"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "mttx-storage",
  "reqwest",
  "rusty-s3",

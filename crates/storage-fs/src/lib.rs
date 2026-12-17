@@ -1,10 +1,10 @@
 //! Filesystem implementation of Mattrax file storage.
 
-use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use mttx_storage::{Error, FileInfo, Storage, validate_key, validate_prefix};
 use tokio::fs;
 
@@ -73,97 +73,78 @@ impl FsStorage {
     }
 }
 
+#[async_trait]
 impl Storage for FsStorage {
     fn kind(&self) -> &'static str {
         "fs"
     }
 
-    fn health(&self) -> impl Future<Output = Result<(), Error>> + Send {
+    async fn health(&self) -> Result<(), Error> {
+        let metadata = fs::metadata(self.root.as_ref())
+            .await
+            .map_err(|error| Error::backend("check filesystem storage", error))?;
+
+        if !metadata.is_dir() {
+            return Err(Error::backend(
+                "check filesystem storage",
+                io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("'{}' is not a directory", self.root.display()),
+                ),
+            ));
+        }
+
+        Ok(())
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        validate_key(key)?;
+        let path = self.path_for(key);
+
+        match fs::read(&path).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Error::backend("read from filesystem storage", error)),
+        }
+    }
+
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
+        validate_key(key)?;
+        let path = self.path_for(key);
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|error| Error::backend("create filesystem storage directory", error))?;
+        }
+
+        fs::write(&path, bytes)
+            .await
+            .map_err(|error| Error::backend("write to filesystem storage", error))?;
+
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, Error> {
+        validate_key(key)?;
+        let path = self.path_for(key);
+
+        match fs::remove_file(&path).await {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(Error::backend("delete from filesystem storage", error)),
+        }
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error> {
+        validate_prefix(prefix)?;
+
         let root = Arc::clone(&self.root);
-
-        async move {
-            let metadata = fs::metadata(root.as_ref())
-                .await
-                .map_err(|error| Error::backend("check filesystem storage", error))?;
-
-            if !metadata.is_dir() {
-                return Err(Error::backend(
-                    "check filesystem storage",
-                    io::Error::new(
-                        io::ErrorKind::NotADirectory,
-                        format!("'{}' is not a directory", root.display()),
-                    ),
-                ));
-            }
-
-            Ok(())
-        }
-    }
-
-    fn get(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send {
-        let key = key.to_owned();
-        let path = self.path_for(&key);
-
-        async move {
-            validate_key(&key)?;
-
-            match fs::read(&path).await {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(Error::backend("read from filesystem storage", error)),
-            }
-        }
-    }
-
-    fn put(&self, key: &str, bytes: &[u8]) -> impl Future<Output = Result<(), Error>> + Send {
-        let key = key.to_owned();
-        let bytes = bytes.to_vec();
-        let path = self.path_for(&key);
-
-        async move {
-            validate_key(&key)?;
-
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).await.map_err(|error| {
-                    Error::backend("create filesystem storage directory", error)
-                })?;
-            }
-
-            fs::write(&path, &bytes)
-                .await
-                .map_err(|error| Error::backend("write to filesystem storage", error))?;
-
-            Ok(())
-        }
-    }
-
-    fn delete(&self, key: &str) -> impl Future<Output = Result<bool, Error>> + Send {
-        let key = key.to_owned();
-        let path = self.path_for(&key);
-
-        async move {
-            validate_key(&key)?;
-
-            match fs::remove_file(&path).await {
-                Ok(()) => Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(Error::backend("delete from filesystem storage", error)),
-            }
-        }
-    }
-
-    fn list(&self, prefix: &str) -> impl Future<Output = Result<Vec<FileInfo>, Error>> + Send {
         let prefix = prefix.to_owned();
-        let root = Arc::clone(&self.root);
-
-        async move {
-            validate_prefix(&prefix)?;
-
-            tokio::task::spawn_blocking(move || walk(root.as_ref(), &prefix))
-                .await
-                .map_err(|error| Error::backend("list filesystem storage", error))?
-                .map_err(|error| Error::backend("list filesystem storage", error))
-        }
+        tokio::task::spawn_blocking(move || walk(root.as_ref(), &prefix))
+            .await
+            .map_err(|error| Error::backend("list filesystem storage", error))?
+            .map_err(|error| Error::backend("list filesystem storage", error))
     }
 }
 

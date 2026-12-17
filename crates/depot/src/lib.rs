@@ -7,7 +7,8 @@
 
 use std::error::Error as StdError;
 use std::fmt;
-use std::future::Future;
+
+use async_trait::async_trait;
 
 /// Maximum namespace length in characters, shared by every backend.
 ///
@@ -20,41 +21,27 @@ pub const MAX_NAMESPACE_CHARS: usize = 191;
 pub const MAX_KEY_CHARS: usize = 512;
 
 /// A storage backend for Mattrax metadata.
+///
+/// The trait is object-safe, so a backend can be shared as an Arc<dyn Depot>.
+#[async_trait]
 pub trait Depot: Send + Sync {
     /// The backend name, e.g. "sqlite" or "mysql".
     fn kind(&self) -> &'static str;
 
     /// Check that the backend is reachable and usable.
-    fn health(&self) -> impl Future<Output = Result<(), Error>> + Send;
+    async fn health(&self) -> Result<(), Error>;
 
     /// Read a value, returning None when the key does not exist.
-    fn get(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, Error>;
 
     /// Store a value, replacing any existing value at the same key.
-    fn put(
-        &self,
-        namespace: &str,
-        key: &str,
-        value: &[u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send;
+    async fn put(&self, namespace: &str, key: &str, value: &[u8]) -> Result<(), Error>;
 
     /// Delete a value, returning whether a row was removed.
-    fn delete(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, Error>;
 
     /// List entries in a namespace whose keys start with prefix, sorted by key.
-    fn list(
-        &self,
-        namespace: &str,
-        prefix: &str,
-    ) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send;
+    async fn list(&self, namespace: &str, prefix: &str) -> Result<Vec<Entry>, Error>;
 }
 
 /// One stored value returned by Depot::list.

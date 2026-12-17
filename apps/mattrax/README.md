@@ -9,8 +9,8 @@ arguments or the environment:
 
 | Setting | Argument | Environment variable | Default |
 | --- | --- | --- | --- |
-| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://mattrax-storage` |
-| Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://mattrax.db` |
+| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `<crate>/data/storage` (dev), `/opt/mattrax/storage` (release) |
+| Database URL | — | `MATTRAX_DATABASE_URL` | `<crate>/data/mattrax.db` (dev), `/opt/mattrax/mattrax.db` (release) |
 | Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
 
 ### Depot
@@ -18,7 +18,9 @@ arguments or the environment:
 Metadata is stored in a depot selected by the database URL scheme:
 
 - `sqlite://<path>`: a local SQLite database. This is the default and needs no
-  external service. Missing files are created.
+  external service. Missing directories and files are created. Debug builds
+  default to `sqlite://<crate>/data/mattrax.db`; release builds default to
+  `sqlite:///opt/mattrax/mattrax.db`.
 - `mysql://<user>:<password>@<host>:<port>/<database>`: a MySQL database.
 
 The depot creates its `depot_entries` table on startup when missing.
@@ -28,7 +30,9 @@ The depot creates its `depot_entries` table on startup when missing.
 Files are stored in a backend selected by the storage URL scheme:
 
 - `fs://<path>` or `file://<path>`: a local directory. This is the default and
-  needs no external service; missing directories are created.
+  needs no external service; missing directories are created. Debug builds
+  default to `fs://<crate>/data/storage` (the `data` directory inside this
+  crate); release builds default to `fs:///opt/mattrax/storage`.
 - `s3://<bucket>`: AWS S3. The endpoint comes from `AWS_ENDPOINT_URL_S3` or
   `AWS_ENDPOINT_URL` when set, otherwise `https://s3.<region>.amazonaws.com`.
   The region comes from `AWS_REGION` or `AWS_DEFAULT_REGION` (`us-east-1` by

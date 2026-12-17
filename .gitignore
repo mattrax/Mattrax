@@ -55,8 +55,8 @@ client-ext.cnf
 *.db-shm
 *.db-wal
 
-# Local file storage
-mattrax-storage/
+# Local development data
+data/
 
 # Local Cloudflare dev secrets
 **/.dev.vars*

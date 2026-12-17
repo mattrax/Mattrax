@@ -7,10 +7,10 @@
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
-use std::future::Future;
 use std::io;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use mttx_storage::{Error as StorageError, FileInfo, Storage, validate_key, validate_prefix};
 use reqwest::StatusCode;
 use rusty_s3::actions::ListObjectsV2;
@@ -155,6 +155,7 @@ impl S3Storage {
     }
 }
 
+#[async_trait]
 impl Storage for S3Storage {
     fn kind(&self) -> &'static str {
         "s3"
@@ -182,206 +183,182 @@ impl Storage for S3Storage {
         }
     }
 
-    fn get(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>, StorageError>> + Send {
-        let key = key.to_owned();
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        validate_key(key)?;
 
-        async move {
-            validate_key(&key)?;
+        let action = self.bucket.get_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
 
-            let action = self.bucket.get_object(Some(&self.credentials), &key);
+        let response = self.http.get(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "get from S3 storage",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "get from S3 storage",
+                self.response_error(&response),
+            ));
+        }
+
+        let bytes = response.bytes().await.map_err(|source| {
+            StorageError::backend(
+                "read S3 storage response",
+                self.request_error(signed_url, source),
+            )
+        })?;
+
+        Ok(Some(bytes.to_vec()))
+    }
+
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
+        validate_key(key)?;
+
+        let length = bytes.len().to_string();
+        let mut action = self.bucket.put_object(Some(&self.credentials), key);
+        action
+            .headers_mut()
+            .insert("content-length", length.clone());
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self
+            .http
+            .put(signed)
+            .header("content-length", length)
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map_err(|source| {
+                StorageError::backend(
+                    "upload to S3 storage",
+                    self.request_error(signed_url.clone(), source),
+                )
+            })?;
+
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(StorageError::backend(
+                "upload to S3 storage",
+                self.response_error(&response),
+            ))
+        }
+    }
+
+    async fn delete(&self, key: &str) -> Result<bool, StorageError> {
+        validate_key(key)?;
+
+        let action = self.bucket.head_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self.http.head(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "inspect S3 storage object",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !status.is_success() {
+            return Err(StorageError::backend(
+                "delete from S3 storage",
+                self.response_error(&response),
+            ));
+        }
+
+        let action = self.bucket.delete_object(Some(&self.credentials), key);
+        let signed = action.sign(SIGNED_FOR);
+        let signed_url = signed.to_string();
+
+        let response = self.http.delete(signed).send().await.map_err(|source| {
+            StorageError::backend(
+                "delete from S3 storage",
+                self.request_error(signed_url.clone(), source),
+            )
+        })?;
+
+        let status = response.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status == StatusCode::NOT_FOUND {
+            Ok(false)
+        } else {
+            Err(StorageError::backend(
+                "delete from S3 storage",
+                self.response_error(&response),
+            ))
+        }
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, StorageError> {
+        validate_prefix(prefix)?;
+
+        let mut files = Vec::new();
+        let mut continuation: Option<String> = None;
+
+        loop {
+            let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
+            action.with_prefix(prefix);
+            if let Some(token) = continuation.as_deref() {
+                action.with_continuation_token(token);
+            }
+
             let signed = action.sign(SIGNED_FOR);
             let signed_url = signed.to_string();
 
             let response = self.http.get(signed).send().await.map_err(|source| {
                 StorageError::backend(
-                    "get from S3 storage",
+                    "list S3 storage",
                     self.request_error(signed_url.clone(), source),
                 )
             })?;
 
-            let status = response.status();
-            if status == StatusCode::NOT_FOUND {
-                return Ok(None);
-            }
-            if !status.is_success() {
+            if !response.status().is_success() {
                 return Err(StorageError::backend(
-                    "get from S3 storage",
+                    "list S3 storage",
                     self.response_error(&response),
                 ));
             }
 
-            let bytes = response.bytes().await.map_err(|source| {
+            let text = response.text().await.map_err(|source| {
                 StorageError::backend(
                     "read S3 storage response",
                     self.request_error(signed_url, source),
                 )
             })?;
 
-            Ok(Some(bytes.to_vec()))
-        }
-    }
-
-    fn put(
-        &self,
-        key: &str,
-        bytes: &[u8],
-    ) -> impl Future<Output = Result<(), StorageError>> + Send {
-        let key = key.to_owned();
-        let bytes = bytes.to_vec();
-
-        async move {
-            validate_key(&key)?;
-
-            let length = bytes.len().to_string();
-            let mut action = self.bucket.put_object(Some(&self.credentials), &key);
-            action
-                .headers_mut()
-                .insert("content-length", length.clone());
-            let signed = action.sign(SIGNED_FOR);
-            let signed_url = signed.to_string();
-
-            let response = self
-                .http
-                .put(signed)
-                .header("content-length", length)
-                .body(bytes)
-                .send()
-                .await
-                .map_err(|source| {
-                    StorageError::backend(
-                        "upload to S3 storage",
-                        self.request_error(signed_url.clone(), source),
-                    )
-                })?;
-
-            if response.status().is_success() {
-                Ok(())
-            } else {
-                Err(StorageError::backend(
-                    "upload to S3 storage",
-                    self.response_error(&response),
-                ))
-            }
-        }
-    }
-
-    fn delete(&self, key: &str) -> impl Future<Output = Result<bool, StorageError>> + Send {
-        let key = key.to_owned();
-
-        async move {
-            validate_key(&key)?;
-
-            let action = self.bucket.head_object(Some(&self.credentials), &key);
-            let signed = action.sign(SIGNED_FOR);
-            let signed_url = signed.to_string();
-
-            let response = self.http.head(signed).send().await.map_err(|source| {
+            let page = ListObjectsV2::parse_response(&text).map_err(|error| {
                 StorageError::backend(
-                    "inspect S3 storage object",
-                    self.request_error(signed_url.clone(), source),
+                    "parse S3 storage listing",
+                    io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
                 )
             })?;
 
-            let status = response.status();
-            if status == StatusCode::NOT_FOUND {
-                return Ok(false);
-            }
-            if !status.is_success() {
-                return Err(StorageError::backend(
-                    "delete from S3 storage",
-                    self.response_error(&response),
-                ));
-            }
+            files.extend(page.contents.into_iter().map(|content| FileInfo {
+                key: content.key,
+                size: content.size.unwrap_or(0),
+            }));
 
-            let action = self.bucket.delete_object(Some(&self.credentials), &key);
-            let signed = action.sign(SIGNED_FOR);
-            let signed_url = signed.to_string();
-
-            let response = self.http.delete(signed).send().await.map_err(|source| {
-                StorageError::backend(
-                    "delete from S3 storage",
-                    self.request_error(signed_url.clone(), source),
-                )
-            })?;
-
-            let status = response.status();
-            if status.is_success() {
-                Ok(true)
-            } else if status == StatusCode::NOT_FOUND {
-                Ok(false)
-            } else {
-                Err(StorageError::backend(
-                    "delete from S3 storage",
-                    self.response_error(&response),
-                ))
+            continuation = page.next_continuation_token;
+            if continuation.is_none() {
+                break;
             }
         }
-    }
 
-    fn list(
-        &self,
-        prefix: &str,
-    ) -> impl Future<Output = Result<Vec<FileInfo>, StorageError>> + Send {
-        let prefix = prefix.to_owned();
-
-        async move {
-            validate_prefix(&prefix)?;
-
-            let mut files = Vec::new();
-            let mut continuation: Option<String> = None;
-
-            loop {
-                let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
-                action.with_prefix(prefix.as_str());
-                if let Some(token) = continuation.as_deref() {
-                    action.with_continuation_token(token);
-                }
-
-                let signed = action.sign(SIGNED_FOR);
-                let signed_url = signed.to_string();
-
-                let response = self.http.get(signed).send().await.map_err(|source| {
-                    StorageError::backend(
-                        "list S3 storage",
-                        self.request_error(signed_url.clone(), source),
-                    )
-                })?;
-
-                if !response.status().is_success() {
-                    return Err(StorageError::backend(
-                        "list S3 storage",
-                        self.response_error(&response),
-                    ));
-                }
-
-                let text = response.text().await.map_err(|source| {
-                    StorageError::backend(
-                        "read S3 storage response",
-                        self.request_error(signed_url, source),
-                    )
-                })?;
-
-                let page = ListObjectsV2::parse_response(&text).map_err(|error| {
-                    StorageError::backend(
-                        "parse S3 storage listing",
-                        io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
-                    )
-                })?;
-
-                files.extend(page.contents.into_iter().map(|content| FileInfo {
-                    key: content.key,
-                    size: content.size.unwrap_or(0),
-                }));
-
-                continuation = page.next_continuation_token;
-                if continuation.is_none() {
-                    break;
-                }
-            }
-
-            files.sort_by(|left, right| left.key.cmp(&right.key));
-            Ok(files)
-        }
+        files.sort_by(|left, right| left.key.cmp(&right.key));
+        Ok(files)
     }
 }
 

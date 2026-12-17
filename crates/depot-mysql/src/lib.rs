@@ -1,7 +1,6 @@
 //! MySQL implementation of the Mattrax storage depot.
 
-use std::future::Future;
-
+use async_trait::async_trait;
 use mttx_depot::{Depot, Entry, Error, validate_key, validate_namespace};
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
 
@@ -44,6 +43,7 @@ impl MysqlDepot {
     }
 }
 
+#[async_trait]
 impl Depot for MysqlDepot {
     fn kind(&self) -> &'static str {
         "mysql"
@@ -57,114 +57,73 @@ impl Depot for MysqlDepot {
             .map_err(|error| Error::backend("check MySQL depot", error))
     }
 
-    fn get(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
-
-            let value = sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT value FROM depot_entries WHERE namespace = ? AND entry_key = ?",
-            )
-            .bind(&namespace)
-            .bind(&key)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| Error::backend("read from MySQL depot", error))?;
-
-            Ok(value)
-        }
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT value FROM depot_entries WHERE namespace = ? AND entry_key = ?",
+        )
+        .bind(namespace)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| Error::backend("read from MySQL depot", error))
     }
 
-    fn put(
-        &self,
-        namespace: &str,
-        key: &str,
-        value: &[u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
-        let value = value.to_vec();
+    async fn put(&self, namespace: &str, key: &str, value: &[u8]) -> Result<(), Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
+        sqlx::query(
+            "INSERT INTO depot_entries (namespace, entry_key, value)
+             VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE value = VALUES(value)",
+        )
+        .bind(namespace)
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| Error::backend("write to MySQL depot", error))?;
 
-            sqlx::query(
-                "INSERT INTO depot_entries (namespace, entry_key, value)
-                 VALUES (?, ?, ?)
-                 ON DUPLICATE KEY UPDATE value = VALUES(value)",
-            )
-            .bind(&namespace)
-            .bind(&key)
-            .bind(&value)
+        Ok(())
+    }
+
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, Error> {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+
+        let result = sqlx::query("DELETE FROM depot_entries WHERE namespace = ? AND entry_key = ?")
+            .bind(namespace)
+            .bind(key)
             .execute(&self.pool)
             .await
-            .map_err(|error| Error::backend("write to MySQL depot", error))?;
+            .map_err(|error| Error::backend("delete from MySQL depot", error))?;
 
-            Ok(())
-        }
+        Ok(result.rows_affected() > 0)
     }
 
-    fn delete(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> impl Future<Output = Result<bool, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let key = key.to_owned();
+    async fn list(&self, namespace: &str, prefix: &str) -> Result<Vec<Entry>, Error> {
+        validate_namespace(namespace)?;
 
-        async move {
-            validate_namespace(&namespace)?;
-            validate_key(&key)?;
+        let chars = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
+        let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
+            "SELECT entry_key, value
+             FROM depot_entries
+             WHERE namespace = ? AND SUBSTR(entry_key, 1, ?) = ?
+             ORDER BY entry_key",
+        )
+        .bind(namespace)
+        .bind(chars)
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| Error::backend("list MySQL depot", error))?;
 
-            let result =
-                sqlx::query("DELETE FROM depot_entries WHERE namespace = ? AND entry_key = ?")
-                    .bind(&namespace)
-                    .bind(&key)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|error| Error::backend("delete from MySQL depot", error))?;
-
-            Ok(result.rows_affected() > 0)
-        }
-    }
-
-    fn list(
-        &self,
-        namespace: &str,
-        prefix: &str,
-    ) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send {
-        let namespace = namespace.to_owned();
-        let prefix = prefix.to_owned();
-
-        async move {
-            validate_namespace(&namespace)?;
-
-            let chars = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
-            let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
-                "SELECT entry_key, value
-                 FROM depot_entries
-                 WHERE namespace = ? AND SUBSTR(entry_key, 1, ?) = ?
-                 ORDER BY entry_key",
-            )
-            .bind(&namespace)
-            .bind(chars)
-            .bind(&prefix)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| Error::backend("list MySQL depot", error))?;
-
-            Ok(rows
-                .into_iter()
-                .map(|(key, value)| Entry { key, value })
-                .collect())
-        }
+        Ok(rows
+            .into_iter()
+            .map(|(key, value)| Entry { key, value })
+            .collect())
     }
 }

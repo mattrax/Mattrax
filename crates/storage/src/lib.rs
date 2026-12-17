@@ -7,7 +7,8 @@
 
 use std::error::Error as StdError;
 use std::fmt;
-use std::future::Future;
+
+use async_trait::async_trait;
 
 /// Maximum key length in bytes, shared by every backend.
 ///
@@ -15,24 +16,27 @@ use std::future::Future;
 pub const MAX_KEY_BYTES: usize = 1024;
 
 /// A file storage backend for Mattrax assets.
+///
+/// The trait is object-safe, so a backend can be shared as an Arc<dyn Storage>.
+#[async_trait]
 pub trait Storage: Send + Sync {
     /// The backend name, e.g. "fs" or "s3".
     fn kind(&self) -> &'static str;
 
     /// Check that the backend is reachable and usable.
-    fn health(&self) -> impl Future<Output = Result<(), Error>> + Send;
+    async fn health(&self) -> Result<(), Error>;
 
     /// Read a file, returning None when the key does not exist.
-    fn get(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
 
     /// Store a file, replacing any existing file at the same key.
-    fn put(&self, key: &str, bytes: &[u8]) -> impl Future<Output = Result<(), Error>> + Send;
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error>;
 
     /// Delete a file, returning whether a file existed.
-    fn delete(&self, key: &str) -> impl Future<Output = Result<bool, Error>> + Send;
+    async fn delete(&self, key: &str) -> Result<bool, Error>;
 
     /// List files whose keys start with prefix, sorted by key.
-    fn list(&self, prefix: &str) -> impl Future<Output = Result<Vec<FileInfo>, Error>> + Send;
+    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error>;
 }
 
 /// Metadata for one stored file returned by Storage::list.

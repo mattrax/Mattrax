@@ -1,6 +1,7 @@
 //! mattrax serve: run the HTTP server against a storage backend.
 
 use std::env;
+use std::sync::Arc;
 
 use lexopt::prelude::*;
 use mttx_api_backend::system;
@@ -11,6 +12,12 @@ use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use super::{Command, print_command_help, print_version};
 use crate::error::{Error, Usage};
+
+/// Base directory for default local data paths.
+#[cfg(debug_assertions)]
+const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
+#[cfg(not(debug_assertions))]
+const DEFAULT_DATA_DIR: &str = "/opt/mattrax";
 
 pub const COMMAND: Command = Command {
     name: "serve",
@@ -43,13 +50,13 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 print_command_help(&COMMAND);
                 println!();
                 println!(
-                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL."
+                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL (default fs://{DEFAULT_DATA_DIR}/storage)."
                 );
                 println!(
                     "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
                 );
                 println!(
-                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://mattrax.db)."
+                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://{DEFAULT_DATA_DIR}/mattrax.db)."
                 );
                 return Ok(());
             }
@@ -84,14 +91,13 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let storage_url = storage_url_arg
         .or_else(|| env_value("MATTRAX_STORAGE_URL"))
         .or_else(|| env_value("MATTRAX_BUCKET_URL"))
-        .unwrap_or_else(|| "fs://mattrax-storage".to_owned());
+        .unwrap_or_else(default_storage_url);
 
     let listen = listen
         .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
         .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
 
-    let database_url =
-        env_value("MATTRAX_DATABASE_URL").unwrap_or_else(|| "sqlite://mattrax.db".to_owned());
+    let database_url = env_value("MATTRAX_DATABASE_URL").unwrap_or_else(default_database_url);
 
     let telemetry = crate::telemetry::init()?;
 
@@ -100,22 +106,35 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .build()
         .map_err(|error| format!("could not start the async runtime: {error}"))?
         .block_on(async {
-            match storage_backend(&storage_url)? {
-                StorageBackend::S3 => {
-                    let storage = mttx_storage_s3::S3Storage::from_url(&storage_url)?;
-                    serve_with_storage(storage, &database_url, &listen).await
+            let storage: Arc<dyn Storage> = match storage_backend(&storage_url)? {
+                StorageBackend::S3 => Arc::new(mttx_storage_s3::S3Storage::from_url(&storage_url)?),
+                StorageBackend::Fs => Arc::new(mttx_storage_fs::FsStorage::from_url(&storage_url)?),
+            };
+
+            let depot: Arc<dyn Depot> = match depot_backend(&database_url)? {
+                DepotBackend::Sqlite => {
+                    Arc::new(mttx_depot_sqlite::SqliteDepot::connect(&database_url).await?)
                 }
-                StorageBackend::Fs => {
-                    let storage = mttx_storage_fs::FsStorage::from_url(&storage_url)?;
-                    serve_with_storage(storage, &database_url, &listen).await
+                DepotBackend::Mysql => {
+                    Arc::new(mttx_depot_mysql::MysqlDepot::connect(&database_url).await?)
                 }
-            }
+            };
+
+            serve(storage, depot, &listen).await
         })?;
 
     // Flush any queued spans before the process exits.
     drop(telemetry);
 
     Ok(())
+}
+
+fn default_storage_url() -> String {
+    format!("fs://{DEFAULT_DATA_DIR}/storage")
+}
+
+fn default_database_url() -> String {
+    format!("sqlite://{DEFAULT_DATA_DIR}/mattrax.db")
 }
 
 enum StorageBackend {
@@ -152,27 +171,11 @@ fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
     }
 }
 
-async fn serve_with_storage<S>(storage: S, database_url: &str, listen: &str) -> Result<(), Error>
-where
-    S: Storage + Clone + 'static,
-{
-    match depot_backend(database_url)? {
-        DepotBackend::Sqlite => {
-            let depot = mttx_depot_sqlite::SqliteDepot::connect(database_url).await?;
-            serve(storage, depot, listen).await
-        }
-        DepotBackend::Mysql => {
-            let depot = mttx_depot_mysql::MysqlDepot::connect(database_url).await?;
-            serve(storage, depot, listen).await
-        }
-    }
-}
-
-async fn serve<S, D>(storage: S, depot: D, listen: &str) -> Result<(), Error>
-where
-    S: Storage + Clone + 'static,
-    D: Depot + Clone + 'static,
-{
+async fn serve(
+    storage: Arc<dyn Storage>,
+    depot: Arc<dyn Depot>,
+    listen: &str,
+) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
     storage
         .health()
@@ -186,7 +189,7 @@ where
     let router = Router::new()
         .nest(
             "/api/v1",
-            Router::new().group(system(storage.clone(), depot.clone())),
+            Router::new().group(system(Arc::clone(&storage), Arc::clone(&depot))),
         )
         .annotate(OpenAPI::Summary(
             "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",

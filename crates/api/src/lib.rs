@@ -21,20 +21,10 @@ impl GroupDef for System {
     type Middleware = ();
 }
 
-/// Overall health of the server.
+/// Health status of a server dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
-    /// Everything is healthy.
-    Ok,
-    /// At least one dependency is unhealthy.
-    Degraded,
-}
-
-/// Health of a single server dependency.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ComponentStatus {
     /// The dependency is healthy.
     Ok,
     /// The dependency is unhealthy.
@@ -42,7 +32,7 @@ pub enum ComponentStatus {
 }
 
 /// Semantic version of the running server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Version {
     /// Major version.
     pub major: u64,
@@ -74,30 +64,47 @@ impl Version {
     }
 }
 
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl Serialize for Version {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_str(self)
+    }
+}
+
+impl Type for Version {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
 /// The body of a healthy `GET /health`.
 #[derive(Debug, Serialize, Type)]
 pub struct Health {
-    /// Overall server health.
-    pub status: HealthStatus,
     /// Version of the running server.
     pub version: Version,
     /// The file storage's state.
-    pub storage: ComponentStatus,
+    pub storage: HealthStatus,
     /// The storage depot's state.
-    pub depot: ComponentStatus,
+    pub depot: HealthStatus,
 }
 
 /// The body of an unhealthy `GET /health`.
 #[derive(Debug, Serialize, Type)]
 pub struct Unhealthy {
-    /// Overall server health.
-    pub status: HealthStatus,
     /// Version of the running server.
     pub version: Version,
     /// The file storage's state.
-    pub storage: ComponentStatus,
+    pub storage: HealthStatus,
     /// The storage depot's state.
-    pub depot: ComponentStatus,
+    pub depot: HealthStatus,
     /// Why the storage or depot check failed.
     pub error: String,
 }
