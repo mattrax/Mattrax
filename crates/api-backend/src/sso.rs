@@ -17,10 +17,10 @@ use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
-    Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, NameIdFormat,
-    PeerCryptoPolicy, ReplayMode, ServiceProvider, ServiceProviderConfig, SignatureAlgorithm,
-    SpLogoutSigning, SpLogoutWantSigned, SpWantSigned, SsoResponseBinding, SsoResponseEndpoint,
-    StartLogin,
+    Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
+    NameIdFormat, PeerCryptoPolicy, ReplayMode, ServiceProvider, ServiceProviderConfig,
+    SignatureAlgorithm, SpLogoutSigning, SpLogoutWantSigned, SpWantSigned, SsoResponseBinding,
+    SsoResponseEndpoint, StartLogin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,6 +83,29 @@ struct SsoState {
     next: String,
     enrollment: Option<String>,
     exp: i64,
+    #[serde(default)]
+    saml_tracker: Option<String>,
+}
+
+const SAML_TRACKER_KEY_INFO: &[u8] = b"mattrax saml login tracker v1";
+
+fn saml_tracker_key(state: &ApiState) -> [u8; 32] {
+    state
+        .crypto
+        .hmac(SAML_TRACKER_KEY_INFO, b"login tracker key")
+}
+
+fn attach_relay_state(dispatch: Dispatch, relay_state: &str) -> Result<Dispatch, String> {
+    match dispatch {
+        Dispatch::Redirect(mut url) => {
+            url.query_pairs_mut().append_pair("RelayState", relay_state);
+            Ok(Dispatch::Redirect(url))
+        }
+        Dispatch::Post(mut form) => {
+            form.relay_state = Some(relay_state.to_owned());
+            Ok(Dispatch::Post(form))
+        }
+    }
 }
 
 fn sign_state(state: &ApiState, value: &SsoState) -> Result<String, String> {
@@ -566,15 +589,7 @@ async fn start_inner(
         .map(str::to_owned);
     let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
     let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
-    let sso_state = SsoState {
-        provider: key.to_owned(),
-        nonce: nonce.clone(),
-        pkce: (provider.protocol == SsoProtocol::Oidc).then(|| pkce_verifier.clone()),
-        next,
-        enrollment,
-        exp: state.now().unix_timestamp() + STATE_TTL_SECONDS,
-    };
-    let signed = sign_state(state, &sso_state)?;
+    let exp = state.now().unix_timestamp() + STATE_TTL_SECONDS;
     match provider.protocol {
         SsoProtocol::Saml => {
             let saml = provider
@@ -587,7 +602,7 @@ async fn start_inner(
                 .start_login(
                     &idp,
                     StartLogin {
-                        relay_state: Some(&signed),
+                        relay_state: None,
                         binding: Binding::HttpRedirect,
                         force_authn: false,
                         is_passive: false,
@@ -599,7 +614,23 @@ async fn start_inner(
                     },
                 )
                 .map_err(|error| error.to_string())?;
-            Ok(match result.dispatch {
+            let tracker = result
+                .tracker
+                .to_payload()
+                .seal(&saml_tracker_key(state))
+                .map_err(|error| error.to_string())?;
+            let sso_state = SsoState {
+                provider: key.to_owned(),
+                nonce,
+                pkce: None,
+                next,
+                enrollment,
+                exp,
+                saml_tracker: Some(tracker),
+            };
+            let signed = sign_state(state, &sso_state)?;
+            let dispatch = attach_relay_state(result.dispatch, &signed)?;
+            Ok(match dispatch {
                 Dispatch::Redirect(url) => redirect_response(url.as_str()),
                 Dispatch::Post(form) => {
                     let input = hidden_input("SAMLRequest", form.saml_request);
@@ -626,6 +657,16 @@ async fn start_inner(
                 .ok_or_else(|| "OIDC discovery has no authorization_endpoint".to_owned())?;
             let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce_verifier.as_bytes()));
             let redirect_uri = format!("{base}/auth/sso/{key}/callback");
+            let sso_state = SsoState {
+                provider: key.to_owned(),
+                nonce: nonce.clone(),
+                pkce: Some(pkce_verifier),
+                next,
+                enrollment,
+                exp,
+                saml_tracker: None,
+            };
+            let signed = sign_state(state, &sso_state)?;
             let url = crate::auth::append_query(
                 authorization_endpoint,
                 &[
@@ -756,6 +797,17 @@ async fn acs_inner(
         .saml
         .as_ref()
         .ok_or_else(|| "SAML is not configured".to_owned())?;
+    let tracker_blob = sso_state
+        .saml_tracker
+        .as_deref()
+        .ok_or_else(|| "missing SAML login tracker".to_owned())?;
+    let tracker = LoginTracker::open(
+        tracker_blob,
+        &saml_tracker_key(state),
+        SystemTime::now(),
+        Duration::from_secs(STATE_TTL_SECONDS as u64),
+    )
+    .map_err(|error| format!("invalid SAML login tracker: {error}"))?;
     let idp = idp_descriptor(saml).await?;
     let sp = service_provider(base, key)?;
     let acs_url = format!("{base}/auth/sso/{key}/acs");
@@ -766,7 +818,7 @@ async fn acs_inner(
             saml_response: &response_xml,
             binding: SsoResponseBinding::HttpPost,
             relay_state: Some(relay_state),
-            tracker: None,
+            tracker: Some(&tracker),
             expected_destination: &acs_url,
             now: system_time(state.now()),
             clock_skew: Duration::from_secs(60),
