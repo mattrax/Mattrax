@@ -86,17 +86,7 @@ pub(super) async fn handle_checkin(
                     );
                 }
             };
-            if let Err(error) = state
-                .depot
-                .apple_certificate_bind_device(&tenant, &verified.issuance_id, &device.id)
-                .await
-            {
-                return problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal-error",
-                    error.to_string(),
-                );
-            }
+
             let facts = device_facts_from_auth(
                 message.product_name.as_deref(),
                 message.os_version.as_deref(),

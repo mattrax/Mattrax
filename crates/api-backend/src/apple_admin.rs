@@ -460,11 +460,15 @@ pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enroll
         async move {
             let tenant = req.path.tenant.clone();
             let _caller: &mttx_api::TenantCaller<mttx_api::EnrollmentsCreate> = req.provided.get();
-            let Some(tenant_record) = state.depot.tenant_get(&tenant).await.map_err(internal)?
-            else {
+            if state
+                .depot
+                .tenant_get(&tenant)
+                .await
+                .map_err(internal)?
+                .is_none()
+            {
                 return Err(tenant_not_found());
-            };
-            let _ = tenant_record;
+            }
             let Some((config, _)) = active_config_and_version(&state, &tenant)
                 .await
                 .map_err(internal)?

@@ -589,7 +589,12 @@ pub(super) async fn events(
             loop {
                 let rows = match state.depot.wake_list_after(&device, last_id, 50).await {
                     Ok(rows) => rows,
-                    Err(_) => Vec::new(),
+                    Err(error) => {
+                        return Some((
+                            Err(std::io::Error::other(error.to_string())),
+                            (state, device, last_id, heartbeat),
+                        ));
+                    }
                 };
                 if !rows.is_empty() {
                     let mut frames = Vec::new();

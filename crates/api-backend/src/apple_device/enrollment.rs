@@ -420,8 +420,7 @@ pub(super) async fn scep_response(
         Ok(operation) => operation,
         Err(error) => return problem(StatusCode::BAD_REQUEST, "invalid-scep", error.to_string()),
     };
-    let (ca_record, ca_cert, ca_key) = match state.apple_pki.current_ca(&enrollment.tenant_id).await
-    {
+    let (_, ca_cert, ca_key) = match state.apple_pki.current_ca(&enrollment.tenant_id).await {
         Ok(ca) => ca,
         Err(error) => {
             return problem(
@@ -431,7 +430,6 @@ pub(super) async fn scep_response(
             );
         }
     };
-    let _ = ca_record;
     match operation {
         scep::Operation::GetCACert => {
             let (content_type, bytes) = scep::cacert_response(&ca_cert);
