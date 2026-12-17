@@ -85,14 +85,14 @@ struct SsoState {
     exp: i64,
 }
 
-fn sign_state(state: &ApiState, value: &SsoState) -> String {
-    let payload = serde_json::to_vec(value).unwrap_or_default();
+fn sign_state(state: &ApiState, value: &SsoState) -> Result<String, String> {
+    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let mac = state.crypto.hmac(b"mattrax sso state v1", &payload);
-    format!(
+    Ok(format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(payload),
         URL_SAFE_NO_PAD.encode(mac)
-    )
+    ))
 }
 
 fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
@@ -574,7 +574,7 @@ async fn start_inner(
         enrollment,
         exp: state.now().unix_timestamp() + STATE_TTL_SECONDS,
     };
-    let signed = sign_state(state, &sso_state);
+    let signed = sign_state(state, &sso_state)?;
     match provider.protocol {
         SsoProtocol::Saml => {
             let saml = provider

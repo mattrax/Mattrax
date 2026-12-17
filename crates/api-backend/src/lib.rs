@@ -23,6 +23,7 @@ pub mod handlers_deployments;
 pub mod handlers_files;
 pub mod handlers_secrets;
 pub mod handlers_tenants;
+mod lease;
 pub mod login;
 pub mod mail;
 pub mod management;

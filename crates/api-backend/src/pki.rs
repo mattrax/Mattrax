@@ -22,12 +22,14 @@ use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Sha256Digest};
 use time::OffsetDateTime;
 use x509_parser::prelude::FromDer;
 
 use crate::crypto::{SecretCrypto, random_bytes};
+use crate::lease::LeaseGuard;
 
 /// A PKI operation failed.
 #[derive(Debug)]
@@ -253,24 +255,40 @@ impl Pki {
             .map_err(|error| PkiError::new(error.to_string()))
     }
 
-    async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
-        let holder = format!("srv-{}", ulid::Ulid::new());
-        let now = self.clock.now();
-        let expires_at = now.add_seconds(duration_seconds);
-        let acquired = self
-            .depot
-            .lease_acquire(name, &holder, now, expires_at)
-            .await
-            .map_err(|error| PkiError::new(error.to_string()))?;
-        if acquired {
-            Ok(Some(LeaseGuard {
-                depot: Arc::clone(&self.depot),
-                name: name.to_owned(),
-                holder,
-            }))
-        } else {
-            Ok(None)
+    async fn state_get_json<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        description: &str,
+    ) -> PkiResult<Option<T>> {
+        match self.state_get(key).await? {
+            Some(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|error| PkiError::new(format!("invalid {description}: {error}"))),
+            None => Ok(None),
         }
+    }
+
+    async fn state_put_json<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+        description: &str,
+    ) -> PkiResult<()> {
+        let text = serde_json::to_string(value)
+            .map_err(|error| PkiError::new(format!("encode {description}: {error}")))?;
+        self.state_put(key, &text).await
+    }
+
+    async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
+        LeaseGuard::try_acquire(
+            &self.depot,
+            self.clock.as_ref(),
+            "srv",
+            name,
+            duration_seconds,
+        )
+        .await
+        .map_err(|error| PkiError::new(error.to_string()))
     }
 
     async fn store_key(&self, key: &str, purpose: &str, key_pem: &str) -> PkiResult<()> {
@@ -352,21 +370,13 @@ impl Pki {
             created_at: from_dt(now),
             not_after: from_dt(params.not_after),
         };
-        self.state_put(
-            ROOT_STATE_KEY,
-            &serde_json::to_string(&state).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(ROOT_STATE_KEY, &state, "root PKI state")
+            .await?;
         Ok(state)
     }
 
     pub async fn root_state(&self) -> PkiResult<Option<RootState>> {
-        match self.state_get(ROOT_STATE_KEY).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid root PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(ROOT_STATE_KEY, "root PKI state").await
     }
 
     async fn root_issuer(&self) -> PkiResult<(RootState, Issuer<'static, KeyPair>)> {
@@ -466,21 +476,14 @@ impl Pki {
             current: current.clone(),
             history,
         };
-        self.state_put(
-            &issuer_state_key(tenant),
-            &serde_json::to_string(&next).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(&issuer_state_key(tenant), &next, "issuer PKI state")
+            .await?;
         Ok(current)
     }
 
     async fn tenant_issuer_state(&self, tenant: &TenantId) -> PkiResult<Option<TenantIssuerState>> {
-        match self.state_get(&issuer_state_key(tenant)).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid issuer PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(&issuer_state_key(tenant), "issuer PKI state")
+            .await
     }
 
     async fn tenant_issuer(
@@ -570,21 +573,14 @@ impl Pki {
             issued_at: from_dt(now),
             expires_at: from_dt(params.not_after),
         };
-        self.state_put(
-            SERVER_STATE_KEY,
-            &serde_json::to_string(&state).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(SERVER_STATE_KEY, &state, "server PKI state")
+            .await?;
         Ok(state)
     }
 
     pub async fn server_certificate_state(&self) -> PkiResult<Option<ServerCertificateState>> {
-        match self.state_get(SERVER_STATE_KEY).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid server PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(SERVER_STATE_KEY, "server PKI state")
+            .await
     }
 
     /// Issue a device certificate from a CSR signed via the device's Keystore.
@@ -699,25 +695,6 @@ impl Pki {
             .map_err(|error| PkiError::new(format!("renewal TLS config: {error}")))?;
 
         Ok((Arc::new(normal), Arc::new(renewal)))
-    }
-}
-
-struct LeaseGuard {
-    depot: Arc<dyn Depot>,
-    name: String,
-    holder: String,
-}
-
-impl Drop for LeaseGuard {
-    fn drop(&mut self) {
-        let depot = Arc::clone(&self.depot);
-        let name = self.name.clone();
-        let holder = self.holder.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = depot.lease_release(&name, &holder).await;
-            });
-        }
     }
 }
 

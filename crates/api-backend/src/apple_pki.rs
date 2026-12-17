@@ -16,6 +16,7 @@ use mttx_domain::{TenantId, Timestamp};
 use mttx_storage::Storage;
 
 use crate::crypto::SecretCrypto;
+use crate::lease::LeaseGuard;
 
 const CA_LIFETIME_DAYS: i64 = 5 * 365;
 const CA_RENEW_AFTER_DAYS: i64 = 4 * 365;
@@ -63,12 +64,8 @@ impl ApplePki {
         }
     }
 
-    async fn try_lease(&self, name: &str, seconds: i64) -> Result<bool> {
-        let holder = format!("apple-{}", ulid::Ulid::new());
-        let now = self.clock.now();
-        let expires_at = now.add_seconds(seconds);
-        self.depot
-            .lease_acquire(name, &holder, now, expires_at)
+    async fn try_lease(&self, name: &str, seconds: i64) -> Result<Option<LeaseGuard>> {
+        LeaseGuard::try_acquire(&self.depot, self.clock.as_ref(), "apple", name, seconds)
             .await
             .map_err(|error| ApplePkiError::new(error.to_string()))
     }
@@ -144,7 +141,7 @@ impl ApplePki {
             }
         }
         let lease_name = format!("apple:pki:{tenant}");
-        if !self.try_lease(&lease_name, 60).await? {
+        let Some(_lease) = self.try_lease(&lease_name, 60).await? else {
             if let Some(current) = self
                 .depot
                 .apple_ca_current(tenant)
@@ -156,7 +153,7 @@ impl ApplePki {
             return Err(ApplePkiError::new(
                 "another replica is generating the Apple tenant CA",
             ));
-        }
+        };
         if let Some(current) = self
             .depot
             .apple_ca_current(tenant)

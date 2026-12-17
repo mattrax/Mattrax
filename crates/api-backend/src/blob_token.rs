@@ -59,14 +59,14 @@ impl TokenError {
     }
 }
 
-fn sign_json<T: Serialize>(crypto: &SecretCrypto, value: &T) -> String {
-    let payload = serde_json::to_vec(value).unwrap_or_default();
+fn sign_json<T: Serialize>(crypto: &SecretCrypto, value: &T) -> Result<String, String> {
+    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let mac = crypto.hmac(BLOB_KEY_INFO, &payload);
-    format!(
+    Ok(format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(&payload),
         URL_SAFE_NO_PAD.encode(mac)
-    )
+    ))
 }
 
 fn verify_json<T: for<'de> Deserialize<'de>>(
@@ -87,7 +87,7 @@ fn verify_json<T: for<'de> Deserialize<'de>>(
 }
 
 /// Sign a blob URL token.
-pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> String {
+pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }
 
@@ -108,7 +108,7 @@ pub fn verify_blob(
 }
 
 /// Sign a multipart upload token.
-pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> String {
+pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }
 

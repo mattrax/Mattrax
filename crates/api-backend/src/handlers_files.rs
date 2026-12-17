@@ -126,7 +126,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                     .await
                     .map_err(|error| internal(format!("check stored file: {error}")))?;
                 if head == Some(size) {
-                    let _ = state
+                    state
                         .depot
                         .file_record(
                             &tenant,
@@ -135,7 +135,8 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                                 size,
                             },
                         )
-                        .await;
+                        .await
+                        .map_err(internal)?;
                     continue;
                 }
                 upload_checks.push((sha256, size, key));
@@ -174,7 +175,8 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                         part_size,
                         exp: upload_expires.unix_timestamp(),
                     };
-                    let token = blob_token::sign_upload(&state.crypto, &payload);
+                    let token = blob_token::sign_upload(&state.crypto, &payload)
+                        .map_err(|error| internal(format!("sign upload token: {error}")))?;
                     uploads.push(UploadTarget::Multipart(ApiMultipartUpload {
                         sha256,
                         size,
@@ -213,7 +215,8 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                                 size,
                                 exp: expires_at.unix_timestamp(),
                             };
-                            let token = blob_token::sign_blob(&state.crypto, &payload);
+                            let token = blob_token::sign_blob(&state.crypto, &payload)
+                                .map_err(|error| internal(format!("sign upload token: {error}")))?;
                             uploads.push(UploadTarget::Single(SingleUpload {
                                 sha256,
                                 url: format!("{base_url}/api/v1/blobs/{token}"),
@@ -421,7 +424,8 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
                             size: 0,
                             exp: expires_at.unix_timestamp(),
                         };
-                        let token = blob_token::sign_blob(&state.crypto, &payload);
+                        let token = blob_token::sign_blob(&state.crypto, &payload)
+                            .map_err(|error| internal(format!("sign download token: {error}")))?;
                         format!("{base_url}/api/v1/blobs/{token}")
                     }
                 };
