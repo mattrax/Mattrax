@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use android_dm_protocol::EnrollmentSessionId;
 use mttx_api::{
-    GET_ANDROID_ENROLL_AUTHORIZE, POST_ANDROID_ENROLL_AUTHORIZE, POST_ANDROID_ENROLL_APPROVE,
-    POST_ANDROID_ENROLL_VERIFY, EnrollPages,
+    EnrollPages, GET_ANDROID_ENROLL_AUTHORIZE, POST_ANDROID_ENROLL_APPROVE,
+    POST_ANDROID_ENROLL_AUTHORIZE, POST_ANDROID_ENROLL_VERIFY,
 };
 use mttx_depot::{EnrollmentSessionRecord, LoginVerify, NewLogin};
 use mttx_domain::{Email, LoginId, Timestamp};
@@ -35,9 +35,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Deterministic one-time authorization code for an enrollment session.
 pub fn enrollment_code(state: &ApiState, session: &EnrollmentSessionId) -> String {
-    let mac = state
-        .crypto
-        .hmac(b"mattrax android enrollment code v1", session.as_str().as_bytes());
+    let mac = state.crypto.hmac(
+        b"mattrax android enrollment code v1",
+        session.as_str().as_bytes(),
+    );
     state_crypto_b64url(&state.crypto, &mac[..16])
 }
 
@@ -143,15 +144,19 @@ fn page(title: &str, body: &str) -> String {
 fn error_page(message: &str) -> String {
     page(
         "Enrollment failed",
-        &format!("<p>{}</p><p class=\"muted\">You can close this window and try again from the Mattrax app.</p>", html_escape(message)),
+        &format!(
+            "<p>{}</p><p class=\"muted\">You can close this window and try again from the Mattrax app.</p>",
+            html_escape(message)
+        ),
     )
 }
 
 fn approval_token(state: &ApiState, session: &str, enroll_state: &str, email: &Email) -> String {
     let message = format!("{session}\0{enroll_state}\0{}", email.as_str());
-    let mac = state
-        .crypto
-        .hmac(b"mattrax android enrollment approval v1", message.as_bytes());
+    let mac = state.crypto.hmac(
+        b"mattrax android enrollment approval v1",
+        message.as_bytes(),
+    );
     format!(
         "{}.{}",
         crypto::SecretCrypto::base64url(email.as_str().as_bytes()),
@@ -179,9 +184,11 @@ fn verify_approval_token(
         return false;
     };
     let message = format!("{session}\0{enroll_state}\0{}", email.as_str());
-    state
-        .crypto
-        .hmac_verify(b"mattrax android enrollment approval v1", message.as_bytes(), &mac)
+    state.crypto.hmac_verify(
+        b"mattrax android enrollment approval v1",
+        message.as_bytes(),
+        &mac,
+    )
 }
 
 async fn load_session(
@@ -215,7 +222,9 @@ async fn load_session(
 
 pub fn pages(state: Arc<ApiState>) -> Group<EnrollPages> {
     Group::<EnrollPages>::new()
-        .annotate(OpenAPI::Description("Android enrollment browser authorization pages."))
+        .annotate(OpenAPI::Description(
+            "Android enrollment browser authorization pages.",
+        ))
         .with(authorize_get(Arc::clone(&state)))
         .with(authorize_post(Arc::clone(&state)))
         .with(verify_post(Arc::clone(&state)))
@@ -403,7 +412,12 @@ fn approve_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
             let payload = req.payload;
             let bytes = match payload.collect().await {
                 Ok(bytes) => bytes,
-                Err(_) => return status_html(StatusCode::BAD_REQUEST, error_page("could not read form body")),
+                Err(_) => {
+                    return status_html(
+                        StatusCode::BAD_REQUEST,
+                        error_page("could not read form body"),
+                    );
+                }
             };
             let fields = match form_parse(&bytes) {
                 Ok(fields) => fields,
@@ -425,7 +439,10 @@ fn approve_post(state: Arc<ApiState>) -> Handled<EnrollPages> {
                 }
             };
             if !verify_approval_token(&state, token, &session, &enroll_state, &email) {
-                return status_html(StatusCode::FORBIDDEN, error_page("the approval token is invalid"));
+                return status_html(
+                    StatusCode::FORBIDDEN,
+                    error_page("the approval token is invalid"),
+                );
             }
             let callback = format!(
                 "mattrax://enroll/callback?v=1&session={}&state={}",
@@ -473,7 +490,10 @@ pub fn verify_browser_code(
     code: &str,
 ) -> Result<(), &'static str> {
     if session.token_sha256.is_some() {
-        if !constant_time_eq(code.as_bytes(), enrollment_code(state, &session.id).as_bytes()) {
+        if !constant_time_eq(
+            code.as_bytes(),
+            enrollment_code(state, &session.id).as_bytes(),
+        ) {
             return Err("invalid authorization code");
         }
         return Ok(());

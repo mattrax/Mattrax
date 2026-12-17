@@ -959,8 +959,11 @@ pub const QUEUE_DEVICE_UNENROLL: Endpoint<
     response::Ok<DeviceDetail>,
     (),
     Devices,
-> = Endpoint::post("queueDeviceUnenroll", "/tenants/:tenant/devices/:device/unenroll")
-    .annotate(OpenAPI::Summary("Queue a server-initiated unenroll"));
+> = Endpoint::post(
+    "queueDeviceUnenroll",
+    "/tenants/:tenant/devices/:device/unenroll",
+)
+.annotate(OpenAPI::Summary("Queue a server-initiated unenroll"));
 
 /// `POST /tenants/{tenant}/devices/{device}/unenroll/cancel`.
 pub const CANCEL_DEVICE_UNENROLL: Endpoint<
@@ -972,7 +975,9 @@ pub const CANCEL_DEVICE_UNENROLL: Endpoint<
     "cancelDeviceUnenroll",
     "/tenants/:tenant/devices/:device/unenroll/cancel",
 )
-.annotate(OpenAPI::Summary("Cancel a pending unenroll before delivery"));
+.annotate(OpenAPI::Summary(
+    "Cancel a pending unenroll before delivery",
+));
 
 /// `PUT /tenants/{tenant}/devices/{device}/user-unenroll`.
 pub const SET_DEVICE_USER_UNENROLL: Endpoint<
@@ -984,7 +989,9 @@ pub const SET_DEVICE_USER_UNENROLL: Endpoint<
     "setDeviceUserUnenroll",
     "/tenants/:tenant/devices/:device/user-unenroll",
 )
-.annotate(OpenAPI::Summary("Set whether the user may unenroll this device"));
+.annotate(OpenAPI::Summary(
+    "Set whether the user may unenroll this device",
+));
 
 /// `POST /tenants/{tenant}/enrollments/android`.
 pub const CREATE_ANDROID_ENROLLMENT: Endpoint<

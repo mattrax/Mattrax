@@ -15,13 +15,13 @@ use mttx_domain::{TenantId, Timestamp};
 use mttx_storage::Storage;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
-    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
-    SanType, SerialNumber,
+    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    PKCS_ECDSA_P256_SHA256, SanType, SerialNumber,
 };
 use rustls::RootCertStore;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Sha256Digest};
 use time::OffsetDateTime;
@@ -302,8 +302,8 @@ impl Pki {
         else {
             return Err(PkiError::new(format!("PKI key blob '{key}' is missing")));
         };
-        let encoded = String::from_utf8(bytes)
-            .map_err(|_| PkiError::new("PKI key blob is not UTF-8"))?;
+        let encoded =
+            String::from_utf8(bytes).map_err(|_| PkiError::new("PKI key blob is not UTF-8"))?;
         let pem = self
             .crypto
             .decrypt_bytes(purpose, &encoded)
@@ -351,7 +351,8 @@ impl Pki {
         let spki_pin = certificate_spki_pin(der)?;
         let storage_key = format!("pki/root/{key_id}.key.enc");
         let purpose = format!("mattrax pki root {key_id}");
-        self.store_key(&storage_key, &purpose, &key.serialize_pem()).await?;
+        self.store_key(&storage_key, &purpose, &key.serialize_pem())
+            .await?;
         let state = RootState {
             generation: 1,
             key_id,
@@ -360,8 +361,11 @@ impl Pki {
             created_at: from_dt(now),
             not_after: from_dt(params.not_after),
         };
-        self.state_put(ROOT_STATE_KEY, &serde_json::to_string(&state).unwrap_or_default())
-            .await?;
+        self.state_put(
+            ROOT_STATE_KEY,
+            &serde_json::to_string(&state).unwrap_or_default(),
+        )
+        .await?;
         Ok(state)
     }
 
@@ -401,7 +405,9 @@ impl Pki {
             if let Some(state) = self.tenant_issuer_state(tenant).await? {
                 return Ok(state.current);
             }
-            return Err(PkiError::new("another replica is generating the tenant issuer"));
+            return Err(PkiError::new(
+                "another replica is generating the tenant issuer",
+            ));
         };
         // Re-check after acquiring the lease.
         let existing = self.tenant_issuer_state(tenant).await?;
@@ -443,7 +449,8 @@ impl Pki {
         let key_id = format!("{issuer_id}-key");
         let storage_key = format!("tenants/{tenant}/pki/issuers/{key_id}.key.enc");
         let purpose = format!("mattrax pki issuer {tenant} {key_id}");
-        self.store_key(&storage_key, &purpose, &key.serialize_pem()).await?;
+        self.store_key(&storage_key, &purpose, &key.serialize_pem())
+            .await?;
         let current = IssuerState {
             tenant_id: tenant.clone(),
             issuer_id,
@@ -485,7 +492,10 @@ impl Pki {
         }
     }
 
-    async fn tenant_issuer(&self, tenant: &TenantId) -> PkiResult<(IssuerState, Issuer<'static, KeyPair>)> {
+    async fn tenant_issuer(
+        &self,
+        tenant: &TenantId,
+    ) -> PkiResult<(IssuerState, Issuer<'static, KeyPair>)> {
         let issuer = self.ensure_tenant_issuer(tenant).await?;
         let purpose = format!("mattrax pki issuer {tenant} {}", issuer.key_id);
         let key = self.load_key(&issuer.key_storage_key, &purpose).await?;
@@ -507,7 +517,9 @@ impl Pki {
             if let Some(state) = self.server_certificate_state().await? {
                 return Ok(state);
             }
-            return Err(PkiError::new("another replica is rotating the server certificate"));
+            return Err(PkiError::new(
+                "another replica is rotating the server certificate",
+            ));
         };
         if let Some(state) = self.server_certificate_state().await? {
             let renew_at = state.issued_at.add_days(SERVER_RENEW_AFTER_DAYS);
@@ -523,7 +535,10 @@ impl Pki {
         let mut dn = DistinguishedName::new();
         dn.push(
             DnType::CommonName,
-            self.hostnames.first().map(String::as_str).unwrap_or("localhost"),
+            self.hostnames
+                .first()
+                .map(String::as_str)
+                .unwrap_or("localhost"),
         );
         params.distinguished_name = dn;
         params.is_ca = IsCa::NoCa;
@@ -537,12 +552,9 @@ impl Pki {
             if let Ok(ip) = hostname.parse::<std::net::IpAddr>() {
                 sans.push(SanType::IpAddress(ip));
             } else {
-                sans.push(SanType::DnsName(
-                    hostname
-                        .clone()
-                        .try_into()
-                        .map_err(|error| PkiError::new(format!("invalid server hostname: {error}")))?,
-                ));
+                sans.push(SanType::DnsName(hostname.clone().try_into().map_err(
+                    |error| PkiError::new(format!("invalid server hostname: {error}")),
+                )?));
             }
         }
         params.subject_alt_names = sans;
@@ -553,7 +565,8 @@ impl Pki {
         let key_id = format!("server-{}", ulid::Ulid::new());
         let storage_key = format!("pki/server/{key_id}.key.enc");
         let purpose = format!("mattrax pki server {key_id}");
-        self.store_key(&storage_key, &purpose, &key.serialize_pem()).await?;
+        self.store_key(&storage_key, &purpose, &key.serialize_pem())
+            .await?;
         let generation = self
             .server_certificate_state()
             .await?
@@ -566,8 +579,11 @@ impl Pki {
             issued_at: from_dt(now),
             expires_at: from_dt(params.not_after),
         };
-        self.state_put(SERVER_STATE_KEY, &serde_json::to_string(&state).unwrap_or_default())
-            .await?;
+        self.state_put(
+            SERVER_STATE_KEY,
+            &serde_json::to_string(&state).unwrap_or_default(),
+        )
+        .await?;
         Ok(state)
     }
 
@@ -589,8 +605,9 @@ impl Pki {
         pending: bool,
     ) -> PkiResult<NewIssuedCertificate> {
         let (issuer_state, issuer) = self.tenant_issuer(tenant).await?;
-        let csr = CertificateSigningRequestParams::from_der(&csr_der.to_vec().into())
-            .map_err(|error| PkiError::new(format!("invalid certificate signing request: {error}")))?;
+        let csr = CertificateSigningRequestParams::from_der(&csr_der.to_vec().into()).map_err(
+            |error| PkiError::new(format!("invalid certificate signing request: {error}")),
+        )?;
         let csr_pin = csr_spki_pin(csr_der)?;
         let now = now_dt();
         let serial_bytes = random_bytes::<16>();
@@ -653,7 +670,13 @@ impl Pki {
             .load_key(&format!("pki/server/{}.key.enc", server.key_id), &purpose)
             .await?;
         let key_der_bytes = pem_to_der(&key_pem.serialize_pem())?;
-        let cert_chain: Vec<CertificateDer<'static>> = vec![cert_der_from_pem(&server.cert_pem)?];
+        // The chain includes the root CA so a device enrolling with only a root
+        // SPKI pin can validate the server chain and capture the root
+        // certificate, as described by the bootstrap discovery flow.
+        let cert_chain: Vec<CertificateDer<'static>> = vec![
+            cert_der_from_pem(&server.cert_pem)?,
+            cert_der_from_pem(&root.cert_pem)?,
+        ];
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der_bytes));
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = RootCertStore::empty();
@@ -662,10 +685,11 @@ impl Pki {
             .map_err(|error| PkiError::new(format!("load root trust anchor: {error}")))?;
         let roots = Arc::new(roots);
 
-        let normal_verifier = WebPkiClientVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
-            .allow_unauthenticated()
-            .build()
-            .map_err(|error| PkiError::new(format!("build client verifier: {error}")))?;
+        let normal_verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
+                .allow_unauthenticated()
+                .build()
+                .map_err(|error| PkiError::new(format!("build client verifier: {error}")))?;
         let normal = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
             .map_err(|error| PkiError::new(format!("protocol versions: {error}")))?

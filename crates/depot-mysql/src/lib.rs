@@ -941,6 +941,21 @@ impl Depot for MysqlDepot {
         row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
+    async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
+        const OP: &str = "list active tenants";
+        let rows: Vec<TenantRow> = sqlx::query_as(
+            "SELECT id, name, created_at, active_version, deleted_at
+             FROM tenants WHERE deleted_at IS NULL
+             ORDER BY created_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.into_iter()
+            .map(|row| tenant_from_row(row, OP))
+            .collect()
+    }
+
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant";
         let row: Option<TenantRow> = sqlx::query_as(

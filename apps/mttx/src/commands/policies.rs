@@ -1,8 +1,8 @@
 //! `mttx policies ...`: portable policy documents and idempotent apply.
 
-use lexopt::prelude::*;
 use super::{Action, Command, stub};
 use crate::error::{Error, Reported, Usage};
+use lexopt::prelude::*;
 
 pub const COMMAND: Command = Command {
     name: "policies",
@@ -101,7 +101,10 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
         Err(issues) => {
             let mut message = String::new();
             for issue in issues {
-                message.push_str(&format!("{} {}: {}\n", issue.code, issue.pointer, issue.message));
+                message.push_str(&format!(
+                    "{} {}: {}\n",
+                    issue.code, issue.pointer, issue.message
+                ));
             }
             Err(Reported(message).into())
         }

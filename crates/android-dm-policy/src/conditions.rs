@@ -95,7 +95,8 @@ impl VersionConstraint {
                 .or_else(|| clause.split_once(" - "))
                 .or_else(|| split_dash_range(clause))
             {
-                let start = Version::parse(start).ok_or_else(|| format!("invalid version '{start}'"))?;
+                let start =
+                    Version::parse(start).ok_or_else(|| format!("invalid version '{start}'"))?;
                 let end = Version::parse(end).ok_or_else(|| format!("invalid version '{end}'"))?;
                 if start > end {
                     return Err(format!("range '{clause}' is empty"));
@@ -343,8 +344,9 @@ impl Conditions {
                     }
                     _ => constraints.push(FactConstraint::Unsupported {
                         fact: fact.clone(),
-                        reason: "management_mode must be work_profile, device_owner or a list of them"
-                            .to_owned(),
+                        reason:
+                            "management_mode must be work_profile, device_owner or a list of them"
+                                .to_owned(),
                     }),
                 },
                 "capabilities" | "requires_capabilities" => match parse_capabilities(value) {
@@ -358,7 +360,8 @@ impl Conditions {
                     }
                     None => constraints.push(FactConstraint::Unsupported {
                         fact: fact.clone(),
-                        reason: "capabilities must be a capability name or list of names".to_owned(),
+                        reason: "capabilities must be a capability name or list of names"
+                            .to_owned(),
                     }),
                 },
                 other if other.starts_with("has_") || other.starts_with("is_") => {
@@ -572,4 +575,3 @@ fn parse_capabilities(value: &Value) -> Option<Vec<String>> {
         _ => None,
     }
 }
-

@@ -23,9 +23,9 @@ pub use android::{
     EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
     NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
 };
+use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
-use android_dm_declarations::PolicyId;
 
 /// Metadata about an API token.
 ///
@@ -64,6 +64,10 @@ pub trait Depot: Send + Sync {
     async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
     /// Active tenant by id, regardless of account membership.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Every active tenant, for background PKI and maintenance workers.
+    async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
+        Err(unsupported("tenant list active"))
+    }
     async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
     async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
@@ -195,11 +199,7 @@ pub trait Depot: Send + Sync {
     }
 
     /// Store an immutable manifest keyed by its token.
-    async fn manifest_put(
-        &self,
-        tenant: &TenantId,
-        manifest: &Manifest,
-    ) -> Result<(), Error> {
+    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
         let _ = (tenant, manifest);
         Err(unsupported("manifest put"))
     }
@@ -266,10 +266,7 @@ pub trait Depot: Send + Sync {
         Err(unsupported("enrollment token get"))
     }
 
-    async fn enrollment_session_create(
-        &self,
-        session: NewEnrollmentSession,
-    ) -> Result<(), Error> {
+    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
         let _ = session;
         Err(unsupported("enrollment session create"))
     }
@@ -459,12 +456,7 @@ pub trait Depot: Send + Sync {
         Err(unsupported("pki state get"))
     }
 
-    async fn pki_state_put(
-        &self,
-        key: &str,
-        value: &str,
-        now: Timestamp,
-    ) -> Result<(), Error> {
+    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
         let _ = (key, value, now);
         Err(unsupported("pki state put"))
     }
@@ -502,7 +494,10 @@ pub trait Depot: Send + Sync {
 fn unsupported(operation: &'static str) -> Error {
     Error::backend(
         operation,
-        std::io::Error::new(std::io::ErrorKind::Unsupported, "depot backend does not implement this operation"),
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "depot backend does not implement this operation",
+        ),
     )
 }
 

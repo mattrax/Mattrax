@@ -4,10 +4,9 @@ use std::sync::Arc;
 
 use android_dm_policy::{Conditions, PolicyDocument, PolicyPayload, PolicyPlatform};
 use android_dm_protocol::{
-    ConfirmCertificateRequest, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
-    EnrollmentStartRequest, EnrollmentStartResponse, RenewCertificateRequest,
-    RenewCertificateResponse, SyncRequest, SyncResponse, ManifestChange,
-    CommandOutcome, CommandAck,
+    CommandAck, CommandOutcome, ConfirmCertificateRequest, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange,
+    RenewCertificateRequest, RenewCertificateResponse, SyncRequest, SyncResponse,
 };
 use base64::Engine as _;
 use bytes::Bytes;
@@ -85,7 +84,10 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
         payload: PolicyPayload {
             settings: std::collections::BTreeMap::from([
                 ("cameraDisabled".to_owned(), serde_json::Value::Bool(true)),
-                ("statusBarDisabled".to_owned(), serde_json::Value::Bool(true)),
+                (
+                    "statusBarDisabled".to_owned(),
+                    serde_json::Value::Bool(true),
+                ),
                 (
                     "encryptionPolicy".to_owned(),
                     serde_json::Value::String("ENABLED".to_owned()),
@@ -122,7 +124,9 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
                 files: vec![],
                 accounts: vec![],
             },
-            &Actor::Account { email: owner.clone() },
+            &Actor::Account {
+                email: owner.clone(),
+            },
         )
         .await
         .unwrap();
@@ -159,7 +163,9 @@ fn pem_to_der(pem: &str) -> Vec<u8> {
         .filter(|line| !line.starts_with("-----"))
         .collect::<Vec<_>>()
         .join("");
-    base64::engine::general_purpose::STANDARD.decode(body.trim()).unwrap()
+    base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .unwrap()
 }
 
 fn leaf_der(chain_pem: &str) -> Vec<u8> {
@@ -178,7 +184,11 @@ fn b64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn http_json<T: serde::Serialize>(method: Method, path: &str, body: &T) -> (Method, http::Uri, http::HeaderMap, Bytes) {
+fn http_json<T: serde::Serialize>(
+    method: Method,
+    path: &str,
+    body: &T,
+) -> (Method, http::Uri, http::HeaderMap, Bytes) {
     let mut headers = http::HeaderMap::new();
     headers.insert(
         http::header::CONTENT_TYPE,
@@ -207,8 +217,12 @@ async fn call<T: serde::de::DeserializeOwned>(
         .await
         .unwrap()
         .to_bytes();
-    let value = serde_json::from_slice(&collected)
-        .unwrap_or_else(|error| panic!("invalid JSON ({status}): {error}: {}", String::from_utf8_lossy(&collected)));
+    let value = serde_json::from_slice(&collected).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON ({status}): {error}: {}",
+            String::from_utf8_lossy(&collected)
+        )
+    });
     (status, value)
 }
 
@@ -230,9 +244,10 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     let (state, tenant) = setup().await;
 
     // Discovery
-    let discovery_uri: http::Uri = "https://mdm.test/.well-known/mattrax-android-enrollment?domain=acme.example"
-        .parse()
-        .unwrap();
+    let discovery_uri: http::Uri =
+        "https://mdm.test/.well-known/mattrax-android-enrollment?domain=acme.example"
+            .parse()
+            .unwrap();
     let headers = http::HeaderMap::new();
     let response = handle_request(
         &state,
@@ -288,7 +303,10 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let code = start_response.code.clone().expect("token flow returns code");
+    let code = start_response
+        .code
+        .clone()
+        .expect("token flow returns code");
 
     // Repeating start with the same token and key is idempotent.
     let (_, repeat): (StatusCode, EnrollmentStartResponse) = call(
@@ -312,19 +330,28 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
         ListenerKind::Normal,
         None,
         Method::POST,
-        &format!("/mdm/v1/enroll/sessions/{}/complete", start_response.session_id),
+        &format!(
+            "/mdm/v1/enroll/sessions/{}/complete",
+            start_response.session_id
+        ),
         &complete,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(enrolled.tenant_id, tenant);
-    assert_eq!(enrolled.mode, android_dm_policy::ManagementMode::DeviceOwner);
+    assert_eq!(
+        enrolled.mode,
+        android_dm_policy::ManagementMode::DeviceOwner
+    );
     let (_, repeated): (StatusCode, EnrollmentCompleteResponse) = call(
         &state,
         ListenerKind::Normal,
         None,
         Method::POST,
-        &format!("/mdm/v1/enroll/sessions/{}/complete", start_response.session_id),
+        &format!(
+            "/mdm/v1/enroll/sessions/{}/complete",
+            start_response.session_id
+        ),
         &complete,
     )
     .await;
@@ -521,7 +548,10 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
         .device_queue_unenroll(&tenant, &device_id, false, Timestamp::now())
         .await
         .unwrap();
-    assert!(matches!(queued, mttx_depot::UnenrollQueueOutcome::Queued(_)));
+    assert!(matches!(
+        queued,
+        mttx_depot::UnenrollQueueOutcome::Queued(_)
+    ));
     let (_, sync4): (StatusCode, SyncResponse) = call(
         &state,
         ListenerKind::Normal,
@@ -732,7 +762,10 @@ async fn email_discovery_enrollment_requires_approval_and_browser_code() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(enrolled.tenant_id, tenant);
-    assert_eq!(enrolled.mode, android_dm_policy::ManagementMode::WorkProfile);
+    assert_eq!(
+        enrolled.mode,
+        android_dm_policy::ManagementMode::WorkProfile
+    );
 
     // A second email start for an unknown domain is refused.
     let mut unknown = start;

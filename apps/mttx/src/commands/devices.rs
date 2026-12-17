@@ -61,7 +61,10 @@ fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
     match value {
         "device_owner" | "device-owner" | "owner" => Ok(DeviceMode::DeviceOwner),
         "work_profile" | "work-profile" | "profile" => Ok(DeviceMode::WorkProfile),
-        other => Err(Usage::new(format!("unknown mode '{other}'; expected device_owner or work_profile")).into()),
+        other => Err(Usage::new(format!(
+            "unknown mode '{other}'; expected device_owner or work_profile"
+        ))
+        .into()),
     }
 }
 
@@ -141,13 +144,12 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 .last_check_in_at
                 .map(|at| at.to_string())
                 .unwrap_or_else(|| "never".to_owned());
-            let state_label = if !device.pending_commands.is_empty()
-                && device.unenroll_delivered_at.is_none()
-            {
-                "unenroll pending"
-            } else {
-                state_text(device.state)
-            };
+            let state_label =
+                if !device.pending_commands.is_empty() && device.unenroll_delivered_at.is_none() {
+                    "unenroll pending"
+                } else {
+                    state_text(device.state)
+                };
             println!(
                 "{:<32} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
                 device.id,
@@ -155,7 +157,11 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 state_label,
                 check_in,
                 if device.converged { "yes" } else { "no" },
-                if device.user_unenroll_allowed { "allowed" } else { "server-only" },
+                if device.user_unenroll_allowed {
+                    "allowed"
+                } else {
+                    "server-only"
+                },
                 device.last_error.clone().unwrap_or_default(),
             );
         }
@@ -181,7 +187,11 @@ fn print_detail(device: &DeviceDetail) {
     );
     println!(
         "Converged: {}",
-        if device.summary.converged { "yes" } else { "no" }
+        if device.summary.converged {
+            "yes"
+        } else {
+            "no"
+        }
     );
     println!(
         "Reported manifest: {}",
@@ -216,10 +226,26 @@ fn print_detail(device: &DeviceDetail) {
     {
         println!(
             "Unenroll: requested {}, delivered {}, acknowledged {}, completed {}",
-            device.summary.unenroll_requested_at.map(|at| at.to_string()).unwrap_or_else(|| "-".to_owned()),
-            device.summary.unenroll_delivered_at.map(|at| at.to_string()).unwrap_or_else(|| "-".to_owned()),
-            device.summary.unenroll_acknowledged_at.map(|at| at.to_string()).unwrap_or_else(|| "-".to_owned()),
-            device.summary.unenroll_completed_at.map(|at| at.to_string()).unwrap_or_else(|| "-".to_owned()),
+            device
+                .summary
+                .unenroll_requested_at
+                .map(|at| at.to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            device
+                .summary
+                .unenroll_delivered_at
+                .map(|at| at.to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            device
+                .summary
+                .unenroll_acknowledged_at
+                .map(|at| at.to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            device
+                .summary
+                .unenroll_completed_at
+                .map(|at| at.to_string())
+                .unwrap_or_else(|| "-".to_owned()),
         );
         if device.summary.unenroll_factory_reset {
             println!("Unenroll will request factory reset.");
@@ -233,13 +259,21 @@ fn print_detail(device: &DeviceDetail) {
     }
     println!(
         "Facts: android {}, sdk {}, mode {}, capabilities {}",
-        device.facts.os_version.clone().unwrap_or_else(|| "?".to_owned()),
+        device
+            .facts
+            .os_version
+            .clone()
+            .unwrap_or_else(|| "?".to_owned()),
         device
             .facts
             .sdk_int
             .map(|sdk| sdk.to_string())
             .unwrap_or_else(|| "?".to_owned()),
-        device.facts.management_mode.clone().unwrap_or_else(|| "?".to_owned()),
+        device
+            .facts
+            .management_mode
+            .clone()
+            .unwrap_or_else(|| "?".to_owned()),
         if device.facts.capabilities.is_empty() {
             "none".to_owned()
         } else {
@@ -252,7 +286,9 @@ fn print_detail(device: &DeviceDetail) {
             cert.certificate_id,
             cert.serial,
             cert.expires_at,
-            cert.pending_certificate_id.clone().unwrap_or_else(|| "none".to_owned())
+            cert.pending_certificate_id
+                .clone()
+                .unwrap_or_else(|| "none".to_owned())
         );
     }
     if !device.declarations.is_empty() {
@@ -264,7 +300,10 @@ fn print_detail(device: &DeviceDetail) {
                 .map(|error| format!(" ({error})"))
                 .unwrap_or_default();
             let short_token: String = declaration.token.chars().take(12).collect();
-            println!("  {} {} {}{}", declaration.id, declaration.state, short_token, error);
+            println!(
+                "  {} {} {}{}",
+                declaration.id, declaration.state, short_token, error
+            );
         }
     }
 }
@@ -391,7 +430,9 @@ fn user_unenroll(parser: &mut lexopt::Parser, action: &'static Action) -> Result
         if device.summary.user_unenroll_allowed {
             println!("User-initiated unenroll is allowed for {id}.");
         } else {
-            println!("User-initiated unenroll is disabled for {id}; only the server can unenroll it.");
+            println!(
+                "User-initiated unenroll is disabled for {id}; only the server can unenroll it."
+            );
         }
         Ok::<(), Error>(())
     })

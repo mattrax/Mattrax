@@ -37,12 +37,27 @@ pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
             eprintln!("android pki: could not ensure server certificate: {error}");
         }
     }
-    // Tenant issuer rotation is also checked lazily when a certificate is
-    // issued. The cleanup below bounds expired enrollments, pending
-    // certificates and old manifests and finishes unconfirmed unenrolls.
+    // Renew tenant issuing CAs before two thirds of their life while old
+    // issuers remain in history until their last leaf expires.
+    match state.depot.tenant_list_active().await {
+        Ok(tenants) => {
+            for tenant in tenants {
+                if let Err(error) = state.pki.ensure_tenant_issuer(&tenant.id).await {
+                    eprintln!(
+                        "android pki: could not ensure issuer for {}: {error}",
+                        tenant.id
+                    );
+                }
+            }
+        }
+        Err(error) => eprintln!("android pki: could not list tenants for issuer renewal: {error}"),
+    }
+    // The cleanup below bounds expired enrollments, pending certificates and
+    // old manifests and finishes unconfirmed unenrolls.
     let now = Timestamp::now();
     let pending_cutoff = now.add_days(-PENDING_CERT_CUTOFF_DAYS);
-    let unenroll_cutoff = now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
+    let unenroll_cutoff =
+        now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
     match state
         .depot
         .android_cleanup(now, pending_cutoff, unenroll_cutoff)

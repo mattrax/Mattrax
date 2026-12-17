@@ -5,8 +5,8 @@ use std::sync::Arc;
 use ruse::Router;
 
 pub mod android_admin;
-pub mod android_pages;
 pub mod android_deploy;
+pub mod android_pages;
 pub mod auth;
 pub mod blob_token;
 pub mod crypto;
@@ -16,14 +16,14 @@ pub mod handlers_files;
 pub mod handlers_secrets;
 pub mod handlers_tenants;
 pub mod login;
-pub mod management;
 pub mod mail;
+pub mod management;
 pub mod oidc;
 pub mod pki;
 pub mod purge;
 pub mod state;
-pub mod worker;
 pub mod system;
+pub mod worker;
 
 pub use crypto::SecretCrypto;
 pub use state::ApiState;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use android_dm_declarations::DeclarationState;
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{DiscoveryDocument, DeviceId, EnrollmentSessionId};
+use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_UNENROLL, CREATE_ANDROID_ENROLLMENT, DeclarationReport, DeviceDetail,
     DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary, Enrollment,
@@ -25,7 +25,9 @@ use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
     Group::<Devices>::new()
-        .annotate(OpenAPI::Description("Managed Android devices and device actions."))
+        .annotate(OpenAPI::Description(
+            "Managed Android devices and device actions.",
+        ))
         .with(list_devices(Arc::clone(&state)))
         .with(get_device(Arc::clone(&state)))
         .with(queue_unenroll(Arc::clone(&state)))
@@ -101,7 +103,11 @@ fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
 }
 
 fn pending_commands(device: &DeviceRecord) -> Vec<String> {
-    match (&device.unenroll_command_id, device.unenroll_completed_at, device.unenroll_cancelled_at) {
+    match (
+        &device.unenroll_command_id,
+        device.unenroll_completed_at,
+        device.unenroll_cancelled_at,
+    ) {
         (Some(id), None, None) => vec![id.to_string()],
         _ => Vec::new(),
     }
@@ -151,7 +157,10 @@ fn detail(
     let facts = DeviceFactsReport {
         os_version: device.facts.os_version.clone(),
         sdk_int: device.facts.sdk_int,
-        management_mode: device.facts.management_mode.map(|mode| mode.as_str().to_owned()),
+        management_mode: device
+            .facts
+            .management_mode
+            .map(|mode| mode.as_str().to_owned()),
         capabilities: device.facts.capabilities.iter().cloned().collect(),
     };
     let certificate = certificate.map(|cert| mttx_api::DeviceCertificateInfo {
@@ -161,7 +170,10 @@ fn detail(
         expires_at: cert.expires_at,
         revoked_at: cert.revoked_at,
         retired_at: cert.retired_at,
-        pending_certificate_id: device.pending_certificate_id.as_ref().map(ToString::to_string),
+        pending_certificate_id: device
+            .pending_certificate_id
+            .as_ref()
+            .map(ToString::to_string),
     });
     DeviceDetail {
         summary: summary(device, desired_manifest),
@@ -216,14 +228,13 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
             let tenant = req.path.tenant.clone();
             let query = req.query;
             let limit = query.limit.unwrap_or(20).clamp(1, 100);
-            let cursor = match query.cursor.clone() {
-                Some(cursor) => {
-                    Some(cursor.parse::<DeviceId>().map_err(|error| {
+            let cursor =
+                match query.cursor.clone() {
+                    Some(cursor) => Some(cursor.parse::<DeviceId>().map_err(|error| {
                         problem(StatusCode::BAD_REQUEST, "invalid-cursor", error)
-                    })?)
-                }
-                None => None,
-            };
+                    })?),
+                    None => None,
+                };
             let filter = DeviceFilter {
                 mode: query.mode.map(mode_from_wire),
                 state: query.state.map(state_from_wire),
@@ -231,7 +242,11 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                 limit,
                 cursor,
             };
-            let page = state.depot.device_list(&tenant, filter).await.map_err(internal)?;
+            let page = state
+                .depot
+                .device_list(&tenant, filter)
+                .await
+                .map_err(internal)?;
             let desired = desired_manifest_token(&state, &tenant).await?;
             let items = page
                 .items
@@ -255,8 +270,17 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
                 .await?;
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            let Some(device) = state.depot.device_get(&tenant, &id).await.map_err(internal)? else {
-                return Err(problem(StatusCode::NOT_FOUND, "device-not-found", "device not found"));
+            let Some(device) = state
+                .depot
+                .device_get(&tenant, &id)
+                .await
+                .map_err(internal)?
+            else {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "device-not-found",
+                    "device not found",
+                ));
             };
             Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
         }
@@ -279,7 +303,8 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .map_err(internal)?
             {
-                UnenrollQueueOutcome::Queued(device) | UnenrollQueueOutcome::AlreadyQueued(device) => {
+                UnenrollQueueOutcome::Queued(device)
+                | UnenrollQueueOutcome::AlreadyQueued(device) => {
                     Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
                 }
                 UnenrollQueueOutcome::NotFound => Err(problem(
@@ -292,7 +317,11 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                         "device cannot be unenrolled from state '{}'",
                         state_to_wire(device.state).as_str()
                     );
-                    Err(problem(StatusCode::CONFLICT, "invalid-device-state", message))
+                    Err(problem(
+                        StatusCode::CONFLICT,
+                        "invalid-device-state",
+                        message,
+                    ))
                 }
             }
         }
@@ -343,12 +372,15 @@ fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                         || device.unenroll_acknowledged_at.is_some()
                         || device.unenroll_completed_at.is_some()
                     {
-                        "the unenroll command has already been delivered to the device"
-                            .to_owned()
+                        "the unenroll command has already been delivered to the device".to_owned()
                     } else {
                         "there is no pending unenroll command for this device".to_owned()
                     };
-                    Err(problem(StatusCode::CONFLICT, "unenroll-not-cancellable", message))
+                    Err(problem(
+                        StatusCode::CONFLICT,
+                        "unenroll-not-cancellable",
+                        message,
+                    ))
                 }
             }
         }
@@ -371,7 +403,11 @@ fn set_user_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .map_err(internal)?
             else {
-                return Err(problem(StatusCode::NOT_FOUND, "device-not-found", "device not found"));
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "device-not-found",
+                    "device not found",
+                ));
             };
             Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
         }
@@ -386,7 +422,13 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                 .authenticate_tenant(&req.raw().headers, &req.path.tenant)
                 .await?;
             let tenant = req.path.tenant.clone();
-            if state.depot.tenant_get(&tenant).await.map_err(internal)?.is_none() {
+            if state
+                .depot
+                .tenant_get(&tenant)
+                .await
+                .map_err(internal)?
+                .is_none()
+            {
                 return Err(tenant_not_found());
             }
             let mode = req
@@ -468,7 +510,12 @@ pub async fn discovery_document_for(
             "domain must be a valid host name",
         ));
     };
-    let Some(tenant) = state.depot.tenant_find_by_domain(&domain).await.map_err(internal)? else {
+    let Some(tenant) = state
+        .depot
+        .tenant_find_by_domain(&domain)
+        .await
+        .map_err(internal)?
+    else {
         return Err(problem(
             StatusCode::NOT_FOUND,
             "tenant-not-found",

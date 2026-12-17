@@ -16,8 +16,10 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
+use crate::android_deploy::{
+    prepare_android_compilation, store_android_compilation, sync_tenant_domain,
+};
 use crate::auth::{internal, invalid_config, problem, tenant_not_found};
-use crate::android_deploy::{prepare_android_compilation, store_android_compilation, sync_tenant_domain};
 use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {

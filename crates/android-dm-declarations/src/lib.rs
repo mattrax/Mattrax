@@ -117,16 +117,17 @@ pub enum Declaration {
 
 impl Declaration {
     /// Construct a configuration declaration and compute its token.
-    pub fn configuration(
-        id: DeclarationId,
-        settings: BTreeMap<String, SettingValue>,
-    ) -> Self {
+    pub fn configuration(id: DeclarationId, settings: BTreeMap<String, SettingValue>) -> Self {
         let token = hash_declaration_content(&serde_json::json!({
             "kind": "configuration",
             "id": id,
             "settings": settings,
         }));
-        Self::Configuration { id, token, settings }
+        Self::Configuration {
+            id,
+            token,
+            settings,
+        }
     }
 
     /// Construct an activation declaration and compute its token.
@@ -141,7 +142,12 @@ impl Declaration {
             "conditions": conditions,
             "targets": targets,
         }));
-        Self::Activation { id, token, conditions, targets }
+        Self::Activation {
+            id,
+            token,
+            conditions,
+            targets,
+        }
     }
 
     /// Construct a management declaration and compute its token.
@@ -156,7 +162,12 @@ impl Declaration {
             "conditions": conditions,
             "settings": settings,
         }));
-        Self::Management { id, token, conditions, settings }
+        Self::Management {
+            id,
+            token,
+            conditions,
+            settings,
+        }
     }
 
     pub fn id(&self) -> &DeclarationId {
@@ -376,16 +387,14 @@ impl Manifest {
         declarations.sort();
         declarations.dedup_by(|a, b| a.id == b.id && a.token == b.token);
         let token = hash_manifest(&declarations);
-        Self { token, declarations }
+        Self {
+            token,
+            declarations,
+        }
     }
 
     pub fn from_declarations(declarations: &[Declaration]) -> Self {
-        Self::new(
-            declarations
-                .iter()
-                .map(Declaration::reference)
-                .collect(),
-        )
+        Self::new(declarations.iter().map(Declaration::reference).collect())
     }
 
     pub fn contains(&self, reference: &DeclarationRef) -> bool {
@@ -403,7 +412,9 @@ fn hash_manifest(declarations: &[DeclarationRef]) -> ContentToken {
 /// The result of comparing a device's manifest token with the desired one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ManifestSync {
-    Unchanged { token: ContentToken },
+    Unchanged {
+        token: ContentToken,
+    },
     Changed {
         manifest: Manifest,
         declarations: Vec<Declaration>,
@@ -429,8 +440,7 @@ pub fn diff_manifest(
 
     let mut declarations = Vec::new();
     for reference in &desired.declarations {
-        let unchanged = device_manifest
-            .is_some_and(|device| device.contains(reference));
+        let unchanged = device_manifest.is_some_and(|device| device.contains(reference));
         if unchanged {
             continue;
         }
@@ -550,9 +560,7 @@ pub fn evaluate_declarations(declarations: &[Declaration], facts: &DeviceFacts) 
                         }
                         ActivationResult::Inactive => DeclarationState::Inactive,
                         ActivationResult::Unsupported(reason) => {
-                            evaluation
-                                .unsupported
-                                .push((id.clone(), reason.clone()));
+                            evaluation.unsupported.push((id.clone(), reason.clone()));
                             DeclarationState::Unsupported { reason }
                         }
                     };
@@ -612,9 +620,7 @@ pub fn evaluate_declarations(declarations: &[Declaration], facts: &DeviceFacts) 
                         );
                     }
                     ActivationResult::Unsupported(reason) => {
-                        evaluation
-                            .unsupported
-                            .push((id.clone(), reason.clone()));
+                        evaluation.unsupported.push((id.clone(), reason.clone()));
                         statuses.insert(
                             id.clone(),
                             DeclarationStatus {
@@ -723,8 +729,16 @@ mod tests {
     #[test]
     fn tokens_change_but_identifiers_do_not() {
         let id = PolicyId::parse("pol_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-        let a = compile_policy(id.clone(), "p", &validated(&[("cameraDisabled", Value::Bool(true))], None));
-        let b = compile_policy(id.clone(), "p", &validated(&[("cameraDisabled", Value::Bool(false))], None));
+        let a = compile_policy(
+            id.clone(),
+            "p",
+            &validated(&[("cameraDisabled", Value::Bool(true))], None),
+        );
+        let b = compile_policy(
+            id.clone(),
+            "p",
+            &validated(&[("cameraDisabled", Value::Bool(false))], None),
+        );
         assert_eq!(a.declarations[0].id(), b.declarations[0].id());
         assert_ne!(a.declarations[0].token(), b.declarations[0].token());
         assert_ne!(a.revision, b.revision);
@@ -795,7 +809,10 @@ mod tests {
                     ("passwords.minimumLength", Value::Number(8.into())),
                 ],
                 Some(Conditions {
-                    constraints: BTreeMap::from([("os_version".into(), Value::String("> 10".into()))]),
+                    constraints: BTreeMap::from([(
+                        "os_version".into(),
+                        Value::String("> 10".into()),
+                    )]),
                 }),
             ),
         )])
@@ -812,14 +829,18 @@ mod tests {
             ),
         )])
         .unwrap();
-        let declarations: Vec<Declaration> = a.declarations.into_iter().chain(b.declarations).collect();
+        let declarations: Vec<Declaration> =
+            a.declarations.into_iter().chain(b.declarations).collect();
         let facts = DeviceFacts {
             os_version: Some("14".into()),
             ..DeviceFacts::default()
         };
         let evaluation = evaluate_declarations(&declarations, &facts);
         assert!(!evaluation.settings.is_empty());
-        assert_eq!(evaluation.settings.get("cameraDisabled"), Some(&SettingValue::Bool(true)));
+        assert_eq!(
+            evaluation.settings.get("cameraDisabled"),
+            Some(&SettingValue::Bool(true))
+        );
         assert_eq!(
             evaluation.settings.get("passwords.minimumLength"),
             Some(&SettingValue::UInt(12))
@@ -854,10 +875,12 @@ mod tests {
         let evaluation = evaluate_declarations(&compiled.declarations, &DeviceFacts::default());
         assert!(!evaluation.unsupported.is_empty());
         assert!(evaluation.settings.is_empty());
-        assert!(evaluation.statuses.iter().any(|status| matches!(
-            status.state,
-            DeclarationState::Unsupported { .. }
-        )));
+        assert!(
+            evaluation
+                .statuses
+                .iter()
+                .any(|status| matches!(status.state, DeclarationState::Unsupported { .. }))
+        );
     }
 
     #[test]
@@ -869,9 +892,15 @@ mod tests {
                 id_a,
                 "a".to_owned(),
                 validated(
-                    &[("updates.freezePeriods", serde_json::json!({"start": "01:00"}))],
+                    &[(
+                        "updates.freezePeriods",
+                        serde_json::json!({"start": "01:00"}),
+                    )],
                     Some(Conditions {
-                        constraints: BTreeMap::from([("os_version".into(), Value::String("< 14".into()))]),
+                        constraints: BTreeMap::from([(
+                            "os_version".into(),
+                            Value::String("< 14".into()),
+                        )]),
                     }),
                 ),
             ),
@@ -879,9 +908,15 @@ mod tests {
                 id_b,
                 "b".to_owned(),
                 validated(
-                    &[("updates.freezePeriods", serde_json::json!({"start": "02:00"}))],
+                    &[(
+                        "updates.freezePeriods",
+                        serde_json::json!({"start": "02:00"}),
+                    )],
                     Some(Conditions {
-                        constraints: BTreeMap::from([("os_version".into(), Value::String(">= 14".into()))]),
+                        constraints: BTreeMap::from([(
+                            "os_version".into(),
+                            Value::String(">= 14".into()),
+                        )]),
                     }),
                 ),
             ),
@@ -898,7 +933,10 @@ mod tests {
                 id_a,
                 "a".to_owned(),
                 validated(
-                    &[("updates.freezePeriods", serde_json::json!({"start": "01:00"}))],
+                    &[(
+                        "updates.freezePeriods",
+                        serde_json::json!({"start": "01:00"}),
+                    )],
                     None,
                 ),
             ),
@@ -906,7 +944,10 @@ mod tests {
                 id_b,
                 "b".to_owned(),
                 validated(
-                    &[("updates.freezePeriods", serde_json::json!({"start": "02:00"}))],
+                    &[(
+                        "updates.freezePeriods",
+                        serde_json::json!({"start": "02:00"}),
+                    )],
                     None,
                 ),
             ),

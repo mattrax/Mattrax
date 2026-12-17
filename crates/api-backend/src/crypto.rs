@@ -253,7 +253,9 @@ impl SecretCrypto {
             .decode(encoded)
             .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
         if raw.len() <= NONCE_LEN {
-            return Err(CryptoError::InvalidEnvelope("ciphertext is too short".to_owned()));
+            return Err(CryptoError::InvalidEnvelope(
+                "ciphertext is too short".to_owned(),
+            ));
         }
         let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
         self.cipher()

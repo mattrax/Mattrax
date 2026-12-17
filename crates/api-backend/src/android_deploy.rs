@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use android_dm_declarations::{PolicyId, compile_policy_set};
 use mttx_api::Issue;
 use mttx_config::{AndroidPolicy, ResolvedConfig};
-use mttx_domain::{TenantId, Sha256};
+use mttx_domain::{Sha256, TenantId};
 
 use crate::state::ApiState;
 

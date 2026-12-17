@@ -8,7 +8,9 @@ use lexopt::prelude::*;
 use mttx_api_backend::{ApiState, android_admin, management, purge, router, worker};
 use mttx_depot::Depot;
 use mttx_storage::Storage;
-use ruse::{Body, Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status};
+use ruse::{
+    Body, Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status,
+};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use super::{Command, print_command_help};

@@ -91,6 +91,7 @@ pub async fn run(depot: &dyn Depot) {
     assert!(!depot.kind().is_empty());
 
     test_tenants(depot).await;
+    test_tenant_list_active(depot).await;
     test_tenant_lifecycle(depot).await;
     test_tenant_email_limit_and_owner_token(depot).await;
     test_login(depot).await;
@@ -152,6 +153,27 @@ async fn test_tenants(depot: &dyn Depot) {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
     assert!(ok(depot.tenant_list_for(&other, false).await).is_empty());
+}
+
+async fn test_tenant_list_active(depot: &dyn Depot) {
+    let owner = email("active-list-owner");
+    let id = TenantId::generate();
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: "Active List".to_owned(),
+                created_at: Timestamp::now(),
+            },
+            &owner,
+            None,
+        )
+        .await);
+    let listed = ok(depot.tenant_list_active().await);
+    assert!(listed.iter().any(|tenant| tenant.id == id));
+    ok(depot.tenant_delete(&id, &owner).await);
+    let listed = ok(depot.tenant_list_active().await);
+    assert!(!listed.iter().any(|tenant| tenant.id == id));
 }
 
 async fn test_tenant_lifecycle(depot: &dyn Depot) {

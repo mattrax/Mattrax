@@ -251,7 +251,8 @@ impl Resolver {
             let source = match String::from_utf8(fs::read(&joined).unwrap_or_default()) {
                 Ok(contents) => {
                     if !self.sources.iter().any(|existing| existing.path == joined) {
-                        self.sources.push(SourceFile::new(joined.clone(), contents.clone()));
+                        self.sources
+                            .push(SourceFile::new(joined.clone(), contents.clone()));
                     }
                     let json = joined
                         .extension()
@@ -273,9 +274,10 @@ impl Resolver {
                             if failed {
                                 continue;
                             }
-                            document.id.clone().unwrap_or_else(|| {
-                                raw.trim_start_matches("./").replace('\\', "/")
-                            })
+                            document
+                                .id
+                                .clone()
+                                .unwrap_or_else(|| raw.trim_start_matches("./").replace('\\', "/"))
                         }
                         Err(issue) => {
                             self.diagnostics.push(Diagnostic::new(

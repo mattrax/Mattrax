@@ -8,9 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use android_dm_declarations::{
-    Declaration, DeclarationStatus, Manifest, StatusReport,
-};
+use android_dm_declarations::{Declaration, DeclarationStatus, Manifest, StatusReport};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -127,12 +125,17 @@ impl fmt::Display for EnrollUriError {
         match self {
             Self::NotEnrollUri => write!(f, "not a mattrax://enroll URI"),
             Self::UnsupportedVersion(version) => {
-                write!(f, "unsupported enrollment URI version '{version}'; update the app")
+                write!(
+                    f,
+                    "unsupported enrollment URI version '{version}'; update the app"
+                )
             }
             Self::MissingParameter(name) => write!(f, "missing required parameter '{name}'"),
             Self::DuplicateParameter(name) => write!(f, "duplicate parameter '{name}'"),
             Self::ConflictingParameters(message) => write!(f, "{message}"),
-            Self::InvalidParameter(name, reason) => write!(f, "invalid parameter '{name}': {reason}"),
+            Self::InvalidParameter(name, reason) => {
+                write!(f, "invalid parameter '{name}': {reason}")
+            }
             Self::TooLong => write!(f, "enrollment URI is too long"),
         }
     }
@@ -175,11 +178,22 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, EnrollUriError> {
             let key = percent_decode(key)?;
             let value = percent_decode(value)?;
             if value.len() > MAX_PARAM_LEN {
-                return Err(EnrollUriError::InvalidParameter(key, "value is too long".into()));
+                return Err(EnrollUriError::InvalidParameter(
+                    key,
+                    "value is too long".into(),
+                ));
             }
             let recognized = matches!(
                 key.as_str(),
-                "v" | "email" | "token" | "server" | "ca" | "mode" | "session" | "state" | "code" | "error"
+                "v" | "email"
+                    | "token"
+                    | "server"
+                    | "ca"
+                    | "mode"
+                    | "session"
+                    | "state"
+                    | "code"
+                    | "error"
             );
             if !recognized {
                 continue;
@@ -204,12 +218,17 @@ fn percent_decode(input: &str) -> Result<String, EnrollUriError> {
         match bytes[index] {
             b'%' => {
                 if index + 2 >= bytes.len() {
-                    return Err(EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into()));
+                    return Err(EnrollUriError::InvalidParameter(
+                        "uri".into(),
+                        "bad percent encoding".into(),
+                    ));
                 }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    .map_err(|_| EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into()))?;
-                let value = u8::from_str_radix(hex, 16)
-                    .map_err(|_| EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into()))?;
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).map_err(|_| {
+                    EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into())
+                })?;
+                let value = u8::from_str_radix(hex, 16).map_err(|_| {
+                    EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into())
+                })?;
                 out.push(value);
                 index += 3;
             }
@@ -281,8 +300,10 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
                     "server and ca are only valid with a token".into(),
                 ));
             }
-            let email = mttx_domain::Email::parse(percent_decode_value(email)?)
-                .map_err(|error| EnrollUriError::InvalidParameter("email".into(), error.to_string()))?;
+            let email =
+                mttx_domain::Email::parse(percent_decode_value(email)?).map_err(|error| {
+                    EnrollUriError::InvalidParameter("email".into(), error.to_string())
+                })?;
             Ok(EnrollLink::Email { email, mode })
         }
         (None, Some(token)) => {
@@ -351,8 +372,8 @@ fn validate_ca_pin(ca: &str) -> Result<(), EnrollUriError> {
             "must be unpadded base64url".into(),
         ));
     }
-    let decoded = b64url::decode(ca)
-        .map_err(|error| EnrollUriError::InvalidParameter("ca".into(), error))?;
+    let decoded =
+        b64url::decode(ca).map_err(|error| EnrollUriError::InvalidParameter("ca".into(), error))?;
     if decoded.len() != 32 {
         return Err(EnrollUriError::InvalidParameter(
             "ca".into(),
@@ -543,7 +564,9 @@ pub struct EnrollmentSessionStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ManifestChange {
-    Unchanged { token: Sha256 },
+    Unchanged {
+        token: Sha256,
+    },
     Changed {
         manifest: Manifest,
         declarations: Vec<Declaration>,
@@ -752,12 +775,17 @@ mod tests {
 
     #[test]
     fn parses_plain_setup_link() {
-        assert_eq!(parse_enroll_uri("mattrax://enroll").unwrap(), EnrollLink::Setup);
+        assert_eq!(
+            parse_enroll_uri("mattrax://enroll").unwrap(),
+            EnrollLink::Setup
+        );
     }
 
     #[test]
     fn parses_email_link_and_extracts_domain_only_for_discovery() {
-        match parse_enroll_uri("mattrax://enroll?v=1&email=alice%40example.com&mode=work_profile").unwrap() {
+        match parse_enroll_uri("mattrax://enroll?v=1&email=alice%40example.com&mode=work_profile")
+            .unwrap()
+        {
             EnrollLink::Email { email, mode } => {
                 assert_eq!(email.as_str(), "alice@example.com");
                 assert_eq!(mode, Some(ManagementMode::WorkProfile));
@@ -773,7 +801,12 @@ mod tests {
             "mattrax://enroll?v=1&server=https%3A%2F%2Fmdm.acme.example&ca={ca}&token=abc123&mode=device_owner&future=x"
         );
         match parse_enroll_uri(&uri).unwrap() {
-            EnrollLink::Token { server, ca_pin, token, mode } => {
+            EnrollLink::Token {
+                server,
+                ca_pin,
+                token,
+                mode,
+            } => {
                 assert_eq!(server, "https://mdm.acme.example");
                 assert_eq!(ca_pin, ca);
                 assert_eq!(token, "abc123");
@@ -794,7 +827,9 @@ mod tests {
             Err(EnrollUriError::ConflictingParameters(_))
         ));
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=1&token=x&server=http%3A%2F%2Fmdm.example&ca=abc&mode=device_owner"),
+            parse_enroll_uri(
+                "mattrax://enroll?v=1&token=x&server=http%3A%2F%2Fmdm.example&ca=abc&mode=device_owner"
+            ),
             Err(EnrollUriError::InvalidParameter(_, _))
         ));
         assert!(matches!(
@@ -808,10 +843,12 @@ mod tests {
             "https%3A%2F%2Fuser%3Apass%40mdm.example",
             "https%3A%2F%2Fmdm.example%3Fq%3D1",
         ] {
-            let uri = format!(
-                "mattrax://enroll?v=1&server={server}&ca={ca}&token=t&mode=device_owner"
-            );
-            assert!(matches!(parse_enroll_uri(&uri), Err(EnrollUriError::InvalidParameter(_, _))));
+            let uri =
+                format!("mattrax://enroll?v=1&server={server}&ca={ca}&token=t&mode=device_owner");
+            assert!(matches!(
+                parse_enroll_uri(&uri),
+                Err(EnrollUriError::InvalidParameter(_, _))
+            ));
         }
         // Token flow requires mode, server and ca.
         assert!(matches!(
@@ -822,17 +859,20 @@ mod tests {
 
     #[test]
     fn parses_callback_and_rejects_bad_combinations() {
-        let callback = parse_enroll_callback(
-            "mattrax://enroll/callback?v=1&session=ens_1&state=st&code=one",
-        )
-        .unwrap();
+        let callback =
+            parse_enroll_callback("mattrax://enroll/callback?v=1&session=ens_1&state=st&code=one")
+                .unwrap();
         assert_eq!(callback.session, "ens_1");
         assert_eq!(callback.outcome, Ok("one".into()));
-        assert!(parse_enroll_callback(
-            "mattrax://enroll/callback?v=1&session=ens_1&state=st&code=a&error=b"
-        )
-        .is_err());
-        assert!(parse_enroll_callback("mattrax://enroll?v=1&session=ens_1&state=st&code=a").is_err());
+        assert!(
+            parse_enroll_callback(
+                "mattrax://enroll/callback?v=1&session=ens_1&state=st&code=a&error=b"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_enroll_callback("mattrax://enroll?v=1&session=ens_1&state=st&code=a").is_err()
+        );
     }
 
     #[test]

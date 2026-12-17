@@ -1,8 +1,6 @@
 //! Android device management depot records and operations.
 
-use android_dm_declarations::{
-    Declaration, DeclarationId, DeclarationRef, DeclarationStatus,
-};
+use android_dm_declarations::{Declaration, DeclarationId, DeclarationRef, DeclarationStatus};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{
     CertificateId, Command, CommandAck, CommandId, DeviceId, EnrollmentSessionId, WakeReason,
