@@ -17,11 +17,11 @@ external fun nativeOnEvent(eventJson: String): Int
 
 Rust exports them from `crates/android-dm-jni` (cdylib) with JNI names:
 
-- `Java_app_mattrax_mdm_Engine_nativeStart`
-- `Java_app_mattrax_mdm_Engine_nativeStop`
-- `Java_app_mattrax_mdm_Engine_nativeSubmitIntent`
-- `Java_app_mattrax_mdm_Engine_nativeSnapshot`
-- `Java_app_mattrax_mdm_Engine_nativeOnEvent`
+- `Java_app_mattrax_android_Engine_nativeStart`
+- `Java_app_mattrax_android_Engine_nativeStop`
+- `Java_app_mattrax_android_Engine_nativeSubmitIntent`
+- `Java_app_mattrax_android_Engine_nativeSnapshot`
+- `Java_app_mattrax_android_Engine_nativeOnEvent`
 
 All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 
@@ -62,6 +62,7 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
   "mode": "device_owner",
   "last_sync_at": "2026-01-01T00:00:00Z",
   "last_error": null,
+  "last_error_detail": null,
   "sync_in_progress": false,
   "user_unenroll_allowed": true,
   "desired": [
@@ -83,6 +84,12 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 State strings for declarations: `inactive`, `active`, `applied`, `failed`,
 `unsupported`, `released`. `failed` and `unsupported` carry a stable `error`
 code or reason.
+
+`last_error` is a stable machine-readable code. `last_error_detail` adds short
+technical context for IT administrators, such as the DNS name that could not be
+resolved or the server that returned an HTTP status. The Android UI turns the
+pair into plain-language guidance while keeping both available as support
+details.
 
 ## Rust -> Kotlin PlatformBridge
 

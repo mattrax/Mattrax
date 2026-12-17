@@ -6,6 +6,10 @@ import { defineConfig } from "vite";
 const serverUrl = process.env.MATTRAX_SERVER_URL?.trim() || "http://127.0.0.1:9005";
 
 export default defineConfig({
+  experimental: {
+    // Serve a bundled module graph in development instead of one request per module.
+    bundledDev: true,
+  },
   server: {
     port: 9050,
     proxy: {

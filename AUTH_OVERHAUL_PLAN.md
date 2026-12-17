@@ -217,7 +217,16 @@ New `ruse-static` crate:
 
 - **Protocol crate:** evaluate `oauth-as` (MIT/Apache), `grantry` (MPL-2.0; check AGPL compatibility) and `oauth-provider` (Apache-2.0) for API fit, maintenance, licence and whether their storage model fits `mttx-depot`. Use protocol types/validation only, not their HTTP adapters.
 - **Mattrax-specific code** lives in `mttx-api-backend` or a new `mttx-oauth` crate: storage over `mttx-depot`, email code/passkeys/SSO, browser sessions, consent, CIMD/DCR policy, enrollment integration, RBAC.
-- **Ruse per-endpoint security:** endpoints declare their security requirement (scope, public or admin token) as part of the endpoint definition in `crates/api`. Handlers receive a typed, scope-checked caller that only the guard can construct. The declaration produces OpenAPI security requirements and the AS `scopes_supported` list. Design details: see the research notes (modelled on Effect HttpApi security/middleware).
+- **Ruse per-endpoint security** (modelled on Effect HttpApi middleware; Ruse 0.2.1 already has typed middleware with provides/requires and per-API/group/endpoint security, so most of this lives in Mattrax):
+  - Each `/api/v1` endpoint in `crates/api` lists exactly one access middleware in its type: `TenantScope<S>` (tenant routes; needs `:tenant` in the path), `AccountScope<S>` (account routes such as `/api/v1/me`), `AdminOrScope<S>` (`createTenant`) or `Public` (OAuth protocol, `.well-known`, health, signed blob URLs). `S` is a scope type such as `DeploymentsApprove`.
+  - The guard layer validates the OAuth access token or GitHub Actions OIDC token, checks tenant membership (404 for non-members, so tenant ids don't leak), and requires `S` in both the token's scopes and the role's permissions. It provides a `TenantCaller<S>`/`AccountCaller<S>`; a handler that asks for a different scope does not compile. GitHub OIDC callers never hold `deployments:approve`/`deployments:promote`, which replaces the separate `is_account()` check.
+  - Caller constructors are hidden and banned by clippy outside `api-backend/src/auth.rs`, because the types live in `crates/api` but are built in `api-backend`.
+  - Mattrax owns the scope list (`ALL_SCOPES`), access middleware, caller types, guards and the role → permission map. A test checks the scopes collected from the router match `ALL_SCOPES`, which also feeds `scopes_supported`. As a backstop, the server refuses to start if any `/api/v1` endpoint lacks a scope and isn't `Public`, or a `TenantScope` endpoint has no `:tenant`.
+  - **Ruse changes (one PR, ~150 lines plus tests):**
+    1. `Middleware::SCOPES` constant (default empty), exposed as `ErasedEndpoint::scopes()` and written into OpenAPI security scope arrays. Non-breaking.
+    2. `SchemeKind::OAuth2 { flows }` and `OpenIdConnect`, plus an `OAuth2<N>` scheme that extracts the token like `Bearer`. Additive. OAuth URLs in OpenAPI are relative or rewritten with `OpenAPI::Transform`, since the public URL isn't known at compile time.
+    3. `ApiDef::Policy` with an `Admits<Own>` bound checked in `handle`/`handle_with`, so Mattrax's `V1` API rejects any endpoint without exactly one access declaration at `cargo build`. Breaks existing `ApiDef` impls (Mattrax only uses `()`).
+  - Without change 3, a wrapper `handle` plus a clippy `disallowed-methods` ban on `Endpoint::handle` works, but a missing scope then fails only `cargo clippy`, not `cargo build`. Prefer the Ruse change.
 - Protocol endpoints use OAuth wire formats (form-encoded requests, standard metadata JSON). A generic `ruse-oauth` crate is not planned.
 
 ### 3.9 Data model
@@ -263,7 +272,7 @@ Not needed: an accounts table (accounts come from configuration), a WebAuthn cha
 
 ### Part B: Auth
 
-4. **Ruse security requirements + RBAC:** per-endpoint scope declarations in Ruse, mandatory on every `crates/api` endpoint, typed scope-checked callers, OpenAPI security output, code-defined administrator role.
+4. **Ruse security requirements + RBAC:** land the Ruse PR (`Middleware::SCOPES`, `OAuth2` scheme kind, `ApiDef::Policy`) in `~/gh/specta-rs/ruse` and release it; in Mattrax add `ALL_SCOPES`, the access middleware and caller types, annotate every `crates/api` endpoint, add the guards, the code-defined administrator role, the scope-list test and the startup check.
 5. **OAuth core:** choose the protocol crate, migrations (section 3.9), metadata endpoints, built-in/CIMD/DCR clients, authorize/token/revoke/device endpoints, token validation in `auth.rs`. Tests: PKCE, redirects, CIMD SSRF, DCR limits, device flow, rotation/replay, revocation.
 6. **Sign-in and consent:** browser sessions, email code, passkeys, the AS UI API, consent/device screens wired end to end.
 7. **CLI and cutover:** `mttx auth login/status/logout` on loopback PKCE + device flow; admin-mode `createTenant` returns an OAuth grant (access + refresh token for the built-in CLI client) for the owner instead of a personal token; `mttx init` uses it; remove `/auth/*` and personal tokens; update docs/OpenAPI.

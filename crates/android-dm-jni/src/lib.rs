@@ -374,7 +374,7 @@ fn java_string<'local>(env: &mut JNIEnv<'local>, value: &str) -> JString<'local>
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeStart(
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeStart(
     mut env: JNIEnv,
     _this: JObject,
     data_dir: JString,
@@ -424,7 +424,7 @@ pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeStart(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeStop(
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeStop(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jint {
@@ -448,7 +448,7 @@ pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeStop(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeSubmitIntent(
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeSubmitIntent(
     mut env: JNIEnv,
     _this: JObject,
     intent_json: JString,
@@ -496,7 +496,7 @@ pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeSubmitIntent(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeSnapshot(
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeSnapshot(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
@@ -515,7 +515,7 @@ pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeSnapshot(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_mattrax_mdm_Engine_nativeOnEvent(
+pub extern "system" fn Java_app_mattrax_android_Engine_nativeOnEvent(
     mut env: JNIEnv,
     _this: JObject,
     event_json: JString,

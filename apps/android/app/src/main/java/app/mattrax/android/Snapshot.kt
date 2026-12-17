@@ -15,7 +15,8 @@ data class EnrollmentUi(
 data class Snapshot(
     val enrolled: Boolean = false, val serverUrl: String? = null, val tenantName: String? = null,
     val tenantId: String? = null, val deviceId: String? = null, val mode: String? = null,
-    val lastSyncAt: String? = null, val lastError: String? = null, val syncInProgress: Boolean = false,
+    val lastSyncAt: String? = null, val lastError: String? = null, val lastErrorDetail: String? = null,
+    val syncInProgress: Boolean = false,
     val userUnenrollAllowed: Boolean = false, val desired: List<DeclarationUi> = emptyList(),
     val declarations: List<DeclarationUi> = emptyList(), val certificate: CertificateUi? = null,
     val discovery: DiscoveryUi? = null, val enrollmentInProgress: EnrollmentUi? = null,
@@ -36,6 +37,7 @@ object SnapshotParser {
             mode = stringOrNull(root, "mode"),
             lastSyncAt = stringOrNull(root, "last_sync_at", "lastSyncAt"),
             lastError = stringOrNull(root, "last_error", "lastError"),
+            lastErrorDetail = stringOrNull(root, "last_error_detail", "lastErrorDetail"),
             syncInProgress = root.optBoolean("sync_in_progress", root.optBoolean("syncInProgress", false)),
             userUnenrollAllowed = root.optBoolean("user_unenroll_allowed", false),
             desired = parseDeclarations(root.optJSONArray("desired")),

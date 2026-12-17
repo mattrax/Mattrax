@@ -19,6 +19,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -188,6 +189,11 @@ private fun SetupScreen(
         }
         Spacer(Modifier.height(28.dp))
 
+        snapshot.lastError?.let { code ->
+            ErrorBanner(code, snapshot.lastErrorDetail)
+            Spacer(Modifier.height(16.dp))
+        }
+
         Button(
             onClick = onContinue,
             enabled = email.isNotBlank() && mode in MODES,
@@ -197,7 +203,6 @@ private fun SetupScreen(
         ) {
             Text("Continue", style = MaterialTheme.typography.titleMedium)
         }
-        ErrorText(snapshot.lastError)
     }
 }
 @Composable
@@ -330,6 +335,7 @@ private fun DiscoveryScreen(
                 )
             }
         }
+        snapshot.lastError?.let { code -> ErrorBanner(code, snapshot.lastErrorDetail) }
         ActionButton(
             "Continue to sign in",
             { onConfirm(confirmEmail, selectedMode) },
@@ -339,7 +345,6 @@ private fun DiscoveryScreen(
             "Nothing changes until you approve the connection after signing in.",
             style = MaterialTheme.typography.bodySmall,
         )
-        ErrorText(snapshot.lastError)
     }
 }
 @Composable
@@ -359,8 +364,8 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
     ) {
         Text("Approve enrollment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(enrollment.status ?: "Waiting for approval in the sign-in flow.", style = MaterialTheme.typography.bodyMedium)
-        enrollment.error?.let { ErrorText(it) }
-        snapshot.lastError?.let { ErrorText(it) }
+        enrollment.error?.let { ErrorBanner(it) }
+        snapshot.lastError?.let { ErrorBanner(it, snapshot.lastErrorDetail) }
         if (authUrl != null) {
             AndroidView(
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -407,7 +412,9 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
                 Spacer(Modifier.width(12.dp))
                 Text("Preparing authorization...", style = MaterialTheme.typography.bodyMedium)
             }
-            if (enrollment.authorizationUrl != null) ErrorText("The authorization URL is not an HTTPS address.")
+            if (enrollment.authorizationUrl != null) {
+                ErrorBanner("invalid_url", "The authorization URL is not an HTTPS address.")
+            }
         }
     }
 }
@@ -430,6 +437,7 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
     val declarations = snapshot.declarations.ifEmpty { snapshot.desired }
     ScrollScreen {
         Text("Device enrolled", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        snapshot.lastError?.let { ErrorBanner(it, snapshot.lastErrorDetail) }
         NotificationPermissionCard()
         SectionCard {
             InfoRow("Server", snapshot.serverUrl ?: "Unknown")
@@ -439,7 +447,6 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
             InfoRow("Last sync", snapshot.lastSyncAt ?: "Never")
             if (snapshot.syncInProgress) InfoRow("Sync status", "Syncing...")
         }
-        snapshot.lastError?.let { ErrorText(it) }
         snapshot.certificate?.let { certificate ->
             SectionCard {
                 Text("Device certificate", style = MaterialTheme.typography.titleSmall)
@@ -528,7 +535,7 @@ private fun DeclarationRow(declaration: DeclarationUi) {
             Text(declaration.state, style = MaterialTheme.typography.labelMedium)
         }
         if (!declaration.error.isNullOrBlank()) {
-            Text(declaration.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            ErrorBanner(declaration.error, compact = true, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -548,9 +555,75 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 @Composable
-private fun ErrorText(error: String?) {
-    if (!error.isNullOrBlank()) {
-        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+private fun ErrorBanner(
+    code: String?,
+    detail: String? = null,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val copy = UserErrors.describe(code, detail) ?: return
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(if (compact) 10.dp else 14.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
+    ) {
+        val text = @Composable {
+            Text(
+                copy.title,
+                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                copy.message,
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(top = 2.dp),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
+            )
+            Text(
+                copy.supportText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.78f),
+            )
+        }
+        if (compact) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                content = { text() },
+            )
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "!",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onError,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    content = { text() },
+                )
+            }
+        }
     }
 }
 @Composable

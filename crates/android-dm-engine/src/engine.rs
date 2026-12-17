@@ -132,6 +132,8 @@ pub(crate) struct PersistedState {
     pub discovery: Option<DiscoveryDocument>,
     pub last_sync_at: Option<Timestamp>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_error_detail: Option<String>,
     pub pending_command_acks: Vec<CommandAck>,
     pub pending_command: Option<Command>,
     pub key_counter: u64,
@@ -223,7 +225,7 @@ impl Engine {
             Ok::<(), EngineError>(())
         });
         if let Err(error) = &result {
-            let _ = self.inner.set_last_error(Some(error.code.clone()));
+            let _ = self.inner.set_last_error(Some(error));
         }
         self.ensure_sse();
         result
@@ -255,7 +257,7 @@ impl Engine {
             .runtime
             .block_on(self.inner.handle_intent(intent));
         if let Err(error) = result {
-            let _ = self.inner.set_last_error(Some(error.code));
+            let _ = self.inner.set_last_error(Some(&error));
         }
         self.ensure_sse();
         self.snapshot()
@@ -272,7 +274,7 @@ impl Engine {
             .runtime
             .block_on(self.inner.handle_os_event(event));
         if let Err(error) = result {
-            let _ = self.inner.set_last_error(Some(error.code.clone()));
+            let _ = self.inner.set_last_error(Some(&error));
         }
         if trigger_sync {
             self.spawn_background_sync();
@@ -394,8 +396,15 @@ impl Inner {
         Ok(result)
     }
 
-    fn set_last_error(&self, code: Option<String>) -> Result<(), EngineError> {
-        self.update_state(|state| state.last_error = code)
+    fn set_last_error(&self, error: Option<&EngineError>) -> Result<(), EngineError> {
+        let code = error.map(|error| error.code.clone());
+        let detail = error
+            .map(|error| error.message.trim().to_owned())
+            .filter(|message| !message.is_empty());
+        self.update_state(|state| {
+            state.last_error = code;
+            state.last_error_detail = detail;
+        })
     }
 
     fn next_command_id(&self) -> Result<String, EngineError> {
@@ -452,6 +461,7 @@ impl Inner {
             mode: enrollment.map(|value| value.mode),
             last_sync_at: state.last_sync_at,
             last_error: state.last_error.clone(),
+            last_error_detail: state.last_error_detail.clone(),
             sync_in_progress: self.sync_in_progress.load(Ordering::SeqCst),
             user_unenroll_allowed: state.device_settings.user_unenroll_allowed,
             desired,
@@ -654,14 +664,16 @@ impl Inner {
         let enrollment = match self.state_clone()?.enrollment {
             Some(enrollment) => enrollment,
             None => {
-                self.set_last_error(Some("not_enrolled".to_owned()))?;
-                return Err(EngineError::new("not_enrolled", "device is not enrolled"));
+                let error = EngineError::new("not_enrolled", "This device is not enrolled.");
+                self.set_last_error(Some(&error))?;
+                return Err(error);
             }
         };
         let network = self.platform.network_state().await?;
         if !network.online {
-            self.set_last_error(Some("offline".to_owned()))?;
-            return Err(EngineError::new("offline", "network is offline"));
+            let error = EngineError::new("offline", "The device has no network connection.");
+            self.set_last_error(Some(&error))?;
+            return Err(error);
         }
         self.refresh_facts().await?;
 
@@ -708,7 +720,7 @@ impl Inner {
             match http_post_json(self, &url, root, identity, &request).await {
                 Ok(response) => response,
                 Err(error) => {
-                    self.set_last_error(Some(error.code.clone()))?;
+                    self.set_last_error(Some(&error))?;
                     return Err(error);
                 }
             };
@@ -727,6 +739,7 @@ impl Inner {
             state.force_status_report = response.request_status;
             state.last_sync_at = Some(Timestamp::now());
             state.last_error = None;
+            state.last_error_detail = None;
         })?;
 
         let mut manifest_changed = false;
@@ -777,7 +790,7 @@ impl Inner {
                             "missing_declaration",
                             format!("manifest referenced missing declaration {}", reference.id),
                         );
-                        self.set_last_error(Some(error.code.clone()))?;
+                        self.set_last_error(Some(&error))?;
                         return Err(error);
                     };
                     new_cache.insert(reference.id.to_string(), declaration);
@@ -800,13 +813,13 @@ impl Inner {
 
         let result = self.reconcile(false).await;
         if let Err(error) = &result {
-            self.set_last_error(Some(error.code.clone()))?;
+            self.set_last_error(Some(error))?;
             return result;
         }
 
         if let Err(error) = self.maybe_renew_certificate().await {
             // Renewal failure is remembered for the UI and retried with backoff.
-            let _ = self.set_last_error(Some(error.code));
+            let _ = self.set_last_error(Some(&error));
         }
         Ok(())
     }
@@ -1245,7 +1258,9 @@ impl Inner {
             .as_str()
             .split_once('@')
             .map(|(_, domain)| domain.to_ascii_lowercase())
-            .ok_or_else(|| EngineError::new("invalid_email", "email has no domain"))?;
+            .ok_or_else(|| {
+                EngineError::new("invalid_email", "The email address has no domain part.")
+            })?;
         self.ensure_online().await?;
         let discovery = self.fetch_discovery(&domain).await?;
         self.update_state(|state| state.discovery = Some(discovery.clone()))?;
@@ -1256,7 +1271,16 @@ impl Inner {
                 if !discovery.supported_modes.contains(&mode) {
                     return Err(EngineError::new(
                         "mode_not_supported",
-                        "tenant does not support the requested management mode",
+                        format!(
+                            "The organisation does not support the {} management mode (supported: {}).",
+                            mode.as_str(),
+                            discovery
+                                .supported_modes
+                                .iter()
+                                .map(|mode| mode.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
                     ));
                 }
                 mode
@@ -1271,7 +1295,15 @@ impl Inner {
                 } else {
                     return Err(EngineError::new(
                         "mode_required",
-                        "select a management mode for this tenant",
+                        format!(
+                            "A management mode must be selected (supported: {}).",
+                            discovery
+                                .supported_modes
+                                .iter()
+                                .map(|mode| mode.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
                     ));
                 }
             }
@@ -1281,7 +1313,14 @@ impl Inner {
         let root_der = certs_from_pem(&discovery.root_ca_pem)?
             .into_iter()
             .next()
-            .ok_or_else(|| EngineError::new("invalid_root_ca", "discovery had no root CA"))?;
+            .ok_or_else(|| {
+                EngineError::new(
+                    "invalid_root_ca",
+                    format!(
+                        "The discovery document for {domain} did not contain a root CA certificate."
+                    ),
+                )
+            })?;
         let root = RootTrust::Pinned(root_der);
         let pending = self
             .begin_session(
@@ -1303,19 +1342,37 @@ impl Inner {
                 "server did not return an authorization URL",
             ));
         }
-        self.update_state(|state| state.last_error = None)?;
+        self.update_state(|state| {
+            state.last_error = None;
+            state.last_error_detail = None;
+        })?;
         Ok(())
     }
 
     async fn fetch_discovery(&self, domain: &str) -> Result<DiscoveryDocument, EngineError> {
         let lookup = format!("androidenrollment.{domain}");
-        let records = self.platform.dns_lookup(&lookup).await?;
+        let records = self.platform.dns_lookup(&lookup).await.map_err(|error| {
+            if error.code == "dns_not_found" {
+                EngineError::new(
+                    "discovery_not_found",
+                    format!("No DNS record was found for {lookup}."),
+                )
+            } else {
+                EngineError::new(
+                    error.code,
+                    format!("DNS lookup for {lookup} failed: {}", error.message),
+                )
+            }
+        })?;
         let target = records
             .iter()
             .map(|record| record.trim().trim_end_matches('.').to_owned())
             .find(|record| !record.is_empty())
             .ok_or_else(|| {
-                EngineError::new("discovery_not_found", "no enrollment DNS record found")
+                EngineError::new(
+                    "discovery_not_found",
+                    format!("No DNS record was found for {lookup}."),
+                )
             })?;
         if target.contains('/')
             || target.contains('?')
@@ -1324,7 +1381,7 @@ impl Inner {
         {
             return Err(EngineError::new(
                 "discovery_not_found",
-                "enrollment DNS record is not a host",
+                format!("The DNS record for {lookup} is not a valid host name: {target}."),
             ));
         }
         let encoded: String = url::form_urlencoded::byte_serialize(domain.as_bytes()).collect();
@@ -1335,30 +1392,62 @@ impl Inner {
             None,
             HttpRequest::get(url),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            EngineError::new(
+                error.code,
+                format!(
+                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} failed: {}",
+                    error.message
+                ),
+            )
+        })?;
         if !response.is_success() {
             return Err(EngineError::new(
                 response.error_code(),
-                format!("discovery document returned HTTP {}", response.status),
+                format!(
+                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} returned HTTP {}.",
+                    response.status
+                ),
             ));
         }
-        let mut document: DiscoveryDocument = response.json()?;
+        let mut document: DiscoveryDocument = response.json().map_err(|error| {
+            EngineError::new(
+                error.code,
+                format!(
+                    "The discovery response from https://{target}{WELL_KNOWN_ENROLLMENT} was invalid: {}",
+                    error.message
+                ),
+            )
+        })?;
         document.domain = document.domain.to_ascii_lowercase();
         if document.domain != domain {
             return Err(EngineError::new(
                 "discovery_domain_mismatch",
-                "discovery document is for a different domain",
+                format!(
+                    "The discovery response described domain '{}' instead of '{domain}'.",
+                    document.domain
+                ),
             ));
         }
         verify_cert_spki_pin(&document.root_ca_pem, &document.root_ca_spki_sha256)?;
         validate_https_origin(&document.server_url)?;
         validate_https_origin(&document.renewal_url)?;
-        let session = url::Url::parse(&document.enrollment_session_url)
-            .map_err(|error| EngineError::new("invalid_discovery", error.to_string()))?;
+        let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
+            EngineError::new(
+                "invalid_discovery",
+                format!(
+                    "The discovery response contained an invalid enrollment session URL: {error}"
+                ),
+            )
+        })?;
         if session.scheme() != "https" {
             return Err(EngineError::new(
                 "invalid_discovery",
-                "enrollment session URL must be https",
+                format!(
+                    "The discovery response contained a non-HTTPS enrollment session URL: {}",
+                    document.enrollment_session_url
+                ),
             ));
         }
         Ok(document)
@@ -1591,6 +1680,7 @@ impl Inner {
             state.pending_command_acks.clear();
             state.pending_command = None;
             state.last_error = None;
+            state.last_error_detail = None;
         })?;
         let interval = DEFAULT_SYNC_INTERVAL_MINUTES;
         let _ = self
@@ -1640,13 +1730,20 @@ impl Inner {
         let role = self.platform.management_role().await?;
         match role.mode() {
             Some(actual) if actual == mode => Ok(()),
-            Some(_) => Err(EngineError::new(
+            Some(actual) => Err(EngineError::new(
                 "management_role_mismatch",
-                "Android granted a different management role than the requested mode",
+                format!(
+                    "Android granted the {} management role, but {} was requested.",
+                    actual.as_str(),
+                    mode.as_str()
+                ),
             )),
             None => Err(EngineError::new(
                 "management_role_required",
-                "the app is not device owner or profile owner",
+                format!(
+                    "The app is not a device owner or profile owner (requested mode: {}).",
+                    mode.as_str()
+                ),
             )),
         }
     }
@@ -1656,7 +1753,10 @@ impl Inner {
         if network.online {
             Ok(())
         } else {
-            Err(EngineError::new("offline", "network is offline"))
+            Err(EngineError::new(
+                "offline",
+                "The device has no network connection.",
+            ))
         }
     }
 
@@ -1854,6 +1954,7 @@ impl Inner {
             state.discovery = None;
             state.last_sync_at = None;
             state.last_error = None;
+            state.last_error_detail = None;
             state.pending_command_acks.clear();
             state.pending_command = None;
             state.device_settings = DeviceSettings::default();
@@ -1900,8 +2001,9 @@ impl Inner {
         let generated = match self.platform.keystore_generate(&new_alias, true).await {
             Ok(generated) => generated,
             Err(error) => {
-                self.record_renewal_failure(&error.code)?;
-                return Err(error.into());
+                let error = EngineError::from(error);
+                self.record_renewal_failure(&error)?;
+                return Err(error);
             }
         };
         let csr_der = match build_csr(
@@ -1914,7 +2016,7 @@ impl Inner {
             Ok(csr) => csr,
             Err(error) => {
                 let _ = self.platform.keystore_delete(&new_alias).await;
-                self.record_renewal_failure(&error.code)?;
+                self.record_renewal_failure(&error)?;
                 return Err(error);
             }
         };
@@ -1934,7 +2036,7 @@ impl Inner {
                 Ok(response) => response,
                 Err(error) => {
                     let _ = self.platform.keystore_delete(&new_alias).await;
-                    self.record_renewal_failure(&error.code)?;
+                    self.record_renewal_failure(&error)?;
                     return Err(error);
                 }
             };
@@ -1972,7 +2074,7 @@ impl Inner {
             match http_post_json(self, &url, root, identity, &request).await {
                 Ok(response) => response,
                 Err(error) => {
-                    self.record_renewal_failure(&error.code)?;
+                    self.record_renewal_failure(&error)?;
                     return Err(error);
                 }
             };
@@ -2004,13 +2106,14 @@ impl Inner {
         Ok(())
     }
 
-    fn record_renewal_failure(&self, code: &str) -> Result<(), EngineError> {
-        let _ = code;
+    fn record_renewal_failure(&self, error: &EngineError) -> Result<(), EngineError> {
         self.update_state(|state| {
             state.certificate_retry_attempts = state.certificate_retry_attempts.saturating_add(1);
             let seconds = retry_backoff_seconds(state.certificate_retry_attempts);
             state.next_renewal_attempt_at = Some(Timestamp::now().add_seconds(seconds));
-            state.last_error = Some(code.to_owned());
+            state.last_error = Some(error.code.clone());
+            state.last_error_detail =
+                Some(error.message.clone()).filter(|message| !message.is_empty());
         })
     }
 
@@ -2479,11 +2582,17 @@ async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
         identity,
         HttpRequest::post_json(url, &bytes),
     )
-    .await?;
+    .await
+    .map_err(|error| {
+        EngineError::new(
+            error.code,
+            format!("Request to {url} failed: {}", error.message),
+        )
+    })?;
     if !response.is_success() {
         return Err(EngineError::new(
             response.error_code(),
-            format!("server returned HTTP {}", response.status),
+            format!("Request to {url} returned HTTP {}.", response.status),
         ));
     }
     response.json()

@@ -16,7 +16,10 @@ pub struct Snapshot {
     pub device_id: Option<String>,
     pub mode: Option<ManagementMode>,
     pub last_sync_at: Option<Timestamp>,
+    /// Stable machine-readable error code for the most recent failure.
     pub last_error: Option<String>,
+    /// Technical context for the most recent failure, shown to IT administrators.
+    pub last_error_detail: Option<String>,
     pub sync_in_progress: bool,
     pub user_unenroll_allowed: bool,
     /// Declarations the current manifest asks for, with their evaluated state.
@@ -39,6 +42,7 @@ impl Default for Snapshot {
             mode: None,
             last_sync_at: None,
             last_error: None,
+            last_error_detail: None,
             sync_in_progress: false,
             user_unenroll_allowed: true,
             desired: Vec::new(),
@@ -245,6 +249,7 @@ mod tests {
             "mode",
             "last_sync_at",
             "last_error",
+            "last_error_detail",
             "sync_in_progress",
             "user_unenroll_allowed",
             "desired",

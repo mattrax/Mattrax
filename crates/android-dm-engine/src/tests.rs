@@ -1522,6 +1522,23 @@ fn email_discovery_and_browser_callback_enroll() {
 }
 
 #[test]
+fn email_discovery_failure_exposes_admin_detail() {
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::WorkProfile);
+    let engine = Engine::new(temp_data_dir(), platform).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollEmail {
+        email: "alice@missing.example".into(),
+        mode: Some(ManagementMode::WorkProfile),
+    });
+    assert_eq!(snapshot.last_error.as_deref(), Some("discovery_not_found"));
+    assert_eq!(
+        snapshot.last_error_detail.as_deref(),
+        Some("No DNS record was found for androidenrollment.missing.example.")
+    );
+    engine.stop().expect("stop");
+}
+
+#[test]
 fn unsupported_predicate_does_not_apply_declaration() {
     let server = TestServer::new();
     let (manifest, declarations) = compile_single(
