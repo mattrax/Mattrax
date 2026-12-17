@@ -71,10 +71,12 @@ mod tests {
         let limiter = RateLimiter::new(clock.clone());
         let window = Duration::from_secs(60);
         assert!(limiter.check("ip", 2, window).is_ok());
-        *clock.0.lock().unwrap() = Timestamp::UNIX_EPOCH.add_seconds(30);
+        *clock.0.lock().unwrap_or_else(|error| error.into_inner()) =
+            Timestamp::UNIX_EPOCH.add_seconds(30);
         assert!(limiter.check("ip", 2, window).is_ok());
         assert_eq!(limiter.check("ip", 2, window), Err(30));
-        *clock.0.lock().unwrap() = Timestamp::UNIX_EPOCH.add_seconds(60);
+        *clock.0.lock().unwrap_or_else(|error| error.into_inner()) =
+            Timestamp::UNIX_EPOCH.add_seconds(60);
         assert!(limiter.check("ip", 2, window).is_ok());
     }
 }
