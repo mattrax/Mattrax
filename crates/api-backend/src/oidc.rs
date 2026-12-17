@@ -209,3 +209,104 @@ pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
                 .is_none_or(|e| environment.as_deref().is_some_and(|actual| actual == e))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::github_allowed;
+    use mttx_config_schema::{Ci, GithubRule, ResolvedConfig, TenantConfig};
+    use mttx_domain::{Actor, Email};
+
+    fn config(rules: Vec<GithubRule>) -> ResolvedConfig {
+        ResolvedConfig {
+            tenant: TenantConfig {
+                id: None,
+                server: None,
+                name: "Acme".to_owned(),
+                icon: None,
+                domain: None,
+                support: None,
+                ci: Some(Ci { github: rules }),
+                sso: None,
+                apple: None,
+            },
+            accounts: Vec::new(),
+            policies: Vec::new(),
+        }
+    }
+
+    fn workflow(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
+        Actor::Github {
+            repository: repository.to_owned(),
+            git_ref: git_ref.to_owned(),
+            environment: environment.map(str::to_owned),
+            workflow: None,
+            run_id: None,
+            sha: None,
+        }
+    }
+
+    #[test]
+    fn github_ci_rules_match_repository_ref_and_environment() {
+        let config = config(vec![
+            GithubRule {
+                repository: "Acme/Infra".to_owned(),
+                git_ref: Some("refs/heads/main".to_owned()),
+                environment: None,
+            },
+            GithubRule {
+                repository: "acme/infra".to_owned(),
+                git_ref: None,
+                environment: Some("production".to_owned()),
+            },
+        ]);
+        assert!(github_allowed(
+            &workflow("acme/infra", "refs/heads/main", None),
+            &config
+        ));
+        assert!(github_allowed(
+            &workflow("ACME/INFRA", "refs/heads/feature", Some("production")),
+            &config
+        ));
+        assert!(!github_allowed(
+            &workflow("acme/infra", "refs/heads/feature", None),
+            &config
+        ));
+        assert!(!github_allowed(
+            &workflow("acme/other", "refs/heads/main", Some("production")),
+            &config
+        ));
+        assert!(!github_allowed(
+            &Actor::Account {
+                email: Email::parse("alice@example.com").expect("test email")
+            },
+            &config
+        ));
+
+        let without_ci = ResolvedConfig {
+            tenant: TenantConfig {
+                ci: None,
+                ..config.tenant
+            },
+            ..config
+        };
+        assert!(!github_allowed(
+            &workflow("acme/infra", "refs/heads/main", None),
+            &without_ci
+        ));
+    }
+
+    #[test]
+    fn github_role_cannot_approve_promote_or_change_tenants() {
+        use crate::auth::github_role_allows;
+        use mttx_api::access::Scope;
+        use mttx_api::{
+            DeploymentsApprove, DeploymentsPromote, DeploymentsRead, TenantsRead, TenantsWrite,
+        };
+
+        assert!(!github_role_allows(DeploymentsApprove::NAME));
+        assert!(!github_role_allows(DeploymentsPromote::NAME));
+        assert!(!github_role_allows(TenantsWrite::NAME));
+        assert!(github_role_allows(DeploymentsRead::NAME));
+        assert!(github_role_allows(TenantsRead::NAME));
+    }
+}
