@@ -31,8 +31,8 @@ const LS: Action = Action {
 };
 const CREATE: Action = Action {
     name: "create",
-    about: "Create or replace a secret",
-    usage: "mttx secret create [name] [--redeploy | --no-redeploy]",
+    about: "Add a new version of a secret",
+    usage: "mttx secret create [name]",
     run: create,
 };
 const DELETE: Action = Action {
@@ -62,12 +62,14 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut all = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
+            Long("all") => all = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
@@ -76,15 +78,25 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let secrets = client.list_secrets(&tenant).await?;
+        let secrets = client.list_secrets(&tenant, all).await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {
-            println!("{:<24}  {:<24}  {}", "NAME", "CREATED", "UPDATED");
+            println!(
+                "{:<24}  {:<7}  {:<24}  {:<24}  {}",
+                "NAME", "VERSION", "CREATED", "UPDATED", "DELETED"
+            );
             for secret in secrets.items {
                 println!(
-                    "{:<24}  {:<24}  {}",
-                    secret.name, secret.created_at, secret.updated_at
+                    "{:<24}  {:<7}  {:<24}  {:<24}  {}",
+                    secret.name,
+                    secret.latest_version,
+                    secret.created_at,
+                    secret.updated_at,
+                    secret
+                        .deleted_at
+                        .map(|at| at.to_string())
+                        .unwrap_or_default()
                 );
             }
         }
@@ -94,28 +106,11 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 
 fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut name_arg = None;
-    let mut redeploy: Option<bool> = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
-            }
-            Long("redeploy") => {
-                if redeploy == Some(false) {
-                    return Err(
-                        Usage::new("--redeploy and --no-redeploy cannot be used together").into(),
-                    );
-                }
-                redeploy = Some(true);
-            }
-            Long("no-redeploy") => {
-                if redeploy == Some(true) {
-                    return Err(
-                        Usage::new("--redeploy and --no-redeploy cannot be used together").into(),
-                    );
-                }
-                redeploy = Some(false);
             }
             Value(value) => {
                 if name_arg.is_some() {
@@ -151,33 +146,12 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let (created, info) = client.put_secret(&tenant, &name, &value).await?;
-        if created {
-            println!("Created secret {}", info.name);
-        } else {
-            println!("Replaced secret {}", info.name);
-        }
-
-        let usage = secret::active_usage(&mut client, &tenant, &name).await?;
-        let should_redeploy = match (redeploy, &usage) {
-            (Some(value), Some(_)) => value,
-            (None, Some(usage)) if usage.referenced => prompt::confirm(
-                &format!(
-                    "The active deployment v{} references {name}. Create a new deployment with the updated secret?",
-                    usage.version
-                ),
-                true,
-            )?,
-            _ => false,
-        };
-        if should_redeploy && let Some(usage) = usage {
-            let deployment =
-                secret::redeploy_for_secret(&mut client, &tenant, usage.version, &name).await?;
-            println!(
-                "Created deployment v{} (pending approval)",
-                deployment.version
-            );
-        }
+        let info = client.put_secret(&tenant, &name, &value).await?;
+        println!("Created secret {}@{}", info.name, info.version);
+        println!(
+            "Update your configuration to reference !Secret {}@{}",
+            info.name, info.version
+        );
         Ok::<(), Error>(())
     })
 }

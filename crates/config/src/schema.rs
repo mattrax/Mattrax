@@ -4,7 +4,7 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use mttx_domain::{SecretName, Sha256, TenantId};
+use mttx_domain::{SecretName, SecretRef, Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -185,17 +185,19 @@ pub struct ConfigAccount {
     pub email: Text,
 }
 
-/// A string field, which may be written inline or reference a secret.
+/// A string field, which may be written inline or reference a secret version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
 pub enum Text {
     /// A value written directly in the configuration.
     Plain(String),
-    /// A reference to a secret stored on the server.
+    /// A reference to a secret version stored on the server.
     Secret {
         /// The secret's name.
         #[serde(rename = "$secret")]
         name: SecretName,
+        /// The secret's version.
+        version: u32,
     },
 }
 
@@ -212,7 +214,18 @@ impl Text {
     pub fn secret_name(&self) -> Option<&SecretName> {
         match self {
             Self::Plain(_) => None,
-            Self::Secret { name } => Some(name),
+            Self::Secret { name, .. } => Some(name),
+        }
+    }
+
+    /// The referenced secret version, if this value is a secret reference.
+    pub fn secret_ref(&self) -> Option<SecretRef> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Secret { name, version } => Some(SecretRef {
+                name: name.clone(),
+                version: *version,
+            }),
         }
     }
 }

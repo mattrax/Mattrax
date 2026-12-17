@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
     NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
-    PasskeyRecord, SecretInfo, SecretName, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    PasskeyRecord, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind,
+    SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
 pub mod android;
@@ -157,13 +157,21 @@ pub trait Depot: Send + Sync {
     async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error>;
 
     // Secrets
-    async fn secret_list(&self, tenant: &TenantId) -> Result<Vec<SecretInfo>, Error>;
-    async fn secret_put(
+    /// List secrets, newest version metadata per name. Deleted secrets are
+    /// hidden unless `include_deleted` is set.
+    async fn secret_list(
+        &self,
+        tenant: &TenantId,
+        include_deleted: bool,
+    ) -> Result<Vec<SecretInfo>, Error>;
+    /// Append a new immutable version to a secret, numbering from 1 per name.
+    async fn secret_create(
         &self,
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
-    ) -> Result<SecretPut, Error>;
+    ) -> Result<SecretVersionInfo, Error>;
+    /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
 
     // Deployments
@@ -190,7 +198,7 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Vec<(SecretName, Envelope)>, Error>;
+    ) -> Result<Vec<(SecretRef, Envelope)>, Error>;
     async fn deployment_approve(
         &self,
         tenant: &TenantId,
@@ -701,20 +709,14 @@ pub struct Caller {
     pub scopes: Vec<String>,
 }
 
-/// The outcome of putting a secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SecretPut {
-    Created(SecretInfo),
-    Replaced(SecretInfo),
-}
-
 /// A deployment to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeployment {
     /// Content hash of the resolved config, already written to storage.
     pub config: Sha256,
     pub message: Option<String>,
-    pub secrets: Vec<SecretName>,
+    /// The exact secret versions the deployment references.
+    pub secrets: Vec<SecretRef>,
     pub files: Vec<Sha256>,
     /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
     pub accounts: Vec<Email>,
@@ -741,7 +743,9 @@ pub struct DeploymentPage {
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
-    MissingSecrets(Vec<SecretName>),
+    MissingSecrets(Vec<SecretRef>),
+    /// References that are not the latest live version of their secret.
+    StaleSecrets(Vec<SecretRef>),
     MissingFiles(Vec<Sha256>),
 }
 

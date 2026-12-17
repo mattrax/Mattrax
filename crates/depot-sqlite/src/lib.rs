@@ -21,15 +21,14 @@ use mttx_depot::android::{
 use mttx_depot::{
     ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
     Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SecretPut, SessionRecord, SessionRefresh, TenantCreate, TenantDelete,
-    TenantRestore,
+    Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
     FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
     OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
-    SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, Tenant, TenantId, Timestamp,
-    TokenId, TokenKind,
+    SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
+    Tenant, TenantId, Timestamp, TokenId, TokenKind,
 };
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
@@ -39,6 +38,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_android.sql")),
     (3, include_str!("../migrations/0003_oauth.sql")),
     (4, include_str!("../migrations/0004_oauth_cutover.sql")),
+    (5, include_str!("../migrations/0005_versioned_secrets.sql")),
 ];
 
 type TenantRow = (String, String, String, Option<i64>, Option<String>);
@@ -1073,7 +1073,7 @@ impl Depot for SqliteDepot {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
         for table in [
             "deployment_accounts",
-            "deployment_secrets",
+            "deployment_secret_refs",
             "deployment_files",
             "deployment_android",
             "device_commands",
@@ -1087,7 +1087,7 @@ impl Depot for SqliteDepot {
             "android_declarations",
             "android_policies",
             "deployments",
-            "secrets",
+            "secret_versions",
             "files",
             "tenant_accounts",
         ] {
@@ -1527,97 +1527,161 @@ impl Depot for SqliteDepot {
         }
     }
 
-    async fn secret_list(&self, tenant: &TenantId) -> Result<Vec<SecretInfo>, Error> {
+    async fn secret_list(
+        &self,
+        tenant: &TenantId,
+        include_deleted: bool,
+    ) -> Result<Vec<SecretInfo>, Error> {
         const OP: &str = "list secrets";
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT name, created_at, updated_at
-             FROM secrets WHERE tenant_id = ? ORDER BY name",
+        let rows: Vec<(String, i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT name, version, created_at, deleted_at
+             FROM secret_versions WHERE tenant_id = ?
+             ORDER BY name, version",
         )
         .bind(tenant.as_str())
         .fetch_all(&self.pool)
         .await
         .db(OP)?;
-        rows.into_iter()
-            .map(|(name, created_at, updated_at)| {
-                Ok(SecretInfo {
-                    name: decode_secret_name(&name, OP)?,
-                    created_at: decode_ts(&created_at, OP)?,
-                    updated_at: decode_ts(&updated_at, OP)?,
-                })
-            })
-            .collect()
+
+        struct Group {
+            name: String,
+            live_latest: Option<u32>,
+            any_latest: u32,
+            created_at: Timestamp,
+            updated_at: Timestamp,
+            deleted_at: Option<Timestamp>,
+        }
+        let mut out: Vec<SecretInfo> = Vec::new();
+        let mut group: Option<Group> = None;
+        let flush = |out: &mut Vec<SecretInfo>, group: Group| -> Result<(), Error> {
+            if include_deleted || group.live_latest.is_some() {
+                let latest_version = group.live_latest.unwrap_or(group.any_latest);
+                out.push(SecretInfo {
+                    name: decode_secret_name(&group.name, OP)?,
+                    latest_version,
+                    created_at: group.created_at,
+                    updated_at: group.updated_at,
+                    deleted_at: if group.live_latest.is_some() {
+                        None
+                    } else {
+                        group.deleted_at
+                    },
+                });
+            }
+            Ok(())
+        };
+        for (raw_name, version, created_at, deleted) in rows {
+            if group.as_ref().is_none_or(|g| g.name != raw_name) {
+                if let Some(finished) = group.take() {
+                    flush(&mut out, finished)?;
+                }
+                group = Some(Group {
+                    name: raw_name,
+                    live_latest: None,
+                    any_latest: 0,
+                    created_at: Timestamp::UNIX_EPOCH,
+                    updated_at: Timestamp::UNIX_EPOCH,
+                    deleted_at: None,
+                });
+            }
+            let version = u32::try_from(version)
+                .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+            let created_at = decode_ts(&created_at, OP)?;
+            let deleted = opt_ts(deleted, OP)?;
+            let group = group.as_mut().expect("group is set");
+            if group.any_latest == 0 {
+                group.created_at = created_at;
+            }
+            group.any_latest = group.any_latest.max(version);
+            group.updated_at = created_at;
+            if deleted.is_none() {
+                group.live_latest = Some(group.live_latest.map_or(version, |v| v.max(version)));
+            } else if group.live_latest.is_none() {
+                group.deleted_at = deleted.or(group.deleted_at);
+            }
+        }
+        if let Some(finished) = group.take() {
+            flush(&mut out, finished)?;
+        }
+        Ok(out)
     }
 
-    async fn secret_put(
+    async fn secret_create(
         &self,
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
-    ) -> Result<SecretPut, Error> {
-        const OP: &str = "put secret";
+    ) -> Result<SecretVersionInfo, Error> {
+        const OP: &str = "create secret";
         let now = Timestamp::now();
         let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-        let existing: Option<String> =
-            sqlx::query_scalar("SELECT created_at FROM secrets WHERE tenant_id = ? AND name = ?")
-                .bind(tenant.as_str())
-                .bind(name.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .db(OP)?;
-        match existing {
-            Some(created_at) => {
-                let created_at = decode_ts(&created_at, OP)?;
-                sqlx::query(
-                    "UPDATE secrets SET envelope = ?, updated_at = ?
-                     WHERE tenant_id = ? AND name = ?",
-                )
-                .bind(envelope_bytes)
-                .bind(encode_ts(now))
-                .bind(tenant.as_str())
-                .bind(name.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-                tx.commit().await.db(OP)?;
-                Ok(SecretPut::Replaced(SecretInfo {
-                    name: name.clone(),
-                    created_at,
-                    updated_at: now,
-                }))
-            }
-            None => {
-                sqlx::query(
-                    "INSERT INTO secrets (tenant_id, name, envelope, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?)",
-                )
-                .bind(tenant.as_str())
-                .bind(name.as_str())
-                .bind(envelope_bytes)
-                .bind(encode_ts(now))
-                .bind(encode_ts(now))
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-                tx.commit().await.db(OP)?;
-                Ok(SecretPut::Created(SecretInfo {
-                    name: name.clone(),
-                    created_at: now,
-                    updated_at: now,
-                }))
-            }
-        }
+        let max: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .db(OP)?;
+        let version = max.map_or(1, |value| value.saturating_add(1));
+        let version_u32 = u32::try_from(version)
+            .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+        sqlx::query(
+            "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
+             VALUES (?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .bind(version)
+        .bind(envelope_bytes)
+        .bind(encode_ts(now))
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(SecretVersionInfo {
+            name: name.clone(),
+            version: version_u32,
+            created_at: now,
+        })
     }
 
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
         const OP: &str = "delete secret";
-        let result = sqlx::query("DELETE FROM secrets WHERE tenant_id = ? AND name = ?")
-            .bind(tenant.as_str())
-            .bind(name.as_str())
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(result.rows_affected() > 0)
+        let now = encode_ts(Timestamp::now());
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
+        let result = sqlx::query(
+            "UPDATE secret_versions SET deleted_at = ?
+             WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
+        )
+        .bind(&now)
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM secret_versions
+             WHERE tenant_id = ? AND name = ? AND deleted_at IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM deployment_secret_refs r
+                 WHERE r.tenant_id = secret_versions.tenant_id
+                   AND r.name = secret_versions.name
+                   AND r.version = secret_versions.version
+               )",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        tx.commit().await.db(OP)?;
+        Ok(true)
     }
 
     async fn deployment_create(
@@ -1636,7 +1700,7 @@ impl Depot for SqliteDepot {
         } = deployment;
         let created_at = Timestamp::now();
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
-        let secret_names: Vec<SecretName> = secrets
+        let secret_refs: Vec<SecretRef> = secrets
             .into_iter()
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -1702,37 +1766,45 @@ impl Depot for SqliteDepot {
             .db(OP)?;
         }
 
-        if !secret_names.is_empty() {
-            let sql = format!(
-                "INSERT INTO deployment_secrets (tenant_id, version, name, envelope)
-                 SELECT tenant_id, ?, name, envelope
-                 FROM secrets
-                 WHERE tenant_id = ? AND name IN ({})",
-                placeholders(secret_names.len())
-            );
-            let mut query = sqlx::query(&sql).bind(latest_version).bind(tenant.as_str());
-            for name in &secret_names {
-                query = query.bind(name.as_str());
+        let mut missing_secrets = Vec::new();
+        let mut stale_secrets = Vec::new();
+        for reference in &secret_refs {
+            let latest: Option<i64> = sqlx::query_scalar(
+                "SELECT MAX(version) FROM secret_versions
+                 WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
+            )
+            .bind(tenant.as_str())
+            .bind(reference.name.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
+            match latest {
+                None => missing_secrets.push(reference.clone()),
+                Some(latest) if latest != i64::from(reference.version) => {
+                    stale_secrets.push(reference.clone())
+                }
+                Some(_) => {}
             }
-            let inserted = query.execute(&mut *tx).await.db(OP)?;
-            if inserted.rows_affected() < secret_names.len() as u64 {
-                let copied: Vec<(String,)> = sqlx::query_as(
-                    "SELECT name FROM deployment_secrets WHERE tenant_id = ? AND version = ?",
-                )
-                .bind(tenant.as_str())
-                .bind(latest_version)
-                .fetch_all(&mut *tx)
-                .await
-                .db(OP)?;
-                let copied: HashSet<&str> = copied.iter().map(|(name,)| name.as_str()).collect();
-                let missing: Vec<SecretName> = secret_names
-                    .iter()
-                    .filter(|name| !copied.contains(name.as_str()))
-                    .cloned()
-                    .collect();
-                tx.rollback().await.db(OP)?;
-                return Ok(DeploymentCreate::MissingSecrets(missing));
+        }
+        if !missing_secrets.is_empty() || !stale_secrets.is_empty() {
+            tx.rollback().await.db(OP)?;
+            if !missing_secrets.is_empty() {
+                return Ok(DeploymentCreate::MissingSecrets(missing_secrets));
             }
+            return Ok(DeploymentCreate::StaleSecrets(stale_secrets));
+        }
+        for reference in &secret_refs {
+            sqlx::query(
+                "INSERT INTO deployment_secret_refs (tenant_id, deployment, name, version)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(tenant.as_str())
+            .bind(latest_version)
+            .bind(reference.name.as_str())
+            .bind(i64::from(reference.version))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
         }
 
         if !file_hashes.is_empty() {
@@ -1883,9 +1955,9 @@ impl Depot for SqliteDepot {
         };
         let deployment = deployment_from_row(row, active, OP)?;
 
-        let secret_rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT name FROM deployment_secrets
-             WHERE tenant_id = ? AND version = ? ORDER BY name",
+        let secret_rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, version FROM deployment_secret_refs
+             WHERE tenant_id = ? AND deployment = ? ORDER BY name",
         )
         .bind(tenant.as_str())
         .bind(i64::from(version.get()))
@@ -1894,7 +1966,12 @@ impl Depot for SqliteDepot {
         .db(OP)?;
         let secrets = secret_rows
             .into_iter()
-            .map(|(name,)| decode_secret_name(&name, OP))
+            .map(|(name, version)| {
+                let name = decode_secret_name(&name, OP)?;
+                let version = u32::try_from(version)
+                    .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+                SecretRef::new(name, version).map_err(|error| data_error(OP, error.to_string()))
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let file_rows: Vec<(String, i64)> = sqlx::query_as(
@@ -1950,13 +2027,15 @@ impl Depot for SqliteDepot {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Vec<(SecretName, Envelope)>, Error> {
+    ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         const OP: &str = "list deployment secrets";
-        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-            "SELECT name, envelope
-             FROM deployment_secrets
-             WHERE tenant_id = ? AND version = ?
-             ORDER BY name",
+        let rows: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT r.name, r.version, sv.envelope
+             FROM deployment_secret_refs r
+             JOIN secret_versions sv
+               ON sv.tenant_id = r.tenant_id AND sv.name = r.name AND sv.version = r.version
+             WHERE r.tenant_id = ? AND r.deployment = ?
+             ORDER BY r.name",
         )
         .bind(tenant.as_str())
         .bind(i64::from(version.get()))
@@ -1964,11 +2043,13 @@ impl Depot for SqliteDepot {
         .await
         .db(OP)?;
         rows.into_iter()
-            .map(|(name, envelope)| {
-                Ok((
-                    decode_secret_name(&name, OP)?,
-                    serde_json::from_slice(&envelope).db(OP)?,
-                ))
+            .map(|(name, version, envelope)| {
+                let name = decode_secret_name(&name, OP)?;
+                let version = u32::try_from(version)
+                    .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+                let reference =
+                    SecretRef::new(name, version).map_err(|error| data_error(OP, error.to_string()))?;
+                Ok((reference, serde_json::from_slice(&envelope).db(OP)?))
             })
             .collect()
     }

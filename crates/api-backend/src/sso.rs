@@ -13,7 +13,7 @@ use mttx_api::{
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
 use mttx_config::{SsoProtocol, Text};
-use mttx_domain::{Email, SessionPrincipal, TenantId, Timestamp};
+use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
@@ -109,19 +109,25 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-fn resolve_text(text: &Text, secrets: &HashMap<String, String>) -> Result<String, String> {
+fn resolve_text(text: &Text, secrets: &HashMap<SecretRef, String>) -> Result<String, String> {
     match text {
         Text::Plain(value) => Ok(value.clone()),
-        Text::Secret { name } => secrets
-            .get(name.as_str())
-            .cloned()
-            .ok_or_else(|| format!("SSO secret '{name}' is missing")),
+        Text::Secret { name, version } => {
+            let reference = SecretRef {
+                name: name.clone(),
+                version: *version,
+            };
+            secrets
+                .get(&reference)
+                .cloned()
+                .ok_or_else(|| format!("SSO secret '{reference}' is missing"))
+        }
     }
 }
 
 fn resolve_opt(
     text: &Option<Text>,
-    secrets: &HashMap<String, String>,
+    secrets: &HashMap<SecretRef, String>,
 ) -> Result<Option<String>, String> {
     text.as_ref()
         .map(|text| resolve_text(text, secrets))
@@ -145,27 +151,6 @@ fn parse_domains(definitions: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-async fn secret_map(
-    state: &ApiState,
-    tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
-) -> Result<HashMap<String, String>, String> {
-    let envelopes = state
-        .depot
-        .deployment_secrets(tenant, version)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut map = HashMap::new();
-    for (name, envelope) in envelopes {
-        let value = state
-            .crypto
-            .decrypt(tenant, &name, &envelope)
-            .map_err(|error| error.to_string())?;
-        map.insert(name.as_str().to_owned(), value);
-    }
-    Ok(map)
-}
-
 async fn tenant_providers(
     state: &ApiState,
     tenant: &TenantId,
@@ -187,7 +172,8 @@ async fn tenant_providers(
     let Some(sso) = &config.tenant.sso else {
         return Ok(Vec::new());
     };
-    let secrets = secret_map(state, tenant, version).await?;
+    let secrets =
+        crate::deployment_secrets::load_secret_map(state, tenant, version).await?;
     let mut out = Vec::new();
     for provider in &sso.providers {
         if provider.id.trim().is_empty() {

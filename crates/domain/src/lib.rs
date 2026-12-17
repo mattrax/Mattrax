@@ -190,6 +190,73 @@ impl<'de> Deserialize<'de> for DeploymentVersion {
     }
 }
 
+/// A reference to one immutable version of a secret: `name@version`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SecretRef {
+    /// The secret's name.
+    pub name: SecretName,
+    /// The secret's version, starting at 1.
+    pub version: u32,
+}
+
+impl SecretRef {
+    /// Construct a reference, rejecting version zero.
+    pub fn new(name: SecretName, version: u32) -> Result<Self, ParseError> {
+        if version == 0 {
+            return Err(ParseError::new("secret version must be at least 1"));
+        }
+        Ok(Self { name, version })
+    }
+
+    /// Parse a `name@version` reference.
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
+        let value = value.as_ref();
+        let Some((name, version)) = value.rsplit_once('@') else {
+            return Err(ParseError::new(
+                "secret references must include a version, for example `name@1`",
+            ));
+        };
+        let name = SecretName::parse(name)?;
+        let version = version
+            .parse::<u32>()
+            .map_err(|_| ParseError::new(format!("invalid secret version '{version}'")))?;
+        Self::new(name, version)
+    }
+}
+
+impl fmt::Display for SecretRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.name, self.version)
+    }
+}
+
+impl FromStr for SecretRef {
+    type Err = ParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
+impl Serialize for SecretRef {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretRef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(value).map_err(DeError::custom)
+    }
+}
+
+impl Type for SecretRef {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
 /// A secret name: up to 63 lowercase letters, digits, underscores or hyphens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SecretName(String);
@@ -678,8 +745,8 @@ pub struct Deployment {
 pub struct DeploymentDetail {
     #[serde(flatten)]
     pub deployment: Deployment,
-    /// Names of the secrets in the deployment.
-    pub secrets: Vec<SecretName>,
+    /// References to the secret versions the deployment uses.
+    pub secrets: Vec<SecretRef>,
     /// Files the configuration references.
     pub files: Vec<FileInfo>,
 }
@@ -689,10 +756,35 @@ pub struct DeploymentDetail {
 pub struct SecretInfo {
     /// The secret's name.
     pub name: SecretName,
-    /// When the secret was created.
+    /// The highest version of the secret.
+    pub latest_version: u32,
+    /// When the secret was first created.
     pub created_at: Timestamp,
-    /// When the secret's value last changed.
+    /// When the secret's latest version was created.
     pub updated_at: Timestamp,
+    /// When the secret was soft-deleted. Present only for deleted secrets.
+    pub deleted_at: Option<Timestamp>,
+}
+
+/// A newly created immutable secret version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SecretVersionInfo {
+    /// The secret's name.
+    pub name: SecretName,
+    /// The new version number.
+    pub version: u32,
+    /// When this version was created.
+    pub created_at: Timestamp,
+}
+
+impl SecretVersionInfo {
+    /// The reference to this version.
+    pub fn reference(&self) -> SecretRef {
+        SecretRef {
+            name: self.name.clone(),
+            version: self.version,
+        }
+    }
 }
 
 /// A stored file.

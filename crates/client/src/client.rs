@@ -9,12 +9,12 @@ use mttx_api::{
     CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse, DeploymentList,
     DeviceDetail, DeviceList, DeviceMode, DeviceStatus, EnrollmentTokenCreated, Health,
     ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
-    RedeployDeploymentRequest, SecretList, TenantList, Unhealthy, UploadedPartInput,
+    SecretList, TenantList, Unhealthy, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
-    Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, SecretInfo, SecretName,
-    Sha256, Tenant, TenantId, Timestamp,
+    Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, SecretName,
+    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
 };
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
@@ -492,8 +492,17 @@ impl Client {
 
     // ----- Secrets --------------------------------------------------------
 
-    pub async fn list_secrets(&mut self, tenant: &TenantId) -> Result<SecretList, Error> {
-        self.send_json::<SecretList, ()>(Method::GET, &format!("/tenants/{tenant}/secrets"), None)
+    pub async fn list_secrets(
+        &mut self,
+        tenant: &TenantId,
+        all: bool,
+    ) -> Result<SecretList, Error> {
+        let path = if all {
+            format!("/tenants/{tenant}/secrets?all=true")
+        } else {
+            format!("/tenants/{tenant}/secrets")
+        };
+        self.send_json::<SecretList, ()>(Method::GET, &path, None)
             .await
     }
 
@@ -502,19 +511,15 @@ impl Client {
         tenant: &TenantId,
         name: &SecretName,
         value: &str,
-    ) -> Result<(bool, SecretInfo), Error> {
-        let response = self
-            .send_raw(
-                Method::PUT,
-                &format!("/tenants/{tenant}/secrets/{name}"),
-                Some(&PutSecretRequest {
-                    value: value.to_owned(),
-                }),
-            )
-            .await?;
-        let created = response.status() == StatusCode::CREATED;
-        let info: SecretInfo = response.json().await?;
-        Ok((created, info))
+    ) -> Result<SecretVersionInfo, Error> {
+        self.send_json(
+            Method::PUT,
+            &format!("/tenants/{tenant}/secrets/{name}"),
+            Some(&PutSecretRequest {
+                value: value.to_owned(),
+            }),
+        )
+        .await
     }
 
     pub async fn delete_secret(
@@ -620,20 +625,6 @@ impl Client {
             Method::POST,
             &format!("/tenants/{tenant}/deployments/{version}/promote"),
             None,
-        )
-        .await
-    }
-
-    pub async fn redeploy_deployment(
-        &mut self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-        message: Option<String>,
-    ) -> Result<Deployment, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments/{version}/redeploy"),
-            Some(&RedeployDeploymentRequest { message }),
         )
         .await
     }

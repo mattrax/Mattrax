@@ -8,7 +8,7 @@ tenant:
   support:
     name: Oscar Beaumont
     # name: !File ./name.txt # This file will get read inline for `name` as it should just be inline string
-    email: !Secret mttx-support-email
+    email: !Secret mttx-support-email@1
 
   ci:
     github:
@@ -22,14 +22,14 @@ tenant:
   #         type: azure_ad
   #         entity_id: "https://sts.windows.net/azure-tenant-id/"
   #         sso_url: "https://login.microsoftonline.com/azure-tenant-id/saml2"
-  #         certificate: !Secret "acme-azure-signing-cert"
+  #         certificate: !Secret "acme-azure-signing-cert@1"
   #   - mode: saml
   #     saml:
   #       identity_provider:
   #         type: google_workspace
   #         entity_id: "google.com"
   #         sso_url: "https://accounts.google.com/o/saml2/idp?idpid=example"
-  #         certificate: !Secret "globex-google-signing-cert"
+  #         certificate: !Secret "globex-google-signing-cert@1"
 
 accounts:
   # We need to forbid removing yourself as that would kick you.

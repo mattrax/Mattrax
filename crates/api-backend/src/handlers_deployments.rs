@@ -7,12 +7,11 @@ use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
     DeploymentList, DeploymentPath, Deployments, DeploymentsApprove, DeploymentsPromote,
     DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, REDEPLOY_DEPLOYMENT,
-    RedeployDeploymentRequest, TenantCaller,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, TenantCaller,
 };
 use mttx_config::ResolvedConfig;
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
-use mttx_domain::{Email, FileInfo, SecretName, Sha256, TenantId};
+use mttx_domain::{Email, FileInfo, SecretName, SecretRef, Sha256, TenantId};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
@@ -33,12 +32,11 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
         .with(approve_deployment(Arc::clone(&state)))
-        .with(promote_deployment(Arc::clone(&state)))
-        .with(redeploy_deployment(state))
+        .with(promote_deployment(state))
 }
 
 struct Collected {
-    secrets: Vec<(SecretName, String)>,
+    secrets: Vec<(SecretRef, String)>,
     files: Vec<FileInfo>,
     accounts: Vec<Email>,
     issues: Vec<Issue>,
@@ -115,26 +113,58 @@ fn escape_pointer(segment: &str) -> String {
 fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
     match value {
         Value::Object(map) => {
-            if map.len() == 1 {
-                if let Some(Value::String(name)) = map.get("$secret") {
-                    match SecretName::parse(name) {
-                        Ok(name) => {
-                            if !collected
-                                .secrets
-                                .iter()
-                                .any(|(existing, _)| existing == &name)
-                            {
-                                collected.secrets.push((name, pointer));
-                            }
-                        }
-                        Err(error) => collected.issues.push(Issue {
+            if let Some(secret_name) = map.get("$secret") {
+                let Some(name) = secret_name.as_str() else {
+                    collected.issues.push(Issue {
+                        code: "invalid-secret".to_owned(),
+                        pointer: format!("{pointer}/$secret"),
+                        message: "$secret must be a string".to_owned(),
+                    });
+                    return;
+                };
+                let name = match SecretName::parse(name) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        collected.issues.push(Issue {
                             code: "invalid-secret".to_owned(),
                             pointer: format!("{pointer}/$secret"),
                             message: error.to_string(),
-                        }),
+                        });
+                        return;
                     }
-                    return;
+                };
+                let version = match map.get("version").and_then(Value::as_u64) {
+                    Some(version) if version >= 1 && version <= u64::from(u32::MAX) => {
+                        version as u32
+                    }
+                    Some(_) => {
+                        collected.issues.push(Issue {
+                            code: "invalid-secret".to_owned(),
+                            pointer: format!("{pointer}/version"),
+                            message: "secret version must be a positive integer".to_owned(),
+                        });
+                        return;
+                    }
+                    None => {
+                        collected.issues.push(Issue {
+                            code: "secret-version-required".to_owned(),
+                            pointer: pointer.clone(),
+                            message: format!("secret '{name}' must name a version"),
+                        });
+                        return;
+                    }
+                };
+                let reference = SecretRef { name, version };
+                if !collected
+                    .secrets
+                    .iter()
+                    .any(|(existing, _)| existing == &reference)
+                {
+                    collected.secrets.push((reference, pointer));
                 }
+                return;
+            }
+            if map.len() == 1 {
                 if let Some(Value::Object(file)) = map.get("$file") {
                     let sha = file
                         .get("sha256")
@@ -250,37 +280,44 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 return Err(invalid_config(issues));
             }
 
-            // Check secrets.
-            let existing_secrets = state.depot.secret_list(&tenant).await.map_err(internal)?;
-            let existing_secret_names: BTreeSet<SecretName> = existing_secrets
-                .into_iter()
-                .map(|secret| secret.name)
-                .collect();
-            let missing_secret_issues: Vec<Issue> = collected
-                .secrets
-                .iter()
-                .filter(|(name, _)| !existing_secret_names.contains(name))
-                .map(|(name, pointer)| Issue {
-                    code: "missing-secret".to_owned(),
-                    pointer: pointer.clone(),
-                    message: format!("secret '{name}' does not exist"),
-                })
-                .collect();
-            if !missing_secret_issues.is_empty() {
-                let list = collected
-                    .secrets
+            // Check secrets: every reference must point at the latest live version.
+            let existing_secrets = state
+                .depot
+                .secret_list(&tenant, false)
+                .await
+                .map_err(internal)?;
+            let mut secret_issues = Vec::new();
+            for (reference, pointer) in &collected.secrets {
+                let Some(info) = existing_secrets
                     .iter()
-                    .filter(|(name, _)| !existing_secret_names.contains(name))
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    .find(|secret| secret.name == reference.name)
+                else {
+                    secret_issues.push(Issue {
+                        code: "missing-secret".to_owned(),
+                        pointer: pointer.clone(),
+                        message: format!("secret '{}' does not exist", reference.name),
+                    });
+                    continue;
+                };
+                if info.latest_version != reference.version {
+                    secret_issues.push(Issue {
+                        code: "stale-secret".to_owned(),
+                        pointer: pointer.clone(),
+                        message: format!(
+                            "secret '{}' is referenced at version {}, but the latest live version is {}",
+                            reference.name, reference.version, info.latest_version
+                        ),
+                    });
+                }
+            }
+            if !secret_issues.is_empty() {
                 return Err(crate::auth::problem_with(
                     mttx_api::Problem::new(
                         StatusCode::UNPROCESSABLE_ENTITY,
-                        "missing-secrets",
-                        format!("the configuration references missing secrets: {list}"),
+                        "invalid-secrets",
+                        "every secret reference must name the latest live version of an existing secret",
                     )
-                    .with_issues(missing_secret_issues),
+                    .with_issues(secret_issues),
                     &[],
                 ));
             }
@@ -330,10 +367,10 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(|error| internal(format!("store configuration: {error}")))?;
 
-            let secrets: Vec<SecretName> = collected
+            let secrets: Vec<SecretRef> = collected
                 .secrets
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(reference, _)| reference)
                 .collect();
             let files: Vec<Sha256> = collected
                 .files
@@ -367,10 +404,10 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 DeploymentCreate::MissingSecrets(missing) => {
                     let issues = missing
                         .iter()
-                        .map(|name| Issue {
+                        .map(|reference| Issue {
                             code: "missing-secret".to_owned(),
                             pointer: String::new(),
-                            message: format!("secret '{name}' does not exist"),
+                            message: format!("secret '{reference}' does not exist"),
                         })
                         .collect();
                     Err(crate::auth::problem_with(
@@ -378,6 +415,27 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                             StatusCode::UNPROCESSABLE_ENTITY,
                             "missing-secrets",
                             "the configuration references missing secrets",
+                        )
+                        .with_issues(issues),
+                        &[],
+                    ))
+                }
+                DeploymentCreate::StaleSecrets(stale) => {
+                    let issues = stale
+                        .iter()
+                        .map(|reference| Issue {
+                            code: "stale-secret".to_owned(),
+                            pointer: String::new(),
+                            message: format!(
+                                "secret '{reference}' is not the latest live version"
+                            ),
+                        })
+                        .collect();
+                    Err(crate::auth::problem_with(
+                        mttx_api::Problem::new(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "stale-secrets",
+                            "the configuration references superseded secret versions",
                         )
                         .with_issues(issues),
                         &[],
@@ -553,127 +611,6 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "not-approved",
                     "only approved deployments can be promoted",
                 )),
-            }
-        }
-    })
-}
-
-fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    REDEPLOY_DEPLOYMENT.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
-            let actor = caller.actor();
-            let DeploymentPath { tenant, version } = &req.path;
-            let RedeployDeploymentRequest { message } = req.payload;
-
-            let Some(sha) = state
-                .depot
-                .deployment_config(tenant, *version)
-                .await
-                .map_err(internal)?
-            else {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "deployment-not-found",
-                    "deployment not found",
-                ));
-            };
-            let Some(detail) = state
-                .depot
-                .deployment_get(tenant, *version)
-                .await
-                .map_err(internal)?
-            else {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "deployment-not-found",
-                    "deployment not found",
-                ));
-            };
-
-            let key = config_key(tenant, &sha);
-            let Some(bytes) = state.storage.get(&key).await.map_err(internal)? else {
-                return Err(internal("deployment configuration blob is missing"));
-            };
-            let config: ResolvedConfig = serde_json::from_slice(&bytes)
-                .map_err(|error| internal(format!("stored configuration is invalid: {error}")))?;
-            let collected = collect_config(&config);
-            if !collected.issues.is_empty() {
-                return Err(invalid_config(collected.issues));
-            }
-            let prepared = match prepare_android_compilation(&state, tenant, &config).await {
-                Ok(prepared) => prepared,
-                Err(issues) => return Err(invalid_config(issues)),
-            };
-
-            let result = state
-                .depot
-                .deployment_create(
-                    tenant,
-                    NewDeployment {
-                        config: sha,
-                        message,
-                        secrets: detail.secrets,
-                        files: detail.files.into_iter().map(|f| f.sha256).collect(),
-                        accounts: collected.accounts,
-                    },
-                    &actor,
-                )
-                .await
-                .map_err(internal)?;
-            match result {
-                DeploymentCreate::Created(deployment) => {
-                    store_android_compilation(&state, tenant, deployment.version, &prepared)
-                        .await
-                        .map_err(internal)?;
-                    Ok(Responses::new(deployment))
-                }
-                DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
-                DeploymentCreate::MissingSecrets(missing) => {
-                    let list = missing
-                        .iter()
-                        .map(|name| name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let issues = missing
-                        .iter()
-                        .map(|name| Issue {
-                            code: "missing-secret".to_owned(),
-                            pointer: String::new(),
-                            message: format!("secret '{name}' does not exist"),
-                        })
-                        .collect();
-                    Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "missing-secrets",
-                            format!("the deployment references missing secrets: {list}"),
-                        )
-                        .with_issues(issues),
-                        &[],
-                    ))
-                }
-                DeploymentCreate::MissingFiles(missing) => {
-                    let issues = missing
-                        .iter()
-                        .map(|sha| Issue {
-                            code: "missing-file".to_owned(),
-                            pointer: String::new(),
-                            message: format!("file {sha} has not been uploaded"),
-                        })
-                        .collect();
-                    Err(crate::auth::problem_with(
-                        mttx_api::Problem::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "missing-files",
-                            "the deployment references missing files",
-                        )
-                        .with_issues(issues),
-                        &[],
-                    ))
-                }
             }
         }
     })

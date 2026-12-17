@@ -1,7 +1,7 @@
 //! High-level secret operations shared by Mattrax clients.
 
 use mttx_config::ResolvedConfig;
-use mttx_domain::{Deployment, DeploymentVersion, SecretName, TenantId};
+use mttx_domain::{DeploymentVersion, SecretName, TenantId};
 
 use crate::client::Client;
 use crate::deployment;
@@ -52,14 +52,3 @@ pub async fn active_usage(
     }))
 }
 
-/// Stage a new deployment carrying an updated secret.
-pub async fn redeploy_for_secret(
-    client: &mut Client,
-    tenant: &TenantId,
-    version: DeploymentVersion,
-    name: &SecretName,
-) -> Result<Deployment, Error> {
-    client
-        .redeploy_deployment(tenant, version, Some(format!("Update secret {name}")))
-        .await
-}

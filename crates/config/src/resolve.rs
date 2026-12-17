@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mttx_domain::{SecretName, Sha256};
+use mttx_domain::{SecretInfo, SecretName, SecretRef, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
 
@@ -15,10 +15,22 @@ use crate::schema::{AssetFile, ResolvedConfig};
 /// A secret reference found while resolving, with the location it appeared at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretRefSite {
-    /// The referenced secret's name.
-    pub name: SecretName,
+    /// The referenced secret version.
+    pub reference: SecretRef,
     /// Where the reference was written.
     pub span: Span,
+}
+
+impl SecretRefSite {
+    /// The referenced secret's name.
+    pub fn name(&self) -> &SecretName {
+        &self.reference.name
+    }
+
+    /// The referenced secret's version.
+    pub fn version(&self) -> u32 {
+        self.reference.version
+    }
 }
 
 /// Where an asset came from on disk.
@@ -44,20 +56,43 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    /// Check every secret reference against the names the server knows about.
+    /// Check every secret reference against the secrets the server knows about.
     ///
-    /// Returns diagnostics for each reference whose name is not in `known`.
-    pub fn check_secrets(&self, known: &[SecretName]) -> Diagnostics {
+    /// A reference must point at the latest live version of an existing secret.
+    pub fn check_secrets(&self, known: &[SecretInfo]) -> Diagnostics {
         let mut diagnostics = Vec::new();
         for site in &self.secret_refs {
-            if !known.iter().any(|name| name == &site.name) {
+            let Some(info) = known
+                .iter()
+                .find(|info| info.name == site.reference.name && info.deleted_at.is_none())
+            else {
                 diagnostics.push(
                     Diagnostic::new(
                         "missing-secret",
-                        format!("secret `{}` does not exist", site.name),
+                        format!("secret `{}` does not exist", site.reference.name),
                         site.span.clone(),
                     )
-                    .with_help(format!("create it with `mttx secret create {}`", site.name)),
+                    .with_help(format!(
+                        "create it with `mttx secret create {}`",
+                        site.reference.name
+                    )),
+                );
+                continue;
+            };
+            if site.reference.version != info.latest_version {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "stale-secret",
+                        format!(
+                            "secret `{}` is referenced at version {}, but the latest live version is {}",
+                            site.reference.name, site.reference.version, info.latest_version
+                        ),
+                        site.span.clone(),
+                    )
+                    .with_help(format!(
+                        "update the reference to `!Secret {}@{}`",
+                        site.reference.name, info.latest_version
+                    )),
                 );
             }
         }
@@ -496,6 +531,9 @@ impl Resolver {
                 Node::new(NodeKind::Seq(resolved), span)
             }
             NodeKind::Map(mut entries) => {
+                if entries.iter().any(|entry| entry.key == "$secret") {
+                    return self.resolve_secret_map(entries, span);
+                }
                 if entries.len() == 1 && entries[0].key.starts_with('$') {
                     let entry = entries.remove(0);
                     return self.resolve_dollar(entry, span, path);
@@ -517,12 +555,118 @@ impl Resolver {
         }
     }
 
+    fn resolve_secret_map(&mut self, entries: Vec<MapEntry>, node_span: Span) -> Node {
+        let mut name_entry = None;
+        let mut version_entry = None;
+        for entry in entries {
+            match entry.key.as_str() {
+                "$secret" => name_entry = Some(entry),
+                "version" => version_entry = Some(entry),
+                key => {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "invalid-tag",
+                            format!("unknown key `{key}` in secret reference"),
+                            entry.key_span,
+                        )
+                        .with_help("a secret reference has only `$secret` and `version`"),
+                    );
+                }
+            }
+        }
+        let Some(name_entry) = name_entry else {
+            return Node::new(NodeKind::Null, node_span);
+        };
+        let Some(raw) = name_entry.value.as_string() else {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "invalid-tag",
+                    "`$secret` expects a secret name string",
+                    node_span.clone(),
+                )
+                .with_help(
+                    "write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1",
+                ),
+            );
+            return Node::new(NodeKind::Null, node_span);
+        };
+        let name = match SecretName::parse(raw) {
+            Ok(name) => name,
+            Err(error) => {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "invalid-tag",
+                        format!("invalid secret name `{raw}`: {error}"),
+                        name_entry.value.span.clone(),
+                    )
+                    .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
+                );
+                return Node::new(NodeKind::Null, node_span);
+            }
+        };
+        let Some(version_entry) = version_entry else {
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "secret-version-required",
+                    format!("secret `{name}` must name a version"),
+                    node_span.clone(),
+                )
+                .with_help(format!(
+                    "write {{\"$secret\": \"{name}\", \"version\": 1}} or use !Secret {name}@1"
+                )),
+            );
+            return Node::new(NodeKind::Null, node_span);
+        };
+        let version = match &version_entry.value.kind {
+            NodeKind::Int(value) if *value >= 1 && *value <= i64::from(u32::MAX) => {
+                *value as u32
+            }
+            NodeKind::Uint(value) if *value >= 1 && *value <= u64::from(u32::MAX) => {
+                *value as u32
+            }
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "invalid-tag",
+                        "secret version must be a positive integer",
+                        version_entry.value.span.clone(),
+                    )
+                    .with_help("for example \"version\": 1"),
+                );
+                return Node::new(NodeKind::Null, node_span);
+            }
+        };
+        let reference = SecretRef { name, version };
+        self.secret_refs.push(SecretRefSite {
+            reference: reference.clone(),
+            span: node_span.clone(),
+        });
+        Node::new(
+            NodeKind::Map(vec![
+                MapEntry {
+                    key: "$secret".to_owned(),
+                    key_span: node_span.clone(),
+                    value: Node::new(
+                        NodeKind::String(reference.name.to_string()),
+                        node_span.clone(),
+                    ),
+                },
+                MapEntry {
+                    key: "version".to_owned(),
+                    key_span: node_span.clone(),
+                    value: Node::new(NodeKind::Uint(u64::from(reference.version)), node_span.clone()),
+                },
+            ]),
+            node_span,
+        )
+    }
+
     fn resolve_dollar(&mut self, entry: MapEntry, node_span: Span, path: &mut Vec<String>) -> Node {
         match entry.key.as_str() {
             "$secret" => match entry.value.as_string() {
                 Some(raw) => {
                     let raw = raw.to_owned();
-                    self.resolve_secret(&raw, node_span)
+                    self.resolve_secret_text(&raw, node_span)
                 }
                 None => {
                     self.diagnostics.push(
@@ -531,7 +675,7 @@ impl Resolver {
                             "`$secret` expects a secret name string",
                             node_span.clone(),
                         )
-                        .with_help("write {\"$secret\": \"name\"} or use !Secret name"),
+                        .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
                     );
                     Node::new(NodeKind::Null, node_span)
                 }
@@ -588,16 +732,18 @@ impl Resolver {
             "!Secret" => match value.as_string() {
                 Some(raw) => {
                     let raw = raw.to_owned();
-                    self.resolve_secret(&raw, span)
+                    self.resolve_secret_text(&raw, span)
                 }
                 None => {
                     self.diagnostics.push(
                         Diagnostic::new(
                             "invalid-tag",
-                            "`!Secret` expects a secret name",
+                            "`!Secret` expects a secret reference",
                             span.clone(),
                         )
-                        .with_help("write !Secret name, for example !Secret support-email"),
+                        .with_help(
+                            "write !Secret name@version, for example !Secret support-email@1",
+                        ),
                     );
                     Node::new(NodeKind::Null, span)
                 }
@@ -625,34 +771,83 @@ impl Resolver {
         }
     }
 
-    fn resolve_secret(&mut self, raw: &str, span: Span) -> Node {
-        match SecretName::parse(raw) {
-            Ok(name) => {
-                self.secret_refs.push(SecretRefSite {
-                    name: name.clone(),
-                    span: span.clone(),
-                });
-                Node::new(
-                    NodeKind::Map(vec![MapEntry {
-                        key: "$secret".to_owned(),
-                        key_span: span.clone(),
-                        value: Node::new(NodeKind::String(name.to_string()), span.clone()),
-                    }]),
-                    span,
+    fn resolve_secret_text(&mut self, raw: &str, span: Span) -> Node {
+        let Some((name_raw, version_raw)) = raw.rsplit_once('@') else {
+            let name = match SecretName::parse(raw) {
+                Ok(name) => name.to_string(),
+                Err(error) => {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "invalid-tag",
+                            format!("invalid secret name `{raw}`: {error}"),
+                            span.clone(),
+                        )
+                        .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
+                    );
+                    return Node::new(NodeKind::Null, span);
+                }
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "secret-version-required",
+                    format!("secret `{name}` must name a version"),
+                    span.clone(),
                 )
-            }
+                .with_help(format!("write !Secret {name}@1")),
+            );
+            return Node::new(NodeKind::Null, span);
+        };
+        let name = match SecretName::parse(name_raw) {
+            Ok(name) => name,
             Err(error) => {
                 self.diagnostics.push(
                     Diagnostic::new(
                         "invalid-tag",
-                        format!("invalid secret name `{raw}`: {error}"),
+                        format!("invalid secret name `{name_raw}`: {error}"),
                         span.clone(),
                     )
                     .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
                 );
-                Node::new(NodeKind::Null, span)
+                return Node::new(NodeKind::Null, span);
             }
-        }
+        };
+        let version = match version_raw.parse::<u32>() {
+            Ok(version) if version >= 1 => version,
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        "invalid-tag",
+                        format!("invalid secret version `{version_raw}`"),
+                        span.clone(),
+                    )
+                    .with_help(format!("write !Secret {name}@1")),
+                );
+                return Node::new(NodeKind::Null, span);
+            }
+        };
+        let reference = SecretRef { name, version };
+        self.secret_refs.push(SecretRefSite {
+            reference: reference.clone(),
+            span: span.clone(),
+        });
+        Node::new(
+            NodeKind::Map(vec![
+                MapEntry {
+                    key: "$secret".to_owned(),
+                    key_span: span.clone(),
+                    value: Node::new(
+                        NodeKind::String(reference.name.to_string()),
+                        span.clone(),
+                    ),
+                },
+                MapEntry {
+                    key: "version".to_owned(),
+                    key_span: span.clone(),
+                    value: Node::new(NodeKind::Uint(u64::from(reference.version)), span.clone()),
+                },
+            ]),
+            span,
+        )
     }
 
     fn resolve_file_tag(&mut self, raw: &str, span: Span, path: &[String]) -> Node {

@@ -64,17 +64,17 @@ fn yaml_tags_and_files_resolve() {
         r#"tenant:
   name: Acme
   icon: !File ./logo.bin
-  domain: !Secret acme-domain
+  domain: !Secret acme-domain@1
   support:
     name: !File ./support-name.txt
-    email: !Secret support-email
+    email: !Secret support-email@1
   ci:
     github:
       - repository: acme/mdm
         ref: refs/heads/main
         environment: production
 accounts:
-  - email: !Secret admin-email
+  - email: !Secret admin-email@1
     name: Admin
 "#,
     );
@@ -139,7 +139,7 @@ accounts:
     let names: Vec<_> = resolved
         .secret_refs
         .iter()
-        .map(|site| site.name.clone())
+        .map(|site| site.name().clone())
         .collect();
     assert_eq!(
         names,
@@ -149,9 +149,18 @@ accounts:
             secret("admin-email")
         ]
     );
+    assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
     assert_eq!(resolved.sources.len(), 1);
 
-    let missing = resolved.check_secrets(&[secret("support-email")]);
+    let now = mttx_domain::Timestamp::now();
+    let known = vec![mttx_domain::SecretInfo {
+        name: secret("support-email"),
+        latest_version: 1,
+        created_at: now,
+        updated_at: now,
+        deleted_at: None,
+    }];
+    let missing = resolved.check_secrets(&known);
     assert_eq!(missing.len(), 2);
     assert!(missing.iter().all(|d| d.code == "missing-secret"));
     let rendered = missing.render();
@@ -303,14 +312,14 @@ fn json_tags_resolve() {
   "tenant": {
     "name": "Acme",
     "icon": { "$file": "./logo.bin" },
-    "domain": { "$secret": "acme-domain" },
+    "domain": { "$secret": "acme-domain", "version": 1 },
     "support": {
       "name": { "$file": "./support.txt" },
-      "email": { "$secret": "support-email" }
+      "email": { "$secret": "support-email", "version": 1 }
     }
   },
   "accounts": [
-    { "email": { "$secret": "admin-email" }, "name": "Admin" }
+    { "email": { "$secret": "admin-email", "version": 1 }, "name": "Admin" }
   ]
 }"#,
     );
@@ -337,6 +346,7 @@ fn json_tags_resolve() {
     let value = serde_json::to_value(&resolved.config).expect("serialize config");
     assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
     assert_eq!(value["tenant"]["domain"]["$secret"], "acme-domain");
+    assert_eq!(value["tenant"]["domain"]["version"], 1);
     let asset: Asset =
         serde_json::from_value(value["tenant"]["icon"].clone()).expect("asset roundtrip");
     assert_eq!(

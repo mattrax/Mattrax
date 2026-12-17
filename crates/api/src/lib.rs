@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, Sha256, Tenant, TenantId, Timestamp,
-    TokenInfo, UploadTarget,
+    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant,
+    TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With,
@@ -695,13 +695,6 @@ pub struct ApproveDeploymentRequest {
     pub force: Option<bool>,
 }
 
-/// Request to create a deployment from an earlier one.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct RedeployDeploymentRequest {
-    /// Note describing why the deployment is being redeployed.
-    pub message: Option<String>,
-}
-
 /// `POST /tenants/{tenant}/deployments`.
 pub const CREATE_DEPLOYMENT: Endpoint<
     (Path<TenantPath>, Json<CreateDeploymentRequest>),
@@ -789,22 +782,6 @@ pub const PROMOTE_DEPLOYMENT: Endpoint<
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The promoted deployment.")));
 
-/// `POST /tenants/{tenant}/deployments/{version}/redeploy`.
-pub const REDEPLOY_DEPLOYMENT: Endpoint<
-    (Path<DeploymentPath>, Json<RedeployDeploymentRequest>),
-    response::Created<Deployment>,
-    (),
-    With<Deployments, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::post(
-    "redeployDeployment",
-    "/tenants/:tenant/deployments/:version/redeploy",
-)
-.annotate(OpenAPI::Summary("Redeploy a deployment"))
-.annotate(OpenAPI::Description(
-    "Creates a new pending deployment with the same configuration and files as an existing one, using the tenant's current secrets.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The new pending deployment.")));
-
 // ---------------------------------------------------------------------------
 // Secret DTOs and endpoints
 // ---------------------------------------------------------------------------
@@ -816,6 +793,13 @@ pub struct SecretPath {
     pub tenant: TenantId,
     /// The secret's name.
     pub name: SecretName,
+}
+
+/// Filters for listing secrets.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListSecretsQuery {
+    /// Include soft-deleted secrets.
+    pub all: Option<bool>,
 }
 
 /// The tenant's secrets. Values are never returned.
@@ -834,29 +818,29 @@ pub struct PutSecretRequest {
 
 /// `GET /tenants/{tenant}/secrets`.
 pub const LIST_SECRETS: Endpoint<
-    Path<TenantPath>,
+    (Path<TenantPath>, Query<ListSecretsQuery>),
     response::Ok<SecretList>,
     (),
     With<Secrets, (TenantScope<SecretsRead>,)>,
 > = Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
     .annotate(OpenAPI::Summary("List secrets"))
     .annotate(OpenAPI::Description(
-        "Lists the names of the tenant's secrets and when they were last changed. Values are never returned.",
+        "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `all` is set. Values are never returned.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The secrets.")));
 
 /// `PUT /tenants/{tenant}/secrets/{name}`.
 pub const PUT_SECRET: Endpoint<
     (Path<SecretPath>, Json<PutSecretRequest>),
-    response::Ok<SecretInfo>,
+    response::Created<SecretVersionInfo>,
     (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name")
-    .annotate(OpenAPI::Summary("Set a secret"))
+    .annotate(OpenAPI::Summary("Create a secret version"))
     .annotate(OpenAPI::Description(
-        "Creates a secret or replaces its value. New deployments use the new value. Existing deployments keep the value they were created with.",
+        "Appends a new immutable version to a secret. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
     ))
-    .responses(Response::new().annotate(OpenAPI::Description("The secret's metadata.")));
+    .responses(Response::new().annotate(OpenAPI::Description("The new secret version.")));
 
 /// `DELETE /tenants/{tenant}/secrets/{name}`.
 pub const DELETE_SECRET: Endpoint<
@@ -867,7 +851,7 @@ pub const DELETE_SECRET: Endpoint<
 > = Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
     .annotate(OpenAPI::Summary("Delete a secret"))
     .annotate(OpenAPI::Description(
-        "Deletes a secret. Existing deployments keep the value they were created with.",
+        "Soft-deletes a secret so new deployments cannot reference it. Versions that existing deployments reference are kept until no deployment uses them.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The secret was deleted.")));
 

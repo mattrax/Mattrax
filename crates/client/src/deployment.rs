@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mttx_api::DeploymentList;
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, SecretName, Sha256, TenantId};
+use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
 
 use crate::client::Client;
 use crate::error::Error;
@@ -19,13 +19,7 @@ pub async fn check_secrets(
     tenant: &TenantId,
     resolved: &Resolved,
 ) -> Result<Diagnostics, Error> {
-    let known = client
-        .list_secrets(tenant)
-        .await?
-        .items
-        .into_iter()
-        .map(|secret| secret.name)
-        .collect::<Vec<SecretName>>();
+    let known = client.list_secrets(tenant, false).await?.items;
     Ok(resolved.check_secrets(&known))
 }
 

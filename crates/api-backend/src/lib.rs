@@ -10,6 +10,7 @@ pub mod auth;
 pub mod auth_ui;
 pub mod blob_token;
 pub mod crypto;
+pub mod deployment_secrets;
 pub mod enrollment;
 pub mod handlers_account;
 pub mod handlers_deployments;

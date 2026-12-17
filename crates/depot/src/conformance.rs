@@ -17,8 +17,8 @@ use android_dm_protocol::{
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    SecretName, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp, TokenId,
-    TokenKind,
+    SecretName, SecretRef, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp,
+    TokenId, TokenKind,
 };
 
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
     DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
     IssuedCertificateRecord, LoginVerify, NewDeployment, NewEnrollmentSession, NewEnrollmentToken,
     NewIssuedCertificate, NewLogin, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof,
-    SecretPut, SessionRefresh, TenantCreate, TenantDelete, TenantRestore, UnenrollCancelOutcome,
+    SessionRefresh, TenantCreate, TenantDelete, TenantRestore, UnenrollCancelOutcome,
     UnenrollQueueOutcome,
 };
 
@@ -687,24 +687,33 @@ async fn test_deployments(depot: &dyn Depot) {
     let envelope1 = envelope("cipher-1");
     let envelope2 = envelope("cipher-2");
     let envelope3 = envelope("cipher-3");
-    match ok(depot.secret_put(&tenant_id, &secret1, &envelope1).await) {
-        SecretPut::Created(info) => {
-            assert_eq!(info.name, secret1);
-            assert_eq!(info.created_at, info.updated_at);
-        }
-        SecretPut::Replaced(_) => panic!("first secret put should be Created"),
-    }
-    match ok(depot.secret_put(&tenant_id, &secret2, &envelope2).await) {
-        SecretPut::Created(info) => assert_eq!(info.name, secret2),
-        SecretPut::Replaced(_) => panic!("secret put should be Created"),
-    }
-    assert_eq!(ok(depot.secret_list(&tenant_id).await).len(), 2);
+    let ref1 = SecretRef {
+        name: secret1.clone(),
+        version: 1,
+    };
+    let ref2 = SecretRef {
+        name: secret2.clone(),
+        version: 1,
+    };
+    let info1 = ok(depot.secret_create(&tenant_id, &secret1, &envelope1).await);
+    assert_eq!(info1.name, secret1);
+    assert_eq!(info1.version, 1);
+    let info2 = ok(depot.secret_create(&tenant_id, &secret2, &envelope2).await);
+    assert_eq!(info2.name, secret2);
+    assert_eq!(info2.version, 1);
+    let listed = ok(depot.secret_list(&tenant_id, false).await);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|info| info.latest_version == 1 && info.deleted_at.is_none()));
 
     let actor_owner = account(&owner);
     let actor_other = account(&other);
 
     // Missing secrets roll back without allocating a version.
     let missing_secret = secret("missing-secret");
+    let missing_ref = SecretRef {
+        name: missing_secret,
+        version: 1,
+    };
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -712,14 +721,14 @@ async fn test_deployments(depot: &dyn Depot) {
                 NewDeployment {
                     config: sha("config-bad-secret"),
                     message: Some("bad".to_owned()),
-                    secrets: vec![secret1.clone(), missing_secret.clone()],
+                    secrets: vec![ref1.clone(), missing_ref.clone()],
                     files: vec![file1.clone()],
                     accounts: vec![owner.clone()],
                 },
                 &actor_owner,
             )
             .await),
-        DeploymentCreate::MissingSecrets(vec![missing_secret])
+        DeploymentCreate::MissingSecrets(vec![missing_ref])
     );
 
     // Missing files roll back and are returned sorted.
@@ -732,7 +741,7 @@ async fn test_deployments(depot: &dyn Depot) {
                 NewDeployment {
                     config: sha("config-bad-file"),
                     message: None,
-                    secrets: vec![secret1.clone()],
+                    secrets: vec![ref1.clone()],
                     files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
                     accounts: vec![owner.clone()],
                 },
@@ -749,7 +758,7 @@ async fn test_deployments(depot: &dyn Depot) {
             NewDeployment {
                 config: sha("config-1"),
                 message: Some("one".to_owned()),
-                secrets: vec![secret1.clone()],
+                secrets: vec![ref1.clone()],
                 files: vec![file1.clone()],
                 accounts: vec![owner.clone(), other.clone()],
             },
@@ -780,7 +789,7 @@ async fn test_deployments(depot: &dyn Depot) {
         "deployment 1",
     );
     assert_eq!(detail.deployment, dep1);
-    assert_eq!(detail.secrets, vec![secret1.clone()]);
+    assert_eq!(detail.secrets, vec![ref1.clone()]);
     assert_eq!(
         detail.files,
         vec![FileInfo {
@@ -790,7 +799,7 @@ async fn test_deployments(depot: &dyn Depot) {
     );
     assert_eq!(
         ok(depot.deployment_secrets(&tenant_id, version(1)).await),
-        vec![(secret1.clone(), envelope1.clone())]
+        vec![(ref1.clone(), envelope1.clone())]
     );
     assert_eq!(
         ok(depot.deployment_config(&tenant_id, version(1)).await),
@@ -806,14 +815,41 @@ async fn test_deployments(depot: &dyn Depot) {
     );
     assert!(ok(depot.deployment_secrets(&tenant_id, version(99)).await).is_empty());
 
-    // Updating the live secret does not change the deployment snapshot.
-    match ok(depot.secret_put(&tenant_id, &secret1, &envelope3).await) {
-        SecretPut::Replaced(info) => assert_eq!(info.name, secret1),
-        SecretPut::Created(_) => panic!("second secret put should be Replaced"),
-    }
+    // Creating a new version leaves the deployment snapshot on version 1.
+    let info3 = ok(depot.secret_create(&tenant_id, &secret1, &envelope3).await);
+    assert_eq!(info3.name, secret1);
+    assert_eq!(info3.version, 2);
     assert_eq!(
         ok(depot.deployment_secrets(&tenant_id, version(1)).await),
-        vec![(secret1.clone(), envelope1.clone())]
+        vec![(ref1.clone(), envelope1.clone())]
+    );
+    let ref1_v2 = SecretRef {
+        name: secret1.clone(),
+        version: 2,
+    };
+    // A new deployment cannot reference a superseded version.
+    assert_eq!(
+        ok(depot
+            .deployment_create(
+                &tenant_id,
+                NewDeployment {
+                    config: sha("config-stale"),
+                    message: None,
+                    secrets: vec![ref1.clone()],
+                    files: Vec::new(),
+                    accounts: vec![owner.clone()],
+                },
+                &actor_owner,
+            )
+            .await),
+        DeploymentCreate::StaleSecrets(vec![ref1.clone()])
+    );
+    assert_eq!(
+        ok(depot.secret_list(&tenant_id, false).await)
+            .into_iter()
+            .find(|info| info.name == secret1)
+            .map(|info| info.latest_version),
+        Some(2)
     );
 
     match ok(depot
@@ -822,7 +858,7 @@ async fn test_deployments(depot: &dyn Depot) {
             NewDeployment {
                 config: sha("config-2"),
                 message: Some("two".to_owned()),
-                secrets: vec![secret1.clone(), secret2.clone()],
+                secrets: vec![ref1_v2.clone(), ref2.clone()],
                 files: vec![file1.clone(), file2.clone()],
                 accounts: vec![owner.clone()],
             },
@@ -1021,10 +1057,27 @@ async fn test_deployments(depot: &dyn Depot) {
         Some(false)
     );
 
-    // Deleting a secret removes it from the live table, so new deployments
-    // requesting it are rejected.
+    // Deleting a secret soft-deletes it, hides it from the live list and
+    // rejects new deployments, while versions referenced by deployments stay.
+    let info2_v2 = ok(depot.secret_create(&tenant_id, &secret2, &envelope3).await);
+    assert_eq!(info2_v2.version, 2);
     assert!(ok(depot.secret_delete(&tenant_id, &secret2).await));
     assert!(!ok(depot.secret_delete(&tenant_id, &secret2).await));
+    let live = ok(depot.secret_list(&tenant_id, false).await);
+    assert!(live.iter().all(|info| info.name != secret2));
+    let all = ok(depot.secret_list(&tenant_id, true).await);
+    let deleted = all
+        .iter()
+        .find(|info| info.name == secret2)
+        .expect("deleted secret is listed with --all");
+    assert!(deleted.deleted_at.is_some());
+    assert_eq!(
+        ok(depot.deployment_secrets(&tenant_id, version(2)).await),
+        vec![
+            (ref1_v2.clone(), envelope3.clone()),
+            (ref2.clone(), envelope2.clone())
+        ]
+    );
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -1032,14 +1085,14 @@ async fn test_deployments(depot: &dyn Depot) {
                 NewDeployment {
                     config: sha("config-4"),
                     message: None,
-                    secrets: vec![secret2.clone()],
+                    secrets: vec![ref2.clone()],
                     files: Vec::new(),
                     accounts: vec![owner.clone()],
                 },
                 &actor_owner,
             )
             .await),
-        DeploymentCreate::MissingSecrets(vec![secret2])
+        DeploymentCreate::MissingSecrets(vec![ref2])
     );
 
     // A missing tenant returns TenantNotFound.

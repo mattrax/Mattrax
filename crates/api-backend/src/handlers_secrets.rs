@@ -6,11 +6,10 @@ use mttx_api::{
     DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets, SecretsRead,
     SecretsWrite,
 };
-use mttx_depot::SecretPut;
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantScopeLayer, internal, json_response, problem};
+use crate::auth::{TenantScopeLayer, internal, problem};
 use crate::state::ApiState;
 
 const MAX_SECRET_BYTES: usize = 64 * 1024;
@@ -32,7 +31,12 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
         async move {
             let tenant = &req.path.tenant;
             let _caller: &mttx_api::TenantCaller<SecretsRead> = req.provided.get();
-            let items = state.depot.secret_list(tenant).await.map_err(internal)?;
+            let include_deleted = req.query.all.unwrap_or(false);
+            let items = state
+                .depot
+                .secret_list(tenant, include_deleted)
+                .await
+                .map_err(internal)?;
             Ok(Responses::new(SecretList { items }))
         }
     })
@@ -65,19 +69,12 @@ fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
                 .crypto
                 .encrypt(&tenant, &name, &value)
                 .map_err(internal)?;
-            match state
+            let info = state
                 .depot
-                .secret_put(&tenant, &name, &envelope)
+                .secret_create(&tenant, &name, &envelope)
                 .await
-                .map_err(internal)?
-            {
-                SecretPut::Created(info) => {
-                    Ok(Responses::raw(json_response(StatusCode::CREATED, &info)))
-                }
-                SecretPut::Replaced(info) => {
-                    Ok(Responses::raw(json_response(StatusCode::OK, &info)))
-                }
-            }
+                .map_err(internal)?;
+            Ok(Responses::new(info))
         }
     })
 }
