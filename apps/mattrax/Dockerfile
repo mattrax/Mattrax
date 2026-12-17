@@ -33,7 +33,7 @@ LABEL org.opencontainers.image.title="Mattrax" \
       org.opencontainers.image.created="${MATTRAX_CREATED}" \
       org.opencontainers.image.base.name="gcr.io/distroless/cc-debian12:nonroot"
 
-COPY linux-${TARGETARCH}/mattrax /usr/local/bin/mattrax
+COPY --chmod=0755 linux-${TARGETARCH}/mattrax /usr/local/bin/mattrax
 
 # The server defaults to SQLite and filesystem storage under /opt/mattrax in
 # release builds. Prepare the directory owned by distroless's nonroot user so

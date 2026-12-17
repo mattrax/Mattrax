@@ -323,7 +323,12 @@ jobs:
       contents: read
       packages: write
     steps:
+      # This runner uses the containerd snapshotter, so the docker hack's
+      # overlay2 metacopy warning is noise here; skip it.
       - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
