@@ -15,19 +15,20 @@ use mttx_api_backend::mail::{MailError, Mailer};
 use mttx_api_backend::oauth;
 use mttx_api_backend::sso;
 use mttx_api_backend::state::{ApiState, config_key};
-use mttx_config_schema::ResolvedConfig;
+use mttx_config_schema::{ResolvedConfig, TenantConfig};
 use mttx_depot::{
     DeploymentApprove, DeploymentCreate, Depot, NewDeployment, NewSession, NewTenant,
 };
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{
-    Actor, Clock, DeploymentVersion, Email, SessionId, SessionKind, SessionPrincipal, Sha256,
-    TenantId, Timestamp, TokenId,
+    Actor, Clock, DeploymentVersion, Email, SecretRef, SessionId, SessionKind, SessionPrincipal,
+    Sha256, TenantId, Timestamp, TokenId,
 };
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 use ruse::{Body, Router};
 use sha2::Digest as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -288,6 +289,61 @@ pub async fn post_json(
     send(app, "POST", path, &all, Some(body.to_string())).await
 }
 
+pub fn bearer(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+pub fn tenant_path(tenant: &str, path: &str) -> String {
+    format!("/api/v1/tenants/{tenant}{path}")
+}
+
+pub async fn get_auth(app: &TestApp, path: &str, token: &str) -> (StatusCode, HeaderMap, String) {
+    let auth = bearer(token);
+    get_headers(app, path, &[("authorization", auth.as_str())]).await
+}
+
+pub async fn send_auth_json(
+    app: &TestApp,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, HeaderMap, String) {
+    let auth = bearer(token);
+    let mut headers = vec![("authorization", auth.as_str())];
+    let body = body.map(|body| body.to_string());
+    if body.is_some() {
+        headers.push(("content-type", "application/json"));
+    }
+    send(app, method, path, &headers, body).await
+}
+
+pub async fn post_auth_json(
+    app: &TestApp,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (StatusCode, HeaderMap, String) {
+    send_auth_json(app, "POST", path, token, Some(body)).await
+}
+
+pub async fn put_auth_json(
+    app: &TestApp,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> (StatusCode, HeaderMap, String) {
+    send_auth_json(app, "PUT", path, token, Some(body)).await
+}
+
+pub async fn delete_auth(
+    app: &TestApp,
+    path: &str,
+    token: &str,
+) -> (StatusCode, HeaderMap, String) {
+    send_auth_json(app, "DELETE", path, token, None).await
+}
+
 pub async fn form(
     app: &TestApp,
     path: &str,
@@ -331,6 +387,10 @@ pub fn cookie_value(pair: &str) -> String {
         .unwrap_or_default()
 }
 
+pub fn body_text(body: &[u8]) -> String {
+    String::from_utf8_lossy(body).into_owned()
+}
+
 pub fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|error| panic!("invalid JSON {body:?}: {error}"))
 }
@@ -338,6 +398,10 @@ pub fn json(body: &str) -> serde_json::Value {
 pub fn pkce(verifier: &str) -> String {
     let digest = sha2::Sha256::digest(verifier.as_bytes());
     base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
+}
+
+pub fn session_csrf_headers<'a>(cookie: &'a str, csrf: &'a str) -> [(&'static str, &'a str); 2] {
+    [("cookie", cookie), ("x-csrf-token", csrf)]
 }
 
 pub async fn csrf_headers(app: &TestApp) -> (String, String) {
@@ -407,25 +471,37 @@ pub async fn insert_access_token(app: &TestApp, email: &str, scopes: &str) -> St
     crypto::format_token(TokenPrefix::Access, &access_id, &secret)
 }
 
-pub async fn create_tenant_with_config(
+pub fn tenant_config(id: &TenantId, name: &str) -> TenantConfig {
+    TenantConfig {
+        id: Some(id.clone()),
+        server: Some("http://mattrax.test".to_owned()),
+        name: name.to_owned(),
+        icon: None,
+        domain: None,
+        support: None,
+        ci: None,
+        sso: None,
+        apple: None,
+    }
+}
+
+pub fn resolved_config(id: &TenantId, name: &str) -> ResolvedConfig {
+    ResolvedConfig {
+        tenant: tenant_config(id, name),
+        accounts: Vec::new(),
+        policies: Vec::new(),
+    }
+}
+
+pub async fn deploy_config(
     app: &TestApp,
     id: &TenantId,
-    name: &str,
     owner: &Email,
     config: &ResolvedConfig,
+    message: &str,
+    secrets: Vec<SecretRef>,
+    accounts: Vec<Email>,
 ) -> DeploymentVersion {
-    app.state
-        .depot
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: name.to_owned(),
-                created_at: app.state.now(),
-            },
-            owner,
-        )
-        .await
-        .expect("create tenant");
     let config_bytes = serde_json::to_vec(config).expect("serialize config");
     let sha = Sha256::from_bytes(&config_bytes);
     app.state
@@ -433,12 +509,6 @@ pub async fn create_tenant_with_config(
         .put(&config_key(id, &sha), &config_bytes)
         .await
         .expect("store config");
-    let accounts = config
-        .accounts
-        .iter()
-        .filter_map(|account| account.email.as_plain())
-        .map(|email| Email::parse(email).expect("config account email"))
-        .collect();
     let actor = Actor::Account {
         email: owner.clone(),
     };
@@ -449,8 +519,8 @@ pub async fn create_tenant_with_config(
             id,
             NewDeployment {
                 config: sha,
-                message: Some("test config".to_owned()),
-                secrets: Vec::new(),
+                message: Some(message.to_owned()),
+                secrets,
                 files: Vec::new(),
                 accounts,
             },
@@ -473,4 +543,150 @@ pub async fn create_tenant_with_config(
         other => panic!("unexpected deployment approval: {other:?}"),
     }
     version
+}
+
+pub async fn create_tenant_with_config(
+    app: &TestApp,
+    id: &TenantId,
+    name: &str,
+    owner: &Email,
+    config: &ResolvedConfig,
+) -> DeploymentVersion {
+    app.state
+        .depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: name.to_owned(),
+                created_at: app.state.now(),
+            },
+            owner,
+        )
+        .await
+        .expect("create tenant");
+    let accounts = config
+        .accounts
+        .iter()
+        .filter_map(|account| account.email.as_plain())
+        .map(|email| Email::parse(email).expect("config account email"))
+        .collect();
+    deploy_config(app, id, owner, config, "test config", Vec::new(), accounts).await
+}
+
+pub async fn create_tenant_with_token(app: &TestApp, token: &str, name: &str) -> String {
+    let (status, _, body) = post_auth_json(
+        app,
+        "/api/v1/tenants",
+        token,
+        serde_json::json!({ "name": name, "owner_email": null }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    json(&body)["tenant"]["id"]
+        .as_str()
+        .expect("tenant id")
+        .to_owned()
+}
+
+pub struct FakeHttpRequest {
+    pub method: String,
+    pub path: String,
+    pub target: String,
+    pub body: String,
+}
+
+impl FakeHttpRequest {
+    pub fn json_body(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+pub struct FakeHttpServer {
+    pub url: String,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeHttpServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub async fn spawn_fake_json_server<F>(handler: F) -> FakeHttpServer
+where
+    F: Fn(FakeHttpRequest) -> (u16, serde_json::Value) + Send + Sync + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake http server");
+    let addr = listener.local_addr().expect("fake http server addr");
+    let handler = Arc::new(handler);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut content_length = 0usize;
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (key, value) = line.split_once(':')?;
+                                key.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_length
+                    {
+                        break;
+                    }
+                }
+                let end = header_end.unwrap_or(buf.len());
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                let mut lines = headers.lines();
+                let request_line = lines.next().unwrap_or_default();
+                let mut parts = request_line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_owned();
+                let target = parts.next().unwrap_or_default().to_owned();
+                let path = target.split('?').next().unwrap_or_default().to_owned();
+                let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+                let request = FakeHttpRequest {
+                    method,
+                    path,
+                    target,
+                    body,
+                };
+                let (status, response) = handler.as_ref()(request);
+                let body = response.to_string();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    FakeHttpServer {
+        url: format!("http://{addr}"),
+        handle,
+    }
 }

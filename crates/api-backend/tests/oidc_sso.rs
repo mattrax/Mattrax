@@ -8,17 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use mttx_api::Registration;
-use mttx_api_backend::state::config_key;
-use mttx_config_schema::{
-    ConfigAccount, OidcConfig, ResolvedConfig, SsoConfig, SsoProtocol, SsoProvider, TenantConfig,
-    Text,
-};
-use mttx_depot::{DeploymentApprove, DeploymentCreate, NewDeployment, NewSession};
-use mttx_domain::{
-    Actor, Email, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, TokenId,
-};
+use mttx_config_schema::{ConfigAccount, OidcConfig, SsoConfig, SsoProtocol, SsoProvider, Text};
+use mttx_depot::NewSession;
+use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, TokenId};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use url::Url;
 use x509_parser::prelude::FromDer as _;
 use x509_parser::public_key::PublicKey;
@@ -69,21 +62,19 @@ struct FakeOidcState {
 struct FakeOidc {
     url: String,
     state: Arc<Mutex<FakeOidcState>>,
-    handle: tokio::task::JoinHandle<()>,
+    _server: FakeHttpServer,
 }
 
-impl Drop for FakeOidc {
-    fn drop(&mut self) {
-        self.handle.abort();
+impl FakeOidc {
+    fn set_identity(&self, nonce: Option<&str>, email: &str, email_verified: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.nonce = nonce.map(str::to_owned);
+        state.email = email.to_owned();
+        state.email_verified = email_verified;
     }
 }
 
 async fn spawn_fake_oidc() -> FakeOidc {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake oidc");
-    let addr = listener.local_addr().expect("oidc addr");
-    let base = format!("http://{addr}");
     let key_pem = String::from_utf8_lossy(IDP_KEY_PEM).into_owned();
     let key = apple_certs::PrivateKey::from_pem(&key_pem).expect("oidc signing key");
     let spki_der = key.public_key_spki_der().expect("public key");
@@ -110,7 +101,7 @@ async fn spawn_fake_oidc() -> FakeOidc {
     })
     .to_string();
     let state = Arc::new(Mutex::new(FakeOidcState {
-        base: base.clone(),
+        base: String::new(),
         nonce: None,
         email: String::new(),
         email_verified: true,
@@ -119,145 +110,85 @@ async fn spawn_fake_oidc() -> FakeOidc {
         token_forms: Vec::new(),
     }));
     let captured = Arc::clone(&state);
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let state = Arc::clone(&captured);
-            let jwks = jwks.clone();
-            let key_pem = key_pem.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut content_length = 0usize;
-                let mut header_end = None;
-                loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none()
-                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        let headers = String::from_utf8_lossy(&buf[..pos]);
-                        content_length = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                    }
-                    if let Some(end) = header_end
-                        && buf.len() >= end + content_length
-                    {
-                        break;
-                    }
-                }
-                let end = header_end.unwrap_or(buf.len());
-                let headers = String::from_utf8_lossy(&buf[..end]);
-                let mut lines = headers.lines();
-                let request_line = lines.next().unwrap_or_default();
-                let mut parts = request_line.split_whitespace();
-                let method = parts.next().unwrap_or_default();
-                let target = parts.next().unwrap_or_default().to_owned();
-                let path = target.split('?').next().unwrap_or_default();
-                let body = String::from_utf8_lossy(&buf[end..]).into_owned();
-
-                let (status, response) = {
-                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if method == "GET" && path == "/.well-known/openid-configuration" {
-                        if state.discovery_status != 200 {
-                            (state.discovery_status, json!({ "error": "unavailable" }))
-                        } else {
-                            (
-                                200,
-                                json!({
-                                    "issuer": state.base,
-                                    "authorization_endpoint": format!("{}/authorize", state.base),
-                                    "token_endpoint": format!("{}/token", state.base),
-                                    "jwks_uri": format!("{}/jwks", state.base),
-                                    "response_types_supported": ["code"],
-                                    "subject_types_supported": ["public"],
-                                    "id_token_signing_alg_values_supported": ["RS256"]
-                                }),
-                            )
-                        }
-                    } else if method == "GET" && path == "/jwks" {
-                        let value: Value = serde_json::from_str(&jwks).unwrap_or(Value::Null);
-                        (200, value)
-                    } else if method == "POST" && path == "/token" {
-                        state.token_forms.push(body);
-                        if state.token_status != 200 {
-                            (state.token_status, json!({ "error": "server_error" }))
-                        } else {
-                            let now = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .expect("system time")
-                                .as_secs();
-                            let claims = json!({
-                                "iss": state.base,
-                                "aud": "client-123",
-                                "sub": "subject-1",
-                                "iat": now,
-                                "exp": now + 3600,
-                                "nonce": state.nonce.clone().unwrap_or_default(),
-                                "email": state.email,
-                                "email_verified": state.email_verified,
-                                "name": "OIDC User"
-                            });
-                            let header = URL_SAFE_NO_PAD.encode(
-                                serde_json::to_vec(&json!({
-                                    "alg": "RS256",
-                                    "typ": "JWT",
-                                    "kid": "test-key"
-                                }))
-                                .expect("header json"),
-                            );
-                            let payload = URL_SAFE_NO_PAD
-                                .encode(serde_json::to_vec(&claims).expect("claims json"));
-                            let signing_input = format!("{header}.{payload}");
-                            let key =
-                                apple_certs::PrivateKey::from_pem(&key_pem).expect("signing key");
-                            let signature = key
-                                .sign_pkcs1v15_sha256(signing_input.as_bytes())
-                                .expect("sign id_token");
-                            let token =
-                                format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
-                            (
-                                200,
-                                json!({
-                                    "access_token": "access-token",
-                                    "token_type": "Bearer",
-                                    "expires_in": 3600,
-                                    "id_token": token
-                                }),
-                            )
-                        }
-                    } else {
-                        (404, json!({ "error": "not_found", "path": target }))
-                    }
-                };
-                let body = response.to_string();
-                let reason = if status == 200 { "OK" } else { "Error" };
-                let reply = format!(
-                    "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
+    let server = spawn_fake_json_server(move |request| {
+        if request.method == "GET" && request.path == "/.well-known/openid-configuration" {
+            let state = captured.lock().unwrap_or_else(|e| e.into_inner());
+            if state.discovery_status != 200 {
+                (state.discovery_status, json!({ "error": "unavailable" }))
+            } else {
+                (
+                    200,
+                    json!({
+                        "issuer": state.base,
+                        "authorization_endpoint": format!("{}/authorize", state.base),
+                        "token_endpoint": format!("{}/token", state.base),
+                        "jwks_uri": format!("{}/jwks", state.base),
+                        "response_types_supported": ["code"],
+                        "subject_types_supported": ["public"],
+                        "id_token_signing_alg_values_supported": ["RS256"]
+                    }),
+                )
+            }
+        } else if request.method == "GET" && request.path == "/jwks" {
+            let value: Value = serde_json::from_str(&jwks).unwrap_or(Value::Null);
+            (200, value)
+        } else if request.method == "POST" && request.path == "/token" {
+            let mut state = captured.lock().unwrap_or_else(|e| e.into_inner());
+            state.token_forms.push(request.body);
+            if state.token_status != 200 {
+                (state.token_status, json!({ "error": "server_error" }))
+            } else {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("system time")
+                    .as_secs();
+                let claims = json!({
+                    "iss": state.base,
+                    "aud": "client-123",
+                    "sub": "subject-1",
+                    "iat": now,
+                    "exp": now + 3600,
+                    "nonce": state.nonce.clone().unwrap_or_default(),
+                    "email": state.email,
+                    "email_verified": state.email_verified,
+                    "name": "OIDC User"
+                });
+                let header = URL_SAFE_NO_PAD.encode(
+                    serde_json::to_vec(&json!({
+                        "alg": "RS256",
+                        "typ": "JWT",
+                        "kid": "test-key"
+                    }))
+                    .expect("header json"),
                 );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
+                let payload =
+                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims json"));
+                let signing_input = format!("{header}.{payload}");
+                let key = apple_certs::PrivateKey::from_pem(&key_pem).expect("signing key");
+                let signature = key
+                    .sign_pkcs1v15_sha256(signing_input.as_bytes())
+                    .expect("sign id_token");
+                let token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
+                (
+                    200,
+                    json!({
+                        "access_token": "access-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "id_token": token
+                    }),
+                )
+            }
+        } else {
+            (404, json!({ "error": "not_found", "path": request.target }))
         }
-    });
+    })
+    .await;
+    state.lock().unwrap_or_else(|e| e.into_inner()).base = server.url.clone();
     FakeOidc {
-        url: base,
+        url: server.url.clone(),
         state,
-        handle,
+        _server: server,
     }
 }
 
@@ -273,44 +204,32 @@ async fn oidc_setup(fake: &FakeOidc) -> (TestApp, TenantId, String) {
     let app = setup(Registration::Disabled, None, false, fixed_time()).await;
     let tenant = TenantId::generate();
     let owner = Email::parse("owner@acme.example").unwrap();
-    let config = ResolvedConfig {
-        tenant: TenantConfig {
-            id: Some(tenant.clone()),
-            server: Some("http://mattrax.test".to_owned()),
-            name: "Acme".to_owned(),
-            icon: None,
-            domain: None,
-            support: None,
-            ci: None,
-            sso: Some(SsoConfig {
-                providers: vec![SsoProvider {
-                    id: "oidc".to_owned(),
-                    name: Some(Text::Plain("Acme OIDC".to_owned())),
-                    protocol: SsoProtocol::Oidc,
-                    allowed_domains: vec!["acme.example".to_owned()],
-                    saml: None,
-                    oidc: Some(OidcConfig {
-                        issuer: Text::Plain(fake.url.clone()),
-                        client_id: Text::Plain("client-123".to_owned()),
-                        client_secret: Some(Text::Plain("super-secret".to_owned())),
-                        scopes: vec![
-                            "openid".to_owned(),
-                            "email".to_owned(),
-                            "profile".to_owned(),
-                        ],
-                        email_claim: None,
-                        name_claim: None,
-                    }),
-                }],
+    let mut config = resolved_config(&tenant, "Acme");
+    config.tenant.sso = Some(SsoConfig {
+        providers: vec![SsoProvider {
+            id: "oidc".to_owned(),
+            name: Some(Text::Plain("Acme OIDC".to_owned())),
+            protocol: SsoProtocol::Oidc,
+            allowed_domains: vec!["acme.example".to_owned()],
+            saml: None,
+            oidc: Some(OidcConfig {
+                issuer: Text::Plain(fake.url.clone()),
+                client_id: Text::Plain("client-123".to_owned()),
+                client_secret: Some(Text::Plain("super-secret".to_owned())),
+                scopes: vec![
+                    "openid".to_owned(),
+                    "email".to_owned(),
+                    "profile".to_owned(),
+                ],
+                email_claim: None,
+                name_claim: None,
             }),
-            apple: None,
-        },
-        accounts: vec![ConfigAccount {
-            name: None,
-            email: Text::Plain("owner@acme.example".to_owned()),
         }],
-        policies: Vec::new(),
-    };
+    });
+    config.accounts = vec![ConfigAccount {
+        name: None,
+        email: Text::Plain("owner@acme.example".to_owned()),
+    }];
     create_tenant_with_config(&app, &tenant, "Acme", &owner, &config).await;
     let key = format!("{tenant}~oidc");
     (app, tenant, key)
@@ -393,12 +312,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
 
     // Starting login redirects to discovery and carries state, nonce and PKCE.
     let started = start_oidc(&app, &key, "next=%2Fdashboard").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "owner@acme.example".to_owned();
-        state.email_verified = true;
-    }
+    fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-1"), ("state", &started.state)]);
     let (status, headers, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
@@ -459,11 +373,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     // auth_ui treats as signed out for account administration; enrollment
     // redirects pass through.
     let started = start_oidc(&app, &key, "enrollment=ens_abc123").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "user@acme.example".to_owned();
-    }
+    fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-2"), ("state", &started.state)]);
     let (status, headers, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
@@ -488,11 +398,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
 
     // Unsafe external next targets fall back to the root path.
     let started = start_oidc(&app, &key, "next=%2F%2Fevil.example").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "user@acme.example".to_owned();
-    }
+    fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-3"), ("state", &started.state)]);
     let (status, headers, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
@@ -533,12 +439,7 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
 
     // Nonce mismatches are rejected after a successful token exchange.
     let started = start_oidc(&app, &key, "").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some("different-nonce".to_owned());
-        state.email = "owner@acme.example".to_owned();
-        state.email_verified = true;
-    }
+    fake.set_identity(Some("different-nonce"), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
     let (status, _, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -546,12 +447,7 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
 
     // An unverified email is rejected.
     let started = start_oidc(&app, &key, "").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "owner@acme.example".to_owned();
-        state.email_verified = false;
-    }
+    fake.set_identity(Some(&started.nonce), "owner@acme.example", false);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
     let (status, _, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -559,12 +455,7 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
 
     // Disallowed email domains are rejected after token verification.
     let started = start_oidc(&app, &key, "").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "outsider@evil.example".to_owned();
-        state.email_verified = true;
-    }
+    fake.set_identity(Some(&started.nonce), "outsider@evil.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
     let (status, _, body) = callback(&app, &key, &query).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -588,12 +479,7 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
 
     // State expires against the injected clock.
     let started = start_oidc(&app, &key, "").await;
-    {
-        let mut state = fake.state.lock().unwrap();
-        state.nonce = Some(started.nonce.clone());
-        state.email = "owner@acme.example".to_owned();
-        state.email_verified = true;
-    }
+    fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     app.clock.advance_seconds(601);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
     let (status, _, body) = callback(&app, &key, &query).await;
@@ -646,64 +532,21 @@ async fn sso_bound_access_tokens_are_revoked_when_the_provider_is_removed() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // Deploy a new configuration that no longer includes the provider.
-    let config = ResolvedConfig {
-        tenant: TenantConfig {
-            id: Some(tenant.clone()),
-            server: Some("http://mattrax.test".to_owned()),
-            name: "Acme".to_owned(),
-            icon: None,
-            domain: None,
-            support: None,
-            ci: None,
-            sso: None,
-            apple: None,
-        },
-        accounts: vec![ConfigAccount {
-            name: None,
-            email: Text::Plain("owner@acme.example".to_owned()),
-        }],
-        policies: Vec::new(),
-    };
-    let bytes = serde_json::to_vec(&config).expect("serialize config");
-    let sha = Sha256::from_bytes(&bytes);
-    app.state
-        .storage
-        .put(&config_key(&tenant, &sha), &bytes)
-        .await
-        .expect("store config");
-    let actor = Actor::Account {
-        email: owner.clone(),
-    };
-    let created = app
-        .state
-        .depot
-        .deployment_create(
-            &tenant,
-            NewDeployment {
-                config: sha,
-                message: Some("remove SSO".to_owned()),
-                secrets: Vec::new(),
-                files: Vec::new(),
-                accounts: vec![owner.clone()],
-            },
-            &actor,
-        )
-        .await
-        .expect("create deployment");
-    let version = match created {
-        DeploymentCreate::Created(deployment) => deployment.version,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    match app
-        .state
-        .depot
-        .deployment_approve(&tenant, version, true, &actor)
-        .await
-        .expect("approve deployment")
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected approval outcome: {other:?}"),
-    }
+    let mut config = resolved_config(&tenant, "Acme");
+    config.accounts = vec![ConfigAccount {
+        name: None,
+        email: Text::Plain("owner@acme.example".to_owned()),
+    }];
+    deploy_config(
+        &app,
+        &tenant,
+        &owner,
+        &config,
+        "remove SSO",
+        Vec::new(),
+        vec![owner.clone()],
+    )
+    .await;
 
     // The existing token is now treated as if the tenant is inaccessible.
     let (status, _, body) = get_headers(

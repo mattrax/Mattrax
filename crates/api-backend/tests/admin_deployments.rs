@@ -11,21 +11,6 @@ use common::*;
 
 const SCOPES: &str = "tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write files:read files:write";
 
-async fn create_tenant(app: &TestApp, token: &str) -> String {
-    let (status, _, body) = post_json(
-        app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {token}"))],
-        json!({ "name": "Deploy Tenant", "owner_email": null }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    json(&body)["tenant"]["id"]
-        .as_str()
-        .expect("tenant id")
-        .to_owned()
-}
-
 fn base_config(tenant: &str, name: &str) -> Value {
     json!({
         "tenant": {
@@ -45,10 +30,10 @@ async fn create_deployment(
     config: Value,
     message: Option<&str>,
 ) -> (StatusCode, Value) {
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         app,
-        &format!("/api/v1/tenants/{tenant}/deployments"),
-        &[("authorization", &format!("Bearer {token}"))],
+        &tenant_path(tenant, "/deployments"),
+        token,
         json!({ "config": config, "message": message }),
     )
     .await;
@@ -60,10 +45,8 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     let app = setup(Registration::Open, None, false, fixed_time()).await;
     let alice = insert_access_token(&app, "alice@example.com", SCOPES).await;
     let bob = insert_access_token(&app, "bob@example.com", SCOPES).await;
-    let tenant_text = create_tenant(&app, &alice).await;
+    let tenant_text = create_tenant_with_token(&app, &alice, "Deploy Tenant").await;
     let tenant = TenantId::parse(&tenant_text).unwrap();
-    let auth = format!("Bearer {alice}");
-    let bob_auth = format!("Bearer {bob}");
 
     // Tenant identity and display name are validated before storage writes.
     let mut wrong_tenant = base_config(&tenant_text, "Acme");
@@ -100,15 +83,11 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
 
     // Create two versions of a secret and require references to the latest live one.
     for value in ["one", "two"] {
-        let (status, _, body) = send(
+        let (status, _, body) = put_auth_json(
             &app,
-            "PUT",
-            &format!("/api/v1/tenants/{tenant_text}/secrets/sso-secret"),
-            &[
-                ("authorization", &auth),
-                ("content-type", "application/json"),
-            ],
-            Some(json!({ "value": value }).to_string()),
+            &tenant_path(&tenant_text, "/secrets/sso-secret"),
+            &alice,
+            json!({ "value": value }),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -195,12 +174,8 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(created["approved_by"], Value::Null);
 
     // Detail and resolved configuration round-trip the secret, file and config.
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1"),
-        &[("authorization", &auth)],
-    )
-    .await;
+    let (status, _, body) =
+        get_auth(&app, &tenant_path(&tenant_text, "/deployments/1"), &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let detail = json(&body);
     assert_eq!(detail["version"], 1);
@@ -214,10 +189,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
             "size": file_bytes.len()
         }])
     );
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1/config"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/1/config"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -225,27 +200,23 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     let expected: ResolvedConfig = serde_json::from_value(valid.clone()).expect("expected config");
     assert_eq!(stored, expected);
     for path in [
-        format!("/api/v1/tenants/{tenant_text}/deployments/99"),
-        format!("/api/v1/tenants/{tenant_text}/deployments/99/config"),
+        tenant_path(&tenant_text, "/deployments/99"),
+        tenant_path(&tenant_text, "/deployments/99/config"),
     ] {
-        let (status, _, body) = get_headers(&app, &path, &[("authorization", &auth)]).await;
+        let (status, _, body) = get_auth(&app, &path, &alice).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
         assert_eq!(json(&body)["code"], "deployment-not-found");
     }
 
     // Accounts only gain access once a deployment naming them is active.
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &bob_auth)],
-    )
-    .await;
+    let tenant_route = tenant_path(&tenant_text, "");
+    let (status, _, body) = get_auth(&app, &tenant_route, &bob).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/1/approve"),
+        &alice,
         json!({}),
     )
     .await;
@@ -258,73 +229,56 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
         approved["approved_by"],
         json!({ "kind": "Account", "email": "alice@example.com" })
     );
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_route, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["active_deployment"], 1);
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &bob_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_route, &bob).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["name"], "Deploy Tenant");
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments"),
-        &[("authorization", &bob_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, "/deployments"), &bob).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"][0]["version"], 1);
 
     // Approving or promoting invalid states returns explicit conflicts.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/1/approve"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "not-pending");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1/promote"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/1/promote"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["active"], true);
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/99/promote"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/99/promote"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     // Deleting a secret keeps the version referenced by a deployment.
-    let (status, _, body) = send(
+    let (status, _, body) = delete_auth(
         &app,
-        "DELETE",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/sso-secret"),
-        &[("authorization", &auth)],
-        None,
+        &tenant_path(&tenant_text, "/secrets/sso-secret"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets?all=true"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/secrets?all=true"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -376,19 +330,19 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(status, StatusCode::CREATED, "{v3}");
     assert_eq!(v3["version"], 3);
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/2/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/2/approve"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["active"], true);
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/3/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/3/approve"),
+        &alice,
         json!({}),
     )
     .await;
@@ -402,10 +356,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
             .contains("base 1, active 2"),
         "{stale}"
     );
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/3/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/3/approve"),
+        &alice,
         json!({ "force": true }),
     )
     .await;
@@ -414,21 +368,16 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
 
     // Promoting an earlier approved deployment rolls back.
     for (version, expected_active) in [(1, 1), (2, 2), (3, 3)] {
-        let (status, _, body) = post_json(
+        let (status, _, body) = post_auth_json(
             &app,
-            &format!("/api/v1/tenants/{tenant_text}/deployments/{version}/promote"),
-            &[("authorization", &auth)],
+            &tenant_path(&tenant_text, &format!("/deployments/{version}/promote")),
+            &alice,
             json!({}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(json(&body)["active"], true);
-        let (status, _, body) = get_headers(
-            &app,
-            &format!("/api/v1/tenants/{tenant_text}"),
-            &[("authorization", &auth)],
-        )
-        .await;
+        let (status, _, body) = get_auth(&app, &tenant_route, &alice).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(json(&body)["active_deployment"], expected_active);
     }
@@ -443,10 +392,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{v4}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/4/promote"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/4/promote"),
+        &alice,
         json!({}),
     )
     .await;
@@ -454,10 +403,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(json(&body)["code"], "not-approved");
 
     // Listing is newest-first and paginates with version cursors.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments?limit=2"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments?limit=2"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -473,10 +422,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     );
     assert_eq!(page1["active"], 3);
     assert_eq!(page1["next_cursor"], 3);
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments?limit=2&cursor=3"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments?limit=2&cursor=3"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -499,8 +448,7 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     let alice = insert_access_token(&app, "alice@example.com", SCOPES).await;
     let bob = insert_access_token(&app, "bob@example.com", SCOPES).await;
     let charlie = insert_access_token(&app, "charlie@example.com", SCOPES).await;
-    let tenant_text = create_tenant(&app, &alice).await;
-    let auth = format!("Bearer {alice}");
+    let tenant_text = create_tenant_with_token(&app, &alice, "Deploy Tenant").await;
 
     let mut first = base_config(&tenant_text, "Accounts");
     first["accounts"] = json!([
@@ -509,21 +457,16 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     ]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, first, None).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/1/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/1/approve"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     for token in [&alice, &bob] {
-        let (status, _, body) = get_headers(
-            &app,
-            &format!("/api/v1/tenants/{tenant_text}"),
-            &[("authorization", &format!("Bearer {token}"))],
-        )
-        .await;
+        let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), token).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
@@ -532,27 +475,17 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     second["accounts"] = json!([{ "email": "alice@example.com" }]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, second, None).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/2/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/2/approve"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &format!("Bearer {bob}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &bob).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = get_headers(
-        &app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {bob}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, "/api/v1/tenants", &bob).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
 
@@ -561,26 +494,16 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     third["accounts"] = json!([{ "email": "charlie@example.com" }]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, third, None).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/deployments/3/approve"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/deployments/3/approve"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &alice).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}"),
-        &[("authorization", &format!("Bearer {charlie}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &charlie).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }

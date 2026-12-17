@@ -6,14 +6,11 @@ use base64::Engine as _;
 use http::StatusCode;
 use mttx_api::Registration;
 use mttx_api_backend::crypto;
-use mttx_api_backend::state::config_key;
 use mttx_config_schema::{
-    AppleApns, AppleConfig, AppleEnrollment, ConfigSecretRef, ResolvedConfig, TenantConfig, Text,
+    AppleApns, AppleConfig, AppleEnrollment, ConfigSecretRef, ResolvedConfig, Text,
 };
-use mttx_depot::{DeploymentApprove, DeploymentCreate, NewDeployment};
-use mttx_domain::{Actor, Email, SecretName, SecretRef, Sha256, TenantId};
+use mttx_domain::{Email, SecretName, SecretRef, TenantId};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use common::*;
 
@@ -30,20 +27,10 @@ struct FakeServicesState {
 struct FakeServices {
     url: String,
     state: Arc<Mutex<FakeServicesState>>,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for FakeServices {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
+    _server: FakeHttpServer,
 }
 
 async fn spawn_fake_services() -> FakeServices {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake services");
-    let addr = listener.local_addr().expect("services addr");
     let state = Arc::new(Mutex::new(FakeServicesState {
         fail_create: false,
         fail_poll: false,
@@ -61,115 +48,46 @@ async fn spawn_fake_services() -> FakeServices {
         poll_paths: Vec::new(),
     }));
     let captured = Arc::clone(&state);
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let state = Arc::clone(&captured);
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut content_length = 0usize;
-                let mut header_end = None;
-                loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none()
-                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        let headers = String::from_utf8_lossy(&buf[..pos]);
-                        content_length = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                    }
-                    if let Some(end) = header_end
-                        && buf.len() >= end + content_length
-                    {
-                        break;
-                    }
-                }
-                let end = header_end.unwrap_or(buf.len());
-                let headers = String::from_utf8_lossy(&buf[..end]);
-                let mut lines = headers.lines();
-                let request_line = lines.next().unwrap_or_default();
-                let mut parts = request_line.split_whitespace();
-                let method = parts.next().unwrap_or_default();
-                let path = parts.next().unwrap_or_default().to_owned();
-                let body = String::from_utf8_lossy(&buf[end..]).into_owned();
-
-                let (status, response) = {
-                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-                    if method == "POST" && path == "/v1/apns/links" {
-                        let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                        state.create_requests.push(value);
-                        if state.fail_create {
-                            (
-                                500,
-                                json!({ "code": "internal", "message": "create failed" }),
-                            )
-                        } else {
-                            (
-                                200,
-                                json!({
-                                    "link_id": "link-1",
-                                    "poll_token": "poll-1",
-                                    "verification_url": "https://services.test/verify/link-1",
-                                    "expires_at": 1_800_000_000
-                                }),
-                            )
-                        }
-                    } else if method == "GET" && path.starts_with("/v1/apns/links/link-1") {
-                        state.poll_paths.push(path.clone());
-                        if state.fail_poll {
-                            (500, json!({ "code": "internal", "message": "poll failed" }))
-                        } else {
-                            (200, state.link_status.clone())
-                        }
-                    } else {
-                        (404, json!({ "code": "not-found", "message": path }))
-                    }
-                };
-                let body = response.to_string();
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
+    let server = spawn_fake_json_server(move |request| {
+        let mut state = captured.lock().unwrap_or_else(|e| e.into_inner());
+        if request.method == "POST" && request.path == "/v1/apns/links" {
+            state.create_requests.push(request.json_body());
+            if state.fail_create {
+                (
+                    500,
+                    json!({ "code": "internal", "message": "create failed" }),
+                )
+            } else {
+                (
+                    200,
+                    json!({
+                        "link_id": "link-1",
+                        "poll_token": "poll-1",
+                        "verification_url": "https://services.test/verify/link-1",
+                        "expires_at": 1_800_000_000
+                    }),
+                )
+            }
+        } else if request.method == "GET" && request.target.starts_with("/v1/apns/links/link-1") {
+            state.poll_paths.push(request.target.clone());
+            if state.fail_poll {
+                (500, json!({ "code": "internal", "message": "poll failed" }))
+            } else {
+                (200, state.link_status.clone())
+            }
+        } else {
+            (
+                404,
+                json!({ "code": "not-found", "message": request.target }),
+            )
         }
-    });
-    FakeServices {
-        url: format!("http://{addr}"),
-        state,
-        handle,
-    }
-}
-
-async fn create_tenant(app: &TestApp, token: &str) -> String {
-    let (status, _, body) = post_json(
-        app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {token}"))],
-        json!({ "name": "Apple Tenant", "owner_email": null }),
-    )
+    })
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    json(&body)["tenant"]["id"]
-        .as_str()
-        .expect("tenant id")
-        .to_owned()
+    FakeServices {
+        url: server.url.clone(),
+        state,
+        _server: server,
+    }
 }
 
 fn fake_apns_material(not_after_days: i64) -> (apple_certs::Certificate, String) {
@@ -187,16 +105,12 @@ fn fake_apns_material(not_after_days: i64) -> (apple_certs::Certificate, String)
     (cert, key_pem)
 }
 
-async fn put_secret(app: &TestApp, auth: &str, tenant: &str, name: &str, value: &str) -> u32 {
-    let (status, _, body) = send(
+async fn put_secret(app: &TestApp, token: &str, tenant: &str, name: &str, value: &str) -> u32 {
+    let (status, _, body) = put_auth_json(
         app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant}/secrets/{name}"),
-        &[
-            ("authorization", auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "value": value }).to_string()),
+        &tenant_path(tenant, &format!("/secrets/{name}")),
+        token,
+        json!({ "value": value }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -211,74 +125,31 @@ async fn seed_active_apple_deployment(
     key_ref: SecretRef,
     enrollment: Option<AppleEnrollment>,
 ) -> ResolvedConfig {
-    let config = ResolvedConfig {
-        tenant: TenantConfig {
-            id: Some(tenant.clone()),
-            server: Some("http://mattrax.test".to_owned()),
-            name: "Apple Tenant".to_owned(),
-            icon: None,
-            domain: None,
-            support: None,
-            ci: None,
-            sso: None,
-            apple: Some(AppleConfig {
-                enrollment,
-                apns: Some(AppleApns {
-                    apple_id: "it@example.test".to_owned(),
-                    certificate: ConfigSecretRef {
-                        name: cert_ref.name.clone(),
-                        version: cert_ref.version,
-                    },
-                    private_key: ConfigSecretRef {
-                        name: key_ref.name.clone(),
-                        version: key_ref.version,
-                    },
-                }),
-            }),
-        },
-        accounts: Vec::new(),
-        policies: Vec::new(),
-    };
-    let bytes = serde_json::to_vec(&config).expect("serialize config");
-    let sha = Sha256::from_bytes(&bytes);
-    app.state
-        .storage
-        .put(&config_key(tenant, &sha), &bytes)
-        .await
-        .expect("store config");
-    let actor = Actor::Account {
-        email: owner.clone(),
-    };
-    let created = app
-        .state
-        .depot
-        .deployment_create(
-            tenant,
-            NewDeployment {
-                config: sha,
-                message: Some("apple config".to_owned()),
-                secrets: vec![cert_ref, key_ref],
-                files: Vec::new(),
-                accounts: vec![owner.clone()],
+    let mut config = resolved_config(tenant, "Apple Tenant");
+    config.tenant.apple = Some(AppleConfig {
+        enrollment,
+        apns: Some(AppleApns {
+            apple_id: "it@example.test".to_owned(),
+            certificate: ConfigSecretRef {
+                name: cert_ref.name.clone(),
+                version: cert_ref.version,
             },
-            &actor,
-        )
-        .await
-        .expect("create deployment");
-    let version = match created {
-        DeploymentCreate::Created(deployment) => deployment.version,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    match app
-        .state
-        .depot
-        .deployment_approve(tenant, version, true, &actor)
-        .await
-        .expect("approve deployment")
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected approval outcome: {other:?}"),
-    }
+            private_key: ConfigSecretRef {
+                name: key_ref.name.clone(),
+                version: key_ref.version,
+            },
+        }),
+    });
+    deploy_config(
+        app,
+        tenant,
+        owner,
+        &config,
+        "apple config",
+        vec![cert_ref, key_ref],
+        vec![owner.clone()],
+    )
+    .await;
     config
 }
 
@@ -296,16 +167,14 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     .await;
     let alice = insert_access_token(&app, "alice@example.com", SCOPES).await;
     let bob = insert_access_token(&app, "bob@example.com", SCOPES).await;
-    let tenant_text = create_tenant(&app, &alice).await;
+    let tenant_text = create_tenant_with_token(&app, &alice, "Apple Tenant").await;
     let tenant = TenantId::parse(&tenant_text).unwrap();
-    let auth = format!("Bearer {alice}");
-    let bob_auth = format!("Bearer {bob}");
 
     // Starting a request calls the signing service and persists encrypted key material.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests"),
+        &alice,
         json!({ "apple_id": "it@example.test" }),
     )
     .await;
@@ -360,17 +229,17 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     );
 
     // Other owners cannot see or start APNs requests in this tenant.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests/{request_id}"),
-        &[("authorization", &bob_auth)],
+        &tenant_path(&tenant_text, &format!("/apple/apns/requests/{request_id}")),
+        &bob,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests"),
-        &[("authorization", &bob_auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests"),
+        &bob,
         json!({ "apple_id": "it@example.test" }),
     )
     .await;
@@ -378,7 +247,7 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
 
     // Polling a pending request queries the service with its token.
     let request_path = format!("/api/v1/tenants/{tenant_text}/apple/apns/requests/{request_id}");
-    let (status, _, body) = get_headers(&app, &request_path, &[("authorization", &auth)]).await;
+    let (status, _, body) = get_auth(&app, &request_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let pending = json(&body);
     assert_eq!(pending["state"], "pending");
@@ -401,7 +270,7 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
         "expires_at": 1_800_000_000,
         "plist": plist_b64
     });
-    let (status, _, body) = get_headers(&app, &request_path, &[("authorization", &auth)]).await;
+    let (status, _, body) = get_auth(&app, &request_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let signed = json(&body);
     assert_eq!(signed["state"], "signed");
@@ -417,16 +286,16 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     assert_eq!(record.plist, Some(plist_bytes));
     // Signed requests are no longer polled on subsequent reads.
     let polls = services.state.lock().unwrap().poll_paths.len();
-    let (status, _, body) = get_headers(&app, &request_path, &[("authorization", &auth)]).await;
+    let (status, _, body) = get_auth(&app, &request_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["plist"], plist_b64);
     assert_eq!(services.state.lock().unwrap().poll_paths.len(), polls);
 
     // Expired/denied signing links update the stored state without a plist.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests"),
+        &alice,
         json!({ "apple_id": "it@example.test" }),
     )
     .await;
@@ -442,10 +311,10 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
         "expires_at": 1_800_000_000,
         "plist": null
     });
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests/{expired_id}"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/apple/apns/requests/{expired_id}")),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -453,20 +322,20 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     assert_eq!(json(&body)["plist"], Value::Null);
 
     // Polling failures return 502 and leave the request pending for retry.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests"),
+        &alice,
         json!({ "apple_id": "it@example.test" }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let failing_id = json(&body)["id"].as_str().unwrap().to_owned();
     services.state.lock().unwrap().fail_poll = true;
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests/{failing_id}"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/apple/apns/requests/{failing_id}")),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
@@ -487,20 +356,20 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
         .unwrap();
 
     // Missing request ids are 404 and service failures return 502.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests/aar_missing"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests/aar_missing"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(json(&body)["code"], "request-not-found");
 
     services.state.lock().unwrap().fail_create = true;
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/requests"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/requests"),
+        &alice,
         json!({ "apple_id": "it@example.test" }),
     )
     .await;
@@ -510,19 +379,19 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
 
     // Import rejects malformed and non-matching certificates.
     let (import_cert, _) = fake_apns_material(365);
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/import"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/import"),
+        &alice,
         json!({ "certificate": "not a certificate" }),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(json(&body)["code"], "invalid-certificate");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/import"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/import"),
+        &alice,
         json!({ "certificate": import_cert.to_pem() }),
     )
     .await;
@@ -536,10 +405,10 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
         .apple_apns_request_delete(&tenant, &request_id)
         .await
         .unwrap();
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns/import"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/apple/apns/import"),
+        &alice,
         json!({ "certificate": import_cert.to_pem() }),
     )
     .await;
@@ -554,13 +423,13 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     let key_name = SecretName::parse("apple-apns-key").unwrap();
     let cert_version = put_secret(
         &app,
-        &auth,
+        &alice,
         &tenant_text,
         "apple-apns-cert",
         &active_cert.to_pem(),
     )
     .await;
-    let key_version = put_secret(&app, &auth, &tenant_text, "apple-apns-key", &active_key).await;
+    let key_version = put_secret(&app, &alice, &tenant_text, "apple-apns-key", &active_key).await;
     let cert_ref = SecretRef {
         name: cert_name.clone(),
         version: cert_version,
@@ -625,12 +494,7 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
         .await
         .unwrap();
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/apple/apns"),
-        &[("authorization", &auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, "/apple/apns"), &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let apns = json(&body);
     assert_eq!(apns["active"]["topic"], "com.apple.mgmt.test");
@@ -655,13 +519,8 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     );
 
     // Tenant without any APNs setup reports an empty status.
-    let other_tenant = create_tenant(&app, &bob).await;
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{other_tenant}/apple/apns"),
-        &[("authorization", &bob_auth)],
-    )
-    .await;
+    let other_tenant = create_tenant_with_token(&app, &bob, "Apple Tenant").await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&other_tenant, "/apple/apns"), &bob).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         json(&body),
@@ -674,19 +533,19 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     );
 
     // Apple enrollment links require an active deployment enabling enrollment.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/apple"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/enrollments/apple"),
+        &alice,
         json!({ "expires_in_seconds": 7200 }),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "apple-enrollment-disabled");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{other_tenant}/enrollments/apple"),
-        &[("authorization", &bob_auth)],
+        &tenant_path(&other_tenant, "/enrollments/apple"),
+        &bob,
         json!({}),
     )
     .await;
@@ -702,13 +561,13 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     let (cert2, key2) = fake_apns_material(365);
     let cert_v = put_secret(
         &app,
-        &auth,
+        &alice,
         &tenant_text,
         "apple-apns-cert-2",
         &cert2.to_pem(),
     )
     .await;
-    let key_v = put_secret(&app, &auth, &tenant_text, "apple-apns-key-2", &key2).await;
+    let key_v = put_secret(&app, &alice, &tenant_text, "apple-apns-key-2", &key2).await;
     seed_active_apple_deployment(
         &app,
         &tenant,
@@ -725,10 +584,10 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     )
     .await;
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/apple"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/enrollments/apple"),
+        &alice,
         json!({ "expires_in_seconds": 7200 }),
     )
     .await;
@@ -765,10 +624,10 @@ async fn apple_apns_requests_polling_import_validation_and_status() {
     assert_eq!(stored.created_at, fixed_time());
     assert_eq!(stored.expires_at, fixed_time().add_minutes(120));
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/apple"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/enrollments/apple"),
+        &alice,
         json!({}),
     )
     .await;

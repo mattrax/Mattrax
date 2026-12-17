@@ -121,6 +121,6 @@ async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
         .await
         .unwrap()
         .to_bytes();
-    let body = String::from_utf8_lossy(&body);
+    let body = body_text(&body);
     assert!(body.contains("client-certificate-required"), "{body}");
 }

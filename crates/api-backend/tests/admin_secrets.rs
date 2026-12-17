@@ -7,21 +7,6 @@ use serde_json::{Value, json};
 
 use common::*;
 
-async fn create_tenant(app: &TestApp, token: &str) -> String {
-    let (status, _, body) = post_json(
-        app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {token}"))],
-        json!({ "name": "Secret Tenant", "owner_email": null }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    json(&body)["tenant"]["id"]
-        .as_str()
-        .expect("tenant id")
-        .to_owned()
-}
-
 #[tokio::test]
 async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     let app = setup(Registration::Open, None, false, fixed_time()).await;
@@ -37,30 +22,21 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         "secrets:read secrets:write tenants:read tenants:write",
     )
     .await;
-    let tenant_text = create_tenant(&app, &alice).await;
+    let tenant_text = create_tenant_with_token(&app, &alice, "Secret Tenant").await;
     let tenant = mttx_domain::TenantId::parse(&tenant_text).unwrap();
-    let alice_auth = format!("Bearer {alice}");
-    let bob_auth = format!("Bearer {bob}");
+    let secrets_path = tenant_path(&tenant_text, "/secrets");
+    let secret_path = tenant_path(&tenant_text, "/secrets/db-password");
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body), json!({ "items": [] }));
 
     // Values are encrypted at rest and never echoed back.
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-        &[
-            ("authorization", &alice_auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "value": "first-secret" }).to_string()),
+        &secret_path,
+        &alice,
+        json!({ "value": "first-secret" }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -71,26 +47,17 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     assert!(!body.contains("first-secret"));
 
     app.clock.advance_seconds(30);
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-        &[
-            ("authorization", &alice_auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "value": "second-secret" }).to_string()),
+        &secret_path,
+        &alice,
+        json!({ "value": "second-secret" }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(json(&body)["version"], 2);
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let list = json(&body);
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
@@ -130,92 +97,47 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         ("too large", too_large),
         ("contains NUL", "has\0nul".to_owned()),
     ] {
-        let (status, _, body) = send(
+        let (status, _, body) = put_auth_json(
             &app,
-            "PUT",
-            &format!("/api/v1/tenants/{tenant_text}/secrets/bad-value"),
-            &[
-                ("authorization", &alice_auth),
-                ("content-type", "application/json"),
-            ],
-            Some(json!({ "value": value }).to_string()),
+            &tenant_path(&tenant_text, "/secrets/bad-value"),
+            &alice,
+            json!({ "value": value }),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{label}: {body}");
         assert_eq!(json(&body)["code"], "invalid-secret", "{label}: {body}");
     }
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
 
     // Another tenant owner cannot read or write Alice's secrets.
     for (method, path, body) in [
-        (
-            "GET",
-            format!("/api/v1/tenants/{tenant_text}/secrets"),
-            None,
-        ),
+        ("GET", secrets_path.clone(), None),
         (
             "PUT",
-            format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-            Some(json!({ "value": "stolen" }).to_string()),
+            secret_path.clone(),
+            Some(json!({ "value": "stolen" })),
         ),
-        (
-            "DELETE",
-            format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-            None,
-        ),
+        ("DELETE", secret_path.clone(), None),
     ] {
-        let mut headers = vec![("authorization", bob_auth.as_str())];
-        if body.is_some() {
-            headers.push(("content-type", "application/json"));
-        }
-        let (status, _, response) = send(&app, method, &path, &headers, body).await;
+        let (status, _, response) = send_auth_json(&app, method, &path, &bob, body).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {response}");
         assert_eq!(json(&response)["code"], "tenant-not-found");
     }
 
     // Deleting unreferenced versions removes them permanently.
-    let (status, _, body) = send(
-        &app,
-        "DELETE",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-        &[("authorization", &alice_auth)],
-        None,
-    )
-    .await;
+    let (status, _, body) = delete_auth(&app, &secret_path, &alice).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(body.is_empty());
-    let (status, _, body) = send(
-        &app,
-        "DELETE",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-        &[("authorization", &alice_auth)],
-        None,
-    )
-    .await;
+    let (status, _, body) = delete_auth(&app, &secret_path, &alice).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(json(&body)["code"], "secret-not-found");
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets?all=true"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &format!("{secrets_path}?all=true"), &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let history = json(&body);
     assert!(
@@ -224,25 +146,16 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     );
 
     // A new secret starts from version 1 after all versions were purged.
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/secrets/db-password"),
-        &[
-            ("authorization", &alice_auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "value": "third-secret" }).to_string()),
+        &secret_path,
+        &alice,
+        json!({ "value": "third-secret" }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(json(&body)["version"], 1);
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_text}/secrets"),
-        &[("authorization", &alice_auth)],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"][0]["latest_version"], 1);
     assert_eq!(json(&body)["items"][0]["deleted_at"], Value::Null);

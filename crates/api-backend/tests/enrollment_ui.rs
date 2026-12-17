@@ -66,12 +66,7 @@ async fn start_email_enrollment(app: &TestApp, email: &str, verifier: &str) -> (
         email: Some(Email::parse(email).unwrap()),
     };
     let (status, body) = mdm_call(app, "/mdm/v1/enroll/sessions", &start).await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
+    assert_eq!(status, StatusCode::CREATED, "{}", body_text(&body));
     let response: Value = serde_json::from_slice(&body).unwrap();
     let session = response["session_id"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -169,12 +164,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
         email: None,
     };
     let (status, body) = mdm_call(&app, "/mdm/v1/enroll/sessions", &token_start).await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
+    assert_eq!(status, StatusCode::CREATED, "{}", body_text(&body));
     let token_session = serde_json::from_slice::<Value>(&body).unwrap()["session_id"]
         .as_str()
         .unwrap()
@@ -202,7 +192,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &decide_path,
-        &[("cookie", &csrf_pair), ("x-csrf-token", &csrf_token)],
+        &session_csrf_headers(&csrf_pair, &csrf_token),
         json!({ "decision": "deny" }),
     )
     .await;
@@ -213,7 +203,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &decide_path,
-        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        &session_csrf_headers(&cookie, &csrf),
         json!({ "decision": "deny" }),
     )
     .await;
@@ -245,7 +235,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &decide_path,
-        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        &session_csrf_headers(&cookie, &csrf),
         json!({ "decision": "approve" }),
     )
     .await;
@@ -281,7 +271,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &decide_path,
-        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        &session_csrf_headers(&cookie, &csrf),
         json!({ "decision": "approve" }),
     )
     .await;
@@ -299,7 +289,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
         &complete,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, StatusCode::OK, "{}", body_text(&body));
     let enrolled: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(enrolled["tenant_id"], tenant.as_str());
     assert_eq!(enrolled["mode"], "work_profile");
@@ -321,7 +311,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &decide_path,
-        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        &session_csrf_headers(&cookie, &csrf),
         json!({ "decision": "approve" }),
     )
     .await;
@@ -342,7 +332,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let (status, _, body) = post_json(
         &app,
         &format!("/enroll/{expiring_session}"),
-        &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        &session_csrf_headers(&cookie, &csrf),
         json!({ "decision": "deny" }),
     )
     .await;

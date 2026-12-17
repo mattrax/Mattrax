@@ -3,6 +3,7 @@ mod common;
 use http::StatusCode;
 use mttx_api::Registration;
 use mttx_domain::{Email, SessionId, SessionPrincipal};
+use serde_json::{Value, json};
 
 use common::*;
 
@@ -11,7 +12,7 @@ async fn email_login_session_and_logout_flow() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let (status, headers, body) = get(&app, "/auth/session").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"], serde_json::Value::Null);
+    assert_eq!(json(&body)["account"], Value::Null);
     let csrf_pair = set_cookie_pair(&headers, "mttx_csrf").expect("csrf cookie");
     let csrf = cookie_value(&csrf_pair);
 
@@ -20,23 +21,19 @@ async fn email_login_session_and_logout_flow() {
         &app,
         "/auth/email/start",
         &[("cookie", &csrf_pair)],
-        serde_json::json!({ "email": "alice@example.com" }),
+        json!({ "email": "alice@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("csrf-failed"), "{body}");
 
     let before = app.mailer.len();
-    let (status, _, body) = send(
+    let verify_headers = session_csrf_headers(&csrf_pair, &csrf);
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
-        &[
-            ("content-type", "application/json"),
-            ("cookie", &csrf_pair),
-            ("x-csrf-token", &csrf),
-        ],
-        Some(r#"{"email":"alice@example.com"}"#.to_owned()),
+        &verify_headers,
+        json!({ "email": "alice@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -48,17 +45,11 @@ async fn email_login_session_and_logout_flow() {
     );
     let code = app.mailer.wait_code(before).await;
 
-    let verify_headers = [
-        ("content-type", "application/json"),
-        ("cookie", csrf_pair.as_str()),
-        ("x-csrf-token", csrf.as_str()),
-    ];
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/verify",
         &verify_headers,
-        Some(format!(r#"{{"login_id":"{login_id}","code":"000000"}}"#)),
+        json!({ "login_id": login_id, "code": "000000" }),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
@@ -66,12 +57,11 @@ async fn email_login_session_and_logout_flow() {
     assert_eq!(wrong["code"], "wrong-code");
     assert_eq!(wrong["attempts_left"], 4);
 
-    let (status, headers, body) = send(
+    let (status, headers, body) = post_json(
         &app,
-        "POST",
         "/auth/email/verify",
         &verify_headers,
-        Some(format!(r#"{{"login_id":"{login_id}","code":"{code}"}}"#)),
+        json!({ "login_id": login_id, "code": code }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -92,12 +82,11 @@ async fn email_login_session_and_logout_flow() {
     assert_eq!(session.expires_at, fixed_time().add_days(30));
 
     // The code is single-use.
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/verify",
         &verify_headers,
-        Some(format!(r#"{{"login_id":"{login_id}","code":"{code}"}}"#)),
+        json!({ "login_id": login_id, "code": code }),
     )
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
@@ -128,10 +117,7 @@ async fn email_login_session_and_logout_flow() {
         &app,
         "DELETE",
         "/auth/session",
-        &[
-            ("cookie", session_cookie.as_str()),
-            ("x-csrf-token", csrf.as_str()),
-        ],
+        &session_csrf_headers(&session_cookie, &csrf),
         None,
     )
     .await;
@@ -153,107 +139,95 @@ async fn email_login_session_and_logout_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"], serde_json::Value::Null);
+    assert_eq!(json(&body)["account"], Value::Null);
 }
 
 #[tokio::test]
 async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let (csrf_pair, csrf) = csrf_headers(&app).await;
-    let headers = [
-        ("content-type", "application/json"),
-        ("cookie", csrf_pair.as_str()),
-        ("x-csrf-token", csrf.as_str()),
-    ];
+    let headers = session_csrf_headers(&csrf_pair, &csrf);
 
     let before = app.mailer.len();
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
         &headers,
-        Some(r#"{"email":"expired@example.com"}"#.to_owned()),
+        json!({ "email": "expired@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let login_id = json(&body)["login_id"].as_str().unwrap().to_owned();
     let code = app.mailer.wait_code(before).await;
     app.clock.advance_seconds(11 * 60);
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/verify",
         &headers,
-        Some(format!(r#"{{"login_id":"{login_id}","code":"{code}"}}"#)),
+        json!({ "login_id": login_id, "code": code }),
     )
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
     // Five wrong attempts exhaust the login.
     let before = app.mailer.len();
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
         &headers,
-        Some(r#"{"email":"lockout@example.com"}"#.to_owned()),
+        json!({ "email": "lockout@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let login_id = json(&body)["login_id"].as_str().unwrap().to_owned();
     let code = app.mailer.wait_code(before).await;
     for expected_left in [4, 3, 2, 1, 0] {
-        let (status, _, body) = send(
+        let (status, _, body) = post_json(
             &app,
-            "POST",
             "/auth/email/verify",
             &headers,
-            Some(format!(r#"{{"login_id":"{login_id}","code":"999999"}}"#)),
+            json!({ "login_id": login_id, "code": "999999" }),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         assert_eq!(json(&body)["attempts_left"], expected_left);
     }
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/verify",
         &headers,
-        Some(format!(r#"{{"login_id":"{login_id}","code":"{code}"}}"#)),
+        json!({ "login_id": login_id, "code": code }),
     )
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
     // Email start is rate limited per address and recovers after the window.
     for attempt in 0..5 {
-        let (status, _, body) = send(
+        let (status, _, body) = post_json(
             &app,
-            "POST",
             "/auth/email/start",
             &headers,
-            Some(r#"{"email":"ratelimit@example.com"}"#.to_owned()),
+            json!({ "email": "ratelimit@example.com" }),
         )
         .await;
         assert_eq!(status, StatusCode::ACCEPTED, "attempt {attempt}: {body}");
     }
-    let (status, response_headers, body) = send(
+    let (status, response_headers, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
         &headers,
-        Some(r#"{"email":"ratelimit@example.com"}"#.to_owned()),
+        json!({ "email": "ratelimit@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert!(header(&response_headers, "retry-after").is_some());
     assert!(body.contains("too-many-requests"), "{body}");
     app.clock.advance_seconds(60 * 60);
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
         &headers,
-        Some(r#"{"email":"ratelimit@example.com"}"#.to_owned()),
+        json!({ "email": "ratelimit@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -263,53 +237,45 @@ async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
 async fn email_login_disabled_and_passkey_boundaries() {
     let app = setup(Registration::Disabled, None, false, fixed_time()).await;
     let (csrf_pair, csrf) = csrf_headers(&app).await;
-    let headers = [
-        ("content-type", "application/json"),
-        ("cookie", csrf_pair.as_str()),
-        ("x-csrf-token", csrf.as_str()),
-    ];
-    let (status, _, body) = send(
+    let headers = session_csrf_headers(&csrf_pair, &csrf);
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/email/start",
         &headers,
-        Some(r#"{"email":"alice@example.com"}"#.to_owned()),
+        json!({ "email": "alice@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("email-login-disabled"), "{body}");
 
     // Passkey login for an account without passkeys is rejected.
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/passkey/options",
         &headers,
-        Some(r#"{"mode":"login","email":"alice@example.com"}"#.to_owned()),
+        json!({ "mode": "login", "email": "alice@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("no-passkeys"), "{body}");
 
     // Registration requires a browser session.
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/passkey/options",
         &headers,
-        Some(r#"{"mode":"register"}"#.to_owned()),
+        json!({ "mode": "register" }),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("not-signed-in"), "{body}");
 
     // Verify needs a known, unexpired challenge.
-    let (status, _, body) = send(
+    let (status, _, body) = post_json(
         &app,
-        "POST",
         "/auth/passkey/verify",
         &headers,
-        Some(r#"{"challenge_id":"missing"}"#.to_owned()),
+        json!({ "challenge_id": "missing" }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -319,11 +285,11 @@ async fn email_login_disabled_and_passkey_boundaries() {
 #[tokio::test]
 async fn tenant_registration_disabled_and_admin_modes() {
     let disabled = setup(Registration::Disabled, None, false, fixed_time()).await;
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &disabled,
         "/api/v1/tenants",
-        &[("authorization", "Bearer anything")],
-        serde_json::json!({ "name": "Blocked", "owner_email": "owner@example.com" }),
+        "anything",
+        json!({ "name": "Blocked", "owner_email": "owner@example.com" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -336,41 +302,31 @@ async fn tenant_registration_disabled_and_admin_modes() {
         fixed_time(),
     )
     .await;
-    let bad_body = serde_json::json!({ "name": "Acme", "owner_email": null });
-    let (status, _, body) = post_json(
-        &admin,
-        "/api/v1/tenants",
-        &[("authorization", "Bearer wrong")],
-        bad_body.clone(),
-    )
-    .await;
+    let bad_body = json!({ "name": "Acme", "owner_email": null });
+    let (status, _, body) =
+        post_auth_json(&admin, "/api/v1/tenants", "wrong", bad_body.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("invalid admin token"), "{body}");
 
-    let (status, _, body) = post_json(
-        &admin,
-        "/api/v1/tenants",
-        &[("authorization", "Bearer admin-secret")],
-        bad_body,
-    )
-    .await;
+    let (status, _, body) =
+        post_auth_json(&admin, "/api/v1/tenants", "admin-secret", bad_body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("missing-owner-email"), "{body}");
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &admin,
         "/api/v1/tenants",
-        &[("authorization", "Bearer admin-secret")],
-        serde_json::json!({ "name": "  ", "owner_email": "owner@acme.example" }),
+        "admin-secret",
+        json!({ "name": "  ", "owner_email": "owner@acme.example" }),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &admin,
         "/api/v1/tenants",
-        &[("authorization", "Bearer admin-secret")],
-        serde_json::json!({ "name": "Acme", "owner_email": "owner@acme.example" }),
+        "admin-secret",
+        json!({ "name": "Acme", "owner_email": "owner@acme.example" }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -393,21 +349,11 @@ async fn tenant_registration_disabled_and_admin_modes() {
     assert!(grant["scope"].as_str().unwrap().contains("tenants:write"));
     let access = grant["access_token"].as_str().unwrap();
 
-    let (status, _, body) = get_headers(
-        &admin,
-        "/api/v1/me",
-        &[("authorization", &format!("Bearer {access}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&admin, "/api/v1/me", access).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["account"]["email"], "owner@acme.example");
 
-    let (status, _, body) = get_headers(
-        &admin,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {access}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&admin, "/api/v1/tenants", access).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"][0]["id"], tenant_id);
 }
@@ -428,42 +374,27 @@ async fn open_registration_scopes_tenants_to_their_owner() {
     )
     .await;
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
         "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {alice}"))],
-        serde_json::json!({ "name": "Alice Co", "owner_email": null }),
+        &alice,
+        json!({ "name": "Alice Co", "owner_email": null }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let created = json(&body);
     let tenant_id = created["tenant"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["owner_grant"], serde_json::Value::Null);
+    assert_eq!(created["owner_grant"], Value::Null);
 
-    let (status, _, body) = get_headers(
-        &app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {alice}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, "/api/v1/tenants", &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
 
-    let (status, _, body) = get_headers(
-        &app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {bob}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, "/api/v1/tenants", &bob).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant_id}"),
-        &[("authorization", &format!("Bearer {bob}"))],
-    )
-    .await;
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_id, ""), &bob).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("tenant-not-found"), "{body}");
 }
@@ -472,14 +403,14 @@ async fn open_registration_scopes_tenants_to_their_owner() {
 async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let (cookie, csrf) = sign_in_email(&app, "alice@example.com").await;
-    let headers = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+    let headers = session_csrf_headers(&cookie, &csrf);
 
     // Missing email is rejected for sign-in discovery.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/options",
         &headers,
-        serde_json::json!({ "mode": "login" }),
+        json!({ "mode": "login" }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -489,8 +420,8 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     let (status, response_headers, body) = post_json(
         &app,
         "/auth/passkey/options",
-        &[("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())],
-        serde_json::json!({ "mode": "register" }),
+        &headers,
+        json!({ "mode": "register" }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -511,7 +442,7 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
         &app,
         "/auth/passkey/verify",
         &headers,
-        serde_json::json!({ "challenge_id": challenge_id }),
+        json!({ "challenge_id": challenge_id }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -523,7 +454,7 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
         &app,
         "/auth/passkey/verify",
         &headers,
-        serde_json::json!({ "challenge_id": challenge_id }),
+        json!({ "challenge_id": challenge_id }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -534,7 +465,7 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
         &app,
         "/auth/passkey/verify",
         &[("cookie", cookie.as_str())],
-        serde_json::json!({ "challenge_id": "missing" }),
+        json!({ "challenge_id": "missing" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");

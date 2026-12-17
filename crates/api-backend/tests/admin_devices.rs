@@ -17,21 +17,6 @@ use common::*;
 
 const SCOPES: &str = "tenants:read tenants:write devices:read devices:manage enrollments:create";
 
-async fn create_tenant(app: &TestApp, token: &str) -> String {
-    let (status, _, body) = post_json(
-        app,
-        "/api/v1/tenants",
-        &[("authorization", &format!("Bearer {token}"))],
-        json!({ "name": "Devices Tenant", "owner_email": null }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    json(&body)["tenant"]["id"]
-        .as_str()
-        .expect("tenant id")
-        .to_owned()
-}
-
 async fn seed_android_device(
     app: &TestApp,
     tenant: &TenantId,
@@ -170,18 +155,16 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     let app = setup(Registration::Open, None, false, fixed_time()).await;
     let alice = insert_access_token(&app, "alice@example.com", SCOPES).await;
     let bob = insert_access_token(&app, "bob@example.com", SCOPES).await;
-    let tenant_text = create_tenant(&app, &alice).await;
+    let tenant_text = create_tenant_with_token(&app, &alice, "Devices Tenant").await;
     let tenant = TenantId::parse(&tenant_text).unwrap();
     let owner = Email::parse("alice@example.com").unwrap();
-    let auth = format!("Bearer {alice}");
-    let bob_auth = format!("Bearer {bob}");
 
     // Creating an Android enrollment token stores only its hash and returns
     // every delivery representation.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/android"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/enrollments/android"),
+        &alice,
         json!({ "mode": "work_profile", "expires_in_seconds": 3600 }),
     )
     .await;
@@ -223,10 +206,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(stored.expires_at, fixed_time().add_minutes(60));
     assert_eq!(stored.consumed_at, None);
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/android"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/enrollments/android"),
+        &alice,
         json!({}),
     )
     .await;
@@ -239,10 +222,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     );
 
     // Another owner cannot create enrollment tokens in Alice's tenant.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/enrollments/android"),
-        &[("authorization", &bob_auth)],
+        &tenant_path(&tenant_text, "/enrollments/android"),
+        &bob,
         json!({}),
     )
     .await;
@@ -278,10 +261,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     let apple_id = seed_apple_device(&app, &tenant).await;
 
     // Lists support platform, mode, state, search and cursor filters.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=android"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -295,10 +278,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
         .collect();
     assert!(ids.contains(&owner_device.as_str()) && ids.contains(&work_device.as_str()));
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android&mode=work_profile"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=android&mode=work_profile"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -309,19 +292,22 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(list["items"][0]["desired_manifest_token"], Value::Null);
     assert_eq!(list["items"][0]["last_error"], "last device error");
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android&state=revoked"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=android&state=revoked"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android&search=play_services"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            "/devices?platform=android&search=play_services",
+        ),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -329,10 +315,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
     assert_eq!(list["items"][0]["id"], owner_device.as_str());
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android&limit=1"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=android&limit=1"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -342,10 +328,13 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
         .as_str()
         .expect("next cursor")
         .to_owned();
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=android&limit=1&cursor={cursor}"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices?platform=android&limit=1&cursor={cursor}"),
+        ),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -354,10 +343,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_ne!(next["items"][0]["id"], page["items"][0]["id"]);
     assert_eq!(next["next_cursor"], Value::Null);
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=apple"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=apple"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -370,29 +359,29 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(apple_list["items"][0]["serial_number"], "APPLE-SERIAL-1");
     assert_eq!(apple_list["items"][0]["model"], "iPad14,3");
 
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?platform=apple&search=bob"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices?platform=apple&search=bob"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
     let invalid_cursor = "x".repeat(129);
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices?cursor={invalid_cursor}"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices?cursor={invalid_cursor}")),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json(&body)["code"], "invalid-cursor");
 
     // Device detail includes facts, approval and certificate metadata.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{owner_device}")),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -421,60 +410,54 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(detail["certificate"]["revoked_at"], Value::Null);
     assert_eq!(detail["certificate"]["retired_at"], Value::Null);
     assert_eq!(detail["user_unenroll_allowed"], true);
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/missing-device"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices/missing-device"),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(json(&body)["code"], "device-not-found");
 
     // User unenroll capability can be toggled and is reflected in list/detail.
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/user-unenroll"),
-        &[
-            ("authorization", &auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "allowed": false }).to_string()),
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{owner_device}/user-unenroll"),
+        ),
+        &alice,
+        json!({ "allowed": false }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["user_unenroll_allowed"], false);
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/user-unenroll"),
-        &[
-            ("authorization", &auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "allowed": true }).to_string()),
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{owner_device}/user-unenroll"),
+        ),
+        &alice,
+        json!({ "allowed": true }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["user_unenroll_allowed"], true);
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/devices/missing-device/user-unenroll"),
-        &[
-            ("authorization", &auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "allowed": true }).to_string()),
+        &tenant_path(&tenant_text, "/devices/missing-device/user-unenroll"),
+        &alice,
+        json!({ "allowed": true }),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     // Queueing and cancelling unenroll updates the row and returns detail.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/unenroll"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{owner_device}/unenroll")),
+        &alice,
         json!({ "factory_reset": true }),
     )
     .await;
@@ -490,10 +473,13 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
         "pending command id is a ULID"
     );
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/unenroll/cancel"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{owner_device}/unenroll/cancel"),
+        ),
+        &alice,
         json!({}),
     )
     .await;
@@ -501,10 +487,13 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     let cancelled = json(&body);
     assert_eq!(cancelled["state"], "enrolled");
     assert_eq!(cancelled["pending_commands"], json!([]));
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/unenroll/cancel"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{owner_device}/unenroll/cancel"),
+        ),
+        &alice,
         json!({}),
     )
     .await;
@@ -513,10 +502,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert!(body.contains("no pending unenroll command"), "{body}");
 
     // Once a sync delivers the command, it can no longer be cancelled.
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/unenroll"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{owner_device}/unenroll")),
+        &alice,
         json!({}),
     )
     .await;
@@ -537,28 +526,31 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
         .await
         .unwrap()
         .expect("device sync");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{owner_device}/unenroll/cancel"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{owner_device}/unenroll/cancel"),
+        ),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("already been delivered"), "{body}");
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/missing-device/unenroll"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices/missing-device/unenroll"),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/missing-device/unenroll/cancel"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, "/devices/missing-device/unenroll/cancel"),
+        &alice,
         json!({}),
     )
     .await;
@@ -566,10 +558,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
 
     // Apple devices share the admin device endpoints and translate unenroll
     // into an Apple MDM command.
-    let (status, _, body) = get_headers(
+    let (status, _, body) = get_auth(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{apple_id}"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{apple_id}")),
+        &alice,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -582,10 +574,10 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(apple_detail["facts"]["udid"], "UDID-APPLE-1");
     assert_eq!(apple_detail["certificate"]["serial"], "APPLE-SERIAL-1");
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{apple_id}/unenroll"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{apple_id}/unenroll")),
+        &alice,
         json!({}),
     )
     .await;
@@ -607,31 +599,30 @@ async fn enrollment_creation_admin_devices_and_android_unenroll_flow() {
     assert_eq!(commands[0].state, "queued");
     assert_eq!(commands[0].acknowledged_at, None);
 
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{apple_id}/unenroll"),
-        &[("authorization", &auth)],
+        &tenant_path(&tenant_text, &format!("/devices/{apple_id}/unenroll")),
+        &alice,
         json!({}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "invalid-device-state");
-    let (status, _, body) = send(
+    let (status, _, body) = put_auth_json(
         &app,
-        "PUT",
-        &format!("/api/v1/tenants/{tenant_text}/devices/{apple_id}/user-unenroll"),
-        &[
-            ("authorization", &auth),
-            ("content-type", "application/json"),
-        ],
-        Some(json!({ "allowed": true }).to_string()),
+        &tenant_path(&tenant_text, &format!("/devices/{apple_id}/user-unenroll")),
+        &alice,
+        json!({ "allowed": true }),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = post_json(
+    let (status, _, body) = post_auth_json(
         &app,
-        &format!("/api/v1/tenants/{tenant_text}/devices/{apple_id}/unenroll/cancel"),
-        &[("authorization", &auth)],
+        &tenant_path(
+            &tenant_text,
+            &format!("/devices/{apple_id}/unenroll/cancel"),
+        ),
+        &alice,
         json!({}),
     )
     .await;
