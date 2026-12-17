@@ -179,7 +179,6 @@ impl Client {
         let mut disk = Credentials::load().map_err(Error::Credentials)?;
         let Some(StoredCredential::Session {
             refresh_token,
-            access_token,
             access_expires_at,
             ..
         }) = disk.get(&self.server).cloned()
@@ -189,7 +188,6 @@ impl Client {
         };
         if !force && access_expires_at > Timestamp::now().add_seconds(60) {
             self.credentials = disk;
-            let _ = access_token;
             return Ok(());
         }
         if refresh_token.is_empty() {

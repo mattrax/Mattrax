@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -272,10 +273,15 @@ pub async fn download_file(
     destination: &Path,
     sha256: &Sha256,
 ) -> Result<(), Error> {
-    if destination.exists() {
-        let existing = tokio::fs::read(destination).await.unwrap_or_default();
-        if Sha256::from_bytes(&existing) == *sha256 {
-            return Ok(());
+    match tokio::fs::read(destination).await {
+        Ok(existing) if Sha256::from_bytes(&existing) == *sha256 => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Error::Other(format!(
+                "could not read '{}': {error}",
+                destination.display()
+            )));
         }
     }
     let response = http.get(url).send().await?;
@@ -287,18 +293,52 @@ pub async fn download_file(
         )));
     }
     let bytes = response.bytes().await?;
-    if let Some(parent) = destination.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| Error::Other(format!("could not create directory: {error}")))?;
+    let actual = Sha256::from_bytes(&bytes);
+    if actual != *sha256 {
+        return Err(Error::Other(format!(
+            "downloaded file for {} has hash {actual}",
+            destination.display()
+        )));
     }
-    tokio::fs::write(destination, &bytes)
+    write_file_atomic(destination, &bytes).await
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+async fn write_file_atomic(destination: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let parent = destination.parent().ok_or_else(|| {
+        Error::Other(format!(
+            "destination '{}' has no parent directory",
+            destination.display()
+        ))
+    })?;
+    tokio::fs::create_dir_all(parent)
         .await
-        .map_err(|error| {
+        .map_err(|error| Error::Other(format!("could not create directory: {error}")))?;
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
             Error::Other(format!(
-                "could not write '{}': {error}",
+                "destination '{}' has an invalid file name",
                 destination.display()
             ))
         })?;
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{name}.tmp-{}-{counter}", std::process::id()));
+    if let Err(error) = tokio::fs::write(&temp, bytes).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(Error::Other(format!(
+            "could not write '{}': {error}",
+            temp.display()
+        )));
+    }
+    if let Err(error) = tokio::fs::rename(&temp, destination).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(Error::Other(format!(
+            "could not replace '{}': {error}",
+            destination.display()
+        )));
+    }
     Ok(())
 }
