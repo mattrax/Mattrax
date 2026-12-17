@@ -8,20 +8,29 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
@@ -58,7 +67,7 @@ fun MdmApp(model: MdmViewModel) {
             .joinToString("|")
     }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
             when {
                 snapshot.enrolled -> EnrolledScreen(snapshot, model::submitSyncNow, model::submitUnenroll)
@@ -95,7 +104,7 @@ fun MdmApp(model: MdmViewModel) {
 @Composable
 private fun ScrollScreen(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
     )
@@ -120,45 +129,144 @@ private fun SetupScreen(
     onModeChange: (String) -> Unit,
     onContinue: () -> Unit,
 ) {
-    ScrollScreen {
-        Text("Mattrax", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text("Set up device management", style = MaterialTheme.typography.titleMedium)
-        SectionCard {
-            Text("Before you start", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Android grants management privilege only through device owner or work profile provisioning. Device owner mode requires Android provisioning and a factory reset (QR code, zero-touch or managed Google Play); this app cannot make itself device owner. Work profile mode can be started through Android's provisioning flow where the platform permits.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        EmailField(email, onEmailChange)
-        Text("Management mode", style = MaterialTheme.typography.titleSmall)
-        ModeOptions(MODES, mode, onModeChange)
-        ActionButton("Continue", onContinue, enabled = email.isNotBlank() && mode in MODES)
-        Text(
-            "Enrollment emails use DNS discovery to find your organisation, then open a secure sign-in page.",
-            style = MaterialTheme.typography.bodySmall,
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+    ) {
+        Image(
+            painter = painterResource(
+                if (isSystemInDarkTheme()) R.drawable.brand_mattrax_white else R.drawable.brand_mattrax,
+            ),
+            contentDescription = "Mattrax",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .width(176.dp)
+                .height(27.dp),
         )
+        Spacer(Modifier.height(32.dp))
+        Text(
+            "Set up this device",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Enter your work email to connect this device to your organisation.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(28.dp))
+
+        EmailField(email, onEmailChange)
+        Spacer(Modifier.height(28.dp))
+
+        Text(
+            "How will this device be used?",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(12.dp))
+        for (option in MODES) {
+            ModeCard(
+                value = option,
+                title = modeTitle(option),
+                description = modeDescription(option),
+                selected = mode == option,
+                onSelect = onModeChange,
+            )
+            if (option != MODES.last()) Spacer(Modifier.height(12.dp))
+        }
+        Spacer(Modifier.height(28.dp))
+
+        Button(
+            onClick = onContinue,
+            enabled = email.isNotBlank() && mode in MODES,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+        ) {
+            Text("Continue", style = MaterialTheme.typography.titleMedium)
+        }
         ErrorText(snapshot.lastError)
     }
 }
 @Composable
 private fun EmailField(email: String, onEmailChange: (String) -> Unit) {
     OutlinedTextField(
-        value = email, onValueChange = onEmailChange, modifier = Modifier.fillMaxWidth(),
-        label = { Text("Work email") }, singleLine = true,
+        value = email,
+        onValueChange = onEmailChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Work email") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
     )
 }
 @Composable
-private fun ModeOptions(modes: List<String>, selected: String, onSelect: (String) -> Unit) {
-    for (option in modes) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            RadioButton(selected = selected == option, onClick = { onSelect(option) })
-            Text(
-                EnrollUriSummary.modeLabel(option).replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.bodyMedium,
+private fun ModeCard(
+    value: String,
+    title: String,
+    description: String,
+    selected: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = { onSelect(value) },
+            ),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null,
             )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
+}
+private fun modeTitle(mode: String): String = when (mode) {
+    "device_owner" -> "Company-owned device"
+    else -> "Work profile"
+}
+private fun modeDescription(mode: String): String = when (mode) {
+    "device_owner" ->
+        "For a phone provided by your organisation. Mattrax manages the whole device. " +
+            "Setup will factory reset the device, erasing all data."
+    else ->
+        "For a phone you also use personally. Work apps and data stay separate, and Mattrax only manages the work side."
 }
 @Composable
 private fun ActionButton(text: String, onClick: () -> Unit, enabled: Boolean = true, outlined: Boolean = false) {
@@ -185,9 +293,9 @@ private fun DiscoveryScreen(
     var selectedMode by remember(discovery, fixedMode) { mutableStateOf(initialMode) }
     val confirmEmail = discovery.email ?: email
     ScrollScreen {
-        Text("Confirm your organisation", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Is this your organisation?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
-            "Check the tenant and server below before continuing. Enrollment will only proceed after you approve it.",
+            "Check the details below. You'll approve the connection after signing in.",
             style = MaterialTheme.typography.bodyMedium,
         )
         SectionCard {
@@ -199,23 +307,28 @@ private fun DiscoveryScreen(
         if (discovery.email != null) Text("Email: " + discovery.email, style = MaterialTheme.typography.bodyMedium)
         else if (fixedMode == null) EmailField(email, onEmailChange)
         if (fixedMode == null) {
-            Text("Confirm mode", style = MaterialTheme.typography.titleSmall)
-            ModeOptions(availableModes, selectedMode) { selectedMode = it }
-        }
-        if (selectedMode == "device_owner" && "work_profile" in availableModes) {
             Text(
-                "Device owner requires Android provisioning and a factory reset (QR, zero-touch or managed Google Play).",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                "How will this device be used?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
             )
+            for (option in availableModes) {
+                ModeCard(
+                    value = option,
+                    title = modeTitle(option),
+                    description = modeDescription(option),
+                    selected = selectedMode == option,
+                    onSelect = { selectedMode = it },
+                )
+            }
         }
         ActionButton(
-            if (fixedMode != null) "Continue to sign in" else "Confirm and continue",
+            "Continue to sign in",
             { onConfirm(confirmEmail, selectedMode) },
             enabled = fixedMode != null || confirmEmail.isNotBlank(),
         )
         Text(
-            if (fixedMode != null) "No enrollment completes until you approve it in the sign-in page."
-            else "Enrollment will only proceed after you approve the sign-in request.",
+            "Nothing changes until you approve the connection after signing in.",
             style = MaterialTheme.typography.bodySmall,
         )
         ErrorText(snapshot.lastError)
@@ -233,7 +346,7 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
         }
     }
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().padding(20.dp),
+        Modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Approve enrollment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
