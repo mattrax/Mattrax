@@ -13,7 +13,19 @@ use mttx_domain::{
     SecretInfo, SecretName, SessionId, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
+pub mod android;
 pub mod conformance;
+
+pub use android::{
+    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
+    CommandRow, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
+    DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
+    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
+    NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
+};
+use android_dm_declarations::PolicyId;
+use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
+use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 
 /// Metadata about an API token.
 ///
@@ -52,6 +64,10 @@ pub trait Depot: Send + Sync {
     async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
     /// Active tenant by id, regardless of account membership.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Every active tenant, for background PKI and maintenance workers.
+    async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
+        Err(unsupported("tenant list active"))
+    }
     async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
     async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
@@ -135,6 +151,354 @@ pub trait Depot: Send + Sync {
     ) -> Result<Vec<Sha256>, Error>;
     /// Record an uploaded file in the tenant's `files` table.
     async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error>;
+
+    // -----------------------------------------------------------------------
+    // Android device management
+    // -----------------------------------------------------------------------
+
+    /// Look up the stable policy identity assigned to a configuration source.
+    async fn policy_mapping_get(
+        &self,
+        tenant: &TenantId,
+        source_key: &str,
+    ) -> Result<Option<(PolicyId, String)>, Error> {
+        let _ = (tenant, source_key);
+        Err(unsupported("policy mapping get"))
+    }
+
+    /// Record a policy source's stable identity and current revision.
+    async fn policy_mapping_put(
+        &self,
+        tenant: &TenantId,
+        source_key: &str,
+        policy_id: &PolicyId,
+        revision: &str,
+    ) -> Result<(), Error> {
+        let _ = (tenant, source_key, policy_id, revision);
+        Err(unsupported("policy mapping put"))
+    }
+
+    /// Store an immutable compiled declaration keyed by identifier and token.
+    async fn declaration_put(
+        &self,
+        tenant: &TenantId,
+        declaration: &Declaration,
+    ) -> Result<(), Error> {
+        let _ = (tenant, declaration);
+        Err(unsupported("declaration put"))
+    }
+
+    /// Load declarations by reference.
+    async fn declarations_get(
+        &self,
+        tenant: &TenantId,
+        refs: &[DeclarationRef],
+    ) -> Result<Vec<Declaration>, Error> {
+        let _ = (tenant, refs);
+        Err(unsupported("declarations get"))
+    }
+
+    /// Store an immutable manifest keyed by its token.
+    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
+        let _ = (tenant, manifest);
+        Err(unsupported("manifest put"))
+    }
+
+    /// Load a manifest by token.
+    async fn manifest_get(
+        &self,
+        tenant: &TenantId,
+        token: &Sha256,
+    ) -> Result<Option<Manifest>, Error> {
+        let _ = (tenant, token);
+        Err(unsupported("manifest get"))
+    }
+
+    /// Associate a deployment version with the Android manifest it compiles to.
+    async fn deployment_manifest_set(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+        manifest_token: &Sha256,
+    ) -> Result<(), Error> {
+        let _ = (tenant, version, manifest_token);
+        Err(unsupported("deployment manifest set"))
+    }
+
+    /// The Android manifest token of a deployment, if it has Android policies.
+    async fn deployment_manifest_get(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<Sha256>, Error> {
+        let _ = (tenant, version);
+        Err(unsupported("deployment manifest get"))
+    }
+
+    /// Set or clear the tenant's discovery domain.
+    async fn tenant_domain_set(
+        &self,
+        tenant: &TenantId,
+        domain: Option<&str>,
+    ) -> Result<(), Error> {
+        let _ = (tenant, domain);
+        Err(unsupported("tenant domain set"))
+    }
+
+    /// Find an active tenant configured for a discovery domain.
+    async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
+        let _ = domain;
+        Err(unsupported("tenant find by domain"))
+    }
+
+    // Enrollment
+
+    async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
+        let _ = token;
+        Err(unsupported("enrollment token create"))
+    }
+
+    async fn enrollment_token_get(
+        &self,
+        token_sha256: &[u8; 32],
+    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
+        let _ = token_sha256;
+        Err(unsupported("enrollment token get"))
+    }
+
+    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
+        let _ = session;
+        Err(unsupported("enrollment session create"))
+    }
+
+    async fn enrollment_session_get(
+        &self,
+        id: &EnrollmentSessionId,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        let _ = id;
+        Err(unsupported("enrollment session get"))
+    }
+
+    async fn enrollment_session_find_by_token_key(
+        &self,
+        token_sha256: &[u8; 32],
+        csr_key: &str,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        let _ = (token_sha256, csr_key);
+        Err(unsupported("enrollment session find by token key"))
+    }
+
+    async fn enrollment_session_authorize(
+        &self,
+        id: &EnrollmentSessionId,
+        code_sha256: [u8; 32],
+        approver: &Email,
+        now: Timestamp,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
+        let _ = (id, code_sha256, approver, now);
+        Err(unsupported("enrollment session authorize"))
+    }
+
+    async fn enrollment_complete(
+        &self,
+        completion: EnrollmentCompletion,
+    ) -> Result<EnrollmentCompleteOutcome, Error> {
+        let _ = completion;
+        Err(unsupported("enrollment complete"))
+    }
+
+    // Devices
+
+    async fn device_get(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("device get"))
+    }
+
+    async fn device_list(
+        &self,
+        tenant: &TenantId,
+        filter: DeviceFilter,
+    ) -> Result<DevicePage, Error> {
+        let _ = (tenant, filter);
+        Err(unsupported("device list"))
+    }
+
+    async fn device_sync(
+        &self,
+        update: DeviceSyncUpdate,
+    ) -> Result<Option<DeviceSyncOutcome>, Error> {
+        let _ = update;
+        Err(unsupported("device sync"))
+    }
+
+    async fn device_set_user_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        allowed: bool,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, id, allowed, now);
+        Err(unsupported("device set user unenroll"))
+    }
+
+    async fn device_queue_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        factory_reset: bool,
+        now: Timestamp,
+    ) -> Result<UnenrollQueueOutcome, Error> {
+        let _ = (tenant, id, factory_reset, now);
+        Err(unsupported("device queue unenroll"))
+    }
+
+    async fn device_cancel_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        now: Timestamp,
+    ) -> Result<UnenrollCancelOutcome, Error> {
+        let _ = (tenant, id, now);
+        Err(unsupported("device cancel unenroll"))
+    }
+
+    /// Record a device-initiated unenroll notice.
+    async fn device_user_unenroll(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        reason: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, id, reason, now);
+        Err(unsupported("device user unenroll"))
+    }
+
+    /// Record a device's unenroll completion report.
+    async fn device_report_unenrolled(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        reason: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, id, reason, now);
+        Err(unsupported("device report unenrolled"))
+    }
+
+    // Certificates
+
+    async fn certificate_lookup(
+        &self,
+        issuer_id: &str,
+        serial: &str,
+    ) -> Result<CertificateLookup, Error> {
+        let _ = (issuer_id, serial);
+        Err(unsupported("certificate lookup"))
+    }
+
+    async fn certificate_get(
+        &self,
+        tenant: &TenantId,
+        id: &android_dm_protocol::CertificateId,
+    ) -> Result<Option<IssuedCertificateRecord>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("certificate get"))
+    }
+
+    async fn certificate_set_pending(
+        &self,
+        tenant: &TenantId,
+        device: &DeviceId,
+        certificate: NewIssuedCertificate,
+        now: Timestamp,
+    ) -> Result<CertificatePending, Error> {
+        let _ = (tenant, device, certificate, now);
+        Err(unsupported("certificate set pending"))
+    }
+
+    async fn certificate_activate(
+        &self,
+        tenant: &TenantId,
+        device: &DeviceId,
+        certificate_id: &android_dm_protocol::CertificateId,
+        now: Timestamp,
+    ) -> Result<CertificateActivate, Error> {
+        let _ = (tenant, device, certificate_id, now);
+        Err(unsupported("certificate activate"))
+    }
+
+    // Wake rows
+
+    async fn wake_list_after(
+        &self,
+        device: &DeviceId,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<WakeRow>, Error> {
+        let _ = (device, after_id, limit);
+        Err(unsupported("wake list"))
+    }
+
+    async fn wake_latest_id(&self) -> Result<i64, Error> {
+        Err(unsupported("wake latest id"))
+    }
+
+    // PKI and leases
+
+    async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
+        let _ = key;
+        Err(unsupported("pki state get"))
+    }
+
+    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
+        let _ = (key, value, now);
+        Err(unsupported("pki state put"))
+    }
+
+    async fn lease_acquire(
+        &self,
+        name: &str,
+        holder: &str,
+        now: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (name, holder, now, expires_at);
+        Err(unsupported("lease acquire"))
+    }
+
+    async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
+        let _ = (name, holder);
+        Err(unsupported("lease release"))
+    }
+
+    /// Clean expired enrollment material and old manifests, and move devices
+    /// whose work profile disappeared past the confirmation window to
+    /// `unenroll_unconfirmed`.
+    async fn android_cleanup(
+        &self,
+        now: Timestamp,
+        pending_cert_cutoff: Timestamp,
+        unenroll_window_cutoff: Timestamp,
+    ) -> Result<CleanupCounts, Error> {
+        let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
+        Err(unsupported("android cleanup"))
+    }
+}
+
+fn unsupported(operation: &'static str) -> Error {
+    Error::backend(
+        operation,
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "depot backend does not implement this operation",
+        ),
+    )
 }
 
 /// A tenant to create.

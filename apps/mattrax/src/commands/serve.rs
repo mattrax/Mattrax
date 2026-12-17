@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lexopt::prelude::*;
-use mttx_api_backend::{ApiState, purge, router};
+use mttx_api_backend::{ApiState, android_admin, management, purge, router, worker};
 use mttx_depot::Depot;
 use mttx_storage::Storage;
-use ruse::{Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, status};
+use ruse::{
+    Body, Bytes, Endpoint, ErasedEndpoint, Response, Responses, Router, StatusCode, status,
+};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
 use super::{Command, print_command_help};
@@ -55,6 +57,64 @@ fn root() -> ErasedEndpoint {
                 .no_content(),
         )
         .handle(|_request| async { Ok(Responses::new(())) })
+}
+
+/// GET /.well-known/mattrax-android-enrollment: public tenant discovery.
+///
+/// Registered after the document is generated, so it is not part of the admin
+/// API contract.
+fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
+    Endpoint::<(), Response<status::Code<200>, Body>>::get(
+        "getWellKnownAndroidEnrollment",
+        "/.well-known/mattrax-android-enrollment",
+    )
+    .responses(
+        Response::<status::Code<200>, Body>::new().content_type("application/json"),
+    )
+    .handle(move |request| {
+        let state = Arc::clone(&state);
+        async move {
+            let query = request.raw().uri.query().unwrap_or("");
+            let mut domain = None;
+            for pair in query.split('&') {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                if key == "domain" {
+                    domain = Some(value.replace("%40", "@"));
+                }
+            }
+            let Some(domain) = domain else {
+                let response = http::Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .header(http::header::CONTENT_TYPE, "application/problem+json")
+                    .body(Body::from(
+                        serde_json::json!({"code":"missing-domain","detail":"the domain query parameter is required"}).to_string(),
+                    ))
+                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
+                return Ok(Responses::raw(response));
+            };
+            match android_admin::discovery_document_for(&state, &domain).await {
+                Ok(document) => {
+                    let body = serde_json::to_vec(&document).unwrap_or_default();
+                    let response = http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
+                    Ok(Responses::raw(response))
+                }
+                Err(_) => {
+                    let response = http::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .header(http::header::CONTENT_TYPE, "application/problem+json")
+                        .body(Body::from(
+                            serde_json::json!({"code":"tenant-not-found","detail":"no tenant is configured for this domain"}).to_string(),
+                        ))
+                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
+                    Ok(Responses::raw(response))
+                }
+            }
+        }
+    })
 }
 
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
@@ -155,7 +215,18 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 
             let state = ApiState::from_env(storage, depot, &data_dir)
                 .map_err(|error| format!("server configuration error: {error}"))?;
+            let management_tls = management::build_tls(&state).await?;
+            {
+                let state = Arc::clone(&state);
+                let tls = management_tls.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = management::serve(state, tls).await {
+                        eprintln!("android management listener stopped: {error}");
+                    }
+                });
+            }
             tokio::spawn(purge::run(Arc::clone(&state)));
+            tokio::spawn(worker::run(Arc::clone(&state), Some(management_tls)));
             serve(state, &listen).await
         })?;
 
@@ -245,6 +316,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(favicon())
+        .with(well_known(Arc::clone(&state)))
         .with(root());
 
     // Bind first so a bad address fails before the startup banner.

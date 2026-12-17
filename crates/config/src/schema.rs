@@ -17,6 +17,9 @@ pub struct ResolvedConfig {
     /// People who can administer the tenant.
     #[serde(default)]
     pub accounts: Vec<ConfigAccount>,
+    /// Android device management policies referenced by the configuration.
+    #[serde(default)]
+    pub policies: Vec<AndroidPolicy>,
 }
 
 /// The `tenant:` block.
@@ -140,4 +143,22 @@ pub struct AssetFile {
     pub size: u64,
     /// Original file name, used for display.
     pub name: String,
+}
+
+/// One Android policy loaded from a file and embedded in the resolved
+/// configuration. The server compiles it into declarations when a deployment
+/// is created.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AndroidPolicy {
+    /// Source key: the policy's explicit `id` or its path relative to the
+    /// configuration root.
+    pub source: String,
+    /// The validated policy document.
+    pub document: android_dm_policy::PolicyDocument,
+}
+
+impl Type for AndroidPolicy {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
 }

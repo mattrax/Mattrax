@@ -1,0 +1,108 @@
+# Android device management
+
+Mattrax manages Android devices with a device policy controller (DPC) in
+`apps/android`, a Rust runtime in `crates/android-dm-engine`, shared policy and
+declaration crates, a dedicated mTLS management listener on the server and
+admin API/CLI routes.
+
+## Crates
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/android-dm-policy` | Policy documents, setting registry, merge rules, versioned condition predicates and conflict audit. |
+| `crates/android-dm-declarations` | Immutable configuration, activation and management declarations; manifests and tokens; status reports; compilation. |
+| `crates/android-dm-protocol` | Versioned wire types, discovery document, `mattrax://enroll` URI parser and SSE frames. |
+| `crates/android-dm-engine` | Device runtime: TLS/mTLS, sync, manifest cache, policy evaluation, certificates, SSE, commands and persistence. |
+| `crates/android-dm-jni` | JNI glue between the Rust runtime and the Kotlin app. |
+| `apps/android` | Compose UI shell, DPC receiver, foreground service, provisioning and platform adapters. |
+
+## Deployment and policies
+
+Android policies are files referenced from the tenant configuration:
+
+```yaml
+policies:
+  - policies/hello_android.yaml
+```
+
+`mttx validate` and deployment creation validate them with the shared
+`android-dm-policy` crate. When a deployment is created the server compiles
+the policies into declarations, stores them under
+`tenants/<tenant>/android/`, records the manifest in the depot and associates
+it with the deployment. Conflicting settings that can both be active refuse
+publication; conditions that are provably disjoint may set different values.
+
+Bundles of active declarations combine using explicit registry rules:
+disabling flags win, password length takes the maximum, timeouts the minimum,
+denylists/blocked packages union, allowlists intersect (empty intersection is a
+conflict), Wi-Fi networks and delegated grants union with per-identity conflict,
+and schedules/always-on VPN/global proxy conflict unless equal.
+
+## Server configuration
+
+Environment variables:
+
+- `MATTRAX_MDM_LISTEN` — normal management listener address (default `0.0.0.0:9443`).
+- `MATTRAX_MDM_RENEWAL_LISTEN` — renewal-only listener address (default `0.0.0.0:9444`).
+- `MATTRAX_MDM_URL` — public HTTPS origin of the management listener (default `https://localhost:9443`).
+- `MATTRAX_MDM_RENEWAL_URL` — public HTTPS origin of the renewal listener (default `https://localhost:9444`).
+- `MATTRAX_MDM_HOSTNAME` — DNS name for the management TLS certificate (default `localhost`).
+- `MATTRAX_MDM_SANS` — comma-separated additional SANs.
+- `MATTRAX_PUBLIC_URL` — public API origin used for enrollment browser authorization pages.
+- `MATTRAX_SECRET_KEY` — encrypts server secrets and PKI private keys at rest.
+
+The server initialises a Mattrax root CA once, gives each tenant its own issuing
+CA, and issues 90-day device certificates. Device certificates renew at 60
+days, with a 90-day grace window accepted only on the renewal listener. Normal
+management requests require an active, unexpired certificate that matches an
+issuance record; revoked, retired and unknown certificates are rejected.
+The background worker rotates PKI and cleans expired enrollment material,
+pending certificates, old manifests and unconfirmed unenrolls.
+
+Device routes live under `/mdm/v1` on the management listener, in addition to
+public discovery at `/.well-known/mattrax-android-enrollment`. The main API
+server also serves the discovery document for publicly trusted TLS setups.
+
+## Admin API and CLI
+
+- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable summaries.
+- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and unenroll state.
+- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll` — queue unenroll (optional `factory_reset`).
+- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll/cancel` — cancel while undelivered.
+- `PUT /api/v1/tenants/{tenant}/devices/{device}/user-unenroll` — `{"allowed": true|false}`.
+- `POST /api/v1/tenants/{tenant}/enrollments/android` — create a one-time enrollment token and link.
+
+CLI:
+
+```sh
+mttx enrollment show
+mttx enrollment create --mode device_owner
+mttx devices list
+mttx devices get <device-id>
+mttx devices unenroll [--factory-reset] <device-id>
+mttx devices user-unenroll <device-id> allow|server-only
+mttx policies validate mdm/policies/hello_android.yaml
+```
+
+## Enrollment
+
+- **Administrator token/link**: `POST /enroll/sessions` with a one-time token,
+  CSR and PKCE challenge; completion returns the device identity and signed
+  certificate chain. Repeating with the same token and key is idempotent.
+- **Email discovery**: the app resolves `androidenrollment.<domain>`, fetches
+  the discovery document over public TLS, then starts a browser enrollment
+  session. The WebView/browser signs in with the existing email login flow,
+  confirms the tenant and mode, and redirects to `mattrax://enroll/callback`.
+- **Provisioning extras / QR**: carry `server`, `ca`, `token` and `mode` for
+  zero-touch, managed Google Play or QR provisioning. Android grants device
+  owner or profile owner; the app cannot grant management privilege itself.
+
+## Google adapters
+
+Google zero-touch and Managed Google Play adapters ship disabled by default and
+are capability-gated. A device without Play Services reports
+`play_services_missing`; a tenant without an enabled Google binding reports
+`managed_google_play_unavailable`. Neither falls back automatically to another
+provider; software requiring Play must be replaced with a self-hosted APK
+deployment. The core protocol, policy, certificate and sync paths do not depend
+on Google Play Services.

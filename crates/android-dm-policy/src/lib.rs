@@ -19,7 +19,7 @@ pub use conditions::{
     ActivationResult, Conditions, DeviceFacts, FactValue, VersionConstraint, predicates_disjoint,
 };
 pub use registry::{
-    MergeError, ManagementMode, SettingArea, SettingSpec, SettingValue, Scope, get as setting,
+    ManagementMode, MergeError, Scope, SettingArea, SettingSpec, SettingValue, get as setting,
     merge_settings, registry,
 };
 
@@ -72,7 +72,11 @@ pub struct PolicyIssue {
 }
 
 impl PolicyIssue {
-    pub fn new(code: impl Into<String>, pointer: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(
+        code: impl Into<String>,
+        pointer: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             code: code.into(),
             pointer: pointer.into(),
@@ -97,13 +101,11 @@ impl PolicyDocument {
     /// Parse a policy document from YAML or JSON.
     pub fn parse(text: &str, json: bool) -> Result<Self, PolicyIssue> {
         let value: Value = if json {
-            serde_json::from_str(text).map_err(|error| {
-                PolicyIssue::new("parse", "", format!("invalid JSON: {error}"))
-            })?
+            serde_json::from_str(text)
+                .map_err(|error| PolicyIssue::new("parse", "", format!("invalid JSON: {error}")))?
         } else {
-            let yaml: serde_norway::Value = serde_norway::from_str(text).map_err(|error| {
-                PolicyIssue::new("parse", "", format!("invalid YAML: {error}"))
-            })?;
+            let yaml: serde_norway::Value = serde_norway::from_str(text)
+                .map_err(|error| PolicyIssue::new("parse", "", format!("invalid YAML: {error}")))?;
             serde_json::to_value(yaml).map_err(|error| {
                 PolicyIssue::new("parse", "", format!("could not convert YAML: {error}"))
             })?
@@ -156,7 +158,7 @@ impl PolicyDocument {
                     match spec.parse(value) {
                         Ok(parsed) => {
                             if let Some(existing) = settings.get(&canonical) {
-                                match registry::merge_settings(&canonical, existing, &parsed) {
+                                match merge_settings(&canonical, existing, &parsed) {
                                     Ok(merged) => {
                                         settings.insert(canonical, merged);
                                     }
@@ -268,6 +270,12 @@ pub struct ConfigPolicy {
     pub document: PolicyDocument,
 }
 
+impl specta::Type for ConfigPolicy {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+    }
+}
+
 /// Report used when validating a set of policies together before publication.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicySetAudit {
@@ -321,11 +329,11 @@ pub fn audit_policy_set(policies: &[(&str, &ValidatedPolicy)]) -> PolicySetAudit
             for &b in &indices[i + 1..] {
                 let (a_name, a_policy) = &policies[a];
                 let (b_name, b_policy) = &policies[b];
-                let disjoint = match (&a_policy.document.conditions, &b_policy.document.conditions) {
-                    (Some(ac), Some(bc)) => predicates_disjoint(
-                        &ac.compile_predicate(),
-                        &bc.compile_predicate(),
-                    ),
+                let disjoint = match (&a_policy.document.conditions, &b_policy.document.conditions)
+                {
+                    (Some(ac), Some(bc)) => {
+                        predicates_disjoint(&ac.compile_predicate(), &bc.compile_predicate())
+                    }
                     _ => false,
                 };
                 if disjoint {
@@ -334,13 +342,13 @@ pub fn audit_policy_set(policies: &[(&str, &ValidatedPolicy)]) -> PolicySetAudit
                 let first = a_policy.settings.get(setting).expect("index recorded");
                 let second = b_policy.settings.get(setting).expect("index recorded");
                 if let Some(spec) = spec {
-                    match registry::merge_settings(setting, first, second) {
+                    match merge_settings(setting, first, second) {
                         Ok(_) => {
-                            if matches!(spec.merge, registry::MergeRule::IntersectNonEmpty) {
+                            if matches!(spec.merge, MergeRule::IntersectNonEmpty) {
                                 // An empty allowlist intersection is a conflict,
                                 // not a setting that silently blocks everything.
                                 if let Ok(SettingValue::Strings(values)) =
-                                    registry::merge_settings(setting, first, second)
+                                    merge_settings(setting, first, second)
                                     && values.is_empty()
                                 {
                                     conflicts.push(PolicyConflict {

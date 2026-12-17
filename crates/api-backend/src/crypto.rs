@@ -228,6 +228,47 @@ impl SecretCrypto {
             .map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
     }
 
+    /// Encrypt arbitrary bytes under a purpose string (used for PKI private keys).
+    pub fn encrypt_bytes(&self, purpose: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
+        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let ciphertext = self
+            .cipher()
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: purpose.as_bytes(),
+                },
+            )
+            .map_err(|_| CryptoError::Encrypt)?;
+        let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ciphertext);
+        Ok(STANDARD.encode(out))
+    }
+
+    /// Decrypt bytes produced by [`Self::encrypt_bytes`].
+    pub fn decrypt_bytes(&self, purpose: &str, encoded: &str) -> Result<Vec<u8>, CryptoError> {
+        let raw = STANDARD
+            .decode(encoded)
+            .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
+        if raw.len() <= NONCE_LEN {
+            return Err(CryptoError::InvalidEnvelope(
+                "ciphertext is too short".to_owned(),
+            ));
+        }
+        let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
+        self.cipher()
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: purpose.as_bytes(),
+                },
+            )
+            .map_err(|_| CryptoError::Decrypt)
+    }
+
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
         let key = self.derive_key(b"mattrax login code v1");

@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 mttx-config.workspace = true
+android-dm-policy = { path = "../android-dm-policy" }
 mttx-domain.workspace = true
 ruse.workspace = true
 ruse-openapi.workspace = true

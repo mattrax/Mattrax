@@ -16,6 +16,9 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
+use crate::android_deploy::{
+    prepare_android_compilation, store_android_compilation, sync_tenant_domain,
+};
 use crate::auth::{internal, invalid_config, problem, tenant_not_found};
 use crate::state::{ApiState, config_key, file_key};
 
@@ -311,6 +314,11 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 ));
             }
 
+            let prepared = match prepare_android_compilation(&state, &tenant, &config).await {
+                Ok(prepared) => prepared,
+                Err(issues) => return Err(invalid_config(issues)),
+            };
+
             let config_bytes = serde_json::to_vec(&config)
                 .map_err(|error| internal(format!("encode configuration: {error}")))?;
             let sha = Sha256::from_bytes(&config_bytes);
@@ -349,7 +357,12 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .map_err(internal)?;
 
             match result {
-                DeploymentCreate::Created(deployment) => Ok(Responses::new(deployment)),
+                DeploymentCreate::Created(deployment) => {
+                    store_android_compilation(&state, &tenant, deployment.version, &prepared)
+                        .await
+                        .map_err(internal)?;
+                    Ok(Responses::new(deployment))
+                }
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
                 DeploymentCreate::MissingSecrets(missing) => {
                     let issues = missing
@@ -489,7 +502,14 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(internal)?
             {
-                DeploymentApprove::Approved(deployment) => Ok(Responses::new(deployment)),
+                DeploymentApprove::Approved(deployment) => {
+                    if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
+                        && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
+                    {
+                        eprintln!("could not update tenant domain: {error}");
+                    }
+                    Ok(Responses::new(deployment))
+                }
                 DeploymentApprove::NotFound => Err(problem(
                     StatusCode::NOT_FOUND,
                     "deployment-not-found",
@@ -537,7 +557,14 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(internal)?
             {
-                DeploymentPromote::Promoted(deployment) => Ok(Responses::new(deployment)),
+                DeploymentPromote::Promoted(deployment) => {
+                    if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
+                        && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
+                    {
+                        eprintln!("could not update tenant domain: {error}");
+                    }
+                    Ok(Responses::new(deployment))
+                }
                 DeploymentPromote::NotFound => Err(problem(
                     StatusCode::NOT_FOUND,
                     "deployment-not-found",
@@ -598,6 +625,10 @@ fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if !collected.issues.is_empty() {
                 return Err(invalid_config(collected.issues));
             }
+            let prepared = match prepare_android_compilation(&state, tenant, &config).await {
+                Ok(prepared) => prepared,
+                Err(issues) => return Err(invalid_config(issues)),
+            };
 
             let actor = caller.actor();
             let result = state
@@ -616,7 +647,12 @@ fn redeploy_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(internal)?;
             match result {
-                DeploymentCreate::Created(deployment) => Ok(Responses::new(deployment)),
+                DeploymentCreate::Created(deployment) => {
+                    store_android_compilation(&state, tenant, deployment.version, &prepared)
+                        .await
+                        .map_err(internal)?;
+                    Ok(Responses::new(deployment))
+                }
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
                 DeploymentCreate::MissingSecrets(missing) => {
                     let list = missing

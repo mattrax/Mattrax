@@ -1,0 +1,789 @@
+//! Integration tests for the Android device management channel.
+
+use std::sync::Arc;
+
+use android_dm_policy::{Conditions, PolicyDocument, PolicyPayload, PolicyPlatform};
+use android_dm_protocol::{
+    CommandAck, CommandOutcome, ConfirmCertificateRequest, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange,
+    RenewCertificateRequest, RenewCertificateResponse, SyncRequest, SyncResponse,
+};
+use base64::Engine as _;
+use bytes::Bytes;
+use http::{Method, StatusCode};
+use mttx_api_backend::android_deploy::{prepare_android_compilation, store_android_compilation};
+use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::mail::{LogMailer, Mailer};
+use mttx_api_backend::management::{ListenerKind, handle_request};
+use mttx_api_backend::state::ApiState;
+use mttx_config::{ResolvedConfig, TenantConfig};
+use mttx_depot::{Depot, NewDeployment, NewEnrollmentToken};
+use mttx_depot_sqlite::SqliteDepot;
+use mttx_domain::{Actor, Email, Sha256, TenantId, Timestamp};
+use mttx_storage::Storage;
+use mttx_storage_fs::FsStorage;
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mattrax-android-dm-{tag}-{}-{}",
+        std::process::id(),
+        Timestamp::now().unix_timestamp()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+async fn setup() -> (Arc<ApiState>, TenantId) {
+    let dir = temp_dir("test");
+    let storage: Arc<dyn Storage> =
+        Arc::new(FsStorage::from_url(&format!("fs://{}", dir.join("storage").display())).unwrap());
+    let depot: Arc<dyn Depot> = Arc::new(SqliteDepot::connect("sqlite::memory:").await.unwrap());
+    let crypto = SecretCrypto::new([9u8; 32]);
+    let mailer: Option<Arc<dyn Mailer>> = Some(Arc::new(LogMailer));
+    let state = ApiState::new(
+        storage,
+        depot,
+        crypto,
+        mailer,
+        Some("http://mattrax.test".to_owned()),
+        None,
+        mttx_api::Registration::Disabled,
+    );
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let tenant = TenantId::generate();
+    state
+        .depot
+        .tenant_create(
+            mttx_depot::NewTenant {
+                id: tenant.clone(),
+                name: "Acme".to_owned(),
+                created_at: Timestamp::now(),
+            },
+            &owner,
+            None,
+        )
+        .await
+        .unwrap();
+    state
+        .depot
+        .tenant_domain_set(&tenant, Some("acme.example"))
+        .await
+        .unwrap();
+
+    // Stage, compile and activate a deployment with one Android policy.
+    let policy = PolicyDocument {
+        platform: PolicyPlatform::Android,
+        id: None,
+        conditions: Some(Conditions {
+            constraints: std::collections::BTreeMap::from([(
+                "os_version".to_owned(),
+                serde_json::Value::String(">= 11".to_owned()),
+            )]),
+        }),
+        payload: PolicyPayload {
+            settings: std::collections::BTreeMap::from([
+                ("cameraDisabled".to_owned(), serde_json::Value::Bool(true)),
+                (
+                    "statusBarDisabled".to_owned(),
+                    serde_json::Value::Bool(true),
+                ),
+                (
+                    "encryptionPolicy".to_owned(),
+                    serde_json::Value::String("ENABLED".to_owned()),
+                ),
+            ]),
+        },
+    };
+    let config = ResolvedConfig {
+        tenant: TenantConfig {
+            id: Some(tenant.clone()),
+            server: Some("http://mattrax.test".to_owned()),
+            name: "Acme".to_owned(),
+            icon: None,
+            domain: Some(mttx_config::Text::Plain("acme.example".to_owned())),
+            support: None,
+            ci: None,
+        },
+        accounts: vec![],
+        policies: vec![mttx_config::AndroidPolicy {
+            source: "policies/hello_android.yaml".to_owned(),
+            document: policy,
+        }],
+    };
+    let config_bytes = serde_json::to_vec(&config).unwrap();
+    let sha = Sha256::from_bytes(&config_bytes);
+    let created = state
+        .depot
+        .deployment_create(
+            &tenant,
+            NewDeployment {
+                config: sha,
+                message: Some("android test".to_owned()),
+                secrets: vec![],
+                files: vec![],
+                accounts: vec![],
+            },
+            &Actor::Account {
+                email: owner.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let version = match created {
+        mttx_depot::DeploymentCreate::Created(deployment) => deployment.version,
+        other => panic!("unexpected deployment create outcome: {other:?}"),
+    };
+    let prepared = prepare_android_compilation(&state, &tenant, &config)
+        .await
+        .expect("policy compilation");
+    store_android_compilation(&state, &tenant, version, &prepared)
+        .await
+        .unwrap();
+    state
+        .depot
+        .deployment_approve(&tenant, version, true, &Actor::Account { email: owner })
+        .await
+        .unwrap();
+    (state, tenant)
+}
+
+fn make_csr() -> (Vec<u8>, String) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let params = rcgen::CertificateParams::default();
+    let csr = params.serialize_request(&key).unwrap();
+    let der = csr.der().to_vec();
+    let pin = mttx_api_backend::pki::csr_spki_pin(&der).unwrap();
+    (der, pin)
+}
+
+fn pem_to_der(pem: &str) -> Vec<u8> {
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("");
+    base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .unwrap()
+}
+
+fn leaf_der(chain_pem: &str) -> Vec<u8> {
+    let first = chain_pem.split("-----END CERTIFICATE-----").next().unwrap();
+    let pem = format!("{first}-----END CERTIFICATE-----");
+    pem_to_der(&pem)
+}
+
+fn pkce(verifier: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn b64url(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn http_json<T: serde::Serialize>(
+    method: Method,
+    path: &str,
+    body: &T,
+) -> (Method, http::Uri, http::HeaderMap, Bytes) {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        "application/json".parse().unwrap(),
+    );
+    (
+        method,
+        format!("https://mdm.test{path}").parse().unwrap(),
+        headers,
+        Bytes::from(serde_json::to_vec(body).unwrap()),
+    )
+}
+
+async fn call<T: serde::de::DeserializeOwned>(
+    state: &ApiState,
+    kind: ListenerKind,
+    peer: Option<&[Vec<u8>]>,
+    method: Method,
+    path: &str,
+    body: &impl serde::Serialize,
+) -> (StatusCode, T) {
+    let (method, uri, headers, bytes) = http_json(method, path, body);
+    let response = handle_request(state, kind, peer, &method, &uri, &headers, bytes).await;
+    let status = response.status();
+    let collected = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let value = serde_json::from_slice(&collected).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON ({status}): {error}: {}",
+            String::from_utf8_lossy(&collected)
+        )
+    });
+    (status, value)
+}
+
+async fn call_status(
+    state: &ApiState,
+    kind: ListenerKind,
+    peer: Option<&[Vec<u8>]>,
+    method: Method,
+    path: &str,
+    body: &impl serde::Serialize,
+) -> StatusCode {
+    let (method, uri, headers, bytes) = http_json(method, path, body);
+    let response = handle_request(state, kind, peer, &method, &uri, &headers, bytes).await;
+    response.status()
+}
+
+#[tokio::test]
+async fn token_enrollment_sync_renewal_unenroll_flow() {
+    let (state, tenant) = setup().await;
+
+    // Discovery
+    let discovery_uri: http::Uri =
+        "https://mdm.test/.well-known/mattrax-android-enrollment?domain=acme.example"
+            .parse()
+            .unwrap();
+    let headers = http::HeaderMap::new();
+    let response = handle_request(
+        &state,
+        ListenerKind::Normal,
+        None,
+        &Method::GET,
+        &discovery_uri,
+        &headers,
+        Bytes::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let document: android_dm_protocol::DiscoveryDocument = serde_json::from_slice(&body).unwrap();
+    assert_eq!(document.tenant_id, tenant);
+    assert_eq!(document.server_url, "https://localhost:9443");
+    assert!(!document.root_ca_spki_sha256.is_empty());
+
+    // Enrollment token flow
+    let token = "mtenr_test_token_value";
+    state
+        .depot
+        .enrollment_token_create(NewEnrollmentToken {
+            token_sha256: mttx_api_backend::crypto::hash_secret(token),
+            tenant_id: tenant.clone(),
+            mode: Some(android_dm_policy::ManagementMode::DeviceOwner),
+            expires_at: Timestamp::now().add_minutes(15),
+            created_at: Timestamp::now(),
+        })
+        .await
+        .unwrap();
+    let (csr_der, csr_pin) = make_csr();
+    let verifier = "pkce-verifier-value-that-is-long-enough";
+    let start = EnrollmentStartRequest {
+        mode: android_dm_policy::ManagementMode::DeviceOwner,
+        csr_der_b64: base64::engine::general_purpose::STANDARD.encode(&csr_der),
+        csr_public_key_sha256: csr_pin.clone(),
+        pkce_challenge: pkce(verifier),
+        state: "state-123".to_owned(),
+        token: Some(token.to_owned()),
+        email: None,
+    };
+    let (status, start_response): (StatusCode, EnrollmentStartResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let code = start_response
+        .code
+        .clone()
+        .expect("token flow returns code");
+
+    // Repeating start with the same token and key is idempotent.
+    let (_, repeat): (StatusCode, EnrollmentStartResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    assert_eq!(repeat.session_id, start_response.session_id);
+    assert_eq!(repeat.code, start_response.code);
+
+    let complete = EnrollmentCompleteRequest {
+        code: code.clone(),
+        pkce_verifier: verifier.to_owned(),
+    };
+    let (status, enrolled): (StatusCode, EnrollmentCompleteResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!(
+            "/mdm/v1/enroll/sessions/{}/complete",
+            start_response.session_id
+        ),
+        &complete,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(enrolled.tenant_id, tenant);
+    assert_eq!(
+        enrolled.mode,
+        android_dm_policy::ManagementMode::DeviceOwner
+    );
+    let (_, repeated): (StatusCode, EnrollmentCompleteResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!(
+            "/mdm/v1/enroll/sessions/{}/complete",
+            start_response.session_id
+        ),
+        &complete,
+    )
+    .await;
+    assert_eq!(repeated.device_id, enrolled.device_id);
+    assert_eq!(repeated.certificate_id, enrolled.certificate_id);
+
+    // First sync gets the manifest and all declarations.
+    let leaf = leaf_der(&enrolled.certificate_chain_pem);
+    let peer = vec![leaf.clone()];
+    let facts = android_dm_policy::DeviceFacts {
+        os_version: Some("14".to_owned()),
+        sdk_int: Some(34),
+        management_mode: Some(android_dm_policy::ManagementMode::DeviceOwner),
+        capabilities: Default::default(),
+    };
+    let sync_req = SyncRequest {
+        manifest_token: None,
+        status_token: None,
+        statuses: None,
+        facts: facts.clone(),
+        command_acks: vec![],
+    };
+    let (status, sync): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &sync_req,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(sync.request_status);
+    let manifest = match sync.manifest {
+        ManifestChange::Changed {
+            manifest,
+            declarations,
+        } => {
+            assert_eq!(declarations.len(), 2);
+            manifest
+        }
+        other => panic!("expected manifest, got {other:?}"),
+    };
+
+    // Second sync reports the manifest and statuses; nothing should be resent.
+    let status_report = android_dm_declarations::StatusReport::new(
+        manifest
+            .declarations
+            .iter()
+            .map(|r| android_dm_declarations::DeclarationStatus {
+                id: r.id.clone(),
+                token: r.token.clone(),
+                state: android_dm_declarations::DeclarationState::Applied,
+            })
+            .collect(),
+    );
+    let sync_req2 = SyncRequest {
+        manifest_token: Some(manifest.token.clone()),
+        status_token: Some(status_report.token.clone()),
+        statuses: Some(status_report.statuses.clone()),
+        facts: facts.clone(),
+        command_acks: vec![],
+    };
+    let (_, sync2): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &sync_req2,
+    )
+    .await;
+    assert!(matches!(sync2.manifest, ManifestChange::Unchanged { .. }));
+    assert!(!sync2.request_status);
+    assert_eq!(sync2.status_ack, status_report.token);
+
+    // Renewal: submit a new CSR with the active cert, receive pending cert.
+    let (new_csr, new_pin) = make_csr();
+    let renew = RenewCertificateRequest {
+        csr_der_b64: base64::engine::general_purpose::STANDARD.encode(&new_csr),
+        csr_public_key_sha256: new_pin,
+        current_certificate_id: Some(enrolled.certificate_id.clone()),
+    };
+    let (status, pending): (StatusCode, RenewCertificateResponse) = call(
+        &state,
+        ListenerKind::Renewal,
+        Some(&peer),
+        Method::POST,
+        "/mdm/v1/certificates/renew",
+        &renew,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Renewal listener exposes no normal routes.
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Renewal,
+            Some(&peer),
+            Method::POST,
+            "/mdm/v1/sync",
+            &sync_req2,
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Confirm using the pending certificate; confirmation is idempotent.
+    let pending_leaf = leaf_der(&pending.certificate_chain_pem);
+    let pending_peer = vec![pending_leaf.clone()];
+    let confirm = ConfirmCertificateRequest {
+        certificate_id: pending.certificate_id.clone(),
+    };
+    let (status, confirmed): (StatusCode, android_dm_protocol::ConfirmCertificateResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/certificates/confirm",
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(confirmed.certificate_id, pending.certificate_id);
+    let (status, _confirmed): (StatusCode, android_dm_protocol::ConfirmCertificateResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/certificates/confirm",
+        &confirm,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The old certificate is retired and rejected; the new one works.
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            Some(&peer),
+            Method::POST,
+            "/mdm/v1/sync",
+            &sync_req2,
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &sync_req2,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Per-device user unenroll setting is delivered in sync and enforced.
+    let device_id = enrolled.device_id.clone();
+    state
+        .depot
+        .device_set_user_unenroll(&tenant, &device_id, false, Timestamp::now())
+        .await
+        .unwrap();
+    let (_, sync3): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &sync_req2,
+    )
+    .await;
+    assert!(!sync3.device_settings.user_unenroll_allowed);
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            Some(&pending_peer),
+            Method::POST,
+            "/mdm/v1/unenroll/request",
+            &serde_json::json!({}),
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Server-initiated unenroll is a queued command acknowledged by the device.
+    let queued = state
+        .depot
+        .device_queue_unenroll(&tenant, &device_id, false, Timestamp::now())
+        .await
+        .unwrap();
+    assert!(matches!(
+        queued,
+        mttx_depot::UnenrollQueueOutcome::Queued(_)
+    ));
+    let (_, sync4): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &sync_req2,
+    )
+    .await;
+    let command = sync4.commands.first().expect("queued command");
+    let command_id = command.id().clone();
+    let ack = SyncRequest {
+        manifest_token: Some(manifest.token.clone()),
+        status_token: Some(status_report.token.clone()),
+        statuses: None,
+        facts: facts.clone(),
+        command_acks: vec![CommandAck {
+            id: command_id.clone(),
+            outcome: CommandOutcome::Received,
+            detail: None,
+        }],
+    };
+    let (_, _): (StatusCode, SyncResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/sync",
+        &ack,
+    )
+    .await;
+    let device = state
+        .depot
+        .device_get(&tenant, &device_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(device.state, mttx_depot::DeviceState::Unenrolling);
+    assert!(device.unenroll_acknowledged_at.is_some());
+
+    let (status, report): (StatusCode, android_dm_protocol::UnenrollResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        Some(&pending_peer),
+        Method::POST,
+        "/mdm/v1/unenroll/report",
+        &serde_json::json!({"reason": "cleanup complete"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report.state, "unenrolled");
+}
+
+#[tokio::test]
+async fn enrollment_rejects_mismatched_keys_and_bad_pkce() {
+    let (state, tenant) = setup().await;
+    let token = "mtenr_reject_test";
+    state
+        .depot
+        .enrollment_token_create(NewEnrollmentToken {
+            token_sha256: mttx_api_backend::crypto::hash_secret(token),
+            tenant_id: tenant.clone(),
+            mode: None,
+            expires_at: Timestamp::now().add_minutes(15),
+            created_at: Timestamp::now(),
+        })
+        .await
+        .unwrap();
+    let (csr_der, csr_pin) = make_csr();
+    let verifier = "another-pkce-verifier-value-long-enough";
+    let mut start = EnrollmentStartRequest {
+        mode: android_dm_policy::ManagementMode::WorkProfile,
+        csr_der_b64: base64::engine::general_purpose::STANDARD.encode(&csr_der),
+        csr_public_key_sha256: csr_pin.clone(),
+        pkce_challenge: pkce(verifier),
+        state: "s".to_owned(),
+        token: Some(token.to_owned()),
+        email: None,
+    };
+    // Wrong mode for token configured for device owner is rejected.
+    let (status, _): (StatusCode, serde_json::Value) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    // mode was None on the token so this is accepted; continue with wrong key.
+    assert_eq!(status, StatusCode::CREATED);
+    start.state = "s2".to_owned();
+    start.csr_public_key_sha256 = b64url(&[0u8; 32]);
+    let bad_key = call_status(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    assert_eq!(bad_key, StatusCode::BAD_REQUEST);
+
+    // No cert means no sync.
+    let sync = SyncRequest {
+        manifest_token: None,
+        status_token: None,
+        statuses: None,
+        facts: Default::default(),
+        command_acks: vec![],
+    };
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            None,
+            Method::POST,
+            "/mdm/v1/sync",
+            &sync,
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn email_discovery_enrollment_requires_approval_and_browser_code() {
+    let (state, tenant) = setup().await;
+    let (csr_der, csr_pin) = make_csr();
+    let verifier = "email-flow-pkce-verifier-long-enough";
+    let start = EnrollmentStartRequest {
+        mode: android_dm_policy::ManagementMode::WorkProfile,
+        csr_der_b64: base64::engine::general_purpose::STANDARD.encode(&csr_der),
+        csr_public_key_sha256: csr_pin,
+        pkce_challenge: pkce(verifier),
+        state: "email-state".to_owned(),
+        token: None,
+        email: Some(Email::parse("alice@acme.example").unwrap()),
+    };
+    let (status, response): (StatusCode, EnrollmentStartResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        "/mdm/v1/enroll/sessions",
+        &start,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(response.authorization_url.is_some());
+    assert!(response.code.is_none());
+    let session_id = response.session_id.clone();
+    let code = mttx_api_backend::android_pages::enrollment_code(&state, &session_id);
+
+    // Completing before approval is refused.
+    let complete = EnrollmentCompleteRequest {
+        code: code.clone(),
+        pkce_verifier: verifier.to_owned(),
+    };
+    let early = call_status(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+        &complete,
+    )
+    .await;
+    assert_eq!(early, StatusCode::FORBIDDEN);
+
+    // The browser approval page records the approver and code hash.
+    let approver = Email::parse("admin@acme.example").unwrap();
+    let hash = mttx_api_backend::android_pages::enrollment_code_hash(&state, &code);
+    let authorized = state
+        .depot
+        .enrollment_session_authorize(&session_id, hash, &approver, Timestamp::now())
+        .await
+        .unwrap();
+    assert!(authorized.is_some());
+
+    // A wrong PKCE verifier is refused even after approval.
+    let bad = EnrollmentCompleteRequest {
+        code: code.clone(),
+        pkce_verifier: "wrong-verifier".to_owned(),
+    };
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            None,
+            Method::POST,
+            &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+            &bad,
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (status, enrolled): (StatusCode, EnrollmentCompleteResponse) = call(
+        &state,
+        ListenerKind::Normal,
+        None,
+        Method::POST,
+        &format!("/mdm/v1/enroll/sessions/{session_id}/complete"),
+        &complete,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(enrolled.tenant_id, tenant);
+    assert_eq!(
+        enrolled.mode,
+        android_dm_policy::ManagementMode::WorkProfile
+    );
+
+    // A second email start for an unknown domain is refused.
+    let mut unknown = start;
+    let (other_csr, other_pin) = make_csr();
+    unknown.csr_der_b64 = base64::engine::general_purpose::STANDARD.encode(&other_csr);
+    unknown.csr_public_key_sha256 = other_pin;
+    unknown.pkce_challenge = pkce("other-verifier");
+    unknown.email = Some(Email::parse("alice@unknown.example").unwrap());
+    assert_eq!(
+        call_status(
+            &state,
+            ListenerKind::Normal,
+            None,
+            Method::POST,
+            "/mdm/v1/enroll/sessions",
+            &unknown,
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+}

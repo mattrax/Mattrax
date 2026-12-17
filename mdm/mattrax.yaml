@@ -8,7 +8,6 @@ tenant:
   support:
     name: Oscar Beaumont
     # name: !File ./name.txt # This file will get read inline for `name` as it should just be inline string
-    email: acmeadmin@otbeaumont.me
     email: !Secret mttx-support-email
 
   ci:

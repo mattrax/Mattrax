@@ -13,6 +13,7 @@ use crate::crypto::SecretCrypto;
 use crate::login::RateLimiter;
 use crate::mail::{self, Mailer};
 use crate::oidc::OidcVerifier;
+use crate::pki::Pki;
 
 /// Everything a handler needs.
 pub struct ApiState {
@@ -25,6 +26,57 @@ pub struct ApiState {
     pub registration: Registration,
     pub limits: RateLimiter,
     pub oidc: OidcVerifier,
+    pub pki: Pki,
+    pub mdm: MdmConfig,
+}
+
+/// Public configuration for the Android management listeners.
+#[derive(Clone, Debug)]
+pub struct MdmConfig {
+    /// Listen address for the normal management listener.
+    pub listen: String,
+    /// Listen address for the renewal-only listener.
+    pub renewal_listen: String,
+    /// HTTPS origin of the management listener.
+    pub server_url: String,
+    /// HTTPS origin of the renewal listener.
+    pub renewal_url: String,
+    /// How long enrollment tokens and sessions live.
+    pub enrollment_ttl_minutes: i64,
+    /// How long after destructive work-profile unenroll a device becomes
+    /// `unenroll_unconfirmed`.
+    pub unenroll_unconfirmed_hours: i64,
+}
+
+impl MdmConfig {
+    pub fn from_env() -> Self {
+        Self {
+            listen: env_trimmed("MATTRAX_MDM_LISTEN").unwrap_or_else(|| "0.0.0.0:9443".to_owned()),
+            renewal_listen: env_trimmed("MATTRAX_MDM_RENEWAL_LISTEN")
+                .unwrap_or_else(|| "0.0.0.0:9444".to_owned()),
+            server_url: env_trimmed("MATTRAX_MDM_URL")
+                .unwrap_or_else(|| "https://localhost:9443".to_owned())
+                .trim_end_matches('/')
+                .to_owned(),
+            renewal_url: env_trimmed("MATTRAX_MDM_RENEWAL_URL")
+                .unwrap_or_else(|| "https://localhost:9444".to_owned())
+                .trim_end_matches('/')
+                .to_owned(),
+            enrollment_ttl_minutes: 15,
+            unenroll_unconfirmed_hours: 72,
+        }
+    }
+
+    pub fn default_for_tests() -> Self {
+        Self {
+            listen: "127.0.0.1:0".to_owned(),
+            renewal_listen: "127.0.0.1:0".to_owned(),
+            server_url: "https://localhost:9443".to_owned(),
+            renewal_url: "https://localhost:9444".to_owned(),
+            enrollment_ttl_minutes: 15,
+            unenroll_unconfirmed_hours: 72,
+        }
+    }
 }
 
 impl ApiState {
@@ -70,6 +122,7 @@ impl ApiState {
             }
         };
 
+        let pki = Pki::from_env(Arc::clone(&storage), Arc::clone(&depot), crypto.clone());
         Ok(Arc::new(Self {
             storage,
             depot,
@@ -80,6 +133,8 @@ impl ApiState {
             registration,
             limits: RateLimiter::new(),
             oidc: OidcVerifier::new(),
+            pki,
+            mdm: MdmConfig::from_env(),
         }))
     }
 
@@ -93,6 +148,12 @@ impl ApiState {
         admin_token: Option<String>,
         registration: Registration,
     ) -> Arc<Self> {
+        let pki = Pki::new(
+            Arc::clone(&storage),
+            Arc::clone(&depot),
+            crypto.clone(),
+            vec!["localhost".to_owned()],
+        );
         Arc::new(Self {
             storage,
             depot,
@@ -103,6 +164,8 @@ impl ApiState {
             registration,
             limits: RateLimiter::new(),
             oidc: OidcVerifier::new(),
+            pki,
+            mdm: MdmConfig::default_for_tests(),
         })
     }
 

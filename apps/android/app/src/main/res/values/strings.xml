@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mattrax</string>
+    <string name="device_admin_label">Mattrax device management</string>
+    <string name="device_admin_description">Allows Mattrax to manage this device according to your organisation\'s configuration.</string>
+</resources>
