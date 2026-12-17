@@ -1,3 +1,7 @@
+// Legacy DPM password/cross-profile/encryption APIs remain required for API 30
+// compatibility and preserve the registry's per-setting semantics.
+@file:Suppress("DEPRECATION")
+
 package app.mattrax.mdm
 
 import android.app.admin.DevicePolicyManager
@@ -56,6 +60,10 @@ object DpmAdapter {
 
     fun release(commandJson: String): String = handle(commandJson, release = true)
 
+    // These legacy DevicePolicyManager APIs are deprecated on newer Android
+    // releases but remain the only API on supported API 30 devices and preserve
+    // the registry's per-setting password/cross-profile semantics.
+    @Suppress("DEPRECATION")
     private fun handle(commandJson: String, release: Boolean): String {
         val command = try {
             JSONObject(commandJson)

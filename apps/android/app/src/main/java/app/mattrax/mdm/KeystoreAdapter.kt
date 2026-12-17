@@ -168,6 +168,7 @@ object KeystoreAdapter {
         return detectBacking(key, requestedStrongBox)
     }
 
+    @Suppress("DEPRECATION")
     private fun detectBacking(key: Key, requestedStrongBox: Boolean): String {
         val info = try {
             KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java)

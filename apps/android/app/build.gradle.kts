@@ -18,6 +18,7 @@ val hasReleaseSigning = listOf(
 android {
     namespace = "app.mattrax.mdm"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "app.mattrax.mdm"

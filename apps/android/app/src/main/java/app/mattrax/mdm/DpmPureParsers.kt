@@ -117,7 +117,9 @@ object DpmPureParsers {
                     DevicePolicyManager.KEYGUARD_DISABLE_FINGERPRINT or
                         DevicePolicyManager.KEYGUARD_DISABLE_FACE or
                         DevicePolicyManager.KEYGUARD_DISABLE_IRIS
-                "remoteinput" -> DevicePolicyManager.KEYGUARD_DISABLE_REMOTE_INPUT
+                // Deprecated Android flag that never had any effect; accept as a
+                // no-op so existing policy documents remain valid.
+                "remoteinput" -> 0
                 "shortcuts", "shortcutsall" -> DevicePolicyManager.KEYGUARD_DISABLE_SHORTCUTS_ALL
                 else -> return null
             }

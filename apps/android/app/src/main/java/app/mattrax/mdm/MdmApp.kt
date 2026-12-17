@@ -82,9 +82,6 @@ fun MdmApp(model: MdmViewModel) {
     } else {
         null
     }
-    val awaitingDiscoveryConfirmation = discovery != null && enrollment != null &&
-        confirmedDiscoveryKey != discoveryKey
-
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -99,7 +96,7 @@ fun MdmApp(model: MdmViewModel) {
                 onSyncNow = model::submitSyncNow,
                 onUnenroll = model::submitUnenroll,
             )
-            awaitingDiscoveryConfirmation && discovery != null && enrollment != null -> DiscoveryScreen(
+            discovery != null && enrollment != null && confirmedDiscoveryKey != discoveryKey -> DiscoveryScreen(
                 snapshot = snapshot,
                 discovery = discovery,
                 email = email,

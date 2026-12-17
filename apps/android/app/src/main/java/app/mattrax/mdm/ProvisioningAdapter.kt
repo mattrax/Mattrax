@@ -54,7 +54,6 @@ object ProvisioningAdapter {
         val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
         val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
             putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
-            putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_PACKAGE_NAME, context.packageName)
             val extras = Bundle()
             val values = mapOf(
                 "server" to firstString(request, "server", "server_url"),

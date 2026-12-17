@@ -38,7 +38,25 @@ the standard debug signing config so local and pull-request builds remain
 installable. The CI workflow additionally accepts the keystore as
 `ANDROID_KEYSTORE_BASE64` and publishes the signed release APK as the
 `android` workflow artifact and as a GitHub Release asset
-`mattrax-android-<version>.apk`.
+`mattrax-android-<version>.apk`, alongside a signed AAB for Google Play.
+
+### CI signing and Google Play secrets
+
+Configure these repository secrets for production signing and publishing:
+
+| Secret | Purpose |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded upload keystore (.jks/.keystore). |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password. |
+| `ANDROID_KEY_ALIAS` | Upload key alias. |
+| `ANDROID_KEY_PASSWORD` | Upload key password. |
+| `ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64` | Base64-encoded Google Play service account JSON key. |
+
+Both the APK and AAB are signed with the upload key. The workflow uploads the
+AAB to Google Play on pushes to `main` (internal track) and on
+`workflow_dispatch` when `publish_play_store` is true (choose `play_track`).
+Publishing is skipped with a notice until the Play service account secret is
+configured, and fails clearly if the release signing secrets are missing.
 
 The native library from `crates/android-dm-jni` must be built for the target
 ABI and placed at

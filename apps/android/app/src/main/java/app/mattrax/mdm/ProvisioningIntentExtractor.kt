@@ -12,7 +12,7 @@ object ProvisioningIntentExtractor {
         val values = HashMap<String?, String?>()
         for (key in ProvisioningExtras.KEYS) {
             if (intent.hasExtra(key)) {
-                val value = intent.extras?.get(key) as? String
+                val value = intent.getStringExtra(key)
                 if (value != null) values[key] = value
             }
         }
@@ -24,8 +24,7 @@ object ProvisioningIntentExtractor {
             val bundle: Bundle? = intent.getBundleExtra(extra)
             if (bundle != null) {
                 for (key in ProvisioningExtras.KEYS) {
-                    @Suppress("DEPRECATION")
-                    val value = bundle.get(key) as? String
+                    val value = bundle.getString(key)
                     if (value != null && values[key] == null) values[key] = value
                 }
             }
