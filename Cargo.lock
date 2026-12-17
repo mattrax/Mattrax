@@ -28,6 +28,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "android-dm-declarations"
+version = "0.1.0"
+dependencies = [
+ "android-dm-policy",
+ "mttx-domain",
+ "serde",
+ "serde_json",
+ "ulid",
+]
+
+[[package]]
+name = "android-dm-engine"
+version = "0.1.0"
+
+[[package]]
+name = "android-dm-jni"
+version = "0.1.0"
+
+[[package]]
+name = "android-dm-policy"
+version = "0.1.0"
+dependencies = [
+ "mttx-domain",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "specta",
+]
+
+[[package]]
+name = "android-dm-protocol"
+version = "0.1.0"
+dependencies = [
+ "android-dm-declarations",
+ "android-dm-policy",
+ "base64 0.22.1",
+ "mttx-domain",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "annotate-snippets"
 version = "0.12.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

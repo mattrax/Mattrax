@@ -1,0 +1,8 @@
+[package]
+name = "android-dm-engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true

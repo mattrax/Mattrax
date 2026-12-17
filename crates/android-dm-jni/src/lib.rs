@@ -1,0 +1,1 @@
+//! JNI adapter (in progress).

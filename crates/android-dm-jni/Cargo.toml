@@ -1,0 +1,11 @@
+[package]
+name = "android-dm-jni"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true

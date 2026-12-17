@@ -15,6 +15,11 @@ members = [
     "crates/storage",
     "crates/storage-fs",
     "crates/storage-s3",
+    "crates/android-dm-policy",
+    "crates/android-dm-declarations",
+    "crates/android-dm-protocol",
+    "crates/android-dm-engine",
+    "crates/android-dm-jni",
 ]
 
 [workspace.package]

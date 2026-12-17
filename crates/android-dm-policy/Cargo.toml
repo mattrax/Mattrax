@@ -1,0 +1,16 @@
+[package]
+name = "android-dm-policy"
+description = "Android device management policy types, validation, canonicalisation and setting registry"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mttx-domain = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
