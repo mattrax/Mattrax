@@ -104,16 +104,23 @@ pub(super) async fn handle_checkin(
                 message.serial_number.as_deref(),
                 &udid,
             );
-            let _ = state
+            let facts_json = match serde_json::to_string(&facts) {
+                Ok(facts) => facts,
+                Err(error) => return internal_error(error),
+            };
+            if let Err(error) = state
                 .depot
                 .apple_device_set_facts(
                     &tenant,
                     &device.id,
-                    &serde_json::to_string(&facts).unwrap_or_default(),
+                    &facts_json,
                     device.manifest_token.as_ref(),
                     now,
                 )
-                .await;
+                .await
+            {
+                return internal_error(error);
+            }
             ok()
         }
         CheckinRequest::UserAuthenticate(message) => {
@@ -142,10 +149,13 @@ pub(super) async fn handle_checkin(
                     .await
                 {
                     Ok(_) => {
-                        let _ = state
+                        if let Err(error) = state
                             .depot
                             .apple_certificate_revoke_for_device(&tenant, &device.id, now)
-                            .await;
+                            .await
+                        {
+                            return internal_error(error);
+                        }
                         ok()
                     }
                     Err(error) => problem(
@@ -392,11 +402,16 @@ pub(super) async fn declarative_management(
     };
     match endpoint {
         "tokens" => {
-            if let Ok(token) = mttx_domain::Sha256::from_hex(&manifest.token) {
-                let _ = state
-                    .depot
-                    .apple_device_set_manifest(tenant, &device.id, &token, now)
-                    .await;
+            let token = match mttx_domain::Sha256::from_hex(&manifest.token) {
+                Ok(token) => token,
+                Err(error) => return internal_error(error),
+            };
+            if let Err(error) = state
+                .depot
+                .apple_device_set_manifest(tenant, &device.id, &token, now)
+                .await
+            {
+                return internal_error(error);
             }
             json_response(
                 StatusCode::OK,
@@ -409,11 +424,16 @@ pub(super) async fn declarative_management(
             )
         }
         "declaration-items" => {
-            if let Ok(token) = mttx_domain::Sha256::from_hex(&manifest.token) {
-                let _ = state
-                    .depot
-                    .apple_device_set_manifest(tenant, &device.id, &token, now)
-                    .await;
+            let token = match mttx_domain::Sha256::from_hex(&manifest.token) {
+                Ok(token) => token,
+                Err(error) => return internal_error(error),
+            };
+            if let Err(error) = state
+                .depot
+                .apple_device_set_manifest(tenant, &device.id, &token, now)
+                .await
+            {
+                return internal_error(error);
             }
             json_response(StatusCode::OK, &manifest.declaration_items())
         }
@@ -437,23 +457,23 @@ pub(super) async fn declarative_management(
             };
             let existing = facts_from_record(device);
             let facts = facts_from_status_items(&existing, &report.status_items);
+            let facts_json = match serde_json::to_string(&facts) {
+                Ok(facts) => facts,
+                Err(error) => return internal_error(error),
+            };
             match state
                 .depot
                 .apple_device_set_facts(
                     tenant,
                     &device.id,
-                    &serde_json::to_string(&facts).unwrap_or_default(),
+                    &facts_json,
                     device.manifest_token.as_ref(),
                     now,
                 )
                 .await
             {
                 Ok(_) => ok(),
-                Err(error) => problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal-error",
-                    error.to_string(),
-                ),
+                Err(error) => internal_error(error),
             }
         }
         endpoint if endpoint.starts_with("declaration/") => {
@@ -493,22 +513,31 @@ pub(super) async fn handle_command_results(
     };
     let now = state.now();
     if let Some(command_uuid) = report.command_uuid.clone() {
-        let result = serde_json::to_string(&report.error_chain).unwrap_or_default();
-        let _ = state
+        let result = match serde_json::to_string(&report.error_chain) {
+            Ok(result) => result,
+            Err(error) => return internal_error(error),
+        };
+        if let Err(error) = state
             .depot
             .apple_command_complete(&tenant, &command_uuid, &report.status, Some(&result), now)
-            .await;
+            .await
+        {
+            return internal_error(error);
+        }
         if report.status == "Acknowledged" {
-            if let Ok(commands) = state.depot.apple_command_list(&tenant, &device.id).await
-                && let Some(command) = commands
-                    .into_iter()
-                    .find(|command| command.id == command_uuid)
-                && command.command_type == "unenroll"
-            {
-                let _ = state
+            let commands = match state.depot.apple_command_list(&tenant, &device.id).await {
+                Ok(commands) => commands,
+                Err(error) => return internal_error(error),
+            };
+            if commands
+                .into_iter()
+                .any(|command| command.id == command_uuid && command.command_type == "unenroll")
+                && let Err(error) = state
                     .depot
                     .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolled, now)
-                    .await;
+                    .await
+            {
+                return internal_error(error);
             }
         }
     }
@@ -540,11 +569,13 @@ pub(super) async fn handle_command_results(
                         "Timestamp": now.to_string(),
                     }
                 });
+                let payload = match serde_json::to_vec(&payload) {
+                    Ok(payload) => payload,
+                    Err(error) => return internal_error(error),
+                };
                 (
                     "DeclarativeManagement".to_owned(),
-                    Some(plist::Data::new(
-                        serde_json::to_vec(&payload).unwrap_or_default(),
-                    )),
+                    Some(plist::Data::new(payload)),
                     std::collections::BTreeMap::new(),
                 )
             }
@@ -587,13 +618,15 @@ pub(super) async fn handle_command_results(
             "Timestamp": now.to_string(),
         }
     });
+    let payload = match serde_json::to_vec(&payload) {
+        Ok(payload) => payload,
+        Err(error) => return internal_error(error),
+    };
     let output = Command {
         command_uuid: format!("cmd_{}", ulid::Ulid::new()),
         command: CommandCommand {
             request_type: "DeclarativeManagement".to_owned(),
-            data: Some(plist::Data::new(
-                serde_json::to_vec(&payload).unwrap_or_default(),
-            )),
+            data: Some(plist::Data::new(payload)),
             extra: std::collections::BTreeMap::new(),
         },
     };
@@ -640,18 +673,20 @@ pub(super) async fn asset_response(
     let Some(asset) = manifest.asset_by_identifier(policy) else {
         return problem(StatusCode::NOT_FOUND, "not-found", "asset not found");
     };
-    let Some(bytes) = state
+    let bytes = match state
         .storage
         .get(&asset_key(&verified.tenant, &asset.sha256))
         .await
-        .ok()
-        .flatten()
-    else {
-        return problem(
-            StatusCode::NOT_FOUND,
-            "not-found",
-            "asset bytes are missing",
-        );
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return problem(
+                StatusCode::NOT_FOUND,
+                "not-found",
+                "asset bytes are missing",
+            );
+        }
+        Err(error) => return internal_error(error),
     };
     response(StatusCode::OK, &asset.content_type, bytes)
 }

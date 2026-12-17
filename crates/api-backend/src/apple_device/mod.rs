@@ -67,6 +67,14 @@ pub(super) fn problem(status: StatusCode, code: &str, detail: impl Into<String>)
     json_response(status, &body)
 }
 
+pub(super) fn internal_error(error: impl std::fmt::Display) -> Response<Body> {
+    problem(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal-error",
+        error.to_string(),
+    )
+}
+
 pub(super) fn ok() -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)
