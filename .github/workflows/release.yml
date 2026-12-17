@@ -148,7 +148,7 @@ jobs:
       - name: Install Rust targets and cross-compilation tools
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal --components rustfmt,clippy,llvm-tools
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy,llvm-tools
           rustup default stable
           rustup target add \
             x86_64-unknown-linux-gnu \
