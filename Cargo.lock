@@ -2369,7 +2369,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 dependencies = [
  "base64",
  "bytes",
@@ -2378,6 +2378,7 @@ dependencies = [
  "futures-sink",
  "http",
  "http-body",
+ "ruse-inline",
  "serde",
  "serde_json",
  "specta",
@@ -2387,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "ruse-hyper"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -2398,9 +2399,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruse-inline"
+version = "0.2.6"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
+
+[[package]]
 name = "ruse-openapi"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2415,7 +2421,7 @@ dependencies = [
 [[package]]
 name = "ruse-static"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 dependencies = [
  "http",
  "ruse",
@@ -2427,12 +2433,12 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 
 [[package]]
 name = "ruse-tracing"
 version = "0.2.6"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=da1ed8dec5b803018d4b2d8fdc25dc1e685680ab#da1ed8dec5b803018d4b2d8fdc25dc1e685680ab"
+source = "git+https://github.com/specta-rs/ruse?rev=fdb6a9bead0345b16b2ac4e3153037cdb7647a09#fdb6a9bead0345b16b2ac4e3153037cdb7647a09"
 dependencies = [
  "http",
  "ruse",
@@ -2936,7 +2942,7 @@ dependencies = [
 [[package]]
 name = "specta"
 version = "2.0.0-rc.29"
-source = "git+https://github.com/oscartbeaumont/specta-1?rev=ea69c634beee93b70bf08364065477a5cbd6f08c#ea69c634beee93b70bf08364065477a5cbd6f08c"
+source = "git+https://github.com/specta-rs/specta?rev=f47039c3d23083f76d25843cc3237a5af496c2e0#f47039c3d23083f76d25843cc3237a5af496c2e0"
 dependencies = [
  "bytes",
  "rustc_version",
@@ -2959,7 +2965,7 @@ dependencies = [
 [[package]]
 name = "specta-macros"
 version = "2.0.0-rc.29"
-source = "git+https://github.com/oscartbeaumont/specta-1?rev=ea69c634beee93b70bf08364065477a5cbd6f08c#ea69c634beee93b70bf08364065477a5cbd6f08c"
+source = "git+https://github.com/specta-rs/specta?rev=f47039c3d23083f76d25843cc3237a5af496c2e0#f47039c3d23083f76d25843cc3237a5af496c2e0"
 dependencies = [
  "proc-macro2",
  "quote",

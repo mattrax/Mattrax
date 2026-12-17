@@ -62,7 +62,7 @@ ruse-tracing = "0.2.6"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.
-specta = { git = "https://github.com/oscartbeaumont/specta-1", rev = "ea69c634beee93b70bf08364065477a5cbd6f08c" }
+specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
 reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
 # Upstream PR #4580: update base64 to 0.23 (source identical to 0.9.1; also
@@ -70,15 +70,14 @@ reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bc
 sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "9ba6929df8c28f26a86bcdd802772a5d8b57b2b3" }
 # Upstream main: ring has moved to getrandom 0.4 and windows-link 0.2.1.
 ring = { git = "https://github.com/briansmith/ring", rev = "2fe4f13d6e5139b946982759e9fe29644f0b67ef" }
-# Upstream ruse v0.2.6 with base64 0.23, sha2 0.11, and multipart/websocket
-# features made opt-in (forking is disabled on specta-rs/ruse, so this is a
-# patched snapshot branch for upstreaming).
-ruse = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
-ruse-hyper = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
-ruse-openapi = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
-ruse-static = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
-ruse-static-build = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
-ruse-tracing = { git = "https://github.com/oscartbeaumont/ruse", rev = "da1ed8dec5b803018d4b2d8fdc25dc1e685680ab" }
+# Upstream ruse with base64 0.23, sha2 0.11, and multipart/websocket features
+# made opt-in.
+ruse = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
+ruse-hyper = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
+ruse-openapi = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
+ruse-static = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
+ruse-static-build = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
+ruse-tracing = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
 # Upstream saml v0.1.0-alpha.5 with base64 0.23 and quick-xml 0.42.
 saml = { git = "https://github.com/oscartbeaumont/saml", rev = "8499ba47f2a1b651c41aacf9d9c6e640bec29726" }
 # Upstream opentelemetry-rust v0.33.1 with rand 0.10.
