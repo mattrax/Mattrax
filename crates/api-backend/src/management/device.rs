@@ -68,6 +68,14 @@ pub(super) async fn authenticate_device(
             ));
         }
     };
+    let issued_leaf = crate::pki::certificate_chain_leaf_der(&record.certificate_chain_pem)
+        .map_err(|error| unauthorized("invalid-certificate", error.to_string()))?;
+    if !crypto::constant_time_eq(leaf, &issued_leaf) {
+        return Err(forbidden(
+            "certificate-not-issued",
+            "the client certificate does not match its issuance record",
+        ));
+    }
     if let Some(revoked) = record.revoked_at {
         let _ = revoked;
         return Err(forbidden(

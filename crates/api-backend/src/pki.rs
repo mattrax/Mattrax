@@ -74,6 +74,21 @@ fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }
 
+/// Extract the DER bytes of the first certificate in a PEM chain.
+pub fn certificate_chain_leaf_der(pem: &str) -> PkiResult<Vec<u8>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let start = pem
+        .find(BEGIN)
+        .ok_or_else(|| PkiError::new("certificate chain has no certificate"))?;
+    let rest = &pem[start..];
+    let end = rest
+        .find(END)
+        .map(|index| index + END.len())
+        .ok_or_else(|| PkiError::new("certificate chain has an unclosed certificate"))?;
+    pem_to_der(&rest[..end])
+}
+
 /// Compute the unpadded base64url SHA-256 of a certificate's SPKI.
 pub fn certificate_spki_pin(der: &[u8]) -> PkiResult<String> {
     let (_, cert) = x509_parser::parse_x509_certificate(der)
