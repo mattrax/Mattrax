@@ -2013,6 +2013,28 @@ async fn test_android_unenroll(depot: &dyn Depot) {
     assert!(completed.commands.is_empty());
     assert_eq!(completed.device.state, DeviceState::Unenrolled);
     assert_eq!(completed.device.unenroll_completed_at, Some(complete_now));
+    let late_ack = some(
+        ok(depot
+            .device_sync(DeviceSyncUpdate {
+                tenant_id: tenant.clone(),
+                device_id: device.id.clone(),
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: vec![CommandAck {
+                    id: second_command.clone(),
+                    outcome: CommandOutcome::Received,
+                    detail: None,
+                }],
+                last_error: None,
+                now: complete_now.add_seconds(1),
+            })
+            .await),
+        "late ack after completion",
+    );
+    assert_eq!(late_ack.device.state, DeviceState::Unenrolled);
+    assert_eq!(late_ack.device.unenroll_completed_at, Some(complete_now));
     match ok(depot
         .device_queue_unenroll(&tenant, &device.id, false, complete_now)
         .await)

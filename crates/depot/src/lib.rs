@@ -18,6 +18,7 @@ use mttx_domain::{
 pub mod android;
 pub mod apple;
 pub mod conformance;
+pub mod lifecycle;
 mod oauth_sql;
 
 pub use android::{

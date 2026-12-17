@@ -9,7 +9,7 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{
-    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
+    CertificateId, Command, CommandId, DeviceId, EnrollmentSessionId, WakeReason,
 };
 use async_trait::async_trait;
 use mttx_depot::android::{
@@ -25,6 +25,11 @@ use mttx_depot::apple::{
     AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
     AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
     NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+};
+use mttx_depot::lifecycle::{
+    CommandState, apply_cancelled_unenroll, apply_command_acknowledgement, apply_command_delivery,
+    apply_queued_unenroll, apply_sync_metadata, apply_unenrolled, cancel_outcome, queue_outcome,
+    validate_cancel_unenroll, validate_queue_unenroll,
 };
 use mttx_depot::{
     ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
@@ -3446,7 +3451,7 @@ impl Depot for SqliteDepot {
         };
         let now_text = encode_ts(update.now);
 
-        let ack_states: HashMap<String, String> = if update.command_acks.is_empty() {
+        let ack_states: HashMap<String, CommandState> = if update.command_acks.is_empty() {
             HashMap::new()
         } else {
             let sql = format!(
@@ -3466,37 +3471,37 @@ impl Depot for SqliteDepot {
                 .await
                 .db(OP)?
                 .into_iter()
-                .collect()
+                .map(|(id, state)| {
+                    let parsed = CommandState::parse(&state).ok_or_else(|| {
+                        data_error(OP, format!("invalid command state '{state}'"))
+                    })?;
+                    Ok((id, parsed))
+                })
+                .collect::<Result<HashMap<_, _>, Error>>()?
         };
         for ack in &update.command_acks {
-            let Some(state) = ack_states.get(ack.id.as_str()) else {
+            let Some(state) = ack_states.get(ack.id.as_str()).copied() else {
                 continue;
             };
-            match ack.outcome {
-                CommandOutcome::Received => {
-                    if state.as_str() != "completed"
-                        && state.as_str() != "failed"
-                        && state.as_str() != "cancelled"
-                    {
-                        sqlx::query(
-                            "UPDATE device_commands
-                             SET state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?)
-                             WHERE id = ? AND tenant_id = ? AND device_id = ?",
-                        )
-                        .bind(&now_text)
-                        .bind(ack.id.as_str())
-                        .bind(update.tenant_id.as_str())
-                        .bind(update.device_id.as_str())
-                        .execute(&mut *tx)
-                        .await
-                        .db(OP)?;
-                    }
-                    device.state = DeviceState::Unenrolling;
-                    if device.unenroll_acknowledged_at.is_none() {
-                        device.unenroll_acknowledged_at = Some(update.now);
-                    }
+            let Some(next_state) = state.acknowledged(ack.outcome) else {
+                continue;
+            };
+            match next_state {
+                CommandState::Acknowledged => {
+                    sqlx::query(
+                        "UPDATE device_commands
+                         SET state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
                 }
-                CommandOutcome::Completed => {
+                CommandState::Completed => {
                     sqlx::query(
                         "UPDATE device_commands
                          SET state = 'completed', completed_at = COALESCE(completed_at, ?),
@@ -3511,10 +3516,8 @@ impl Depot for SqliteDepot {
                     .execute(&mut *tx)
                     .await
                     .db(OP)?;
-                    device.state = DeviceState::Unenrolled;
-                    device.unenroll_completed_at = Some(update.now);
                 }
-                CommandOutcome::Failed => {
+                CommandState::Failed => {
                     sqlx::query(
                         "UPDATE device_commands
                          SET state = 'failed', completed_at = COALESCE(completed_at, ?),
@@ -3530,21 +3533,12 @@ impl Depot for SqliteDepot {
                     .await
                     .db(OP)?;
                 }
+                _ => {}
             }
+            apply_command_acknowledgement(&mut device, ack, update.now);
         }
 
-        device.facts = update.facts.clone();
-        if let Some(token) = &update.manifest_token {
-            device.manifest_token = Some(token.clone());
-        }
-        if let Some(token) = &update.status_token {
-            device.last_status_token = Some(token.clone());
-        }
-        if let Some(statuses) = update.statuses {
-            device.statuses = statuses;
-        }
-        device.last_error = update.last_error.clone();
-        device.last_check_in_at = Some(update.now);
+        apply_sync_metadata(&mut device, &update);
 
         let command_rows: Vec<(String, i64, String)> = sqlx::query_as(
             "SELECT id, factory_reset, state FROM device_commands
@@ -3583,16 +3577,10 @@ impl Depot for SqliteDepot {
         }
         let mut commands = Vec::with_capacity(command_rows.len());
         for (command_id, factory_reset, _) in command_rows {
-            if device
-                .unenroll_command_id
-                .as_ref()
-                .is_some_and(|id| id.as_str() == command_id.as_str())
-                && device.unenroll_delivered_at.is_none()
-            {
-                device.unenroll_delivered_at = Some(update.now);
-            }
+            let command_id = CommandId::new(command_id);
+            apply_command_delivery(&mut device, &command_id, update.now);
             commands.push(Command::Unenroll {
-                id: CommandId::new(command_id),
+                id: command_id,
                 factory_reset: factory_reset != 0,
             });
         }
@@ -3654,10 +3642,6 @@ impl Depot for SqliteDepot {
             tx.rollback().await.db(OP)?;
             return Ok(UnenrollQueueOutcome::NotFound);
         };
-        if device.state != DeviceState::Enrolled {
-            tx.rollback().await.db(OP)?;
-            return Ok(UnenrollQueueOutcome::InvalidState(device));
-        }
         let active: Option<(String,)> = sqlx::query_as(
             "SELECT id FROM device_commands
              WHERE tenant_id = ? AND device_id = ? AND state IN ('queued', 'delivered')
@@ -3668,9 +3652,9 @@ impl Depot for SqliteDepot {
         .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
-        if active.is_some() {
+        if let Err(block) = validate_queue_unenroll(&device, active.is_some()) {
             tx.rollback().await.db(OP)?;
-            return Ok(UnenrollQueueOutcome::AlreadyQueued(device));
+            return Ok(queue_outcome(block, device));
         }
 
         let command_id = CommandId::generate();
@@ -3705,13 +3689,7 @@ impl Depot for SqliteDepot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        device.unenroll_command_id = Some(command_id);
-        device.unenroll_factory_reset = factory_reset;
-        device.unenroll_requested_at = Some(now);
-        device.unenroll_delivered_at = None;
-        device.unenroll_acknowledged_at = None;
-        device.unenroll_completed_at = None;
-        device.unenroll_cancelled_at = None;
+        apply_queued_unenroll(&mut device, command_id, factory_reset, now);
         insert_wake_row_sqlite(&mut *tx, tenant, id, WakeReason::CommandQueued, now, OP).await?;
         tx.commit().await.db(OP)?;
         Ok(UnenrollQueueOutcome::Queued(device))
@@ -3729,33 +3707,28 @@ impl Depot for SqliteDepot {
             tx.rollback().await.db(OP)?;
             return Ok(UnenrollCancelOutcome::NotFound);
         };
-        if device.unenroll_delivered_at.is_some()
-            || device.unenroll_acknowledged_at.is_some()
-            || device.unenroll_completed_at.is_some()
-            || device.state != DeviceState::Enrolled
-            || device.unenroll_command_id.is_none()
-        {
+        let command_id = match validate_cancel_unenroll(&device) {
+            Ok(command_id) => command_id,
+            Err(block) => {
+                tx.rollback().await.db(OP)?;
+                return Ok(cancel_outcome(block, device));
+            }
+        };
+        let now_text = encode_ts(now);
+        let updated = sqlx::query(
+            "UPDATE device_commands SET state = 'cancelled'
+             WHERE id = ? AND tenant_id = ? AND device_id = ?
+               AND state IN ('queued', 'delivered')",
+        )
+        .bind(command_id.as_str())
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if updated.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
             return Ok(UnenrollCancelOutcome::InvalidState(device));
-        }
-        let command_id = device.unenroll_command_id.clone();
-        let now_text = encode_ts(now);
-        if let Some(command_id) = &command_id {
-            let updated = sqlx::query(
-                "UPDATE device_commands SET state = 'cancelled'
-                 WHERE id = ? AND tenant_id = ? AND device_id = ?
-                   AND state IN ('queued', 'delivered')",
-            )
-            .bind(command_id.as_str())
-            .bind(tenant.as_str())
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            if updated.rows_affected() == 0 {
-                tx.rollback().await.db(OP)?;
-                return Ok(UnenrollCancelOutcome::InvalidState(device));
-            }
         }
         sqlx::query(
             "UPDATE devices SET
@@ -3770,12 +3743,7 @@ impl Depot for SqliteDepot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        device.unenroll_command_id = None;
-        device.unenroll_factory_reset = false;
-        device.unenroll_requested_at = None;
-        device.unenroll_delivered_at = None;
-        device.unenroll_acknowledged_at = None;
-        device.unenroll_cancelled_at = Some(now);
+        apply_cancelled_unenroll(&mut device, now);
         tx.commit().await.db(OP)?;
         Ok(UnenrollCancelOutcome::Cancelled(device))
     }
@@ -3821,8 +3789,7 @@ impl Depot for SqliteDepot {
             .await
             .db(OP)?;
         }
-        device.state = DeviceState::Unenrolled;
-        device.unenroll_completed_at = Some(now);
+        apply_unenrolled(&mut device, now);
         tx.commit().await.db(OP)?;
         Ok(Some(device))
     }
@@ -3868,8 +3835,7 @@ impl Depot for SqliteDepot {
             .await
             .db(OP)?;
         }
-        device.state = DeviceState::Unenrolled;
-        device.unenroll_completed_at = Some(now);
+        apply_unenrolled(&mut device, now);
         tx.commit().await.db(OP)?;
         Ok(Some(device))
     }
