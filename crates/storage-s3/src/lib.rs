@@ -376,9 +376,8 @@ impl S3Storage {
                 .await?;
 
             for upload in page.uploads {
-                let _ = self
-                    .abort_multipart_raw(&upload.key, &upload.upload_id)
-                    .await;
+                self.abort_multipart_raw(&upload.key, &upload.upload_id)
+                    .await?;
             }
 
             if !page.is_truncated.unwrap_or(false) {
@@ -1133,7 +1132,7 @@ impl Storage for S3Storage {
             }
         }
 
-        let _ = self.abort_multipart_uploads_under(prefix).await;
+        self.abort_multipart_uploads_under(prefix).await?;
         Ok(())
     }
 }
