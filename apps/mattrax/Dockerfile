@@ -7,7 +7,7 @@
 #
 #   linux-amd64/mattrax
 #   linux-arm64/mattrax
-#   data/.keep
+#   data/README.md
 #
 # Nothing is compiled here, so the same Dockerfile builds both architectures
 # without emulation. The binary still targets glibc 2.17, which distroless's

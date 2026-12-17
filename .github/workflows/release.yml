@@ -63,7 +63,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Format
         run: cargo fmt --all --check
@@ -173,7 +173,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # Each target gets its own CARGO_TARGET_DIR: Cargo's build-directory lock
       # is per target directory, so sharing one would serialize the builds.
@@ -194,6 +194,7 @@ jobs:
             env:
               TARGET: x86_64-apple-darwin
               CARGO_TARGET_DIR: target/ci/x86_64-apple-darwin
+              CARGO_BUILD_JOBS: "1"
               MACOSX_DEPLOYMENT_TARGET: "13.0"
             run: cargo zigbuild --release --locked --target x86_64-apple-darwin -p mttx -p mattraxd
 
@@ -201,6 +202,7 @@ jobs:
             env:
               TARGET: aarch64-apple-darwin
               CARGO_TARGET_DIR: target/ci/aarch64-apple-darwin
+              CARGO_BUILD_JOBS: "1"
               MACOSX_DEPLOYMENT_TARGET: "13.0"
             run: cargo zigbuild --release --locked --target aarch64-apple-darwin -p mttx -p mattraxd
 
@@ -208,6 +210,8 @@ jobs:
             env:
               TARGET: x86_64-pc-windows-msvc
               CARGO_TARGET_DIR: target/ci/x86_64-pc-windows-msvc
+              CARGO_BUILD_JOBS: "4"
+              XWIN_ARCH: x86_64
             run: cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p mttx -p mattraxd
 
       - name: Package artifacts
@@ -218,7 +222,9 @@ jobs:
 
           dist="$PWD/dist"
           mkdir -p "$dist/docker/linux-amd64" "$dist/docker/linux-arm64" "$dist/docker/data"
-          touch "$dist/docker/data/.keep"
+          # Non-hidden marker file: upload-artifact drops dotfiles by default,
+          # and the Docker context needs the directory to exist for COPY --chown.
+          printf 'Mattrax data volume mount point.\n' > "$dist/docker/data/README.md"
 
           linux_x64="$PWD/target/ci/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/release"
           linux_arm="$PWD/target/ci/aarch64-unknown-linux-gnu/aarch64-unknown-linux-gnu/release"
@@ -310,7 +316,11 @@ jobs:
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
 
-          docker run --detach --name "$container" -p 19005:9005 mattrax:smoke
+          # Release builds require MATTRAX_SECRET_KEY; supply a throwaway key.
+          secret_key="$(openssl rand -base64 32)"
+          docker run --detach --name "$container" -p 19005:9005 \
+            -e MATTRAX_SECRET_KEY="$secret_key" \
+            mattrax:smoke
 
           for attempt in $(seq 1 30); do
             if docker exec "$container" /usr/local/bin/mattrax healthcheck; then
