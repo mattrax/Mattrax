@@ -401,7 +401,7 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                 providers.extend(
                     tenant_providers(&state, &tenant.id)
                         .await
-                        .unwrap_or_default(),
+                        .map_err(internal)?,
                 );
             }
             providers.extend(env_providers());

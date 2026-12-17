@@ -1039,14 +1039,10 @@ async fn exchange_authorization_code(
     let redirect_uri = require!(form, "redirect_uri");
     let verifier = require!(form, "code_verifier");
     let hash = crypto::hash_secret(code);
-    let Some(request) = state
-        .depot
-        .oauth_request_find_by_code_hash(&hash)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return bad("invalid_grant", "invalid authorization code");
+    let request = match state.depot.oauth_request_find_by_code_hash(&hash).await {
+        Ok(Some(request)) => request,
+        Ok(None) => return bad("invalid_grant", "invalid authorization code"),
+        Err(error) => return server_error(&error.to_string()),
     };
     if request.status.is_terminal() {
         if let Some(session_id) = request.issued_session_id.clone() {
@@ -1137,14 +1133,14 @@ async fn exchange_refresh_token(
         return bad("invalid_grant", "invalid refresh token");
     };
     let secret_hash = crypto::hash_secret(&parsed.secret);
-    let session = state
+    let session = match state
         .depot
         .refresh_token_session(&parsed.id, &secret_hash)
         .await
-        .ok()
-        .flatten();
-    let Some(session) = session else {
-        return bad("invalid_grant", "invalid refresh token");
+    {
+        Ok(Some(session)) => session,
+        Ok(None) => return bad("invalid_grant", "invalid refresh token"),
+        Err(error) => return server_error(&error.to_string()),
     };
     if let Some(client_id) = form.get("client_id").filter(|value| !value.is_empty())
         && session.client_id != *client_id
@@ -1201,14 +1197,14 @@ async fn exchange_device_code(
     let device_code = require!(form, "device_code");
     let client_id = require!(form, "client_id");
     let hash = crypto::hash_secret(device_code);
-    let Some(request) = state
+    let request = match state
         .depot
         .oauth_request_find_by_device_code_hash(&hash)
         .await
-        .ok()
-        .flatten()
-    else {
-        return bad("invalid_grant", "invalid device code");
+    {
+        Ok(Some(request)) => request,
+        Ok(None) => return bad("invalid_grant", "invalid device code"),
+        Err(error) => return server_error(&error.to_string()),
     };
     let now = state.now();
     if request.expires_at <= now {
@@ -1226,10 +1222,14 @@ async fn exchange_device_code(
             if let Some(last) = request.last_polled_at
                 && now < last.add_seconds(interval)
             {
-                let _ = state.depot.oauth_request_touch_poll(&request.id, now).await;
+                if let Err(error) = state.depot.oauth_request_touch_poll(&request.id, now).await {
+                    return server_error(&error.to_string());
+                }
                 return bad("slow_down", "polling too frequently");
             }
-            let _ = state.depot.oauth_request_touch_poll(&request.id, now).await;
+            if let Err(error) = state.depot.oauth_request_touch_poll(&request.id, now).await {
+                return server_error(&error.to_string());
+            }
             bad(
                 "authorization_pending",
                 "the user has not approved this device yet",
@@ -1263,18 +1263,26 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
     };
     let secret_hash = crypto::hash_secret(&parsed.secret);
     let session = match parsed.kind {
-        TokenPrefix::Access => state
-            .depot
-            .access_token_session(&parsed.id, &secret_hash)
-            .await
-            .ok()
-            .flatten(),
-        TokenPrefix::Refresh => state
-            .depot
-            .refresh_token_session(&parsed.id, &secret_hash)
-            .await
-            .ok()
-            .flatten(),
+        TokenPrefix::Access => {
+            match state
+                .depot
+                .access_token_session(&parsed.id, &secret_hash)
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => return server_error(&error.to_string()),
+            }
+        }
+        TokenPrefix::Refresh => {
+            match state
+                .depot
+                .refresh_token_session(&parsed.id, &secret_hash)
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => return server_error(&error.to_string()),
+            }
+        }
         TokenPrefix::Personal => None,
     };
     let Some(session) = session else {
@@ -1285,10 +1293,13 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
     {
         return empty_no_store();
     }
-    let _ = state
+    if let Err(error) = state
         .depot
         .session_revoke_by_id(&session.id, state.now())
-        .await;
+        .await
+    {
+        return server_error(&error.to_string());
+    }
     empty_no_store()
 }
 
