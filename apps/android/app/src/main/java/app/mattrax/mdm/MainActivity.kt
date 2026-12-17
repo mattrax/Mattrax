@@ -21,15 +21,9 @@ class MainActivity : ComponentActivity() {
         MdmService.start(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
-        }
+        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
         processIntent(intent)
-        setContent {
-            MattraxTheme {
-                MdmApp(model)
-            }
-        }
+        setContent { MattraxTheme { MdmApp(model) } }
     }
 
     override fun onNewIntent(intent: Intent) {
