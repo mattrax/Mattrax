@@ -11,6 +11,16 @@ tenant:
     email: acmeadmin@otbeaumont.me
     email: !Secret mttx-support-email
 
+  ci:
+    github:
+      - repository: mattrax/codeops
+        # ref: refs/heads/main # optional; any ref when omitted
+
+accounts:
+  # We need to forbid removing yourself as that would kick you.
+  - name: Oscar Beaumont
+    email: oscar@otbeaumont.me
+
 # Allow's composing other yaml configurations, these should be merged with the existing file on a per-key basis. We should fail on overlapping key, for simplicity of understand the configuration.
 extends:
   - ./testing.yaml
