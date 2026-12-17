@@ -52,6 +52,11 @@ client-ext.cnf
 
 # SQLite
 *.db
+*.db-shm
+*.db-wal
+
+# Local file storage
+mattrax-storage/
 
 # Local Cloudflare dev secrets
 **/.dev.vars*

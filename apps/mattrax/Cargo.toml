@@ -11,8 +11,13 @@ workspace = true
 [dependencies]
 dotenvy = "0.15"
 lexopt.workspace = true
-mttx-s3.workspace = true
-mttx-server.workspace = true
+mttx-api-backend.workspace = true
+mttx-depot.workspace = true
+mttx-depot-mysql.workspace = true
+mttx-depot-sqlite.workspace = true
+mttx-storage.workspace = true
+mttx-storage-fs.workspace = true
+mttx-storage-s3.workspace = true
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = [
     "http-proto",

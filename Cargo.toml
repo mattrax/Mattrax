@@ -6,8 +6,13 @@ members = [
     "apps/mttx",
     "crates/api",
     "crates/config",
-    "crates/s3",
-    "crates/server",
+    "crates/api-backend",
+    "crates/depot",
+    "crates/depot-mysql",
+    "crates/depot-sqlite",
+    "crates/storage",
+    "crates/storage-fs",
+    "crates/storage-s3",
 ]
 
 [workspace.package]
@@ -17,8 +22,13 @@ edition = "2024"
 [workspace.dependencies]
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
-mttx-s3 = { path = "crates/s3" }
-mttx-server = { path = "crates/server" }
+mttx-api-backend = { path = "crates/api-backend" }
+mttx-depot = { path = "crates/depot" }
+mttx-depot-mysql = { path = "crates/depot-mysql" }
+mttx-depot-sqlite = { path = "crates/depot-sqlite" }
+mttx-storage = { path = "crates/storage" }
+mttx-storage-fs = { path = "crates/storage-fs" }
+mttx-storage-s3 = { path = "crates/storage-s3" }
 
 # Ruse is developed alongside this repository and is not published yet, so it
 # is consumed from the local checkout.

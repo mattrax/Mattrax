@@ -1,8 +1,11 @@
-//! `mattrax serve`: run the HTTP server against an S3-compatible bucket.
+//! mattrax serve: run the HTTP server against a storage backend.
 
 use std::env;
 
 use lexopt::prelude::*;
+use mttx_api_backend::system;
+use mttx_depot::Depot;
+use mttx_storage::Storage;
 use ruse::{Endpoint, ErasedEndpoint, Response, Responses, Router, status};
 use ruse_openapi::{ExternalDocs, OpenAPI};
 
@@ -11,12 +14,12 @@ use crate::error::{Error, Usage};
 
 pub const COMMAND: Command = Command {
     name: "serve",
-    about: "Serve the HTTP API backed by an S3-compatible bucket",
-    usage: "mattrax serve [--listen <addr>] [<bucket-url>]",
+    about: "Serve the HTTP API backed by file storage",
+    usage: "mattrax serve [--listen <addr>] [<storage-url>]",
     run,
 };
 
-/// `GET /`: send visitors to the API reference until there is a landing page.
+/// GET /: send visitors to the API reference until there is a landing page.
 ///
 /// Registered after the document is generated, so the redirect is not part of
 /// the API contract.
@@ -31,7 +34,7 @@ fn root() -> ErasedEndpoint {
 }
 
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let mut bucket = None;
+    let mut storage_url_arg = None;
     let mut listen = None;
 
     while let Some(arg) = parser.next()? {
@@ -39,9 +42,14 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             Short('h') | Long("help") => {
                 print_command_help(&COMMAND);
                 println!();
-                println!("The bucket URL can also be set with MATTRAX_BUCKET_URL.");
+                println!(
+                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL."
+                );
                 println!(
                     "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
+                );
+                println!(
+                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://mattrax.db)."
                 );
                 return Ok(());
             }
@@ -58,40 +66,127 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             Value(value) => {
                 let value = value.into_string().map_err(|value| {
                     Usage::new(format!(
-                        "bucket URL is not valid UTF-8: '{}'",
+                        "storage URL is not valid UTF-8: '{}'",
                         value.to_string_lossy()
                     ))
                 })?;
 
-                if bucket.is_some() {
+                if storage_url_arg.is_some() {
                     return Err(Usage::new(format!("unexpected argument '{value}'")).into());
                 }
 
-                bucket = Some(value);
+                storage_url_arg = Some(value);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
 
-    let bucket_url = bucket
+    let storage_url = storage_url_arg
+        .or_else(|| env_value("MATTRAX_STORAGE_URL"))
         .or_else(|| env_value("MATTRAX_BUCKET_URL"))
-        .ok_or_else(|| {
-            Usage::new(
-                "no S3 bucket configured; pass it as an argument (`mattrax serve <bucket-url>`) or set MATTRAX_BUCKET_URL",
-            )
-        })?;
+        .unwrap_or_else(|| "fs://mattrax-storage".to_owned());
 
     let listen = listen
         .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
         .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
 
-    let bucket = mttx_s3::Bucket::from_url(&bucket_url)?;
+    let database_url =
+        env_value("MATTRAX_DATABASE_URL").unwrap_or_else(|| "sqlite://mattrax.db".to_owned());
+
     let telemetry = crate::telemetry::init()?;
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not start the async runtime: {error}"))?
+        .block_on(async {
+            match storage_backend(&storage_url)? {
+                StorageBackend::S3 => {
+                    let storage = mttx_storage_s3::S3Storage::from_url(&storage_url)?;
+                    serve_with_storage(storage, &database_url, &listen).await
+                }
+                StorageBackend::Fs => {
+                    let storage = mttx_storage_fs::FsStorage::from_url(&storage_url)?;
+                    serve_with_storage(storage, &database_url, &listen).await
+                }
+            }
+        })?;
+
+    // Flush any queued spans before the process exits.
+    drop(telemetry);
+
+    Ok(())
+}
+
+enum StorageBackend {
+    S3,
+    Fs,
+}
+
+fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
+    match scheme {
+        "s3" | "http" | "https" => Ok(StorageBackend::S3),
+        "fs" | "file" => Ok(StorageBackend::Fs),
+        _ => Err(format!(
+            "MATTRAX_STORAGE_URL must start with s3:, http:, https:, fs: or file:, found scheme '{scheme}'"
+        )
+        .into()),
+    }
+}
+
+enum DepotBackend {
+    Sqlite,
+    Mysql,
+}
+
+fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
+    match scheme {
+        "sqlite" => Ok(DepotBackend::Sqlite),
+        "mysql" => Ok(DepotBackend::Mysql),
+        _ => Err(format!(
+            "MATTRAX_DATABASE_URL must start with sqlite: or mysql:, found scheme '{scheme}'"
+        )
+        .into()),
+    }
+}
+
+async fn serve_with_storage<S>(storage: S, database_url: &str, listen: &str) -> Result<(), Error>
+where
+    S: Storage + Clone + 'static,
+{
+    match depot_backend(database_url)? {
+        DepotBackend::Sqlite => {
+            let depot = mttx_depot_sqlite::SqliteDepot::connect(database_url).await?;
+            serve(storage, depot, listen).await
+        }
+        DepotBackend::Mysql => {
+            let depot = mttx_depot_mysql::MysqlDepot::connect(database_url).await?;
+            serve(storage, depot, listen).await
+        }
+    }
+}
+
+async fn serve<S, D>(storage: S, depot: D, listen: &str) -> Result<(), Error>
+where
+    S: Storage + Clone + 'static,
+    D: Depot + Clone + 'static,
+{
+    // Fail before opening a socket if either backend is unreachable.
+    storage
+        .health()
+        .await
+        .map_err(|error| format!("storage health check failed: {error}"))?;
+    depot
+        .health()
+        .await
+        .map_err(|error| format!("depot health check failed: {error}"))?;
 
     let router = Router::new()
         .nest(
             "/api/v1",
-            Router::new().group(mttx_server::system(bucket.clone())),
+            Router::new().group(system(storage.clone(), depot.clone())),
         )
         .annotate(OpenAPI::Summary(
             "Open device management infrastructure for Apple, Windows, Android, and Linux fleets.",
@@ -118,41 +213,25 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(root());
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start the async runtime: {error}"))?
-        .block_on(async {
-            // Fail before opening a socket if the bucket is unreachable.
-            bucket
-                .check()
-                .await
-                .map_err(|error| format!("S3 health check failed: {error}"))?;
+    // Bind first so a bad address fails before the startup banner.
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|error| format!("could not listen on '{listen}': {error}"))?;
 
-            // Bind first so a bad address fails before the startup banner.
-            let listener = tokio::net::TcpListener::bind(&listen)
-                .await
-                .map_err(|error| format!("could not listen on '{listen}': {error}"))?;
+    print_version();
+    println!("storage: {}", storage.kind());
+    println!("database: {}", depot.kind());
+    println!("listening on http://{listen}");
+    println!("openapi: http://{listen}/api/openapi.json");
+    println!("docs: http://{listen}/api/docs");
 
-            print_version();
-            println!("bucket: {bucket_url}");
-            println!("listening on http://{listen}");
-            println!("openapi: http://{listen}/api/openapi.json");
-            println!("docs: http://{listen}/api/docs");
-
-            tokio::select! {
-                result = ruse_hyper::serve(listener, router) => result?,
-                signal = tokio::signal::ctrl_c() => {
-                    signal.map_err(|error| format!("could not listen for Ctrl-C: {error}"))?;
-                    println!("shutting down");
-                }
-            }
-
-            Ok::<(), Error>(())
-        })?;
-
-    // Flush any queued spans before the process exits.
-    drop(telemetry);
+    tokio::select! {
+        result = ruse_hyper::serve(listener, router) => result?,
+        signal = tokio::signal::ctrl_c() => {
+            signal.map_err(|error| format!("could not listen for Ctrl-C: {error}"))?;
+            println!("shutting down");
+        }
+    }
 
     Ok(())
 }

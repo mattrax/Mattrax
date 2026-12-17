@@ -3,8 +3,10 @@
 # TODO: !File ...
 
 org:
+  # id: ....
+  # server: ...
   name: Acme School Inc.
-  # logo:
+  # logo: !File
   support:
     # name: Oscar # TODO?
     email: acmeadmin@otbeaumont.me

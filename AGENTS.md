@@ -1,27 +1,37 @@
 # Mattrax
 
-You are an agent tasked with working on Mattrax, a modern mobile device management system supporting Windows, Apple and Android devices using the native management system.
+Mattrax is an open-source device management system for Windows, Apple and Android. It manages devices through each platform's native management protocol.
 
-The product is open-source and is designed to be easy to self-host with minimal dependencies. It is designed from the ground up to be agent-first, this means going especially hard into GitOps as agents work well with code.
-One important part of agent-first is ensuring changes are tracked and can be review and rolled back to ensure humans are apoproving changes. We need to focus on highlighting impact and potential mistakes to the human before they cause issues. We also need to focus on ensuring agents can get the data it needs to debug issues like policies not applying on a per-device basis. This will give it an extremely strong feedback look.
+## Goals
 
-We also want to introduce static tooling which is designed to validate agent outputs and give it a strong feedback loop to validate it's own work prior to it being deployed. This will help us determine impact too.
-
-We also want our solution to be proactive. I want administrators to define automations and systems to help them do their job more effectively.
+- **Easy to self-host.** Few dependencies, cheap to run, simple to upgrade.
+- **Configuration as code.** A fleet's desired state lives in files in a Git repository. Changes are reviewed like any other code change.
+- **Agent-first.** Agents can make changes, check their own work and debug problems using the same tools as humans.
+- **Humans stay in control.** Every change is tracked, reviewed before it reaches devices and easy to roll back. Show the impact of a change and flag likely mistakes before they cause harm.
+- **Clear device state.** It is easy to see what a device should have, what it actually has and why the two differ.
+- **Validate before deploying.** Tooling catches invalid or risky configuration early, so agents and humans get fast feedback.
+- **Proactive.** Administrators can define automations that find and fix problems, rather than waiting for them to be reported.
+- **Composable.** Policies, software and baselines can be shared and imported instead of rewritten.
 
 ## Concepts
 
-- tenant (how does creation and GitHub linking work) -> if this is managed in infra configuration how does this work???
-  - account
-  - devices
-  - deployment
-    - configuration, software, etc.
-- secrets
+Items marked **Open** still need a decision.
 
-- files??? or are they part of deployment???
+- **Tenant**: one organisation managed by Mattrax. A tenant has its own configuration, devices and deployments. Each tenant is configured by one repository. Mattrax Cloud hosts many tenants, and people can create them without help. A self-hosted server usually has one tenant. **Open:** how a tenant is created and linked to its repository.
+- **Configuration**: the files in a tenant's repository. They describe the desired state of the tenant, including organisation settings, accounts, policies, software and groups.
+- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email.
+- **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant.
+- **Device**: an endpoint managed by Mattrax.
+- **Enrollment**: the process that gives a device an identity and a management channel.
+- **Group**: a set of devices or users. Groups decide which policies and software apply to which devices.
+- **Policy**: a named set of device settings.
+- **Software**: an application to install on devices.
+- **File**: a binary asset that configuration references, such as an installer, icon or certificate. Files are stored by content hash.
+- **Secret**: a sensitive value that configuration refers to by name. The value never goes into the repository. It is provided when a deployment is created and stored encrypted.
+- **Deployment**: an immutable snapshot of configuration, its files and its secrets. A deployment is planned, approved and then rolled out to devices. Rolling back means rolling out an earlier deployment.
 
-You should avoid introducing concepts without me approving them. Ensure they are cleanly documented here.
+Do not introduce new concepts without approval. Document every approved concept here.
 
 ## Style
 
-Avoid useless tests. Especially ones which validate external libraries, or are tautological.
+Avoid useless tests, especially tests that validate external libraries or are tautological.

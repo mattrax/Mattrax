@@ -1,8 +1,127 @@
+Testing depot + storage implementations
+
+For configuration `Inline<Value>` (can pull from file but resolved on client) vs `Reference<Value>` which can't or something like that???
+
+
+TODO:
+ - Deployments need approval like Railway, showing impacted devices and the general changes as a diff.
+ - Device can query MDM state of any device
+ - Software library and high-level configuration to make CIS, etc. easy. Maybe also templates for deploying apps with MDM configuration like osquery, OpenCode, etc.
+ - Self-hosting simple and cheap
+ - User federation from Active Directory, Azure, GSuite for both MDM and administrators (Git-ops configured rules)
+
+Questions:
+ - How are tenant and administrators managed? It's like half GitOps, maybe GitHub Actions can create a tenant and invite user???
+
+Flow being like "Plan -> Approve -> Preview -> Roll"???
+
+
+
+
+Setup favicon on prod deployment
+Production deployment using `t3.nano` & Cloudfront
+
+
+
+Can we avoid the need for `Org` and `ResolvedOrg` split? Maybe we want to
+
+
+https://www.smplify.com
+https://github.com/fleetdm/fleet/blob/main/it-and-security/fleets/servers.yml
+
+
+
+The idea is state in bucket means config as code contains everything not just some of the state.
+Allow CLI to pull deployment status and device state to allow AI to debug
+Put in Docker + setup releases publishing workflow
+https://github.com/fredrik-hammar/egui-android-demo/blob/main/src/main.rs
+Android push notifications via websocket + publish to app store
+Cli Pull config from cloud back to FS
+Codesign on upload optional
+
+https://github.com/mattrax/codeops/issues/2
+https://github.com/mattrax/codeops/pull/1/changes#diff-4059463ebd2254a78f0fbe4e7525d876189bae5b18eceddb3b83f6b42b86afad
+
+
+
+
 Docker-based OpenAPI server (w/ S3 backend)
     - How do we do multi-tenant for cloud???
 CLI publishing and autoupdater + versioning
 
 
+CLI should be able to OIDC in GitHub Actions with the backend
+
+
+
+Rust avoiding macros entirely (replace Clap, defining MDM policy schema's smartly with secret and file path existance validation, etc.)
+
+Compile out manifest from the actual infra stuff while uploading to ensure they are separate.
+
+
+TODO:
+ - Software
+
+Self service + self-service actions like scripts: https://github.com/fleetdm/fleet/tree/main/apps/fleet-desktop-macos
+
+Binary compression for the blobs put in S3 to reduce storage?
+Device identity certificate on S3 with external encryption key
+
+Dynamic groups (Eg. off property). Are hard with direct S3 so might need server in-between to execute. Same with plugins but that's fine.
+
+Syntax for defining secrets that can be injected via CLI and then MDM can provison. Maybe encrypted and put into S3.
+
+Allow configuring data collectors (Eg. what to fetch from device and how it can be rendered)
+Allow trigger scripts/etc. based on collector data (Eg. node is missing, it can be reconciled)
+Allow plugins to escale issue to IT team
+
+
+Important to allow composition -> import external policy definitions or software librariess
+
+`mattrax serve` -> edit local configuration using UI. Make easy for deploying to a test device???
+
+`mattrax validate` -> check valid configuration values with override.
+`mattrax lint` -> missing policies
+`mattrax version create` -> validate, pull all assets into CDN, create draft w/ URL for page to approve
+`mattrax versions approve ....` -> deploys it to actual devices.
+`mattrax versions rollback ....` -> allows easily rolling back bad changes
+    -> Allow hooking versions up to GitHub Deployments natively
+
+
+Self-service style app working. Maybe it should use S3 bucket as source instead of needing proper DB and infra???
+If deploys are immutable maybe they should go to S3 and be immutable hashed, etc. instead of coming from MySQL
+
  - Fix labeler + CI workflows + setup publishing
  - Bring back linting setup
  - Bring back tests
+ - Redo `REAMDE.md`
+
+
+
+
+
+Jev-based problem finder + open fixes as PRs
+
+Docs about how to deploy with CDN like Cloudflare or Cloudfront. Make it easy!
+
+Come up with a launch plan and deploy everything.
+Mattrax marketing + GTM strategy (https://x.com/coldemailchris/status/2124591211985952946?a=M2JWLNVIQvZWd1BjNUg)
+Redesign Mattrax landing
+https://github.com/lxsmnsyc/agent-skills/blob/main/skills/docs-site/SKILL.md
+
+Market position: `ses_d987ca826ffe1kKU4exSfKdvLV`
+Warning when Mattrax server release is outdated
+
+
+
+
+
+
+Landing + services deployed to Cloudflare
+
+
+
+
+
+
+https://www.cisecurity.org/access-cis-build-kits?utm_source=pardot&utm_medium=email&utm_campaign=ss&utm_content=26-securesuite-lock_in

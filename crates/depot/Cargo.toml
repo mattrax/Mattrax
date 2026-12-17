@@ -1,0 +1,11 @@
+[package]
+name = "mttx-depot"
+description = "Storage depot definition"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

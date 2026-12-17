@@ -1,0 +1,13 @@
+[package]
+name = "mttx-depot-sqlite"
+description = "Depot implementation for SQLite"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mttx-depot.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }

@@ -1,6 +1,6 @@
 [package]
-name = "mttx-s3"
-description = "A small S3-compatible client for Mattrax"
+name = "mttx-storage-s3"
+description = "S3 implementation of Mattrax file storage"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+mttx-storage.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
-rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
+rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
 url = "2"

@@ -4,18 +4,31 @@ Mattrax HTTP server.
 
 ## Configuration
 
-`mattrax serve` takes the S3 bucket URL and listen address from arguments or
-the environment:
+`mattrax serve` takes the storage URL, database URL and listen address from
+arguments or the environment:
 
 | Setting | Argument | Environment variable | Default |
 | --- | --- | --- | --- |
-| Bucket URL | `<bucket-url>` | `MATTRAX_BUCKET_URL` | required |
+| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://mattrax-storage` |
+| Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://mattrax.db` |
 | Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
 
-### S3
+### Depot
 
-The bucket URL is one of:
+Metadata is stored in a depot selected by the database URL scheme:
 
+- `sqlite://<path>`: a local SQLite database. This is the default and needs no
+  external service. Missing files are created.
+- `mysql://<user>:<password>@<host>:<port>/<database>`: a MySQL database.
+
+The depot creates its `depot_entries` table on startup when missing.
+
+### Storage
+
+Files are stored in a backend selected by the storage URL scheme:
+
+- `fs://<path>` or `file://<path>`: a local directory. This is the default and
+  needs no external service; missing directories are created.
 - `s3://<bucket>`: AWS S3. The endpoint comes from `AWS_ENDPOINT_URL_S3` or
   `AWS_ENDPOINT_URL` when set, otherwise `https://s3.<region>.amazonaws.com`.
   The region comes from `AWS_REGION` or `AWS_DEFAULT_REGION` (`us-east-1` by
@@ -23,7 +36,7 @@ The bucket URL is one of:
 - `http(s)://<endpoint>/<bucket>`: an S3-compatible endpoint, addressed path
   style, e.g. `http://localhost:9000/mattrax`.
 
-Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus
+S3 credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus
 `AWS_SESSION_TOKEN` for temporary credentials. Signing is SigV4 with the
 `rusty-s3` crate.
 
@@ -32,10 +45,11 @@ the environment, so secrets can stay out of shell history. Copy
 [`.env.example`](.env.example) to `.env` (git-ignored) and fill it in;
 variables already set in the environment win.
 
-The bucket is checked (`HeadBucket`) before the listener binds; the server
-exits with a clear error if it is unreachable. `GET /api/v1/health` checks it
-again on every request and answers `503 Service Unavailable` with the reason
-when the check fails.
+Storage is checked (`HeadBucket` for S3, directory metadata for filesystem)
+and the depot is pinged before the listener binds; the server exits with a clear
+error if either is unreachable. `GET /api/v1/health` checks both again on every
+request and answers `503 Service Unavailable` with the reason when a check
+fails.
 
 ## Tracing
 
