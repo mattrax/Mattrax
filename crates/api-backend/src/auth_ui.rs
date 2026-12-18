@@ -134,7 +134,10 @@ async fn load_browser_session(
     let Some(raw) = cookie_value(headers, SESSION_COOKIE) else {
         return Ok(None);
     };
-    let id = SessionId::parse(&raw).map_err(|error| error.to_string())?;
+    // A cookie that is not a session id (stale or tampered) means signed out.
+    let Ok(id) = SessionId::parse(&raw) else {
+        return Ok(None);
+    };
     let Some(session) = state
         .depot
         .session_get(&id)
@@ -221,6 +224,22 @@ async fn require_session<S: ruse::ResponseSet>(
             "a browser session is required",
         )),
         Err(error) => Err(internal(error)),
+    }
+}
+
+/// Refuse sessions from a tenant's own identity provider. A tenant's
+/// administrators control that provider and can make it assert any email
+/// address, so its sessions are only trusted for that tenant. A passkey
+/// signs in without that restriction, so registering one needs a session
+/// whose email the server verified itself (email code, passkey or a
+/// server-wide provider).
+fn require_global_identity(session: &SessionRecord) -> Result<(), Errors<()>> {
+    match session.idp.as_deref() {
+        Some(idp) if !idp.starts_with("env~") => Err(forbidden(
+            "passkey-not-allowed",
+            "sign in with an email code to add a passkey",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -443,6 +462,7 @@ fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
             let (response, challenge) = match mode {
                 PasskeyMode::Register => {
                     let session = require_session::<()>(&state, &headers).await?;
+                    require_global_identity(&session)?;
                     let email = session.email.clone();
                     let existing = state
                         .depot
@@ -585,6 +605,7 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                     state: ceremony,
                 } => {
                     let session = require_session::<()>(&state, &headers).await?;
+                    require_global_identity(&session)?;
                     if session.email != email {
                         return Err(bad_request(
                             "invalid-challenge",
