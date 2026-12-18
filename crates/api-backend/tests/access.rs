@@ -49,7 +49,7 @@ async fn token_without_scope_is_rejected() {
     server
         .put(format!("/api/v1/tenants/{}/secrets/db-password", tenant.id))
         .bearer(&read_only)
-        .json(&serde_json::json!({ "value": "hunter2" }))
+        .json(serde_json::json!({ "value": "hunter2" }))
         .send()
         .await
         .assert_status(StatusCode::FORBIDDEN);

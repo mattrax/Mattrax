@@ -27,6 +27,7 @@ use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Actor, Email, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
+use mttx_testkit::TestRequest;
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -305,25 +306,15 @@ async fn admin_call(
     token: &str,
     body: Option<&str>,
 ) -> (StatusCode, Bytes) {
-    let mut builder = http::Request::builder()
-        .method(method)
-        .uri(format!("http://mattrax.test{path}"))
-        .header("authorization", format!("Bearer {token}"));
+    let mut request = TestRequest::new(router, method, path).bearer(token);
     if body.is_some() {
-        builder = builder.header("content-type", "application/json");
+        request = request.header("content-type", "application/json");
     }
-    let request = builder
-        .body(http_body_util::Full::new(Bytes::from(
-            body.unwrap_or_default().to_owned(),
-        )))
-        .unwrap();
-    let response = router.handle(request).await;
-    let status = response.status();
-    let body = http_body_util::BodyExt::collect(response.into_body())
-        .await
-        .unwrap()
-        .to_bytes();
-    (status, body)
+    let response = request
+        .body(body.unwrap_or_default().to_owned())
+        .send()
+        .await;
+    (response.status, response.body)
 }
 
 #[tokio::test]
@@ -970,28 +961,13 @@ async fn admin_enrollment_uses_merged_endpoint_and_config() {
         .unwrap();
     let router = mttx_api_backend::router(Arc::clone(&state));
 
-    let request = http::Request::builder()
-        .method(Method::POST)
-        .uri(format!("http://mattrax.test/tenants/{tenant}/enrollments"))
-        .header("authorization", format!("Bearer {access_token}"))
-        .header("content-type", "application/json")
-        .body(http_body_util::Full::new(Bytes::from_static(
-            br#"{"platform":"android"}"#,
-        )))
-        .unwrap();
-    let response = router.handle(request).await;
-    let status = response.status();
-    let body = http_body_util::BodyExt::collect(response.into_body())
-        .await
-        .unwrap()
-        .to_bytes();
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
-    let created: mttx_api::EnrollmentCreated = serde_json::from_slice(&body).unwrap();
+    let response = TestRequest::post(&router, format!("/tenants/{tenant}/enrollments"))
+        .bearer(&access_token)
+        .json(serde_json::json!({ "platform": "android" }))
+        .send()
+        .await;
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.text());
+    let created: mttx_api::EnrollmentCreated = response.json();
     assert_eq!(created.platform, mttx_api::DevicePlatform::Android);
     assert!(created.token.starts_with("mtenr_"));
     assert!(created.url.contains("mode=device_owner"));
@@ -1004,17 +980,12 @@ async fn admin_enrollment_uses_merged_endpoint_and_config() {
     );
     assert!(created.apple.is_none());
 
-    let request = http::Request::builder()
-        .method(Method::POST)
-        .uri(format!("http://mattrax.test/tenants/{tenant}/enrollments"))
-        .header("authorization", format!("Bearer {access_token}"))
-        .header("content-type", "application/json")
-        .body(http_body_util::Full::new(Bytes::from_static(
-            br#"{"platform":"apple"}"#,
-        )))
-        .unwrap();
-    let response = router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = TestRequest::post(&router, format!("/tenants/{tenant}/enrollments"))
+        .bearer(&access_token)
+        .json(serde_json::json!({ "platform": "apple" }))
+        .send()
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT);
 }
 
 async fn enroll_android_device(state: &ApiState, tenant: &TenantId) -> String {

@@ -1776,9 +1776,6 @@ dependencies = [
  "base64",
  "bytes",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "mttx-api",
  "mttx-api-backend",
  "mttx-config-schema",
@@ -2398,8 +2395,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7410d8c94ab07ad0a7d10a80865d871f1f32ad2a3e05d969903fb71e099a2e8d"
+source = "git+https://github.com/oscartbeaumont/ruse?rev=7f5ffcb27ebfe36c33ae52a8213516bf45238b13#7f5ffcb27ebfe36c33ae52a8213516bf45238b13"
 dependencies = [
  "base64",
  "bytes",

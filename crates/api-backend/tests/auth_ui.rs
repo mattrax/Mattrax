@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_domain::{Email, SessionPrincipal};
-use mttx_testkit::{OAuthClient, Pkce, StatusCode, TestServer};
+use mttx_testkit::{OAuthClient, Pkce, StatusCode, TestResponseExt as _, TestServer};
 use serde_json::json;
 
 fn email(tag: &str) -> Email {
@@ -180,7 +180,7 @@ async fn sign_in_emails_are_rate_limited_per_address_in_any_case() {
     let shouted = alice.as_str().to_uppercase();
     let limited = browser
         .post("/auth/email/start")
-        .json(&json!({ "email": shouted }))
+        .json(json!({ "email": shouted }))
         .send()
         .await
         .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
@@ -198,7 +198,7 @@ async fn sign_in_emails_are_rate_limited_per_client_address() {
         browser
             .post("/auth/email/start")
             .header("x-forwarded-for", ip)
-            .json(&json!({ "email": address.as_str() }))
+            .json(json!({ "email": address.as_str() }))
             .send()
     };
     for _ in 0..20 {
@@ -220,7 +220,7 @@ async fn email_sign_in_is_refused_without_a_mailer() {
     let browser = server.browser().await;
     browser
         .post("/auth/email/start")
-        .json(&json!({ "email": "alice@example.test" }))
+        .json(json!({ "email": "alice@example.test" }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "email-login-disabled");
@@ -320,13 +320,13 @@ async fn passkey_sign_in_needs_an_email_with_passkeys() {
     let browser = server.browser().await;
     browser
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "login" }))
+        .json(json!({ "mode": "login" }))
         .send()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "email-required");
     browser
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "login", "email": "alice@example.test" }))
+        .json(json!({ "mode": "login", "email": "alice@example.test" }))
         .send()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "no-passkeys");
@@ -338,7 +338,7 @@ async fn passkey_registration_needs_a_signed_in_account() {
     let anonymous = server.browser().await;
     anonymous
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
+        .json(json!({ "mode": "register" }))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
@@ -346,7 +346,7 @@ async fn passkey_registration_needs_a_signed_in_account() {
     let browser = server.signed_in_browser(&email("alice")).await;
     let options = browser
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
+        .json(json!({ "mode": "register" }))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -370,7 +370,7 @@ async fn passkeys_cannot_be_added_from_a_tenant_identity_provider_session() {
 
     browser
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
+        .json(json!({ "mode": "register" }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "passkey-not-allowed");
@@ -381,7 +381,7 @@ async fn passkeys_cannot_be_added_from_a_tenant_identity_provider_session() {
         .await;
     operator_sso
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
+        .json(json!({ "mode": "register" }))
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -393,7 +393,7 @@ async fn passkey_challenges_are_single_use() {
     let browser = server.signed_in_browser(&email("alice")).await;
     let options = browser
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
+        .json(json!({ "mode": "register" }))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -403,13 +403,13 @@ async fn passkey_challenges_are_single_use() {
     // A bogus response uses up the challenge.
     browser
         .post("/auth/passkey/verify")
-        .json(&json!({ "challenge_id": challenge_id, "id": "x" }))
+        .json(json!({ "challenge_id": challenge_id, "id": "x" }))
         .send()
         .await
         .assert_status(StatusCode::BAD_REQUEST);
     browser
         .post("/auth/passkey/verify")
-        .json(&json!({ "challenge_id": challenge_id, "id": "x" }))
+        .json(json!({ "challenge_id": challenge_id, "id": "x" }))
         .send()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-challenge");

@@ -63,6 +63,10 @@ ruse-static-build = "0.2.8"
 ruse-tracing = "0.2.8"
 
 [patch.crates-io]
+# Upstream PR #19: in-memory raw request helpers for integration tests.
+# specta-rs/ruse is private, so this is the public snapshot branch for CI;
+# remove once the release is published.
+ruse = { git = "https://github.com/oscartbeaumont/ruse", rev = "7f5ffcb27ebfe36c33ae52a8213516bf45238b13" }
 # Specta main + syn 3 update for specta-macros.
 specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).

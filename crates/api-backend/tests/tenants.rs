@@ -4,7 +4,7 @@
 
 use mttx_api::Registration;
 use mttx_domain::Tenant;
-use mttx_testkit::{StatusCode, TestServer, TestTenant};
+use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant};
 use serde_json::{Value, json};
 
 const ADMIN_TOKEN: &str = "admin-token-for-tests";
@@ -185,7 +185,7 @@ async fn open_registration_requires_tenants_write_scope() {
         .assert_status(StatusCode::FORBIDDEN);
     server
         .post("/api/v1/tenants")
-        .json(&json!({ "name": "Globex" }))
+        .json(json!({ "name": "Globex" }))
         .send()
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
@@ -310,7 +310,7 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
     server
         .put(format!("{}/secrets/db", tenant_path(&tenant)))
         .bearer(&tenant.token)
-        .json(&json!({ "value": "x" }))
+        .json(json!({ "value": "x" }))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);

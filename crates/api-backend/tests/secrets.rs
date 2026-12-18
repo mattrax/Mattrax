@@ -4,7 +4,9 @@
 
 use mttx_api_backend::deployment_secrets::load_secret_map;
 use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef};
-use mttx_testkit::{StatusCode, TestServer, TestTenant, config_json, secret_ref};
+use mttx_testkit::{
+    StatusCode, TestResponseExt as _, TestServer, TestTenant, config_json, secret_ref,
+};
 use serde_json::{Value, json};
 
 fn secret_path(tenant: &TestTenant, name: &str) -> String {
@@ -107,7 +109,7 @@ async fn secret_values_are_limited_to_64_kib_of_text_without_nul() {
         server
             .put(secret_path(&tenant, "rejected"))
             .bearer(&tenant.token)
-            .json(&json!({ "value": value }))
+            .json(json!({ "value": value }))
             .send()
             .await
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secret");
@@ -134,7 +136,7 @@ async fn secret_names_must_be_lowercase_slugs() {
         let response = server
             .put(secret_path(&tenant, invalid))
             .bearer(&tenant.token)
-            .json(&json!({ "value": "x" }))
+            .json(json!({ "value": "x" }))
             .send()
             .await;
         assert!(
@@ -171,7 +173,7 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     server
         .post(format!("/api/v1/tenants/{}/deployments", globex.id))
         .bearer(&globex.token)
-        .json(&json!({ "config": config_with_secret(&globex, secret_ref(&name("db"), 2)) }))
+        .json(json!({ "config": config_with_secret(&globex, secret_ref(&name("db"), 2)) }))
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets");
@@ -220,9 +222,7 @@ async fn deployments_must_reference_the_latest_live_version() {
         let problem = server
             .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
             .bearer(&tenant.token)
-            .json(
-                &json!({ "config": config_with_secret(&tenant, secret_ref(&latest.name, stale)) }),
-            )
+            .json(json!({ "config": config_with_secret(&tenant, secret_ref(&latest.name, stale)) }))
             .send()
             .await
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
@@ -250,7 +250,7 @@ async fn secret_version_zero_is_invalid() {
     let problem = server
         .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 0)) }))
+        .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 0)) }))
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
@@ -270,7 +270,7 @@ async fn deleted_secret_cannot_be_referenced_by_new_deployments() {
     let problem = server
         .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "config": config_with_secret(&tenant, secret_ref(&secret.name, 1)) }))
+        .json(json!({ "config": config_with_secret(&tenant, secret_ref(&secret.name, 1)) }))
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")

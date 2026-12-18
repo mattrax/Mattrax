@@ -23,7 +23,7 @@
 mod admin;
 mod auth;
 mod fake_http;
-mod request;
+mod response;
 mod server;
 mod util;
 
@@ -32,7 +32,8 @@ pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,
 };
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use request::{TestRequest, TestResponse};
+pub use response::TestResponseExt;
+pub use ruse::test::{TestRequest, TestResponse};
 pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant};
 pub use util::{TestDir, all_scopes, eventually, minimal_config};
 

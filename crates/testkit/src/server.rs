@@ -13,7 +13,8 @@ use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, Tim
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 
-use crate::request::TestRequest;
+use ruse::test::TestRequest;
+
 use crate::util::{TestDir, all_scopes};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";

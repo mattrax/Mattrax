@@ -7,7 +7,8 @@ use mttx_api_backend::crypto::{TokenPrefix, format_token, hash_secret};
 use mttx_depot::NewSession;
 use mttx_domain::{SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId};
 use mttx_testkit::{
-    IssuedTokens, OAuthClient, Pkce, StatusCode, TestServer, authorize_path, query_param,
+    IssuedTokens, OAuthClient, Pkce, StatusCode, TestResponseExt as _, TestServer, authorize_path,
+    query_param,
 };
 use serde_json::{Value, json};
 
@@ -190,7 +191,7 @@ async fn deciding_a_request_needs_a_session_and_csrf_token() {
     server
         .post(format!("/auth/requests/{request_id}"))
         .header("cookie", browser.cookie_header())
-        .json(&json!({ "decision": "approve" }))
+        .json(json!({ "decision": "approve" }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
@@ -198,7 +199,7 @@ async fn deciding_a_request_needs_a_session_and_csrf_token() {
         .post(format!("/auth/requests/{request_id}"))
         .header("cookie", browser.cookie_header())
         .header("x-csrf-token", "not-the-cookie")
-        .json(&json!({ "decision": "approve" }))
+        .json(json!({ "decision": "approve" }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
@@ -873,7 +874,7 @@ async fn client_registration_is_rate_limited_per_address() {
             server
                 .post("/oauth/register")
                 .header("x-forwarded-for", ip)
-                .json(&json!({ "redirect_uris": ["https://app.example/cb"] }))
+                .json(json!({ "redirect_uris": ["https://app.example/cb"] }))
                 .send()
                 .await
         }

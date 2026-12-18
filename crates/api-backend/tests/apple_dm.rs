@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
@@ -26,7 +26,7 @@ use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Actor, Email, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use mttx_testkit::{FakeHttp, FakeResponse, TestRequest};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -57,111 +57,11 @@ fn profile_plist() -> Vec<u8> {
         .to_vec()
 }
 
-async fn spawn_fake_apns() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake apns");
-    let addr = listener.local_addr().expect("addr");
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&requests);
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let requests = Arc::clone(&captured);
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    let text = String::from_utf8_lossy(&buf);
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let headers = &text[..end];
-                        let content_length = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                        if buf.len() >= end + 4 + content_length {
-                            break;
-                        }
-                    }
-                }
-                requests
-                    .lock()
-                    .expect("lock")
-                    .push(String::from_utf8_lossy(&buf).into_owned());
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-                    .await;
-            });
-        }
-    });
-    (format!("http://{addr}"), requests, handle)
-}
-
 struct Setup {
     state: Arc<ApiState>,
     router: ruse::Router,
     tenant: TenantId,
     token: String,
-}
-
-async fn spawn_fake_services(
-    body: String,
-) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake services");
-    let addr = listener.local_addr().expect("addr");
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&requests);
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let requests = Arc::clone(&captured);
-            let body = body.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 1024];
-                loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if buf.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                requests
-                    .lock()
-                    .expect("lock")
-                    .push(String::from_utf8_lossy(&buf).into_owned());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
-            });
-        }
-    });
-    (format!("http://{addr}"), requests, handle)
 }
 
 async fn wait_for_action(
@@ -425,20 +325,12 @@ async fn call(
     headers: HeaderMap,
     body: Vec<u8>,
 ) -> (StatusCode, HeaderMap, Bytes) {
-    let mut builder = http::Request::builder()
-        .method(method)
-        .uri(format!("http://mattrax.test{path}"));
+    let mut request = TestRequest::new(router, method, path);
     for (name, value) in &headers {
-        builder = builder.header(name, value);
+        request = request.header(name.as_str(), value.to_str().expect("test header is ASCII"));
     }
-    let request = builder
-        .body(http_body_util::Full::new(Bytes::from(body)))
-        .unwrap();
-    let response = router.handle(request).await;
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = response.into_body().collect().await.expect("collect body");
-    (status, headers, body)
+    let response = request.body(body).send().await;
+    (response.status, response.headers, response.body)
 }
 
 fn plist_body(value: &plist::Value) -> Vec<u8> {
@@ -490,8 +382,8 @@ fn signed_mdm_headers(
 
 #[tokio::test]
 async fn simulated_apple_client_flow() {
-    let (apns_url, apns_requests, _apns_handle) = spawn_fake_apns().await;
-    let setup = setup(apns_url).await;
+    let apns = FakeHttp::start().await;
+    let setup = setup(apns.url().to_owned()).await;
     let router = &setup.router;
     let tenant = setup.tenant.clone();
 
@@ -732,16 +624,17 @@ async fn simulated_apple_client_flow() {
     assert_eq!(device.push_magic.as_deref(), Some("magic-1"));
     let mut saw_push = false;
     for _ in 0..60 {
-        if !apns_requests.lock().unwrap().is_empty() {
+        if !apns.requests().is_empty() {
             saw_push = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(saw_push, "expected a push to fake APNs");
-    let push = apns_requests.lock().unwrap()[0].clone();
-    assert!(push.contains("POST /3/device/01020304"));
-    assert!(push.contains("{\"mdm\":\"magic-1\"}"));
+    let push = apns.requests().remove(0);
+    assert_eq!(push.method, Method::POST);
+    assert_eq!(push.path, "/3/device/01020304");
+    assert_eq!(push.json(), serde_json::json!({ "mdm": "magic-1" }));
 
     // 5. DDM tokens/declaration-items before the condition matches.
     let dm_tokens = plist_body(&checkin_value(vec![
@@ -1033,8 +926,8 @@ fn attr_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String
 
 #[tokio::test]
 async fn admin_device_actions_for_apple_device() {
-    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
-    let setup = setup(apns_url).await;
+    let apns = FakeHttp::start().await;
+    let setup = setup(apns.url().to_owned()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
     let now = Timestamp::now();
     let device = setup
@@ -1192,8 +1085,8 @@ async fn admin_device_actions_for_apple_device() {
 
 #[tokio::test]
 async fn admin_enrollment_creates_apple_link_from_config() {
-    let apns = spawn_fake_apns().await;
-    let setup = setup(apns.0).await;
+    let apns = FakeHttp::start().await;
+    let setup = setup(apns.url().to_owned()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
     let session_id = mttx_domain::SessionId::generate();
     let token_id = mttx_domain::TokenId::generate();
@@ -1225,25 +1118,16 @@ async fn admin_enrollment_creates_apple_link_from_config() {
         })
         .await
         .unwrap();
-    let request = http::Request::builder()
-        .method(Method::POST)
-        .uri(format!(
-            "http://mattrax.test/tenants/{}/enrollments",
-            setup.tenant
-        ))
-        .header("authorization", format!("Bearer {access_token}"))
-        .header("content-type", "application/json")
-        .body(http_body_util::Full::new(Bytes::from_static(
-            br#"{"platform":"apple","expires_in_seconds":3600}"#,
-        )))
-        .unwrap();
-    let response = setup.router.handle(request).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let body = http_body_util::BodyExt::collect(response.into_body())
-        .await
-        .unwrap()
-        .to_bytes();
-    let created: mttx_api::EnrollmentCreated = serde_json::from_slice(&body).unwrap();
+    let response = TestRequest::post(
+        &setup.router,
+        format!("/tenants/{}/enrollments", setup.tenant),
+    )
+    .bearer(&access_token)
+    .json(serde_json::json!({ "platform": "apple", "expires_in_seconds": 3600 }))
+    .send()
+    .await
+    .assert_status(StatusCode::CREATED);
+    let created: mttx_api::EnrollmentCreated = response.json();
     assert_eq!(created.platform, mttx_api::DevicePlatform::Apple);
     assert!(created.token.starts_with("aple_"));
     assert!(created.url.contains("/enroll/apple/"));
@@ -1257,7 +1141,7 @@ async fn admin_enrollment_creates_apple_link_from_config() {
 
 #[tokio::test]
 async fn apple_apns_status_polls_signing_service() {
-    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
+    let apns = FakeHttp::start().await;
     let plist_bytes = b"<plist><dict/></plist>".to_vec();
     let encoded_plist = base64::engine::general_purpose::STANDARD.encode(&plist_bytes);
     let response = services_api::LinkStatusResponse {
@@ -1270,9 +1154,12 @@ async fn apple_apns_status_polls_signing_service() {
         expires_at: Timestamp::now().unix_timestamp() + 600,
         plist: Some(encoded_plist.clone()),
     };
-    let (services_url, services_requests, _services_handle) =
-        spawn_fake_services(serde_json::to_string(&response).unwrap()).await;
-    let setup = setup_with_services(apns_url, services_url).await;
+    let services = FakeHttp::start().await;
+    services.enqueue(FakeResponse::json(
+        StatusCode::OK,
+        &serde_json::to_value(&response).unwrap(),
+    ));
+    let setup = setup_with_services(apns.url().to_owned(), services.url().to_owned()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
     let now = Timestamp::now();
     setup
@@ -1344,7 +1231,7 @@ async fn apple_apns_status_polls_signing_service() {
         let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
         assert_eq!(problem.code, "insufficient-scope");
     }
-    assert!(services_requests.lock().unwrap().is_empty());
+    assert!(services.requests().is_empty());
 
     let apns_token = issue_access_token(&setup.state, &owner, "apns:read").await;
     let mut headers = HeaderMap::new();
@@ -1367,16 +1254,13 @@ async fn apple_apns_status_polls_signing_service() {
     assert_eq!(pending.state, mttx_api::AppleApnsRequestState::Signed);
     assert_eq!(pending.plist, Some(encoded_plist));
     assert_eq!(pending.error, None);
-    {
-        let requests = services_requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(
-            requests[0]
-                .starts_with("GET /v1/apns/links/link-test?poll_token=poll-test HTTP/1.1\r\n"),
-            "unexpected services request: {}",
-            requests[0]
-        );
-    }
+    let requests = services.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, Method::GET);
+    assert_eq!(
+        requests[0].path,
+        "/v1/apns/links/link-test?poll_token=poll-test"
+    );
     let record = setup
         .state
         .depot
@@ -1609,8 +1493,8 @@ async fn admin_apple_call(
 
 #[tokio::test]
 async fn apple_action_command_mapping_results_pins_and_delete() {
-    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
-    let setup = setup(apns_url).await;
+    let apns = FakeHttp::start().await;
+    let setup = setup(apns.url().to_owned()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
     let token = issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
 
@@ -2061,8 +1945,8 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
 
 #[tokio::test]
 async fn apple_device_information_records_supervision() {
-    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
-    let setup = setup(apns_url).await;
+    let apns = FakeHttp::start().await;
+    let setup = setup(apns.url().to_owned()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
     let token = issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
 
