@@ -5895,12 +5895,35 @@ mod tests {
         mttx_depot::conformance::run(&depot).await;
     }
 
+    /// A file database has a pool of several connections, so the suite's
+    /// concurrency cases really overlap instead of queueing on one connection.
     #[tokio::test]
-    async fn file_database_uses_wal_and_migrates_indexes() {
-        let path = std::env::temp_dir().join(format!(
+    async fn conformance_on_file_database() {
+        let path = temp_database_path();
+        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .expect("connect file sqlite depot");
+        mttx_depot::conformance::run(&depot).await;
+        drop(depot);
+        remove_database(&path);
+    }
+
+    fn temp_database_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
             "mttx-depot-sqlite-{}.db",
             TenantId::generate().as_str()
-        ));
+        ))
+    }
+
+    fn remove_database(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn file_database_uses_wal_and_migrates_indexes() {
+        let path = temp_database_path();
         let url = format!("sqlite://{}", path.display());
         let depot = SqliteDepot::connect(&url)
             .await
@@ -5924,8 +5947,6 @@ mod tests {
         .expect("read schema");
         assert!(index.is_some());
         drop(depot);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
+        remove_database(&path);
     }
 }

@@ -542,7 +542,32 @@ async fn load_session_mysql<'e, E>(
 where
     E: sqlx::Executor<'e, Database = MySql>,
 {
-    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?");
+    load_session_mysql_sql(executor, id, "", operation).await
+}
+
+/// Load an enrollment session and hold its row lock until the transaction
+/// ends, so concurrent completions of one session run one after another.
+async fn lock_session_mysql<'e, E>(
+    executor: E,
+    id: &EnrollmentSessionId,
+    operation: &'static str,
+) -> Result<Option<EnrollmentSessionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = MySql>,
+{
+    load_session_mysql_sql(executor, id, " FOR UPDATE", operation).await
+}
+
+async fn load_session_mysql_sql<'e, E>(
+    executor: E,
+    id: &EnrollmentSessionId,
+    lock: &str,
+    operation: &'static str,
+) -> Result<Option<EnrollmentSessionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = MySql>,
+{
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
     let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -1371,11 +1396,15 @@ impl Depot for MysqlDepot {
         } = tenant;
         let mut tx = self.pool.begin().await.db(OP)?;
 
+        // Lock the owner's account rows (and the index gap when there are
+        // none) so concurrent creates for one email cannot both pass the
+        // limit check. A losing racer gets a deadlock error instead.
         let active_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*)
-             FROM tenants t
-             JOIN tenant_accounts ta ON ta.tenant_id = t.id
-             WHERE ta.email = ? AND t.deleted_at IS NULL",
+             FROM tenant_accounts ta
+             JOIN tenants t ON t.id = ta.tenant_id
+             WHERE ta.email = ? AND t.deleted_at IS NULL
+             FOR UPDATE",
         )
         .bind(owner.as_str())
         .fetch_one(&mut *tx)
@@ -2177,14 +2206,20 @@ impl Depot for MysqlDepot {
         let now = Timestamp::now();
         let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
         let mut tx = self.pool.begin().await.db(OP)?;
+        // Serialise version allocation on the tenant row. Locking the
+        // secret's own rows takes gap locks when it has no versions yet, and
+        // two first creates then deadlock on insert.
+        sqlx::query("SELECT id FROM tenants WHERE id = ? FOR UPDATE")
+            .bind(tenant.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
         let max: Option<i64> = sqlx::query_scalar(
-            "SELECT version FROM secret_versions
-             WHERE tenant_id = ? AND name = ?
-             ORDER BY version DESC LIMIT 1 FOR UPDATE",
+            "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ?",
         )
         .bind(tenant.as_str())
         .bind(name.as_str())
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .db(OP)?;
         let version = max.map_or(1, |value| value.saturating_add(1));
@@ -3348,7 +3383,7 @@ impl Depot for MysqlDepot {
     ) -> Result<EnrollmentCompleteOutcome, Error> {
         const OP: &str = "complete enrollment";
         let mut tx = self.pool.begin().await.db(OP)?;
-        let Some(session) = load_session_mysql(&mut *tx, &completion.session_id, OP).await? else {
+        let Some(session) = lock_session_mysql(&mut *tx, &completion.session_id, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(EnrollmentCompleteOutcome::SessionNotFound);
         };
@@ -3727,9 +3762,15 @@ impl Depot for MysqlDepot {
             requested_by,
         } = action;
         let mut tx = self.pool.begin().await.db(OP)?;
+        // Lock the device row so two requests cannot both find no pending
+        // action of this type and queue duplicates.
         let exists_sql = match platform {
-            DevicePlatform::Android => "SELECT 1 FROM devices WHERE tenant_id = ? AND id = ?",
-            DevicePlatform::Apple => "SELECT 1 FROM apple_devices WHERE tenant_id = ? AND id = ?",
+            DevicePlatform::Android => {
+                "SELECT 1 FROM devices WHERE tenant_id = ? AND id = ? FOR UPDATE"
+            }
+            DevicePlatform::Apple => {
+                "SELECT 1 FROM apple_devices WHERE tenant_id = ? AND id = ? FOR UPDATE"
+            }
         };
         let exists: Option<(i64,)> = sqlx::query_as(exists_sql)
             .bind(tenant_id.as_str())
@@ -5911,9 +5952,39 @@ mod tests {
         let Ok(url) = std::env::var("MATTRAX_TEST_MYSQL_URL") else {
             return;
         };
+        let (url, database) = fresh_database(&url).await;
         let depot = MysqlDepot::connect(&url)
             .await
             .expect("connect mysql depot");
         mttx_depot::conformance::run(&depot).await;
+        drop_database(&depot, &database).await;
+    }
+
+    /// Create an empty database next to the one in `url`, so every run starts
+    /// from a fresh migration and fixed ids in the suite never collide.
+    async fn fresh_database(url: &str) -> (String, String) {
+        let database = format!("mttx_test_{}", TenantId::generate().as_str().to_lowercase());
+        let pool = MySqlPool::connect(url).await.expect("connect mysql server");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE `{database}`")))
+            .execute(&pool)
+            .await
+            .expect("create test database");
+        pool.close().await;
+        let (base, query) = url
+            .split_once('?')
+            .map_or((url, None), |(b, q)| (b, Some(q)));
+        let server = base.rsplit_once('/').map_or(base, |(server, _)| server);
+        let url = match query {
+            Some(query) => format!("{server}/{database}?{query}"),
+            None => format!("{server}/{database}"),
+        };
+        (url, database)
+    }
+
+    async fn drop_database(depot: &MysqlDepot, database: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE `{database}`")))
+            .execute(&depot.pool)
+            .await
+            .expect("drop test database");
     }
 }

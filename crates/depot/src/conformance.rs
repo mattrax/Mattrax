@@ -4,6 +4,8 @@
 //! is configured. Each case creates fresh unique identifiers so the suite can
 //! be run repeatedly against the same database.
 
+mod concurrency;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -115,6 +117,7 @@ pub async fn run(depot: &dyn Depot) {
     test_android_cleanup(depot).await;
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
+    concurrency::run(depot).await;
 }
 
 async fn test_tenants(depot: &dyn Depot) {
