@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "ruse"
 version = "0.2.8"
-source = "git+https://github.com/specta-rs/ruse?rev=677bc120bce427ff6447c2c5657171f2b6a77aef#677bc120bce427ff6447c2c5657171f2b6a77aef"
+source = "git+https://github.com/oscartbeaumont/ruse?rev=7f5ffcb27ebfe36c33ae52a8213516bf45238b13#7f5ffcb27ebfe36c33ae52a8213516bf45238b13"
 dependencies = [
  "base64",
  "bytes",
