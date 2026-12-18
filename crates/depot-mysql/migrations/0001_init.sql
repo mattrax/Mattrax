@@ -50,7 +50,7 @@ CREATE TABLE sessions (
   kind       VARCHAR(16) NOT NULL DEFAULT 'oauth',
   principal  VARCHAR(16) NOT NULL DEFAULT 'account',
   client_id  VARCHAR(512) NOT NULL DEFAULT 'mttx-cli',
-  scopes     VARCHAR(1024) NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create offline_access',
+  scopes     VARCHAR(1024) NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write offline_access',
   idp        VARCHAR(512) NULL,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

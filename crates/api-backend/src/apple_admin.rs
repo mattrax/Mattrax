@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use mttx_api::{
-    Apple, AppleApnsCertificateSummary, AppleApnsPending, AppleApnsRequestState, AppleApnsStatus,
-    GET_APPLE_APNS, IMPORT_APPLE_APNS, START_APPLE_APNS_REQUEST, SecretsRead, SecretsWrite,
-    StartAppleApnsResponse,
+    ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
+    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS,
+    START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
 use mttx_domain::{Sha256, Timestamp};
@@ -49,12 +49,12 @@ fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummar
 }
 
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<SecretsWrite>::new(&state);
+    let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
     START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let caller: &mttx_api::TenantCaller<SecretsWrite> = req.provided.get();
+            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
             let apple_id = req.payload.apple_id.trim().to_owned();
             if apple_id.is_empty() {
                 return Err(problem(
@@ -126,12 +126,12 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<SecretsWrite>::new(&state);
+    let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
     IMPORT_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let caller: &mttx_api::TenantCaller<SecretsWrite> = req.provided.get();
+            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
             let now = Timestamp::now();
             let records = state
                 .depot
@@ -296,12 +296,12 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<SecretsRead>::new(&state);
+    let layer = TenantScopeLayer::<ApnsRead>::new(&state);
     GET_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller: &mttx_api::TenantCaller<SecretsRead> = req.provided.get();
+            let _caller: &mttx_api::TenantCaller<ApnsRead> = req.provided.get();
             let now = Timestamp::now();
             let mut records = state
                 .depot

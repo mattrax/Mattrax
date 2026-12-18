@@ -102,8 +102,8 @@ base64-encoded signed `plist` (or an `error` if it failed). It warns when the
 certificate expires within 30 days. `mttx validate` and
 `mttx deployment create` show the same warnings, and `mttx validate` warns when
 Apple is configured but no certificate has been imported. Starting a request or
-importing a certificate needs `secrets:write`; viewing the status needs
-`secrets:read`.
+importing a certificate needs `apns:write`; viewing the status needs
+`apns:read`.
 
 ## Self-hosting
 

@@ -1346,11 +1346,11 @@ async fn apple_apns_status_polls_signing_service() {
     }
     assert!(services_requests.lock().unwrap().is_empty());
 
-    let secrets_token = issue_access_token(&setup.state, &owner, "secrets:read").await;
+    let apns_token = issue_access_token(&setup.state, &owner, "apns:read").await;
     let mut headers = HeaderMap::new();
     headers.insert(
         "authorization",
-        format!("Bearer {secrets_token}").parse().unwrap(),
+        format!("Bearer {apns_token}").parse().unwrap(),
     );
     let (status, _, body) = call(
         &setup.router,

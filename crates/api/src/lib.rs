@@ -1963,7 +1963,7 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
     response::Created<StartAppleApnsResponse>,
     (),
-    With<Apple, (TenantScope<SecretsWrite>,)>,
+    With<Apple, (TenantScope<ApnsWrite>,)>,
 > = Endpoint::post(
     "startAppleApnsRequest",
     "/tenants/:tenant/apple/apns/requests",
@@ -1979,7 +1979,7 @@ pub const IMPORT_APPLE_APNS: Endpoint<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     response::Ok<AppleApnsCertificateSummary>,
     (),
-    With<Apple, (TenantScope<SecretsWrite>,)>,
+    With<Apple, (TenantScope<ApnsWrite>,)>,
 > = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
     .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
     .annotate(OpenAPI::Description(
@@ -1992,7 +1992,7 @@ pub const GET_APPLE_APNS: Endpoint<
     Input<TenantPath>,
     response::Ok<AppleApnsStatus>,
     (),
-    With<Apple, (TenantScope<SecretsRead>,)>,
+    With<Apple, (TenantScope<ApnsRead>,)>,
 > = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
     .annotate(OpenAPI::Summary("Get Apple APNs status"))
     .annotate(OpenAPI::Description(

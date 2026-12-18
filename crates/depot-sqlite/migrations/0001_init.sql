@@ -44,7 +44,7 @@ CREATE TABLE sessions (
   kind       TEXT NOT NULL DEFAULT 'oauth' CHECK (kind IN ('browser', 'oauth')),
   principal  TEXT NOT NULL DEFAULT 'account' CHECK (principal IN ('account', 'user')),
   client_id  TEXT NOT NULL DEFAULT 'mttx-cli',
-  scopes     TEXT NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create offline_access',
+  scopes     TEXT NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write offline_access',
   idp        TEXT NULL
 );
 

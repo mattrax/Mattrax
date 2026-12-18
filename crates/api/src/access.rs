@@ -63,6 +63,8 @@ define_scopes! {
     DevicesRead => "devices:read", "View managed devices";
     DevicesManage => "devices:manage", "Manage and unenroll devices";
     EnrollmentsCreate => "enrollments:create", "Create device enrollment tokens";
+    ApnsRead => "apns:read", "View the Apple push certificate";
+    ApnsWrite => "apns:write", "Create, renew and replace the Apple push certificate";
     OfflineAccess => "offline_access", "Refresh access tokens without signing in again";
 }
 
