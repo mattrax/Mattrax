@@ -91,11 +91,8 @@ async fn init(directory: &Path) -> Result<(), Error> {
     let health = probe.health().await.map_err(|error| {
         crate::error::msg(format!("server '{}' is not usable: {error}", server))
     })?;
-    if !cloud
-        && health.storage == mttx_api::HealthStatus::Unavailable
-        && health.depot == mttx_api::HealthStatus::Unavailable
-    {
-        return Err("server reported unhealthy".into());
+    if let Some(error) = &health.error {
+        return Err(format!("server '{server}' reported unhealthy: {error}").into());
     }
 
     if health.registration == Registration::Disabled {

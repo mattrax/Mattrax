@@ -18,7 +18,7 @@ use android_dm_protocol::{
 use mttx_domain::{
     Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
     SecretName, SecretRef, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp,
-    TokenId, TokenKind,
+    TokenId,
 };
 
 use crate::apple::{
@@ -424,7 +424,6 @@ async fn test_sessions(depot: &dyn Depot) {
         .await);
     let access_info = some(ok(depot.token_get(&access_id).await), "access token info");
     assert_eq!(access_info.id, access_id);
-    assert_eq!(access_info.kind, TokenKind::Access);
     assert_eq!(
         some(
             ok(depot.token_authenticate(&access_id, &access_secret).await),
@@ -432,7 +431,7 @@ async fn test_sessions(depot: &dyn Depot) {
         ),
         Caller {
             email: address.clone(),
-            session: Some(session_id.clone()),
+            session: session_id.clone(),
             scopes: Vec::new(),
         }
     );
@@ -476,7 +475,7 @@ async fn test_sessions(depot: &dyn Depot) {
         ),
         Caller {
             email: address.clone(),
-            session: Some(session_id.clone()),
+            session: session_id.clone(),
             scopes: Vec::new(),
         }
     );

@@ -27,16 +27,16 @@ use mttx_depot::apple::{
     NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::{
-    ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
-    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
+    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot, Error,
+    LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens, Page,
+    RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
     FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
     OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenKind,
+    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 use sqlx::Row;
 use sqlx::sqlite::{
@@ -1992,7 +1992,7 @@ impl Depot for SqliteDepot {
         }
         let caller = Caller {
             email: decode_email(&email, OP)?,
-            session: Some(SessionId::parse(&session_id).db(OP)?),
+            session: SessionId::parse(&session_id).db(OP)?,
             scopes: scopes.split_whitespace().map(str::to_owned).collect(),
         };
 
@@ -2009,7 +2009,7 @@ impl Depot for SqliteDepot {
         Ok(Some(caller))
     }
 
-    async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error> {
+    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error> {
         const OP: &str = "get token";
         let row: Option<(String, String, Option<String>)> =
             sqlx::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
@@ -2019,10 +2019,8 @@ impl Depot for SqliteDepot {
                 .db(OP)?;
         match row {
             None => Ok(None),
-            Some((id, expires_at, last_used_at)) => Ok(Some(ApiTokenInfo {
+            Some((id, expires_at, last_used_at)) => Ok(Some(TokenInfo {
                 id: TokenId::parse(&id).db(OP)?,
-                kind: TokenKind::Access,
-                name: None,
                 expires_at: decode_ts(&expires_at, OP)?,
                 last_used_at: opt_ts(last_used_at, OP)?,
             })),

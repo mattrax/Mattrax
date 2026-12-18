@@ -322,7 +322,6 @@ pub struct ParsedToken {
 pub enum TokenPrefix {
     Access,
     Refresh,
-    Personal,
 }
 
 impl TokenPrefix {
@@ -330,7 +329,6 @@ impl TokenPrefix {
         match self {
             Self::Access => "at",
             Self::Refresh => "rt",
-            Self::Personal => "pat",
         }
     }
 
@@ -338,7 +336,6 @@ impl TokenPrefix {
         match value {
             "at" => Some(Self::Access),
             "rt" => Some(Self::Refresh),
-            "pat" => Some(Self::Personal),
             _ => None,
         }
     }

@@ -7,19 +7,16 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo, Sha256,
-    Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
+    Account, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
+    LoginId, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo, Sha256, Tenant,
+    TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
-    Body, Bytes, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With,
-    response,
+    Body, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-pub use mttx_config_schema::ResolvedConfig as ResolvedConfigType;
 
 pub mod access;
 pub use access::*;
@@ -226,34 +223,28 @@ pub struct Health {
     pub registration: Registration,
     /// Whether emailed sign-in codes are available.
     pub login: LoginMode,
+    /// Why the server is unhealthy. Absent when healthy.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
 }
 
-/// The server's state when a dependency is unavailable.
+/// An unhealthy [`Health`] report, sent with `503 Service Unavailable`.
+///
+/// Ruse identifies a response by its body type, so this transparent wrapper
+/// lets the endpoint declare the same JSON body for both `200` and `503`.
 #[derive(Debug, Serialize, Deserialize, Type)]
-pub struct Unhealthy {
-    /// Version of the running server.
-    pub version: Version,
-    /// State of the file storage.
-    pub storage: HealthStatus,
-    /// State of the metadata database.
-    pub depot: HealthStatus,
-    /// Who may create tenants.
-    pub registration: Registration,
-    /// Whether emailed sign-in codes are available.
-    pub login: LoginMode,
-    /// Why the server is unhealthy.
-    pub error: String,
-}
+#[serde(transparent)]
+pub struct HealthUnavailable(pub Health);
 
-impl HttpStatus for Unhealthy {
+impl HttpStatus for HealthUnavailable {
     const STATUS: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 }
 
-/// `GET /health`: report that the server, its storage and its depot are healthy.
+/// `GET /health`: report server health and the state of its dependencies.
 pub const GET_HEALTH: Endpoint<
     (),
     response::Ok<Health>,
-    response::Of<Unhealthy>,
+    response::Of<HealthUnavailable>,
     With<System, (Public,)>,
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
@@ -285,34 +276,6 @@ pub struct StartLoginResponse {
     pub login_id: LoginId,
     /// When the code stops working.
     pub expires_at: Timestamp,
-}
-
-/// Path addressing one sign-in attempt.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct LoginPath {
-    /// The sign-in attempt.
-    pub login_id: LoginId,
-}
-
-/// A sign-in code to verify.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct VerifyLoginRequest {
-    /// The code from the email.
-    pub code: String,
-}
-
-/// Request to refresh a session.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct RefreshRequest {
-    /// The session's refresh token.
-    pub refresh_token: String,
-}
-
-/// Request to end a session.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct LogoutRequest {
-    /// The session's refresh token.
-    pub refresh_token: String,
 }
 
 public_group!(Me, "Account", V1);
@@ -858,14 +821,6 @@ pub const DELETE_SECRET: Endpoint<
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The secret was deleted.")));
 
-/// Domain types used in requests and responses.
-pub use mttx_domain as domain;
-/// Input for endpoints without a request body.
-pub use ruse::NoPayload;
-/// Keep imports used by downstream crates explicit.
-#[allow(unused_imports)]
-use {Actor as _Actor, Bytes as _Bytes};
-
 // ---------------------------------------------------------------------------
 // Android device management admin DTOs and endpoints
 // ---------------------------------------------------------------------------
@@ -1209,8 +1164,6 @@ pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
     "Creates a single-use token that enrolls an Android device into the tenant. The response includes a link, QR code payload and provisioning extras that carry the token to the device. The token is only returned once.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The enrollment token and ways to deliver it.")));
-
-pub use android_dm_policy::{DeviceFacts, ManagementMode};
 
 // ---------------------------------------------------------------------------
 // OAuth 2.1 authorization server protocol

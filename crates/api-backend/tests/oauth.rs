@@ -346,7 +346,6 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let me = json(&body);
     assert_eq!(me["account"]["email"], "alice@example.com");
     assert_eq!(me["client_id"], client_id);
-    assert_eq!(me["token"]["kind"], "access");
     let (status, headers, _) = get_headers(
         &router,
         "/api/v1/tenants",

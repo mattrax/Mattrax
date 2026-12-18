@@ -38,14 +38,6 @@ pub use apple::{
     NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 
-/// Metadata about an API token.
-///
-/// The domain crate calls this record `TokenInfo`. PLAN.md refers to it as
-/// `ApiTokenInfo` in this crate's trait; the alias keeps both names usable
-/// without duplicating the record. `NewApiToken` in `mttx-domain` flattens
-/// this type and adds the one-time raw token string.
-pub type ApiTokenInfo = TokenInfo;
-
 /// A storage backend for Mattrax metadata.
 ///
 /// The trait is object-safe, so a backend can be shared as an `Arc<dyn Depot>`.
@@ -161,8 +153,8 @@ pub trait Depot: Send + Sync {
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<Caller>, Error>;
-    /// Token metadata for any kind, regardless of expiry or revocation.
-    async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error>;
+    /// Token metadata, regardless of expiry or revocation.
+    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
 
     // Secrets
     /// List secrets, newest version metadata per name. Deleted secrets are
@@ -1116,7 +1108,7 @@ pub enum SessionRefresh {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub email: Email,
-    pub session: Option<SessionId>,
+    pub session: SessionId,
     pub scopes: Vec<String>,
 }
 

@@ -11,7 +11,7 @@ use mttx_api::{
     DeploymentList, DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus,
     EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery,
     MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList, StartAppleApnsRequest,
-    StartAppleApnsResponse, TenantList, Unhealthy, UploadedPartInput,
+    StartAppleApnsResponse, TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -313,6 +313,9 @@ impl Client {
     }
 
     /// GET /health (no authentication).
+    ///
+    /// Returns the report for both `200` and `503`. When `error` is set the
+    /// server is unhealthy.
     pub async fn health(&mut self) -> Result<Health, Error> {
         let response = self
             .http
@@ -320,18 +323,15 @@ impl Client {
             .header("accept", "application/json")
             .send()
             .await?;
-        if response.status().is_success() {
-            return Ok(response.json::<Health>().await?);
-        }
         let status = response.status();
         let bytes = response.bytes().await?;
+        if status.is_success() {
+            return serde_json::from_slice::<Health>(&bytes).map_err(Error::Json);
+        }
         if status == StatusCode::SERVICE_UNAVAILABLE
-            && let Ok(unhealthy) = serde_json::from_slice::<Unhealthy>(&bytes)
+            && let Ok(health) = serde_json::from_slice::<Health>(&bytes)
         {
-            return Err(Error::Api(Box::new(ApiError {
-                status,
-                problem: Problem::new(status, "unhealthy", unhealthy.error),
-            })));
+            return Ok(health);
         }
         let problem = parse_problem_bytes(status, &bytes)?;
         Err(Error::Api(Box::new(ApiError { status, problem })))

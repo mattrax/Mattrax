@@ -803,53 +803,15 @@ pub struct Account {
     pub email: Email,
 }
 
-/// The kind of API token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum TokenKind {
-    /// A short-lived OAuth access token.
-    Access,
-    /// A personal token.
-    Personal,
-}
-
 /// An API token. The token itself is never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TokenInfo {
     /// The token's identifier.
     pub id: TokenId,
-    /// The kind of token.
-    pub kind: TokenKind,
-    /// Name given to the token.
-    pub name: Option<String>,
     /// When the token expires.
     pub expires_at: Timestamp,
     /// When the token was last used.
     pub last_used_at: Option<Timestamp>,
-}
-
-/// A freshly minted personal token. The token is shown once and never again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct NewApiToken {
-    #[serde(flatten)]
-    pub info: TokenInfo,
-    pub token: String,
-}
-
-/// A pair of session tokens.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TokenPair {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub access_expires_at: Timestamp,
-    pub refresh_expires_at: Timestamp,
-}
-
-/// A new signed-in session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct NewSession {
-    pub account: Account,
-    pub tokens: TokenPair,
 }
 
 /// An encrypted secret envelope.

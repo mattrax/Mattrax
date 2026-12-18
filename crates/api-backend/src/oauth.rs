@@ -1219,7 +1219,6 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
             .await
             .ok()
             .flatten(),
-        TokenPrefix::Personal => None,
     };
     let Some(session) = session else {
         return empty_no_store();

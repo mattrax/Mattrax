@@ -227,8 +227,6 @@ impl ApiState {
             .flatten()
             .unwrap_or_else(|| TokenInfo {
                 id: id.clone(),
-                kind: mttx_domain::TokenKind::Personal,
-                name: None,
                 expires_at: mttx_domain::Timestamp::now(),
                 last_used_at: None,
             })
@@ -270,14 +268,10 @@ impl ApiState {
             .await
             .map_err(internal)?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
-        let session = match (parsed.kind, caller.session) {
-            (TokenPrefix::Access, Some(session)) => Some(session),
-            (TokenPrefix::Personal, None) => None,
-            _ => return Err(unauthorized("invalid token kind")),
-        };
+        let session = caller.session;
         let info = self.token_info(&parsed.id).await;
-        let idp = self.session_idp(session.as_ref()).await;
-        Ok((caller.email, info, session, caller.scopes, idp))
+        let idp = self.session_idp(Some(&session)).await;
+        Ok((caller.email, info, Some(session), caller.scopes, idp))
     }
 
     pub(crate) async fn session_idp(&self, session_id: Option<&SessionId>) -> Option<String> {
