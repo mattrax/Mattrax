@@ -585,6 +585,8 @@ pub const UPLOAD_BLOB: Endpoint<
     (),
     With<Files, (Public,)>,
 > = Endpoint::put("uploadBlob", "/blobs/:token")
+    // Internal route for filesystem-backed presigned URLs, not part of the public API.
+    .annotate(OpenAPI::Exclude(true))
     .annotate(OpenAPI::Summary("Upload a file to a signed URL"))
     .annotate(OpenAPI::Description(
         "Receives a file or part uploaded to a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
@@ -594,6 +596,8 @@ pub const UPLOAD_BLOB: Endpoint<
 /// `GET /blobs/{token}`. Only used with filesystem storage.
 pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
     Endpoint::get("downloadBlob", "/blobs/:token")
+        // Internal route for filesystem-backed presigned URLs, not part of the public API.
+        .annotate(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Summary("Download a file from a signed URL"))
         .annotate(OpenAPI::Description(
             "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",

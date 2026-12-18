@@ -27,6 +27,8 @@ use crate::state::ApiState;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
     Group::<Enroll>::new()
+        // Internal to the enrollment approval screen, not part of the public API.
+        .annotate_endpoints(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Description("Enroll devices into a tenant."))
         .with(get_context(Arc::clone(&state)))
         .with(decide(state))

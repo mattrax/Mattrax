@@ -41,6 +41,8 @@ const PASSKEY_TTL_SECONDS: u64 = 300;
 
 pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
     Group::<AuthUi>::new()
+        // Internal to the first-party sign-in screens, not part of the public API.
+        .annotate_endpoints(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Description(
             "Endpoints used by the sign-in and consent screens. They authenticate with a browser session cookie.",
         ))

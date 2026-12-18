@@ -355,6 +355,8 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
 
 pub fn sso(state: Arc<ApiState>) -> Group<Sso> {
     Group::<Sso>::new()
+        // Internal to the first-party sign-in flow, not part of the public API.
+        .annotate_endpoints(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Description(
             "Sign in through a SAML or OpenID Connect identity provider.",
         ))
