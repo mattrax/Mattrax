@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use android_dm_policy::{
     Conditions, ManagementMode, PolicyDocument, PolicyPayload, PolicyPlatform, SettingValue,
 };
 use android_dm_protocol::{
-    CertificateId, Command, CommandId, CommandOutcome, ConfirmCertificateRequest,
+    CertificateId, Command, CommandAck, CommandId, CommandOutcome, ConfirmCertificateRequest,
     ConfirmCertificateResponse, DiscoveryDocument, EnrollmentCompleteRequest,
     EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
     EnrollmentStartResponse, ManifestChange, RenewCertificateRequest, RenewCertificateResponse,
@@ -752,6 +752,45 @@ fn declaration_state(snapshot: &Snapshot, id: &str) -> Option<DeclarationStatusS
         .cloned()
 }
 
+fn command_acks(server: &TestServer, id: &str) -> Vec<CommandAck> {
+    server
+        .sync_requests()
+        .into_iter()
+        .flat_map(|request| request.command_acks)
+        .filter(|ack| ack.id == CommandId::new(id))
+        .collect()
+}
+
+fn observe_received_ack_before_action(
+    platform: &FakePlatform,
+    server: &TestServer,
+    id: CommandId,
+    action: &'static str,
+) -> Arc<AtomicBool> {
+    let observed = Arc::new(AtomicBool::new(false));
+    let observed_hook = Arc::clone(&observed);
+    let server_state = Arc::clone(&server.state);
+    let ack_id = id.clone();
+    platform.set_device_action_hook(move |invoked| {
+        if invoked != action {
+            return;
+        }
+        let state = server_state.lock().expect("server state");
+        let seen = state.requests.iter().any(|request| {
+            request.path == "/mdm/v1/sync"
+                && serde_json::from_slice::<SyncRequest>(&request.body)
+                    .ok()
+                    .is_some_and(|sync| {
+                        sync.command_acks
+                            .iter()
+                            .any(|ack| ack.id == ack_id && ack.outcome == CommandOutcome::Received)
+                    })
+        });
+        observed_hook.store(seen, Ordering::SeqCst);
+    });
+    observed
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1150,6 +1189,246 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
             .any(|request| request.path == "/mdm/v1/unenroll/report")
     );
     assert_eq!(server.state().unenroll_report_count, 1);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn server_restart_acknowledges_before_reboot_and_completes() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-restart",
+        ManagementMode::DeviceOwner,
+    );
+    let id = CommandId::new("cmd-restart-1");
+    let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "reboot");
+
+    server.queue_command(Command::Restart { id: id.clone() });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    assert!(snapshot.enrolled);
+    assert!(
+        observed.load(Ordering::SeqCst),
+        "Received ack must reach the server before reboot"
+    );
+    assert!(platform.operations().contains(&"device_reboot".to_owned()));
+    let acks = command_acks(&server, id.as_str());
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Received)
+    );
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Completed)
+    );
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn server_lock_acknowledges_before_lock_and_completes() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-lock",
+        ManagementMode::DeviceOwner,
+    );
+    let id = CommandId::new("cmd-lock-1");
+    let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "lock");
+
+    server.queue_command(Command::Lock { id: id.clone() });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    assert!(observed.load(Ordering::SeqCst));
+    assert!(platform.operations().contains(&"device_lock".to_owned()));
+    let acks = command_acks(&server, id.as_str());
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Received)
+    );
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Completed)
+    );
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn work_profile_restart_is_unsupported_and_lock_works() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::WorkProfile);
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-work-profile-actions",
+        ManagementMode::WorkProfile,
+    );
+
+    let restart_id = CommandId::new("cmd-wp-restart");
+    server.queue_command(Command::Restart {
+        id: restart_id.clone(),
+    });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    assert!(snapshot.enrolled);
+    assert!(!platform.operations().iter().any(|op| op == "device_reboot"));
+    let acks = command_acks(&server, restart_id.as_str());
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0].outcome, CommandOutcome::Unsupported);
+    assert_eq!(
+        acks[0].detail.as_deref(),
+        Some("restart_requires_device_owner")
+    );
+
+    let lock_id = CommandId::new("cmd-wp-lock");
+    server.queue_command(Command::Lock {
+        id: lock_id.clone(),
+    });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    assert!(platform.operations().contains(&"device_lock".to_owned()));
+    let acks = command_acks(&server, lock_id.as_str());
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Completed)
+    );
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn server_wipe_acknowledges_before_wipe_and_reports_unenroll() {
+    let server = TestServer::new();
+    let (manifest, declarations) =
+        compile_single(serde_json::json!({"cameraDisabled": true}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-wipe",
+        ManagementMode::DeviceOwner,
+    );
+    assert_eq!(platform.applied_settings().len(), 1);
+    let id = CommandId::new("cmd-wipe-1");
+    let observed = observe_received_ack_before_action(&platform, &server, id.clone(), "wipe");
+
+    server.queue_command(Command::Wipe { id: id.clone() });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(!snapshot.enrolled);
+    assert!(platform.applied_settings().is_empty());
+    assert_eq!(platform.key_count(), 0);
+    assert!(
+        observed.load(Ordering::SeqCst),
+        "Received ack must reach the server before wipe"
+    );
+    assert_eq!(server.state().unenroll_report_count, 1);
+    assert!(
+        command_acks(&server, id.as_str())
+            .iter()
+            .any(|ack| ack.outcome == CommandOutcome::Received)
+    );
+    let operations = platform.operations();
+    let wipe_pos = operations
+        .iter()
+        .position(|op| op == "device_wipe")
+        .expect("wipe");
+    let release_pos = operations
+        .iter()
+        .position(|op| op.starts_with("release:"))
+        .expect("release");
+    let delete_pos = operations
+        .iter()
+        .position(|op| op.starts_with("key_delete:"))
+        .expect("delete");
+    assert!(
+        release_pos < wipe_pos,
+        "release before wipe: {operations:?}"
+    );
+    assert!(delete_pos < wipe_pos, "delete before wipe: {operations:?}");
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn work_profile_wipe_removes_profile_and_unenrolls() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::WorkProfile);
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-wp-wipe",
+        ManagementMode::WorkProfile,
+    );
+    server.queue_command(Command::Wipe {
+        id: CommandId::new("cmd-wp-wipe"),
+    });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(!snapshot.enrolled);
+    assert!(platform.operations().contains(&"device_wipe".to_owned()));
+    assert_eq!(server.state().unenroll_report_count, 1);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn device_action_failure_is_acknowledged_failed() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-action-failure",
+        ManagementMode::DeviceOwner,
+    );
+    platform.fail_device_action("lock", "lock_rejected");
+    let id = CommandId::new("cmd-lock-failure");
+    server.queue_command(Command::Lock { id: id.clone() });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(snapshot.enrolled);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    let acks = command_acks(&server, id.as_str());
+    assert!(
+        acks.iter()
+            .any(|ack| ack.outcome == CommandOutcome::Received)
+    );
+    let failed = acks
+        .iter()
+        .find(|ack| ack.outcome == CommandOutcome::Failed)
+        .expect("failed ack");
+    assert_eq!(failed.detail.as_deref(), Some("lock_rejected"));
     engine.stop().expect("stop");
 }
 

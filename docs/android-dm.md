@@ -103,7 +103,7 @@ server also serves the discovery document for publicly trusted TLS setups.
 | --- | --- | --- | --- |
 | `sync` | yes | yes | Wakes the device through the SSE wake channel; completes on the next sync check-in. |
 | `restart` | yes | no | Queues `DevicePolicyManager.reboot`. |
-| `lock` | yes | no | Queues `DevicePolicyManager.lockNow`. `message` and `phone_number` are rejected on Android. |
+| `lock` | yes | yes | Queues `DevicePolicyManager.lockNow`. `message` and `phone_number` are rejected on Android. |
 | `wipe` | yes | yes | Queues `wipeData`. On a device owner it factory resets the device; on a work profile it removes the work profile, which is effectively an unenroll. |
 | `unenroll` | yes | yes | Removes Mattrax management from the device. |
 | `shutdown` | no | no | Unsupported on Android. |

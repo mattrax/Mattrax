@@ -1018,10 +1018,22 @@ async fn admin_enrollment_uses_merged_endpoint_and_config() {
 }
 
 async fn enroll_android_device(state: &ApiState, tenant: &TenantId) -> String {
+    enroll_android_device_in_mode(
+        state,
+        tenant,
+        android_dm_policy::ManagementMode::DeviceOwner,
+    )
+    .await
+}
+
+async fn enroll_android_device_in_mode(
+    state: &ApiState,
+    tenant: &TenantId,
+    mode: android_dm_policy::ManagementMode,
+) -> String {
     let now = Timestamp::now();
     let session_id = android_dm_protocol::EnrollmentSessionId::generate();
     let csr = format!("csr-{session_id}");
-    let mode = android_dm_policy::ManagementMode::DeviceOwner;
     state
         .depot
         .enrollment_session_create(mttx_depot::NewEnrollmentSession {
@@ -1421,4 +1433,58 @@ async fn android_device_actions_capabilities_queue_and_delete() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn android_work_profile_actions_allow_lock_and_wipe_not_restart() {
+    let (state, tenant) = setup().await;
+    let device_id = enroll_android_device_in_mode(
+        &state,
+        &tenant,
+        android_dm_policy::ManagementMode::WorkProfile,
+    )
+    .await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&state, &owner, "devices:read devices:manage").await;
+    let router = mttx_api_backend::router(Arc::clone(&state));
+    let device_path = format!("/tenants/{tenant}/devices/{device_id}");
+    let actions_path = format!("{device_path}/actions");
+
+    let (status, body) = admin_call(&router, Method::GET, &device_path, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        detail.available_actions,
+        vec![
+            mttx_api::DeviceActionKind::Sync,
+            mttx_api::DeviceActionKind::Lock,
+            mttx_api::DeviceActionKind::Wipe,
+            mttx_api::DeviceActionKind::Unenroll,
+        ]
+    );
+
+    let (status, _) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"restart"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"lock"}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
 }

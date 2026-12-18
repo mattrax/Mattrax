@@ -81,6 +81,24 @@ impl JniPlatform {
         })
     }
 
+    fn call_action(&self, method: &'static JNIStr) -> Result<(), PlatformError> {
+        let raw = self.call_no_arg(method, jni_sig!("()Ljava/lang/String;"))?;
+        let parsed: ActionResult =
+            serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))?;
+        if parsed.ok {
+            Ok(())
+        } else {
+            Err(PlatformError::new(
+                parsed
+                    .code
+                    .unwrap_or_else(|| "device_action_failed".to_owned()),
+                parsed
+                    .message
+                    .unwrap_or_else(|| "platform action failed".to_owned()),
+            ))
+        }
+    }
+
     fn call_str_arg(
         &self,
         method: &'static JNIStr,
@@ -178,6 +196,15 @@ struct GenerateResponse {
 #[derive(Deserialize)]
 struct DnsResponse {
     records: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ActionResult {
+    ok: bool,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -278,6 +305,18 @@ impl Platform for JniPlatform {
     async fn device_info(&self) -> Result<DeviceInfo, PlatformError> {
         let raw = self.call_no_arg(jni_str!("deviceInfo"), jni_sig!("()Ljava/lang/String;"))?;
         serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+    }
+
+    async fn device_reboot(&self) -> Result<(), PlatformError> {
+        self.call_action(jni_str!("deviceReboot"))
+    }
+
+    async fn device_lock(&self) -> Result<(), PlatformError> {
+        self.call_action(jni_str!("deviceLock"))
+    }
+
+    async fn device_wipe(&self) -> Result<(), PlatformError> {
+        self.call_action(jni_str!("deviceWipe"))
     }
 
     async fn schedule(&self, work: &ScheduledWork) -> Result<(), PlatformError> {

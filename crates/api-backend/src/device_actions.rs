@@ -91,8 +91,8 @@ pub fn available_actions(caps: &ActionCapabilities) -> Vec<DeviceActionKind> {
             actions.push(K::Sync);
             if caps.mode == Some(DeviceMode::DeviceOwner) {
                 actions.push(K::Restart);
-                actions.push(K::Lock);
             }
+            actions.push(K::Lock);
             actions.push(K::Wipe);
             actions.push(K::Unenroll);
         }
@@ -161,9 +161,7 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
             DeviceActionKind::Shutdown => {
                 "Android devices do not support shutdown actions".to_owned()
             }
-            DeviceActionKind::Restart | DeviceActionKind::Lock
-                if caps.mode == Some(DeviceMode::WorkProfile) =>
-            {
+            DeviceActionKind::Restart if caps.mode == Some(DeviceMode::WorkProfile) => {
                 format!(
                     "Android work profile devices do not support {} actions",
                     kind.as_str()

@@ -44,8 +44,8 @@ use crate::model::{
 };
 use crate::platform::{
     DpmCommand, DpmReleaseCommand, DpmScope, GoogleAdapterRequest, GoogleAdapterResult, KeyBacking,
-    NetworkState, Notification, PackageInstallRequest, PackageInstallResult, PackageProvider,
-    Platform, ProvisioningRequest, ProvisioningResult, ScheduledWork,
+    ManagementRole, NetworkState, Notification, PackageInstallRequest, PackageInstallResult,
+    PackageProvider, Platform, ProvisioningRequest, ProvisioningResult, ScheduledWork,
 };
 use crate::store::Store;
 
@@ -53,6 +53,12 @@ const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 60;
 const RENEWAL_NUMERATOR: i64 = 2;
 const RENEWAL_DENOMINATOR: i64 = 3;
 const USER_UNENROLL_DISABLED_SETTING: &str = "management.userUnenrollDisabled";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceActionCommand {
+    Restart,
+    Lock,
+}
 
 fn user_unenroll_allowed(management_values: &BTreeMap<String, SettingValue>) -> bool {
     !matches!(
@@ -815,25 +821,21 @@ impl Inner {
         if let Some(command) = response.commands.first() {
             match command {
                 Command::Unenroll { .. } => {
-                    self.execute_server_unenroll(command, false).await;
+                    self.execute_server_unenroll(command).await;
                     return Ok(());
                 }
                 Command::Wipe { .. } => {
-                    self.execute_server_unenroll(command, true).await;
+                    self.execute_server_wipe(command).await;
                     return Ok(());
                 }
-                Command::Restart { .. } | Command::Lock { .. } => {
-                    // Restart and lock execution are implemented by the Android
-                    // engine update; report them unsupported until then.
-                    let ack = CommandAck {
-                        id: command.id().clone(),
-                        outcome: CommandOutcome::Unsupported,
-                        detail: Some("unsupported_command".to_owned()),
-                    };
-                    let _ = self.update_state(|state| {
-                        state.pending_command_acks.push(ack.clone());
-                    });
-                    let _ = self.send_sync_acks(vec![ack]).await;
+                Command::Restart { .. } => {
+                    self.execute_device_action(command, DeviceActionCommand::Restart)
+                        .await;
+                    return Ok(());
+                }
+                Command::Lock { .. } => {
+                    self.execute_device_action(command, DeviceActionCommand::Lock)
+                        .await;
                     return Ok(());
                 }
             }
@@ -1811,48 +1813,153 @@ impl Inner {
     // Unenroll
     // -------------------------------------------------------------------
 
-    async fn execute_server_unenroll(&self, command: &Command, factory_reset: bool) {
-        let command_id = command.id().clone();
-        // 1. Acknowledge receipt before destructive cleanup.
+    async fn acknowledge_command(
+        &self,
+        command: &Command,
+        outcome: CommandOutcome,
+        detail: Option<String>,
+    ) {
+        let received = outcome == CommandOutcome::Received;
         let ack = CommandAck {
-            id: command_id.clone(),
-            outcome: CommandOutcome::Received,
-            detail: None,
+            id: command.id().clone(),
+            outcome,
+            detail,
         };
         let _ = self.update_state(|state| {
-            state.pending_command = Some(command.clone());
+            if received {
+                state.pending_command = Some(command.clone());
+            }
             state.pending_command_acks.push(ack.clone());
         });
         let _ = self.send_sync_acks(vec![ack]).await;
+    }
+
+    async fn execute_server_unenroll(&self, command: &Command) {
+        // 1. Acknowledge receipt before destructive cleanup.
+        self.acknowledge_command(command, CommandOutcome::Received, None)
+            .await;
 
         // 2. Release managed settings.
         let _ = self.release_all_settings().await;
 
         // 3. Report completion while the certificate is still usable.
-        let enrollment = self.state_clone().ok().and_then(|state| state.enrollment);
-        if let Some(enrollment) = &enrollment {
-            let reason = if factory_reset {
-                Some("server_command_factory_reset".to_owned())
-            } else {
-                Some("server_command".to_owned())
-            };
-            let report = UnenrollReportRequest { reason };
-            if let Ok(root) = enrollment_root(enrollment) {
-                let identity = Some((
-                    enrollment.key_alias.clone(),
-                    enrollment.certificate_chain_pem.clone(),
-                ));
-                let url = join_mdm(&enrollment.server_url, "/unenroll/report");
-                let _: Result<UnenrollResponse, EngineError> =
-                    http_post_json(self, &url, root, identity, &report).await;
-            }
-        }
+        self.report_unenroll("server_command").await;
 
         // 4. Clear local state before deleting the key.
+        self.clear_local_and_delete_keys().await;
+        self.notify_unmanaged().await;
+    }
+
+    async fn execute_server_wipe(&self, command: &Command) {
+        let role = match self.platform.management_role().await {
+            Ok(role) => role,
+            Err(error) => {
+                self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
+                    .await;
+                return;
+            }
+        };
+        if role == ManagementRole::None {
+            self.acknowledge_command(
+                command,
+                CommandOutcome::Unsupported,
+                Some("unsupported_management_role".to_owned()),
+            )
+            .await;
+            return;
+        }
+
+        // 1. Acknowledge receipt before the destructive wipe.
+        self.acknowledge_command(command, CommandOutcome::Received, None)
+            .await;
+
+        // 2. Release managed settings.
+        let _ = self.release_all_settings().await;
+
+        // 3. Report completion while the certificate is still usable.
+        self.report_unenroll("server_command_factory_reset").await;
+
+        // 4. Clear local state before deleting the key.
+        self.clear_local_and_delete_keys().await;
+        self.notify_unmanaged().await;
+
+        // 5. Wipe only after the server has been informed. In work-profile
+        // mode this removes the profile, which is effectively an unenroll.
+        let _ = self.platform.device_wipe().await;
+    }
+
+    async fn execute_device_action(&self, command: &Command, action: DeviceActionCommand) {
+        let role = match self.platform.management_role().await {
+            Ok(role) => role,
+            Err(error) => {
+                self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
+                    .await;
+                return;
+            }
+        };
+        let allowed = match action {
+            DeviceActionCommand::Restart => role == ManagementRole::DeviceOwner,
+            DeviceActionCommand::Lock => role != ManagementRole::None,
+        };
+        if !allowed {
+            let detail = match action {
+                DeviceActionCommand::Restart => "restart_requires_device_owner",
+                DeviceActionCommand::Lock => "unsupported_management_role",
+            };
+            self.acknowledge_command(
+                command,
+                CommandOutcome::Unsupported,
+                Some(detail.to_owned()),
+            )
+            .await;
+            return;
+        }
+
+        // Acknowledge receipt before the device action is executed.
+        self.acknowledge_command(command, CommandOutcome::Received, None)
+            .await;
+        let result = match action {
+            DeviceActionCommand::Restart => self.platform.device_reboot().await,
+            DeviceActionCommand::Lock => self.platform.device_lock().await,
+        };
+        match result {
+            Ok(()) => {
+                self.acknowledge_command(command, CommandOutcome::Completed, None)
+                    .await;
+            }
+            Err(error) => {
+                self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
+                    .await;
+            }
+        }
+    }
+
+    async fn report_unenroll(&self, reason: &str) {
+        let enrollment = self.state_clone().ok().and_then(|state| state.enrollment);
+        if let Some(enrollment) = &enrollment
+            && let Ok(root) = enrollment_root(enrollment)
+        {
+            let identity = Some((
+                enrollment.key_alias.clone(),
+                enrollment.certificate_chain_pem.clone(),
+            ));
+            let url = join_mdm(&enrollment.server_url, "/unenroll/report");
+            let report = UnenrollReportRequest {
+                reason: Some(reason.to_owned()),
+            };
+            let _: Result<UnenrollResponse, EngineError> =
+                http_post_json(self, &url, root, identity, &report).await;
+        }
+    }
+
+    async fn clear_local_and_delete_keys(&self) {
         let key_aliases = self.clear_local_enrollment().await;
         for alias in key_aliases {
             let _ = self.platform.keystore_delete(&alias).await;
         }
+    }
+
+    async fn notify_unmanaged(&self) {
         let _ = self
             .platform
             .notify(&Notification {
