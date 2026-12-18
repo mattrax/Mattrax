@@ -1,501 +1,12 @@
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+#![allow(clippy::unwrap_used)]
 
-use async_trait::async_trait;
+mod support;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use services_api::*;
 use services_backend::*;
-
-#[derive(Clone)]
-struct TestClock {
-    now: Arc<AtomicI64>,
-}
-
-impl TestClock {
-    fn new(now: i64) -> Self {
-        Self {
-            now: Arc::new(AtomicI64::new(now)),
-        }
-    }
-
-    fn advance(&self, seconds: i64) {
-        self.now.fetch_add(seconds, Ordering::SeqCst);
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> i64 {
-        self.now.load(Ordering::SeqCst)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SentEmail {
-    to: String,
-    code: String,
-    tenant_name: String,
-    verification_url: String,
-}
-
-#[derive(Clone)]
-struct TestEmail {
-    inner: Arc<TestEmailInner>,
-}
-
-struct TestEmailInner {
-    sent: Mutex<Vec<SentEmail>>,
-    fail: AtomicBool,
-}
-
-impl TestEmail {
-    fn new() -> Self {
-        Self {
-            inner: Arc::new(TestEmailInner {
-                sent: Mutex::new(Vec::new()),
-                fail: AtomicBool::new(false),
-            }),
-        }
-    }
-
-    fn set_fail(&self, fail: bool) {
-        self.inner.fail.store(fail, Ordering::SeqCst);
-    }
-
-    fn sent(&self) -> Vec<SentEmail> {
-        self.inner.sent.lock().expect("email lock").clone()
-    }
-
-    fn latest(&self) -> Option<SentEmail> {
-        self.inner.sent.lock().expect("email lock").last().cloned()
-    }
-}
-
-#[async_trait(?Send)]
-impl EmailSender for TestEmail {
-    async fn send_code(
-        &self,
-        to: &str,
-        code: &str,
-        tenant_name: &str,
-        verification_url: &str,
-    ) -> Result<(), String> {
-        if self.inner.fail.load(Ordering::SeqCst) {
-            return Err("email failed".into());
-        }
-        self.inner.sent.lock().expect("email lock").push(SentEmail {
-            to: to.to_string(),
-            code: code.to_string(),
-            tenant_name: tenant_name.to_string(),
-            verification_url: verification_url.to_string(),
-        });
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-struct TestTurnstile {
-    allow: Arc<AtomicBool>,
-    fail: Arc<AtomicBool>,
-    calls: Arc<AtomicUsize>,
-}
-
-impl TestTurnstile {
-    fn new() -> Self {
-        Self {
-            allow: Arc::new(AtomicBool::new(true)),
-            fail: Arc::new(AtomicBool::new(false)),
-            calls: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    fn set_allow(&self, allow: bool) {
-        self.allow.store(allow, Ordering::SeqCst);
-    }
-
-    fn set_fail(&self, fail: bool) {
-        self.fail.store(fail, Ordering::SeqCst);
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait(?Send)]
-impl Turnstile for TestTurnstile {
-    async fn verify(&self, _token: &str, _remote_ip: Option<&str>) -> Result<bool, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.fail.load(Ordering::SeqCst) {
-            return Err("turnstile unavailable".into());
-        }
-        Ok(self.allow.load(Ordering::SeqCst))
-    }
-}
-
-#[derive(Clone)]
-struct TestSigner {
-    inner: Arc<TestSignerInner>,
-}
-
-struct TestSignerInner {
-    calls: AtomicUsize,
-    fail: AtomicBool,
-    chain: String,
-    signature: Vec<u8>,
-}
-
-impl TestSigner {
-    fn new() -> Self {
-        Self::with_chain(
-            "-----BEGIN CERTIFICATE-----\nVkVORE9S\n-----END CERTIFICATE-----".to_string(),
-        )
-    }
-
-    fn with_chain(chain: String) -> Self {
-        Self {
-            inner: Arc::new(TestSignerInner {
-                calls: AtomicUsize::new(0),
-                fail: AtomicBool::new(false),
-                chain,
-                signature: vec![1, 2, 3, 4, 5],
-            }),
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.inner.calls.load(Ordering::SeqCst)
-    }
-
-    fn set_fail(&self, fail: bool) {
-        self.inner.fail.store(fail, Ordering::SeqCst);
-    }
-
-    fn chain(&self) -> &str {
-        &self.inner.chain
-    }
-
-    fn signature(&self) -> &[u8] {
-        &self.inner.signature
-    }
-}
-
-impl VendorSigner for TestSigner {
-    fn chain_pem(&self) -> Result<String, String> {
-        if self.inner.fail.load(Ordering::SeqCst) {
-            return Err("chain unavailable".into());
-        }
-        Ok(self.inner.chain.clone())
-    }
-
-    fn sign_csr(&self, _csr_der: &[u8]) -> Result<Vec<u8>, String> {
-        self.inner.calls.fetch_add(1, Ordering::SeqCst);
-        if self.inner.fail.load(Ordering::SeqCst) {
-            return Err("signing failed".into());
-        }
-        Ok(self.inner.signature.clone())
-    }
-}
-
-#[derive(Default)]
-struct FakeState {
-    links: std::collections::HashMap<String, LinkRecord>,
-    codes: Vec<CodeRecord>,
-    sessions: std::collections::HashMap<String, SessionRecord>,
-    rate: std::collections::HashMap<String, Vec<i64>>,
-}
-
-#[derive(Clone)]
-struct TestStore {
-    state: Arc<Mutex<FakeState>>,
-}
-
-impl TestStore {
-    fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(FakeState::default())),
-        }
-    }
-
-    fn link(&self, id: &str) -> Option<LinkRecord> {
-        self.state
-            .lock()
-            .expect("store lock")
-            .links
-            .get(id)
-            .cloned()
-    }
-
-    fn codes(&self) -> Vec<CodeRecord> {
-        self.state.lock().expect("store lock").codes.clone()
-    }
-
-    fn session_count(&self) -> usize {
-        self.state.lock().expect("store lock").sessions.len()
-    }
-}
-
-#[async_trait(?Send)]
-impl ApnsLinkStore for TestStore {
-    async fn link_create(&self, link: NewLink) -> StoreResult<()> {
-        self.state.lock().expect("store lock").links.insert(
-            link.id.clone(),
-            LinkRecord {
-                id: link.id,
-                csr_der: link.csr_der,
-                csr_sha256: link.csr_sha256,
-                tenant_name: link.tenant_name,
-                server_origin: link.server_origin,
-                poll_token_hash: link.poll_token_hash,
-                state: link.state,
-                plist: None,
-                verified_email: None,
-                created_at: link.created_at,
-                expires_at: link.expires_at,
-                signed_at: None,
-            },
-        );
-        Ok(())
-    }
-
-    async fn link_get(&self, id: &str) -> StoreResult<Option<LinkRecord>> {
-        Ok(self.link(id))
-    }
-
-    async fn link_set_state(
-        &self,
-        id: &str,
-        state: &str,
-        plist: Option<&[u8]>,
-        now: i64,
-    ) -> StoreResult<()> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        if let Some(link) = state_guard.links.get_mut(id) {
-            link.state = state.to_string();
-            if let Some(plist) = plist {
-                link.plist = Some(plist.to_vec());
-            }
-            if state == LINK_STATE_SIGNED {
-                link.signed_at = Some(now);
-            }
-        }
-        Ok(())
-    }
-
-    async fn link_set_verified_email(&self, id: &str, email: &str) -> StoreResult<()> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        if let Some(link) = state_guard.links.get_mut(id) {
-            link.verified_email = Some(email.to_string());
-        }
-        Ok(())
-    }
-
-    async fn code_create(&self, code: NewCode) -> StoreResult<()> {
-        self.state
-            .lock()
-            .expect("store lock")
-            .codes
-            .push(CodeRecord {
-                id: code.id,
-                link_id: code.link_id,
-                email: code.email,
-                code_hash: code.code_hash,
-                attempts: 0,
-                created_at: code.created_at,
-                expires_at: code.expires_at,
-                consumed_at: None,
-            });
-        Ok(())
-    }
-
-    async fn code_invalidate(&self, link_id: &str, email: &str, now: i64) -> StoreResult<()> {
-        for code in &mut self.state.lock().expect("store lock").codes {
-            if code.link_id == link_id && code.email == email && code.consumed_at.is_none() {
-                code.consumed_at = Some(now);
-            }
-        }
-        Ok(())
-    }
-
-    async fn code_verify(
-        &self,
-        link_id: &str,
-        email: &str,
-        code_hash: &str,
-        now: i64,
-    ) -> StoreResult<VerifyOutcome> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        let Some(index) = state_guard
-            .codes
-            .iter()
-            .enumerate()
-            .filter(|(_, code)| {
-                code.link_id == link_id && code.email == email && code.consumed_at.is_none()
-            })
-            .max_by_key(|(_, code)| (code.created_at, code.id.clone()))
-            .map(|(index, _)| index)
-        else {
-            return Ok(VerifyOutcome::Gone);
-        };
-        let code = &mut state_guard.codes[index];
-        if now >= code.expires_at || code.attempts >= MAX_CODE_ATTEMPTS {
-            return Ok(VerifyOutcome::Gone);
-        }
-        if constant_time_eq(code.code_hash.as_bytes(), code_hash.as_bytes()) {
-            code.consumed_at = Some(now);
-            Ok(VerifyOutcome::Ok)
-        } else {
-            code.attempts += 1;
-            let attempts_left = MAX_CODE_ATTEMPTS.saturating_sub(code.attempts);
-            Ok(VerifyOutcome::Wrong { attempts_left })
-        }
-    }
-
-    async fn session_create(&self, session: NewSession) -> StoreResult<()> {
-        self.state.lock().expect("store lock").sessions.insert(
-            session.token_hash.clone(),
-            SessionRecord {
-                token_hash: session.token_hash,
-                link_id: session.link_id,
-                email: session.email,
-                created_at: session.created_at,
-                expires_at: session.expires_at,
-            },
-        );
-        Ok(())
-    }
-
-    async fn session_get(&self, token_hash: &str) -> StoreResult<Option<SessionRecord>> {
-        Ok(self
-            .state
-            .lock()
-            .expect("store lock")
-            .sessions
-            .get(token_hash)
-            .cloned())
-    }
-
-    async fn rate_limit_hit(
-        &self,
-        key: &str,
-        limit: u32,
-        window_seconds: i64,
-        now: i64,
-    ) -> StoreResult<bool> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        let hits = state_guard.rate.entry(key.to_string()).or_default();
-        let cutoff = now - window_seconds;
-        hits.retain(|hit| *hit > cutoff);
-        if hits.len() as u32 >= limit {
-            Ok(false)
-        } else {
-            hits.push(now);
-            Ok(true)
-        }
-    }
-}
-
-struct Harness {
-    service: ApnsService<TestStore, TestClock, TestEmail, TestTurnstile, TestSigner>,
-    store: TestStore,
-    clock: TestClock,
-    email: TestEmail,
-    turnstile: TestTurnstile,
-    signer: TestSigner,
-}
-
-const START_TIME: i64 = 1_800_000_000;
-const TEST_IP: &str = "203.0.113.10";
-
-fn harness() -> Harness {
-    let store = TestStore::new();
-    let clock = TestClock::new(START_TIME);
-    let email = TestEmail::new();
-    let turnstile = TestTurnstile::new();
-    let signer = TestSigner::new();
-    let service = ApnsService::new(
-        store.clone(),
-        clock.clone(),
-        email.clone(),
-        turnstile.clone(),
-        signer.clone(),
-        "https://services.example/",
-    );
-    Harness {
-        service,
-        store,
-        clock,
-        email,
-        turnstile,
-        signer,
-    }
-}
-
-fn test_csr_der() -> &'static [u8] {
-    static CSR: OnceLock<Vec<u8>> = OnceLock::new();
-    CSR.get_or_init(|| {
-        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("generate key");
-        apple_certs::generate_csr(&key, Some("Mattrax Test"), None).expect("generate csr")
-    })
-}
-
-fn create_request() -> CreateLinkRequest {
-    CreateLinkRequest {
-        csr_der: STANDARD.encode(test_csr_der()),
-        tenant_name: "Acme School".into(),
-        server_origin: "https://mdm.acme.example".into(),
-    }
-}
-
-async fn create_link(h: &Harness) -> CreateLinkResponse {
-    h.service
-        .create_link(&create_request(), Some(TEST_IP))
-        .await
-        .expect("create link")
-}
-
-async fn send_email(
-    h: &Harness,
-    link_id: &str,
-    email: &str,
-) -> Result<SendEmailResponse, ServiceError> {
-    h.turnstile.set_allow(true);
-    h.service
-        .send_email(
-            link_id,
-            &SendEmailRequest {
-                email: email.to_string(),
-                turnstile_token: "turnstile-ok".into(),
-            },
-            Some(TEST_IP),
-        )
-        .await
-}
-
-async fn send_and_code(h: &Harness, link_id: &str, email: &str) -> String {
-    send_email(h, link_id, email).await.expect("send email");
-    h.email.latest().expect("sent email").code
-}
-
-async fn verify(
-    h: &Harness,
-    link_id: &str,
-    email: &str,
-    code: &str,
-) -> Result<VerifyCodeResponse, ServiceError> {
-    h.turnstile.set_allow(true);
-    h.service
-        .verify_code(
-            link_id,
-            &VerifyCodeRequest {
-                email: email.to_string(),
-                code: code.to_string(),
-                turnstile_token: "turnstile-ok".into(),
-            },
-            Some(TEST_IP),
-        )
-        .await
-}
+use support::*;
 
 #[tokio::test]
 async fn create_link_validates_and_stores_only_token_hashes() {
@@ -911,37 +422,19 @@ async fn approve_signs_once_and_status_requires_poll_token() {
     assert_eq!(h.signer.calls(), 0);
 
     let err = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: String::new(),
-            },
-        )
+        .approve(&link.link_id, "")
         .await
         .expect_err("missing session");
     assert_eq!(err.status, 401);
     let err = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: "not-a-session".into(),
-            },
-        )
+        .approve(&link.link_id, "not-a-session")
         .await
         .expect_err("bad session");
     assert_eq!(err.status, 401);
     assert_eq!(h.signer.calls(), 0);
 
     let approved = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: session.session_token.clone(),
-            },
-        )
+        .approve(&link.link_id, &session.session_token)
         .await
         .expect("approve");
     assert_eq!(approved.state, LINK_STATE_SIGNED);
@@ -957,13 +450,7 @@ async fn approve_signs_once_and_status_requires_poll_token() {
     assert_eq!(stored.plist.as_deref(), Some(expected_plist.as_slice()));
 
     let again = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: session.session_token.clone(),
-            },
-        )
+        .approve(&link.link_id, &session.session_token)
         .await
         .expect("approve idempotent");
     assert_eq!(again.state, LINK_STATE_SIGNED);
@@ -999,13 +486,7 @@ async fn approve_checks_session_link_and_expiry() {
         .expect("verified");
 
     let err = h
-        .service
-        .approve(
-            &other.link_id,
-            &ApproveRequest {
-                session_token: session.session_token.clone(),
-            },
-        )
+        .approve(&other.link_id, &session.session_token)
         .await
         .expect_err("session for other link");
     assert_eq!(err.status, 401);
@@ -1013,13 +494,7 @@ async fn approve_checks_session_link_and_expiry() {
 
     h.clock.advance(SESSION_TTL_SECONDS);
     let err = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: session.session_token,
-            },
-        )
+        .approve(&link.link_id, &session.session_token)
         .await
         .expect_err("expired session");
     assert_eq!(err.status, 401);
@@ -1040,13 +515,7 @@ async fn approve_rejects_expired_link_with_valid_session() {
     assert!(h.clock.now() >= link.expires_at);
 
     let err = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: session.session_token,
-            },
-        )
+        .approve(&link.link_id, &session.session_token)
         .await
         .expect_err("expired link");
     assert_eq!(err.status, 410);
@@ -1108,13 +577,7 @@ async fn approve_propagates_signer_failure_without_signing() {
         .expect("verified");
     h.signer.set_fail(true);
     let err = h
-        .service
-        .approve(
-            &link.link_id,
-            &ApproveRequest {
-                session_token: session.session_token,
-            },
-        )
+        .approve(&link.link_id, &session.session_token)
         .await
         .expect_err("signing failure");
     assert_eq!(err.status, 502);
@@ -1123,23 +586,6 @@ async fn approve_propagates_signer_failure_without_signing() {
         h.store.link(&link.link_id).expect("link").state,
         LINK_STATE_PENDING
     );
-}
-
-fn valid_vendor_chain() -> String {
-    static CHAIN: OnceLock<String> = OnceLock::new();
-    CHAIN
-        .get_or_init(|| {
-            let key = apple_certs::PrivateKey::generate_rsa_2048().expect("generate key");
-            let cert = apple_certs::Certificate::self_signed_ca(
-                &key,
-                "Mattrax Test Vendor",
-                1_700_000_000,
-                1_900_000_000,
-            )
-            .expect("self signed cert");
-            apple_certs::apple_push_certificate_chain(&cert.to_pem()).expect("chain")
-        })
-        .clone()
 }
 
 #[tokio::test]
