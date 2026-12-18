@@ -1658,22 +1658,15 @@ pub const GET_SSO_CALLBACK: Endpoint<
 
 public_group!(Apple, "Apple", V1);
 
-/// Path addressing one Apple APNs signing request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsRequestPath {
-    pub tenant: TenantId,
-    pub id: String,
-}
-
 /// Request to start an Apple APNs CSR signing request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartAppleApnsRequest {
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Secret name for the certificate. Defaults to \`apple-apns-cert\`.
+    /// Secret name for the certificate. Defaults to `apple-apns-cert`.
     #[serde(default)]
     pub certificate_secret: Option<SecretName>,
-    /// Secret name for the private key. Defaults to \`apple-apns-key\`.
+    /// Secret name for the private key. Defaults to `apple-apns-key`.
     #[serde(default)]
     pub private_key_secret: Option<SecretName>,
 }
@@ -1681,22 +1674,53 @@ pub struct StartAppleApnsRequest {
 /// A newly started APNs signing request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartAppleApnsResponse {
+    /// Identifier of the signing request, shown with the pending request in the APNs status.
     pub id: String,
+    /// Verification URL to open in a browser to approve the request.
     pub verification_url: String,
+    /// SHA-256 fingerprint of the certificate signing request, shown on the verification page.
     pub csr_fingerprint: String,
 }
 
-/// The state of an APNs signing request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsRequestStatus {
-    pub id: String,
-    pub state: String,
-    pub verification_url: String,
-    /// Signed plist, base64 encoded, once the Worker has signed it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plist: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+/// Where an Apple APNs signing request is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleApnsRequestState {
+    /// Waiting for email verification and approval on the signing service.
+    Pending,
+    /// The signing service signed the request and its plist is ready.
+    Signed,
+    /// The request expired before it was signed.
+    Expired,
+    /// The request was denied on the verification page.
+    Denied,
+    /// The certificate was imported and the request was moved into the history.
+    Imported,
+}
+
+impl AppleApnsRequestState {
+    /// The wire name of the state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Signed => "signed",
+            Self::Expired => "expired",
+            Self::Denied => "denied",
+            Self::Imported => "imported",
+        }
+    }
+
+    /// Parse a wire state name.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "signed" => Some(Self::Signed),
+            "expired" => Some(Self::Expired),
+            "denied" => Some(Self::Denied),
+            "imported" => Some(Self::Imported),
+            _ => None,
+        }
+    }
 }
 
 /// Request to import an Apple APNs certificate.
@@ -1709,51 +1733,80 @@ pub struct ImportAppleApnsRequest {
 /// The result of importing an APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsImported {
+    /// APNs topic encoded in the certificate, starting with `com.apple.mgmt.`.
     pub topic: String,
+    /// SHA-256 fingerprint of the certificate.
     pub fingerprint: String,
+    /// When the certificate became valid.
     pub not_before: Timestamp,
+    /// When the certificate expires.
     pub not_after: Timestamp,
+    /// Reference to the new version of the certificate secret.
     pub certificate: SecretRef,
+    /// Reference to the new version of the private key secret.
     pub private_key: SecretRef,
 }
 
 /// A certificate recorded in a tenant's APNs history.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsCertificateSummary {
+    /// APNs topic encoded in the certificate.
     pub topic: String,
+    /// SHA-256 fingerprint of the certificate.
     pub fingerprint: String,
+    /// When the certificate became valid.
     pub not_before: Timestamp,
+    /// When the certificate expires.
     pub not_after: Timestamp,
+    /// Reference to the certificate secret, if the imported request recorded it.
     pub certificate: Option<SecretRef>,
+    /// Reference to the private key secret, if the imported request recorded it.
     pub private_key: Option<SecretRef>,
+    /// When the certificate was imported.
     pub imported_at: Timestamp,
 }
 
 /// A pending APNs signing request shown in status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsPending {
+    /// Identifier of the signing request.
     pub id: String,
+    /// The Apple ID the certificate will be created with.
     pub apple_id: String,
+    /// Verification URL to open in a browser to approve the request.
     pub verification_url: String,
-    pub state: String,
+    /// Where the request is in its lifecycle.
+    pub state: AppleApnsRequestState,
+    /// When the request was started.
     pub created_at: Timestamp,
+    /// Signed plist, base64 encoded, once the signing service has signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plist: Option<String>,
+    /// Why the request failed, if it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// A tenant's Apple APNs status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsStatus {
+    /// Certificate used by the active deployment, if any.
     pub active: Option<AppleApnsCertificateSummary>,
+    /// Latest pending signing request, if any. Polled with the signing service on demand.
     pub pending: Option<AppleApnsPending>,
+    /// Certificates imported from earlier signing requests, newest first.
     pub history: Vec<AppleApnsCertificateSummary>,
+    /// Warnings about the active or imported certificates.
     #[serde(default)]
     pub warnings: Vec<String>,
 }
 
+/// `POST /tenants/{tenant}/apple/apns/requests`.
 pub const START_APPLE_APNS_REQUEST: Endpoint<
     (Path<TenantPath>, Json<StartAppleApnsRequest>),
     response::Created<StartAppleApnsResponse>,
     (),
-    With<Apple, (TenantScope<DevicesManage>,)>,
+    With<Apple, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::post(
     "startAppleApnsRequest",
     "/tenants/:tenant/apple/apns/requests",
@@ -1764,26 +1817,12 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
 
-pub const GET_APPLE_APNS_REQUEST: Endpoint<
-    Path<AppleApnsRequestPath>,
-    response::Ok<AppleApnsRequestStatus>,
-    (),
-    With<Apple, (TenantScope<DevicesManage>,)>,
-> = Endpoint::get(
-    "getAppleApnsRequest",
-    "/tenants/:tenant/apple/apns/requests/:id",
-)
-.annotate(OpenAPI::Summary("Poll an Apple APNs signing request"))
-.annotate(OpenAPI::Description(
-    "Polls the signing service on demand and returns the signed plist once available.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The signing request status.")));
-
+/// `POST /tenants/{tenant}/apple/apns/import`.
 pub const IMPORT_APPLE_APNS: Endpoint<
     (Path<TenantPath>, Json<ImportAppleApnsRequest>),
     response::Ok<AppleApnsImported>,
     (),
-    With<Apple, (TenantScope<DevicesManage>,)>,
+    With<Apple, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
     .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
     .annotate(OpenAPI::Description(
@@ -1791,14 +1830,15 @@ pub const IMPORT_APPLE_APNS: Endpoint<
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The imported certificate.")));
 
+/// `GET /tenants/{tenant}/apple/apns`.
 pub const GET_APPLE_APNS: Endpoint<
     Path<TenantPath>,
     response::Ok<AppleApnsStatus>,
     (),
-    With<Apple, (TenantScope<DevicesRead>,)>,
+    With<Apple, (TenantScope<SecretsRead>,)>,
 > = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
     .annotate(OpenAPI::Summary("Get Apple APNs status"))
     .annotate(OpenAPI::Description(
-        "Returns the active APNs certificate, any pending request and certificate history.",
+        "Returns the active APNs certificate, any pending signing request and certificate history. Polls the signing service on demand for the pending request and includes its signed plist once available.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));

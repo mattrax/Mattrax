@@ -96,8 +96,12 @@ and point `tenant.apple.apns` at the new versions.
 
 `mttx apple apns status` (and `GET /api/v1/tenants/:tenant/apple/apns`) shows
 the active topic, fingerprint, dates, any pending request and certificate
-history. It warns when the certificate expires within 30 days or when an
-imported certificate is not in the active deployment yet.
+history. When a signing request is pending, the status endpoint polls the
+signing service on demand and the pending entry gains the base64-encoded signed
+`plist` (or an `error` if it failed). It warns when the certificate expires
+within 30 days or when an imported certificate is not in the active deployment
+yet. Starting a request or importing a certificate needs `secrets:write`;
+viewing the status needs `secrets:read`.
 
 ## Self-hosting
 
@@ -164,7 +168,8 @@ and transient server errors never unenroll a device.
 ## Observability
 
 - `GET /api/v1/tenants/:tenant/apple/apns` reports active certificate health,
-  expiry warnings and pending requests.
+  expiry warnings and the pending request, polling the signing service on demand
+  for its signed plist.
 - `GET /api/v1/tenants/:tenant/devices` shows Apple devices alongside Android
   devices, including their enrollment state, certificate, reported facts and
   device actions.

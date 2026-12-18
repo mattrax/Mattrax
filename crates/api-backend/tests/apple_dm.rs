@@ -19,8 +19,8 @@ use mttx_config_schema::{
     PolicyEntry, ResolvedConfig, TenantConfig,
 };
 use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceState, Depot, NewAppleCommand, NewAppleEnrollment, NewDeployment,
-    NewSession, NewTenant,
+    AppleDeviceFilter, AppleDeviceState, Depot, NewAppleApnsRequest, NewAppleCommand,
+    NewAppleEnrollment, NewDeployment, NewSession, NewTenant,
 };
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{
@@ -123,7 +123,58 @@ struct Setup {
     token: String,
 }
 
+async fn spawn_fake_services(
+    body: String,
+) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake services");
+    let addr = listener.local_addr().expect("addr");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let requests = Arc::clone(&captured);
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                requests
+                    .lock()
+                    .expect("lock")
+                    .push(String::from_utf8_lossy(&buf).into_owned());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), requests, handle)
+}
+
 async fn setup(apns_url: String) -> Setup {
+    setup_with_services(apns_url, "http://services.test".to_owned()).await
+}
+
+async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
     let dir = temp_dir("test");
     let storage: Arc<dyn Storage> =
         Arc::new(FsStorage::from_url(&format!("fs://{}", dir.join("storage").display())).unwrap());
@@ -136,7 +187,7 @@ async fn setup(apns_url: String) -> Setup {
         Some("http://mattrax.test".to_owned()),
         None,
         mttx_api::Registration::Disabled,
-        "http://services.test".to_owned(),
+        services_url,
         apns_url,
     );
     let owner = Email::parse("owner@acme.example").unwrap();
@@ -1126,4 +1177,136 @@ async fn admin_enrollment_creates_apple_link_from_config() {
     assert!(!apple.code_required);
     assert_eq!(apple.max_devices, None);
     assert!(created.expires_at > now);
+}
+
+#[tokio::test]
+async fn apple_apns_status_polls_signing_service() {
+    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
+    let plist_bytes = b"<plist><dict/></plist>".to_vec();
+    let encoded_plist = base64::engine::general_purpose::STANDARD.encode(&plist_bytes);
+    let response = services_api::LinkStatusResponse {
+        id: "link-test".to_owned(),
+        state: "signed".to_owned(),
+        tenant_name: "Acme".to_owned(),
+        server_origin: "http://mattrax.test".to_owned(),
+        csr_fingerprint: "fingerprint".to_owned(),
+        verified_email: Some("owner@acme.example".to_owned()),
+        expires_at: Timestamp::now().unix_timestamp() + 600,
+        plist: Some(encoded_plist.clone()),
+    };
+    let (services_url, services_requests, _services_handle) =
+        spawn_fake_services(serde_json::to_string(&response).unwrap()).await;
+    let setup = setup_with_services(apns_url, services_url).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let now = Timestamp::now();
+    setup
+        .state
+        .depot
+        .apple_apns_request_create(NewAppleApnsRequest {
+            id: "apple-apns-test".to_owned(),
+            tenant_id: setup.tenant.clone(),
+            apple_id: "it@acme.example".to_owned(),
+            certificate_secret_name: secret_name("apple-apns-cert"),
+            private_key_secret_name: secret_name("apple-apns-key"),
+            encrypted_key: "encrypted-key".to_owned(),
+            csr_der: vec![0x30, 0x82, 0x01],
+            link_id: "link-test".to_owned(),
+            poll_token: "poll-test".to_owned(),
+            verification_url: "https://services.test/link/link-test".to_owned(),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let status_path = format!("/tenants/{}/apple/apns", setup.tenant);
+
+    let devices_token = issue_access_token(&setup.state, &owner, "devices:read").await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {devices_token}").parse().unwrap(),
+    );
+    let (status, _, body) = call(
+        &setup.router,
+        Method::GET,
+        &status_path,
+        headers,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "insufficient-scope");
+
+    let manage_token =
+        issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {manage_token}").parse().unwrap(),
+    );
+    headers.insert("content-type", "application/json".parse().unwrap());
+    for (path, payload) in [
+        (
+            format!("/tenants/{}/apple/apns/requests", setup.tenant),
+            r#"{"apple_id":"it@acme.example"}"#,
+        ),
+        (
+            format!("/tenants/{}/apple/apns/import", setup.tenant),
+            r#"{"certificate":"certificate"}"#,
+        ),
+    ] {
+        let (status, _, body) = call(
+            &setup.router,
+            Method::POST,
+            &path,
+            headers.clone(),
+            payload.as_bytes().to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem.code, "insufficient-scope");
+    }
+    assert!(services_requests.lock().unwrap().is_empty());
+
+    let secrets_token = issue_access_token(&setup.state, &owner, "secrets:read").await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {secrets_token}").parse().unwrap(),
+    );
+    let (status, _, body) = call(
+        &setup.router,
+        Method::GET,
+        &status_path,
+        headers,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let status: mttx_api::AppleApnsStatus = serde_json::from_slice(&body).unwrap();
+    let pending = status.pending.expect("pending request");
+    assert_eq!(pending.id, "apple-apns-test");
+    assert_eq!(pending.state, mttx_api::AppleApnsRequestState::Signed);
+    assert_eq!(pending.plist, Some(encoded_plist));
+    assert_eq!(pending.error, None);
+    {
+        let requests = services_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .starts_with("GET /v1/apns/links/link-test?poll_token=poll-test HTTP/1.1\r\n"),
+            "unexpected services request: {}",
+            requests[0]
+        );
+    }
+    let record = setup
+        .state
+        .depot
+        .apple_apns_request_get(&setup.tenant, "apple-apns-test")
+        .await
+        .unwrap()
+        .expect("stored APNs request");
+    assert_eq!(record.state, "signed");
+    assert_eq!(record.plist, Some(plist_bytes));
 }

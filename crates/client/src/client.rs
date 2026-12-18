@@ -3,15 +3,14 @@
 use std::time::Duration;
 
 use mttx_api::{
-    AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, ApproveDeploymentRequest,
-    CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
-    CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
-    CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
-    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
-    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
-    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
-    Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
-    TenantList, UploadedPartInput,
+    AppleApnsImported, AppleApnsStatus, ApproveDeploymentRequest, CompleteFileUploadRequest,
+    CreateDeploymentRequest, CreateEnrollmentRequest, CreateFileDownloadsRequest,
+    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
+    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
+    DeploymentList, DeviceAction, DeviceActionType, DeviceDetail, DeviceList, DeviceMode,
+    DevicePlatform, DeviceStatus, EnrollmentCreated, Health, ImportAppleApnsRequest,
+    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
+    SecretList, StartAppleApnsRequest, StartAppleApnsResponse, TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -833,19 +832,6 @@ impl Client {
                 certificate_secret,
                 private_key_secret,
             }),
-        )
-        .await
-    }
-
-    pub async fn get_apple_apns_request(
-        &mut self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<AppleApnsRequestStatus, Error> {
-        self.send_json::<AppleApnsRequestStatus, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/apple/apns/requests/{id}"),
-            None,
         )
         .await
     }

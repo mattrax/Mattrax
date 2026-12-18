@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lexopt::prelude::*;
+use mttx_api::AppleApnsRequestState;
 use mttx_client::Client;
 use mttx_client::config as config_file;
 use mttx_domain::SecretName;
@@ -120,12 +121,16 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             if tokio::time::Instant::now() > deadline {
                 return Err("timed out waiting for the signing request".into());
             }
-            let status = client
-                .get_apple_apns_request(&tenant, &created.id)
-                .await?;
-            match status.state.as_str() {
-                "signed" => {
-                    if let Some(plist) = status.plist {
+            let status = client.get_apple_apns(&tenant).await?;
+            let Some(pending) = status.pending else {
+                return Err("the signing request is no longer pending".into());
+            };
+            if pending.id != created.id {
+                return Err("the pending signing request was replaced".into());
+            }
+            match pending.state {
+                AppleApnsRequestState::Signed => {
+                    if let Some(plist) = pending.plist {
                         let bytes = base64::Engine::decode(
                             &base64::engine::general_purpose::STANDARD,
                             plist,
@@ -134,19 +139,29 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                         std::fs::write(&output_path, bytes).map_err(|error| {
                             format!("could not write '{}': {error}", output_path.display())
                         })?;
-                        println!(
-                            "Wrote {}",
-                            output_path.display()
-                        );
+                        println!("Wrote {}", output_path.display());
                         println!("Upload it at https://identity.apple.com/pushcert using Apple ID {apple_id}.");
                         println!("Then download the certificate and run:");
                         println!("  mttx apple apns import cert.pem");
                         return Ok::<(), Error>(());
                     }
                 }
-                "expired" => return Err("the signing request expired".into()),
-                "denied" => return Err("the signing request was denied".into()),
-                _ => {}
+                AppleApnsRequestState::Expired => {
+                    return Err(pending
+                        .error
+                        .unwrap_or_else(|| "the signing request expired".to_owned())
+                        .into());
+                }
+                AppleApnsRequestState::Denied => {
+                    return Err(pending
+                        .error
+                        .unwrap_or_else(|| "the signing request was denied".to_owned())
+                        .into());
+                }
+                AppleApnsRequestState::Pending => {}
+                AppleApnsRequestState::Imported => {
+                    return Err("the signing request was already imported".into());
+                }
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -385,9 +400,12 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
         if let Some(pending) = status.pending {
             println!("Pending request:");
             println!("  Id: {}", pending.id);
-            println!("  State: {}", pending.state);
+            println!("  State: {}", pending.state.as_str());
             println!("  Apple ID: {}", pending.apple_id);
             println!("  Verification URL: {}", pending.verification_url);
+            if let Some(error) = pending.error {
+                println!("  Error: {error}");
+            }
         }
         if !status.history.is_empty() {
             println!("Certificate history:");
