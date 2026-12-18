@@ -37,7 +37,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 }
 
 fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    while let Some(arg) = parser.next()? {
+    if let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);

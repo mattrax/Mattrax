@@ -708,6 +708,7 @@ impl Client {
 
     // ----- Android devices ------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_devices(
         &mut self,
         tenant: &TenantId,

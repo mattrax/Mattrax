@@ -578,12 +578,9 @@ impl Resolver {
             "sha256": sha256.as_hex(),
         });
         let mut value = serde_json::Map::new();
-        value.insert("source".to_owned(), serde_json::Value::String(source));
-        value.insert(
-            "kind".to_owned(),
-            serde_json::Value::String(kind.as_str().to_owned()),
-        );
-        value.insert("raw".to_owned(), serde_json::Value::Bool(send_raw));
+        value.insert("source".to_owned(), Value::String(source));
+        value.insert("kind".to_owned(), Value::String(kind.as_str().to_owned()));
+        value.insert("raw".to_owned(), Value::Bool(send_raw));
         if let Some(conditions) = conditions {
             value.insert(
                 "conditions".to_owned(),
@@ -591,7 +588,7 @@ impl Resolver {
             );
         }
         value.insert("content".to_owned(), content);
-        Some(json_to_node(&serde_json::Value::Object(value), &entry_span))
+        Some(json_to_node(&Value::Object(value), &entry_span))
     }
 
     fn parse_policy_conditions(&mut self, node: Node) -> Option<apple_dm_policy::PolicyConditions> {
@@ -1284,11 +1281,11 @@ impl Resolver {
     }
 }
 
-fn json_to_node(value: &serde_json::Value, span: &Span) -> Node {
+fn json_to_node(value: &Value, span: &Span) -> Node {
     let kind = match value {
-        serde_json::Value::Null => NodeKind::Null,
-        serde_json::Value::Bool(value) => NodeKind::Bool(*value),
-        serde_json::Value::Number(number) => {
+        Value::Null => NodeKind::Null,
+        Value::Bool(value) => NodeKind::Bool(*value),
+        Value::Number(number) => {
             if let Some(value) = number.as_i64() {
                 NodeKind::Int(value)
             } else if let Some(value) = number.as_u64() {
@@ -1297,11 +1294,11 @@ fn json_to_node(value: &serde_json::Value, span: &Span) -> Node {
                 NodeKind::Float(number.as_f64().unwrap_or_default())
             }
         }
-        serde_json::Value::String(value) => NodeKind::String(value.clone()),
-        serde_json::Value::Array(items) => {
+        Value::String(value) => NodeKind::String(value.clone()),
+        Value::Array(items) => {
             NodeKind::Seq(items.iter().map(|item| json_to_node(item, span)).collect())
         }
-        serde_json::Value::Object(map) => NodeKind::Map(
+        Value::Object(map) => NodeKind::Map(
             map.iter()
                 .map(|(key, value)| MapEntry {
                     key: key.clone(),

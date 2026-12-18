@@ -930,6 +930,7 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple apns request set state"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apple_apns_request_complete(
         &self,
         tenant: &TenantId,
@@ -1143,6 +1144,7 @@ pub struct DeploymentPage {
 
 /// The outcome of creating a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
@@ -1154,6 +1156,7 @@ pub enum DeploymentCreate {
 
 /// The outcome of approving a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentApprove {
     Approved(Deployment),
     NotFound,
@@ -1167,6 +1170,7 @@ pub enum DeploymentApprove {
 
 /// The outcome of promoting a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentPromote {
     Promoted(Deployment),
     NotFound,

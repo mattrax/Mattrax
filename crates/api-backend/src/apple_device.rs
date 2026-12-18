@@ -798,20 +798,15 @@ async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) 
                         false
                     }
                 }
-                scep::MessageType::RenewalReq => {
-                    match state
-                        .apple_pki
-                        .verify_issued_certificate(
-                            &enrollment.tenant_id,
-                            request.signer_certificate.to_der(),
-                            now,
-                        )
-                        .await
-                    {
-                        Ok(_) => true,
-                        Err(_) => false,
-                    }
-                }
+                scep::MessageType::RenewalReq => state
+                    .apple_pki
+                    .verify_issued_certificate(
+                        &enrollment.tenant_id,
+                        request.signer_certificate.to_der(),
+                        now,
+                    )
+                    .await
+                    .is_ok(),
                 _ => false,
             };
             if !authorized {
@@ -1366,18 +1361,17 @@ async fn handle_command_results(
             .depot
             .apple_command_complete(&tenant, &command_uuid, &report.status, Some(&result), now)
             .await;
-        if report.status == "Acknowledged" {
-            if let Ok(commands) = state.depot.apple_command_list(&tenant, &device.id).await
-                && let Some(command) = commands
-                    .into_iter()
-                    .find(|command| command.id == command_uuid)
-                && command.command_type == "unenroll"
-            {
-                let _ = state
-                    .depot
-                    .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolled, now)
-                    .await;
-            }
+        if report.status == "Acknowledged"
+            && let Ok(commands) = state.depot.apple_command_list(&tenant, &device.id).await
+            && let Some(command) = commands
+                .into_iter()
+                .find(|command| command.id == command_uuid)
+            && command.command_type == "unenroll"
+        {
+            let _ = state
+                .depot
+                .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolled, now)
+                .await;
         }
     }
     if report.status != "Idle" {

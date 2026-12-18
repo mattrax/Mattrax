@@ -218,6 +218,7 @@ pub struct NewIssuedCertificate {
 
 /// Result of looking up a certificate by issuer and serial.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum CertificateLookup {
     Found(IssuedCertificateRecord),
     NotFound,
@@ -234,6 +235,7 @@ pub enum CertificateActivate {
 
 /// Result of setting a pending certificate for renewal.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum CertificatePending {
     Set(IssuedCertificateRecord),
     NotFound,

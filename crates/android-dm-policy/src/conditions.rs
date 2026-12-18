@@ -135,10 +135,10 @@ impl VersionConstraint {
             constraint.apply_min(version.clone());
             constraint.apply_max(version, true);
         }
-        if let (Some(min), Some(max)) = (&constraint.min, &constraint.max) {
-            if min > max || (constraint.exclusive_max && min == max) {
-                return Err("version range is empty".to_owned());
-            }
+        if let (Some(min), Some(max)) = (&constraint.min, &constraint.max)
+            && (min > max || (constraint.exclusive_max && min == max))
+        {
+            return Err("version range is empty".to_owned());
         }
         Ok(constraint)
     }
@@ -162,10 +162,10 @@ impl VersionConstraint {
     }
 
     pub fn matches(&self, version: &Version) -> bool {
-        if let Some(min) = &self.min {
-            if version < min {
-                return false;
-            }
+        if let Some(min) = &self.min
+            && version < min
+        {
+            return false;
         }
         if let Some(max) = &self.max {
             if version > max {
@@ -175,10 +175,7 @@ impl VersionConstraint {
                 return false;
             }
         }
-        if self.excluded.iter().any(|excluded| excluded == version) {
-            return false;
-        }
-        true
+        !self.excluded.iter().any(|excluded| excluded == version)
     }
 
     /// Whether no version can satisfy both constraints.
@@ -298,10 +295,10 @@ impl DeviceFacts {
     }
 
     pub fn version(&self) -> Option<Version> {
-        if let Some(os) = &self.os_version {
-            if let Some(version) = Version::parse(os) {
-                return Some(version);
-            }
+        if let Some(os) = &self.os_version
+            && let Some(version) = Version::parse(os)
+        {
+            return Some(version);
         }
         self.sdk_int.map(Version::from_u32)
     }

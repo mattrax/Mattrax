@@ -73,8 +73,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<32} {:<24} {:<10} {}",
-            "ID", "NAME", "ACTIVE", "DELETED/RESTORE BY"
+            "{:<32} {:<24} {:<10} DELETED/RESTORE BY",
+            "ID", "NAME", "ACTIVE"
         );
         for tenant in list.items {
             let active = tenant

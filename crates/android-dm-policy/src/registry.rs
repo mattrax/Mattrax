@@ -1107,6 +1107,8 @@ pub fn merge_settings(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]

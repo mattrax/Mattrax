@@ -1644,7 +1644,7 @@ async fn test_android_devices(depot: &dyn Depot) {
         None
     );
 
-    let mut expected_ids = vec![device.id.clone(), device2.id.clone(), device3.id.clone()];
+    let mut expected_ids = [device.id.clone(), device2.id.clone(), device3.id.clone()];
     expected_ids.sort();
     let page1 = ok(depot
         .device_list(

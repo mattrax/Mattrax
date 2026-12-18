@@ -459,6 +459,15 @@ where
         .transpose()
 }
 
+type EnrollmentTokenRow = (
+    Vec<u8>,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    String,
+);
+
 async fn load_token_sqlite<'e, E>(
     executor: E,
     token_sha256: &[u8; 32],
@@ -467,14 +476,7 @@ async fn load_token_sqlite<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    let row: Option<(
-        Vec<u8>,
-        String,
-        Option<String>,
-        String,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
+    let row: Option<EnrollmentTokenRow> = sqlx::query_as(
         "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
              FROM enrollment_tokens WHERE token_sha256 = ?",
     )
@@ -3261,22 +3263,21 @@ impl Depot for SqliteDepot {
             return Ok(EnrollmentCompleteOutcome::ModeMismatch);
         }
         if session.consumed_at.is_some() {
-            if session.device_id.as_ref() == Some(&completion.device_id) {
-                if let (Some(device_id), Some(certificate_id)) =
+            if session.device_id.as_ref() == Some(&completion.device_id)
+                && let (Some(device_id), Some(certificate_id)) =
                     (session.device_id.clone(), session.certificate_id.clone())
-                {
-                    let device =
-                        load_device_sqlite(&mut *tx, &session.tenant_id, &device_id, OP).await?;
-                    let certificate =
-                        load_certificate_sqlite(&mut *tx, &session.tenant_id, &certificate_id, OP)
-                            .await?;
-                    if let (Some(device), Some(certificate)) = (device, certificate) {
-                        tx.commit().await.db(OP)?;
-                        return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
-                            device,
-                            certificate,
-                        });
-                    }
+            {
+                let device =
+                    load_device_sqlite(&mut *tx, &session.tenant_id, &device_id, OP).await?;
+                let certificate =
+                    load_certificate_sqlite(&mut *tx, &session.tenant_id, &certificate_id, OP)
+                        .await?;
+                if let (Some(device), Some(certificate)) = (device, certificate) {
+                    tx.commit().await.db(OP)?;
+                    return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
+                        device,
+                        certificate,
+                    });
                 }
             }
             tx.rollback().await.db(OP)?;

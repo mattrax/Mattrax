@@ -159,7 +159,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
+            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} NAME",
             "ID",
             "PLATFORM",
             "MODE",
@@ -167,8 +167,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             "LAST CHECK-IN",
             "CONVERGED",
             "USER UNENROLL",
-            "LAST ERROR",
-            "NAME"
+            "LAST ERROR"
         );
         for device in &page.items {
             let check_in = device

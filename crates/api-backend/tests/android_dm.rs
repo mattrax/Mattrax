@@ -1,5 +1,7 @@
 //! Integration tests for the Android device management channel.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 
 use android_dm_policy::{Conditions, PolicyDocument, PolicyPayload, PolicyPlatform};

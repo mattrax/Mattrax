@@ -392,6 +392,8 @@ pub use registry::MergeRule;
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn sample() -> PolicyDocument {

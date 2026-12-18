@@ -165,27 +165,27 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
                 }
                 return;
             }
-            if map.len() == 1 {
-                if let Some(Value::Object(file)) = map.get("$file") {
-                    let sha = file
-                        .get("sha256")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Sha256::from_hex(value).ok());
-                    let size = file.get("size").and_then(Value::as_u64);
-                    match (sha, size) {
-                        (Some(sha256), Some(size)) => {
-                            if !collected.files.iter().any(|f| f.sha256 == sha256) {
-                                collected.files.push(FileInfo { sha256, size });
-                            }
+            if map.len() == 1
+                && let Some(Value::Object(file)) = map.get("$file")
+            {
+                let sha = file
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Sha256::from_hex(value).ok());
+                let size = file.get("size").and_then(Value::as_u64);
+                match (sha, size) {
+                    (Some(sha256), Some(size)) => {
+                        if !collected.files.iter().any(|f| f.sha256 == sha256) {
+                            collected.files.push(FileInfo { sha256, size });
                         }
-                        _ => collected.issues.push(Issue {
-                            code: "invalid-file".to_owned(),
-                            pointer: format!("{pointer}/$file"),
-                            message: "file reference is missing a valid sha256 or size".to_owned(),
-                        }),
                     }
-                    return;
+                    _ => collected.issues.push(Issue {
+                        code: "invalid-file".to_owned(),
+                        pointer: format!("{pointer}/$file"),
+                        message: "file reference is missing a valid sha256 or size".to_owned(),
+                    }),
                 }
+                return;
             }
             for (key, child) in map {
                 let child_pointer = format!("{pointer}/{}", escape_pointer(key));

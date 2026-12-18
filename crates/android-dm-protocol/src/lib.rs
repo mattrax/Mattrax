@@ -767,6 +767,8 @@ pub const SSE_HEARTBEAT: &str = ": heartbeat\n\n";
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn valid_ca() -> String {

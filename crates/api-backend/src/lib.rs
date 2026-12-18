@@ -58,8 +58,35 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .into_router()
 }
 
+pub fn validate_access_control(router: &Router) -> Result<(), String> {
+    for endpoint in router.endpoints() {
+        let middleware: Vec<&str> = endpoint.middleware().collect();
+        let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
+        if !is_public && endpoint.scopes().next().is_none() {
+            return Err(format!(
+                "endpoint {:?} {} has no declared scope and is not Public",
+                endpoint.method(),
+                endpoint.path()
+            ));
+        }
+        let is_tenant_scoped = middleware
+            .iter()
+            .any(|name| name.contains("::TenantScope<"));
+        if is_tenant_scoped && !endpoint.path_params().any(|name| name == "tenant") {
+            return Err(format!(
+                "tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
+                endpoint.method(),
+                endpoint.path()
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use mttx_api::access::{ALL_SCOPES, OfflineAccess, Scope};
     use std::collections::BTreeSet;
@@ -107,29 +134,4 @@ mod tests {
             .collect();
         assert_eq!(declared, expected);
     }
-}
-
-pub fn validate_access_control(router: &Router) -> Result<(), String> {
-    for endpoint in router.endpoints() {
-        let middleware: Vec<&str> = endpoint.middleware().collect();
-        let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
-        if !is_public && endpoint.scopes().next().is_none() {
-            return Err(format!(
-                "endpoint {:?} {} has no declared scope and is not Public",
-                endpoint.method(),
-                endpoint.path()
-            ));
-        }
-        let is_tenant_scoped = middleware
-            .iter()
-            .any(|name| name.contains("::TenantScope<"));
-        if is_tenant_scoped && !endpoint.path_params().any(|name| name == "tenant") {
-            return Err(format!(
-                "tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
-                endpoint.method(),
-                endpoint.path()
-            ));
-        }
-    }
-    Ok(())
 }

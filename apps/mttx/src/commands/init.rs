@@ -141,7 +141,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
             )
         }
         Registration::Open => {
-            let credentials = Credentials::load().map_err(|error| crate::error::msg(error))?;
+            let credentials = Credentials::load().map_err(crate::error::msg)?;
             let has_stored = credentials
                 .get(&mttx_client::normalise_server(&server))
                 .is_some();

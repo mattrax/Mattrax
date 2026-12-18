@@ -295,10 +295,10 @@ pub fn facts_from_status_items(
             {
                 facts.model = Some(name.to_owned());
             }
-            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string()) {
-                if facts.model.is_none() {
-                    facts.model = Some(identifier.to_owned());
-                }
+            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string())
+                && facts.model.is_none()
+            {
+                facts.model = Some(identifier.to_owned());
             }
         }
         if let Some(os) = device
@@ -315,11 +315,11 @@ pub fn facts_from_status_items(
                         .map(|os| os.as_str().to_owned());
                 }
             }
-            if let Some(family) = os.get("family").and_then(|value| value.as_string()) {
-                if facts.os.is_none() {
-                    facts.os = apple_dm_policy::Os::from_product_name(family)
-                        .map(|os| os.as_str().to_owned());
-                }
+            if let Some(family) = os.get("family").and_then(|value| value.as_string())
+                && facts.os.is_none()
+            {
+                facts.os =
+                    apple_dm_policy::Os::from_product_name(family).map(|os| os.as_str().to_owned());
             }
         }
         if let Some(identifier) = device

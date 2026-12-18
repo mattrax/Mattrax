@@ -3,6 +3,9 @@
 //! Every endpoint constant is shared by the server handlers, the OpenAPI
 //! document and the typed CLI client.
 
+// Endpoint declarations spell out their full request, response and middleware types.
+#![allow(clippy::type_complexity)]
+
 use std::collections::BTreeMap;
 
 use mttx_config_schema::ResolvedConfig;
@@ -63,7 +66,7 @@ impl Problem {
     pub fn new(status: StatusCode, code: impl Into<String>, detail: impl Into<String>) -> Self {
         let code = code.into();
         Self {
-            problem_type: format!("about:blank#{}", &code),
+            problem_type: format!("about:blank#{}", code),
             title: status.canonical_reason().unwrap_or("Error").to_owned(),
             status: status.as_u16(),
             detail: detail.into(),

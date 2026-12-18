@@ -1255,10 +1255,11 @@ async fn events(
         stream_state,
         |(state, device, last_id, heartbeat)| async move {
             loop {
-                let rows = match state.depot.wake_list_after(&device, last_id, 50).await {
-                    Ok(rows) => rows,
-                    Err(_) => Vec::new(),
-                };
+                let rows = state
+                    .depot
+                    .wake_list_after(&device, last_id, 50)
+                    .await
+                    .unwrap_or_default();
                 if !rows.is_empty() {
                     let mut frames = Vec::new();
                     let mut next_id = last_id;

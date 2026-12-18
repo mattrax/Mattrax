@@ -592,7 +592,7 @@ policies:
     assert!(apple[0].content.bytes.starts_with(b"<?xml"));
     assert_eq!(
         apple[0].content.sha256,
-        mttx_domain::Sha256::from_bytes(&apple[0].content.bytes)
+        Sha256::from_bytes(&apple[0].content.bytes)
     );
     assert!(apple[1].raw);
     assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);

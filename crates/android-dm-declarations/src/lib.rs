@@ -706,6 +706,8 @@ pub fn validate_document(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use android_dm_policy::{PolicyPayload, PolicyPlatform};
     use serde_json::Value;

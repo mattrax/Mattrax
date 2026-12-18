@@ -298,6 +298,7 @@ fn der_tlv_encode(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cert_rep(
     ca_cert: &Certificate,
     ca_key: &PrivateKey,
@@ -336,7 +337,7 @@ pub fn build_cert_rep_success(
     transaction_id: &str,
     request_sender_nonce: &[u8],
 ) -> Result<Vec<u8>> {
-    let degenerate = apple_certs::cms_degenerate_certificates(&[issued_cert.clone()])
+    let degenerate = apple_certs::cms_degenerate_certificates(std::slice::from_ref(issued_cert))
         .map_err(|error| ScepError::new(format!("could not build SCEP response: {error}")))?;
     cert_rep(
         ca_cert,
@@ -402,18 +403,14 @@ mod tests {
 
     #[test]
     fn pkcs_req_and_cert_rep_roundtrip() {
-        let ca_key = apple_certs::PrivateKey::generate_rsa_2048().expect("ca key");
-        let ca_cert = apple_certs::Certificate::self_signed_ca(
-            &ca_key,
-            "Test Apple CA",
-            1_700_000_000,
-            2_000_000_000,
-        )
-        .expect("ca cert");
-        let device_key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
+        let ca_key = PrivateKey::generate_rsa_2048().expect("ca key");
+        let ca_cert =
+            Certificate::self_signed_ca(&ca_key, "Test Apple CA", 1_700_000_000, 2_000_000_000)
+                .expect("ca cert");
+        let device_key = PrivateKey::generate_rsa_2048().expect("device key");
         let csr =
             apple_certs::generate_csr(&device_key, Some("Acme"), Some("tenant")).expect("csr");
-        let device_cert = apple_certs::Certificate::sign_csr(
+        let device_cert = Certificate::sign_csr(
             &csr,
             &ca_cert,
             &ca_key,
@@ -449,7 +446,7 @@ mod tests {
         let decrypted = decrypt_csr(&request, &ca_cert, &ca_key).expect("decrypt csr");
         assert_eq!(decrypted, csr);
 
-        let issued = apple_certs::Certificate::sign_csr(
+        let issued = Certificate::sign_csr(
             &csr,
             &ca_cert,
             &ca_key,

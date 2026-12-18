@@ -355,7 +355,7 @@ fn update_apns_block(
 }
 
 fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    while let Some(arg) = parser.next()? {
+    if let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 println!("Usage: mttx apple apns status");

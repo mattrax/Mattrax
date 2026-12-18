@@ -164,7 +164,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    while let Some(arg) = parser.next()? {
+    if let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
@@ -186,8 +186,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
-            "VERSION", "STATUS", "ACTIVE", "CREATED", "BY", "MESSAGE"
+            "{:<8} {:<10} {:<8} {:<20} {:<24} MESSAGE",
+            "VERSION", "STATUS", "ACTIVE", "CREATED", "BY"
         );
         for at in rows {
             let status = match at.status {

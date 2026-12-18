@@ -83,8 +83,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             println!("No secrets.");
         } else {
             println!(
-                "{:<24}  {:<7}  {:<24}  {:<24}  {}",
-                "NAME", "VERSION", "CREATED", "UPDATED", "DELETED"
+                "{:<24}  {:<7}  {:<24}  {:<24}  DELETED",
+                "NAME", "VERSION", "CREATED", "UPDATED"
             );
             for secret in secrets.items {
                 println!(

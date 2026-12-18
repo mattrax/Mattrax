@@ -1147,6 +1147,7 @@ impl Storage for S3Storage {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sign_request(
     bucket: &S3Bucket,
     credentials: &Credentials,
@@ -1164,7 +1165,7 @@ fn sign_request(
             .then_with(|| left_value.cmp(right_value))
     });
     let mut headers = headers.to_vec();
-    headers.sort_by(|(left, _), (right, _)| left.cmp(right));
+    headers.sort_by_key(|(left, _)| *left);
     sign(
         time,
         method,
@@ -1621,6 +1622,8 @@ fn install_tls_provider() {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
