@@ -6,9 +6,10 @@ use mttx_depot::NewSession;
 use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, Timestamp};
 use sha2::{Digest as _, Sha256};
 
-use crate::request::{TestRequest, TestResponse};
-use crate::server::TestServer;
 use http::StatusCode;
+use ruse::test::{TestRequest, TestResponse};
+
+use crate::server::TestServer;
 
 /// A browser talking to the sign-in UI. It holds the CSRF cookie the server
 /// handed out and, once signed in, the session cookie.
@@ -54,7 +55,7 @@ impl<'a> Browser<'a> {
     pub async fn start_email_login(&self, email: &str) -> String {
         let response = self
             .post("/auth/email/start")
-            .json(&serde_json::json!({ "email": email }))
+            .json(serde_json::json!({ "email": email }))
             .send()
             .await
             .assert_status(StatusCode::ACCEPTED);
@@ -68,7 +69,7 @@ impl<'a> Browser<'a> {
     pub async fn verify_email_code(&mut self, login_id: &str, code: &str) -> TestResponse {
         let response = self
             .post("/auth/email/verify")
-            .json(&serde_json::json!({ "login_id": login_id, "code": code }))
+            .json(serde_json::json!({ "login_id": login_id, "code": code }))
             .send()
             .await;
         if let Some(session) = response.cookie("mttx_session") {
@@ -89,7 +90,7 @@ impl<'a> Browser<'a> {
     /// Approve or deny an OAuth request (consent or device) by id or user code.
     pub async fn decide(&self, request: &str, decision: &str) -> TestResponse {
         self.post(format!("/auth/requests/{request}"))
-            .json(&serde_json::json!({ "decision": decision }))
+            .json(serde_json::json!({ "decision": decision }))
             .send()
             .await
     }
@@ -293,7 +294,7 @@ impl TestServer {
     pub async fn register_client(&self, redirect_uri: &str) -> OAuthClient {
         let body = self
             .post("/oauth/register")
-            .json(&serde_json::json!({
+            .json(serde_json::json!({
                 "client_name": "Third party",
                 "redirect_uris": [redirect_uri],
             }))

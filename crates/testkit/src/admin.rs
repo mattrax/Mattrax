@@ -51,7 +51,7 @@ impl TestServer {
     ) -> SecretVersionInfo {
         self.put(format!("/api/v1/tenants/{}/secrets/{name}", tenant.id))
             .bearer(&tenant.token)
-            .json(&json!({ "value": value }))
+            .json(json!({ "value": value }))
             .send()
             .await
             .assert_status(StatusCode::CREATED)
@@ -81,7 +81,7 @@ impl TestServer {
         let response: Value = self
             .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
             .bearer(&tenant.token)
-            .json(&json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
+            .json(json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
             .send()
             .await
             .assert_status(StatusCode::OK)
@@ -100,7 +100,7 @@ impl TestServer {
         let response: Value = self
             .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
             .bearer(&tenant.token)
-            .json(&json!({ "sha256": [sha256.as_hex()] }))
+            .json(json!({ "sha256": [sha256.as_hex()] }))
             .send()
             .await
             .assert_status(StatusCode::OK)
@@ -116,7 +116,7 @@ impl TestServer {
     pub async fn create_deployment(&self, tenant: &TestTenant, config: &Value) -> Deployment {
         self.post(format!("/api/v1/tenants/{}/deployments", tenant.id))
             .bearer(&tenant.token)
-            .json(&json!({ "config": config }))
+            .json(json!({ "config": config }))
             .send()
             .await
             .assert_status(StatusCode::CREATED)
@@ -136,7 +136,7 @@ impl TestServer {
             deployment.version.get()
         ))
         .bearer(&tenant.token)
-        .json(&json!({ "force": force }))
+        .json(json!({ "force": force }))
         .send()
         .await
         .assert_status(StatusCode::OK)

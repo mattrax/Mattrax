@@ -1,13 +1,10 @@
 use std::collections::VecDeque;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, StatusCode};
-use http_body_util::{BodyExt as _, Full};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 
 /// A request received by a [`FakeHttp`] server.
 #[derive(Clone, Debug)]
@@ -66,10 +63,14 @@ struct Inner {
     fallback: FakeResponse,
 }
 
-/// A local HTTP/1.1 server standing in for an upstream service such as APNs
-/// or the Mattrax signing service. It records each request and answers with
-/// queued responses in order, then with the fallback response (`200` with an
-/// empty body unless changed). The server stops when dropped.
+/// A lightweight HTTP/1.1 server standing in for an upstream service such as
+/// APNs or the Mattrax signing service. It records each request and answers
+/// with queued responses in order, then with the fallback response (`200` with
+/// an empty body unless changed). It supports `Content-Length` and chunked
+/// request bodies and closes each connection after one response, which is all
+/// the test clients need without pulling Hyper into the test harness.
+///
+/// The server stops when dropped.
 pub struct FakeHttp {
     url: String,
     inner: Arc<Mutex<Inner>>,
@@ -78,7 +79,7 @@ pub struct FakeHttp {
 
 impl FakeHttp {
     pub async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind fake http server");
         let url = format!("http://{}", listener.local_addr().expect("local addr"));
@@ -89,51 +90,15 @@ impl FakeHttp {
         }));
         let shared = Arc::clone(&inner);
         let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
                 let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
-                    let service =
-                        service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
-                            let shared = Arc::clone(&shared);
-                            async move {
-                                let (parts, body) = request.into_parts();
-                                let body = body
-                                    .collect()
-                                    .await
-                                    .map(|b| b.to_bytes())
-                                    .unwrap_or_default();
-                                let reply = {
-                                    let mut inner = shared.lock().expect("fake http lock");
-                                    inner.requests.push(RecordedRequest {
-                                        method: parts.method,
-                                        path: parts
-                                            .uri
-                                            .path_and_query()
-                                            .map(ToString::to_string)
-                                            .unwrap_or_default(),
-                                        headers: parts.headers,
-                                        body,
-                                    });
-                                    inner
-                                        .queued
-                                        .pop_front()
-                                        .unwrap_or_else(|| inner.fallback.clone())
-                                };
-                                let mut response = hyper::Response::new(Full::new(reply.body));
-                                *response.status_mut() = reply.status;
-                                for (name, value) in &reply.headers {
-                                    response.headers_mut().append(
-                                        http::HeaderName::from_bytes(name.as_bytes())
-                                            .expect("header name"),
-                                        http::HeaderValue::from_str(value).expect("header value"),
-                                    );
-                                }
-                                Ok::<_, Infallible>(response)
-                            }
-                        });
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
+                    if let Err(error) = serve_connection(&mut socket, &shared).await {
+                        eprintln!("fake http connection failed: {error}");
+                    }
                 });
             }
         });
@@ -169,5 +134,252 @@ impl FakeHttp {
 impl Drop for FakeHttp {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+async fn serve_connection(socket: &mut TcpStream, shared: &Mutex<Inner>) -> Result<(), String> {
+    let Some((method, path, headers, body)) = read_request(socket).await? else {
+        return Ok(());
+    };
+    let reply = {
+        let mut inner = shared.lock().expect("fake http lock");
+        inner.requests.push(RecordedRequest {
+            method: method.clone(),
+            path,
+            headers,
+            body,
+        });
+        inner
+            .queued
+            .pop_front()
+            .unwrap_or_else(|| inner.fallback.clone())
+    };
+
+    let mut response = format!(
+        "HTTP/1.1 {}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        reply.status,
+        reply.body.len()
+    )
+    .into_bytes();
+    for (name, value) in &reply.headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).expect("fake response header name");
+        let value = HeaderValue::from_str(value).expect("fake response header value");
+        response.extend_from_slice(name.as_str().as_bytes());
+        response.extend_from_slice(b": ");
+        response.extend_from_slice(value.as_bytes());
+        response.extend_from_slice(b"\r\n");
+    }
+    response.extend_from_slice(b"\r\n");
+    if method != Method::HEAD {
+        response.extend_from_slice(&reply.body);
+    }
+    socket
+        .write_all(&response)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn read_request(
+    socket: &mut TcpStream,
+) -> Result<Option<(Method, String, HeaderMap, Bytes)>, String> {
+    let mut buffer = Vec::new();
+    let head_end = loop {
+        if let Some(index) = find(&buffer, b"\r\n\r\n") {
+            break index;
+        }
+        read_more(socket, &mut buffer).await?;
+    };
+
+    let head = String::from_utf8_lossy(&buffer[..head_end]);
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts
+        .next()
+        .and_then(|method| Method::from_bytes(method.as_bytes()).ok())
+        .ok_or_else(|| format!("invalid request line: {request_line}"))?;
+    let path = parts
+        .next()
+        .ok_or_else(|| format!("missing request path: {request_line}"))?
+        .to_owned();
+
+    let mut headers = HeaderMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| format!("invalid request header: {line}"))?;
+        let name = HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|error| format!("invalid request header name: {error}"))?;
+        let value = HeaderValue::from_str(value.trim())
+            .map_err(|error| format!("invalid request header value: {error}"))?;
+        headers.append(name, value);
+    }
+
+    if headers
+        .get(http::header::EXPECT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
+    {
+        socket
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+
+    let body_start = head_end + 4;
+    let body = if headers
+        .get_all(http::header::TRANSFER_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
+        }) {
+        read_chunked(socket, &mut buffer, body_start).await?
+    } else {
+        let length = headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let end = body_start
+            .checked_add(length)
+            .ok_or_else(|| "request body length overflow".to_owned())?;
+        while buffer.len() < end {
+            read_more(socket, &mut buffer).await?;
+        }
+        Bytes::copy_from_slice(&buffer[body_start..end])
+    };
+
+    Ok(Some((method, path, headers, body)))
+}
+
+async fn read_chunked(
+    socket: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+    mut position: usize,
+) -> Result<Bytes, String> {
+    let mut body = Vec::new();
+    loop {
+        let line_end = read_until(socket, buffer, position, b"\r\n").await?;
+        let line = std::str::from_utf8(&buffer[position..line_end])
+            .map_err(|error| format!("invalid chunk size line: {error}"))?;
+        let size = usize::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16)
+            .map_err(|error| format!("invalid chunk size: {error}"))?;
+        position = line_end + 2;
+        if size == 0 {
+            loop {
+                let line_end = read_until(socket, buffer, position, b"\r\n").await?;
+                let empty = line_end == position;
+                position = line_end + 2;
+                if empty {
+                    break;
+                }
+            }
+            break;
+        }
+        let end = position
+            .checked_add(size)
+            .ok_or_else(|| "chunk size overflow".to_owned())?;
+        while buffer.len() < end + 2 {
+            read_more(socket, buffer).await?;
+        }
+        body.extend_from_slice(&buffer[position..end]);
+        if &buffer[end..end + 2] != b"\r\n" {
+            return Err("chunk is missing its trailing CRLF".to_owned());
+        }
+        position = end + 2;
+    }
+    Ok(Bytes::from(body))
+}
+
+async fn read_until(
+    socket: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+    start: usize,
+    needle: &[u8],
+) -> Result<usize, String> {
+    loop {
+        if let Some(index) = find(&buffer[start..], needle) {
+            return Ok(start + index);
+        }
+        read_more(socket, buffer).await?;
+    }
+}
+
+async fn read_more(socket: &mut TcpStream, buffer: &mut Vec<u8>) -> Result<(), String> {
+    let mut scratch = [0u8; 8192];
+    let read = socket
+        .read(&mut scratch)
+        .await
+        .map_err(|error| error.to_string())?;
+    if read == 0 {
+        return Err("connection closed before the request was complete".to_owned());
+    }
+    buffer.extend_from_slice(&scratch[..read]);
+    Ok(())
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parses_a_chunked_request_and_answers_from_the_queue() {
+        let server = FakeHttp::start().await;
+        server.enqueue(
+            FakeResponse::json(StatusCode::CREATED, &serde_json::json!({ "ok": true }))
+                .header("x-test", "1"),
+        );
+        let address = server.url().strip_prefix("http://").expect("http URL");
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream
+            .write_all(
+                concat!(
+                    "POST /chunked?x=1 HTTP/1.1\r\n",
+                    "Host: localhost\r\n",
+                    "Transfer-Encoding: chunked\r\n",
+                    "Content-Type: text/plain\r\n\r\n",
+                    "5\r\nhello\r\n",
+                    "6\r\n world\r\n",
+                    "0\r\n\r\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write request");
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read response");
+        let response = String::from_utf8(response).expect("UTF-8 response");
+        assert!(
+            response.starts_with("HTTP/1.1 201 Created\r\n"),
+            "{response}"
+        );
+        assert!(
+            response.contains("content-type: application/json\r\n"),
+            "{response}"
+        );
+        assert!(response.contains("x-test: 1\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n{\"ok\":true}"), "{response}");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, Method::POST);
+        assert_eq!(requests[0].path, "/chunked?x=1");
+        assert_eq!(requests[0].header("content-type"), Some("text/plain"));
+        assert_eq!(&requests[0].body[..], b"hello world");
     }
 }
