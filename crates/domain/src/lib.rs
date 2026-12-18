@@ -49,9 +49,18 @@ fn parse_prefixed_ulid(value: &str, prefix: &str, name: &str) -> Result<String, 
             "{name} must be '{prefix}' followed by a 26-character ULID"
         )));
     }
-    ulid::Ulid::from_str(rest)
+    // 26 base32 characters hold 130 bits; the decoder silently drops the top
+    // two, so a leading character above 7 would alias another identifier.
+    if !rest.starts_with(['0', '1', '2', '3', '4', '5', '6', '7']) {
+        return Err(ParseError::new(format!(
+            "invalid {name}: ULID overflows 128 bits"
+        )));
+    }
+    let ulid = ulid::Ulid::from_str(rest)
         .map_err(|error| ParseError::new(format!("invalid {name}: {error}")))?;
-    Ok(value.to_owned())
+    // ULIDs decode case-insensitively, so store the canonical uppercase form:
+    // identifiers are compared and looked up as strings.
+    Ok(format!("{prefix}{ulid}"))
 }
 
 macro_rules! id_type {
@@ -507,30 +516,34 @@ impl Timestamp {
         self.0.unix_timestamp()
     }
 
-    /// Add a duration, saturating (never failing).
+    /// Add a duration, returning `None` if the result is out of range.
     pub fn checked_add(self, duration: Duration) -> Option<Self> {
         self.0.checked_add(duration).map(Self)
     }
 
-    /// Add days.
+    /// Add days, saturating at the earliest or latest representable time.
     pub fn add_days(self, days: i64) -> Self {
-        Self(self.0 + Duration::days(days))
+        self.add_seconds(days.saturating_mul(86_400))
     }
 
-    /// Add minutes.
+    /// Add minutes, saturating at the earliest or latest representable time.
     pub fn add_minutes(self, minutes: i64) -> Self {
-        Self(self.0 + Duration::minutes(minutes))
+        self.add_seconds(minutes.saturating_mul(60))
     }
 
-    /// Add seconds.
+    /// Add seconds, saturating at the earliest or latest representable time.
     pub fn add_seconds(self, seconds: i64) -> Self {
-        Self(self.0 + Duration::seconds(seconds))
+        match self.0.checked_add(Duration::seconds(seconds)) {
+            Some(value) => Self(value),
+            None if seconds < 0 => Self(time::PrimitiveDateTime::MIN.assume_utc()),
+            None => Self(time::PrimitiveDateTime::MAX.assume_utc()),
+        }
     }
 
-    /// Parse an RFC 3339 string.
+    /// Parse an RFC 3339 string, converting it to UTC.
     pub fn parse(value: &str) -> Result<Self, ParseError> {
         OffsetDateTime::parse(value, &Rfc3339)
-            .map(Self)
+            .map(|parsed| Self(parsed.to_offset(time::UtcOffset::UTC)))
             .map_err(|error| ParseError::new(format!("invalid timestamp '{value}': {error}")))
     }
 }
