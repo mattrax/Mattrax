@@ -311,22 +311,29 @@ impl Resolver {
             entries[index].value = Node::new(NodeKind::Null, policies_span);
             return;
         };
-        let base = self
+        let root_dir = self
             .root_path
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
         let mut expanded = Vec::new();
         for item in items {
-            if let Some(node) = self.expand_policy_item(item, &base) {
+            if let Some(node) = self.expand_policy_item(item, &root_dir) {
                 expanded.push(node);
             }
         }
         entries[index].value = Node::new(NodeKind::Seq(expanded), policies_span);
     }
 
-    fn expand_policy_item(&mut self, item: Node, base: &Path) -> Option<Node> {
+    fn expand_policy_item(&mut self, item: Node, root_dir: &Path) -> Option<Node> {
         let entry_span = item.span.clone();
+        // Like `extends` and `!File`, policy paths resolve from the file that
+        // lists them, which may be an extended file in another directory.
+        let base = entry_span
+            .file
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
         let mut raw_path: Option<(String, Span)> = None;
         let mut explicit_kind: Option<apple_dm_policy::ApplePolicyKind> = None;
         let mut send_raw = false;
@@ -421,7 +428,7 @@ impl Resolver {
         } else {
             base.join(&raw)
         };
-        let source = raw.trim_start_matches("./").replace('\\', "/");
+        let source = policy_source(&joined, root_dir, &raw);
 
         let kind = match explicit_kind {
             Some(kind) => Some(kind),
@@ -1345,6 +1352,44 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
             Vec::new()
         }
     }
+}
+
+/// The policy's path relative to the configuration root, used as its stable identity.
+fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
+    let normalized = normalize_lexically(joined);
+    let relative = if root_dir.as_os_str().is_empty() {
+        Some(normalized.as_path())
+    } else {
+        normalized.strip_prefix(normalize_lexically(root_dir)).ok()
+    };
+    match relative {
+        Some(relative) => relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => raw.trim_start_matches("./").replace('\\', "/"),
+    }
+}
+
+/// Remove `.` components and fold `..` into the preceding component.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.push("..");
+                } else {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn policy_code(code: &str) -> &'static str {

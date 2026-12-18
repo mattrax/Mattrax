@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mttx_config::{Asset, AssetFile, Text, resolve};
-use mttx_domain::{SecretName, Sha256, TenantId};
+use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -152,8 +152,8 @@ accounts:
     assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
     assert_eq!(resolved.sources.len(), 1);
 
-    let now = mttx_domain::Timestamp::now();
-    let known = vec![mttx_domain::SecretInfo {
+    let now = Timestamp::now();
+    let known = vec![SecretInfo {
         name: secret("support-email"),
         latest_version: 1,
         created_at: now,
@@ -700,4 +700,336 @@ fn android_enrollment_config_defaults_and_overrides() {
         mttx_config::AndroidEnrollmentMode::WorkProfile
     );
     assert_eq!(enrollment.token_ttl_minutes, Some(30));
+}
+
+fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<&'static str> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+const ANDROID_POLICY: &str = "type: android\npayload:\n  cameraDisabled: true\n";
+
+#[test]
+fn policies_in_an_extended_file_resolve_from_that_file() {
+    let dir = TempDir::new();
+    dir.write("shared/android.yaml", ANDROID_POLICY);
+    dir.write("shared/base.yaml", "policies:\n  - ./android.yaml\n");
+    // A file with the same name next to the root must not be picked instead.
+    dir.write(
+        "android.yaml",
+        "type: android\npayload:\n  cameraDisabled: false\n",
+    );
+    let root = dir.write(
+        "mattrax.yaml",
+        "extends: shared/base.yaml\ntenant:\n  name: Acme\n",
+    );
+
+    let resolved = resolve(&root).expect("config should resolve");
+    let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
+        panic!(
+            "expected one Android policy: {:?}",
+            resolved.config.policies
+        );
+    };
+    // The source stays relative to the configuration root so it is a stable identity.
+    assert_eq!(policy.source, "shared/android.yaml");
+    assert_eq!(
+        serde_json::to_value(&policy.document).expect("policy json")["payload"]["cameraDisabled"],
+        serde_json::Value::Bool(true)
+    );
+}
+
+#[test]
+fn policy_sources_are_normalised_so_one_file_has_one_identity() {
+    let dir = TempDir::new();
+    dir.write("policies/android.yaml", ANDROID_POLICY);
+    let root = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml\n",
+    );
+    let resolved = resolve(&root).expect("config should resolve");
+    let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
+        panic!("expected one Android policy");
+    };
+    assert_eq!(policy.source, "policies/android.yaml");
+}
+
+#[test]
+fn files_in_an_extended_file_resolve_from_that_file() {
+    let dir = TempDir::new();
+    dir.write("brand/logo.png", [1u8, 2, 3]);
+    dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
+    let root = dir.write(
+        "mattrax.yaml",
+        "extends: brand/brand.yaml\ntenant:\n  name: Acme\n",
+    );
+
+    let resolved = resolve(&root).expect("config should resolve");
+    let icon = resolved.config.tenant.icon.expect("icon");
+    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
+    assert_eq!(resolved.asset_paths.len(), 1);
+    assert!(resolved.asset_paths[0].path.ends_with("brand/logo.png"));
+}
+
+#[test]
+fn duplicate_keys_are_rejected_instead_of_overwritten() {
+    let dir = TempDir::new();
+    let yaml = dir.write("dup.yaml", "tenant:\n  name: Acme\n  name: Evil\n");
+    assert_eq!(
+        codes(&resolve(&yaml).expect_err("duplicate yaml key")),
+        ["parse"]
+    );
+    let json = dir.write(
+        "dup.json",
+        r#"{"tenant": {"name": "Acme", "name": "Evil"}}"#,
+    );
+    assert_eq!(
+        codes(&resolve(&json).expect_err("duplicate json key")),
+        ["parse"]
+    );
+}
+
+#[test]
+fn documents_must_be_a_single_non_empty_mapping() {
+    let dir = TempDir::new();
+    let empty = dir.write("empty.yaml", "");
+    assert_eq!(codes(&resolve(&empty).expect_err("empty")), ["parse"]);
+    let multi = dir.write(
+        "multi.yaml",
+        "tenant:\n  name: A\n---\ntenant:\n  name: B\n",
+    );
+    assert_eq!(
+        codes(&resolve(&multi).expect_err("two documents")),
+        ["parse"]
+    );
+    let list = dir.write("list.yaml", "- tenant\n");
+    assert_eq!(
+        codes(&resolve(&list).expect_err("not a mapping")),
+        ["schema"]
+    );
+    let null_tenant = dir.write("null.yaml", "tenant:\n");
+    assert_eq!(
+        codes(&resolve(&null_tenant).expect_err("null tenant")),
+        ["schema"]
+    );
+}
+
+#[test]
+fn extends_problems_point_at_the_extends_entry() {
+    let dir = TempDir::new();
+    let missing = dir.write(
+        "missing.yaml",
+        "extends:\n  - ./nope.yaml\ntenant:\n  name: Acme\n",
+    );
+    let diagnostics = resolve(&missing).expect_err("missing extends");
+    assert_eq!(codes(&diagnostics), ["io"]);
+    let span = &diagnostics.diagnostics()[0].primary;
+    assert_eq!(span.file, missing);
+    assert_eq!(span.start.line, 2);
+
+    let not_path = dir.write("bad.yaml", "extends:\n  - 3\ntenant:\n  name: Acme\n");
+    assert_eq!(
+        codes(&resolve(&not_path).expect_err("bad extends")),
+        ["schema"]
+    );
+
+    let self_extend = dir.write("self.yaml", "extends: ./self.yaml\ntenant:\n  name: Acme\n");
+    assert_eq!(
+        codes(&resolve(&self_extend).expect_err("self cycle")),
+        ["extends-cycle"]
+    );
+}
+
+#[test]
+fn secret_references_must_name_a_valid_positive_version() {
+    let dir = TempDir::new();
+    let cases = [
+        ("!Secret domain", "secret-version-required"),
+        ("!Secret domain@", "invalid-tag"),
+        ("!Secret domain@0", "invalid-tag"),
+        ("!Secret domain@-1", "invalid-tag"),
+        ("!Secret domain@4294967296", "invalid-tag"),
+        ("!Secret Domain@1", "invalid-tag"),
+        ("!Secret [domain]", "invalid-tag"),
+        (r#"{"$secret": "domain"}"#, "secret-version-required"),
+        (r#"{"$secret": "domain", "version": 0}"#, "invalid-tag"),
+        (r#"{"$secret": "domain", "version": "1"}"#, "invalid-tag"),
+        (r#"{"$secret": "domain", "version": 1.5}"#, "invalid-tag"),
+        (
+            r#"{"$secret": "domain", "version": 1, "value": "leak"}"#,
+            "invalid-tag",
+        ),
+        (r#"{"$secret": 7, "version": 1}"#, "invalid-tag"),
+    ];
+    for (index, (value, code)) in cases.into_iter().enumerate() {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            format!("tenant:\n  name: Acme\n  domain: {value}\n"),
+        );
+        let diagnostics = resolve(&path).expect_err(value);
+        assert!(
+            codes(&diagnostics).contains(&code),
+            "{value}: expected {code}, got {:?}",
+            codes(&diagnostics)
+        );
+    }
+}
+
+#[test]
+fn secret_references_are_collected_in_source_order_from_every_form() {
+    let dir = TempDir::new();
+    dir.write(
+        "base.yaml",
+        "tenant:\n  support:\n    name: Help\n    email: !Secret support@3\n",
+    );
+    let root = dir.write(
+        "mattrax.yaml",
+        r#"extends: ./base.yaml
+tenant:
+  name: Acme
+  domain: {"$secret": "domain", "version": 2}
+  sso:
+    providers:
+      - id: okta
+        protocol: oidc
+        oidc:
+          issuer: https://example.okta.com
+          client_id: abc
+          client_secret: {"$secret": "okta-secret", "version": 1}
+"#,
+    );
+    let resolved = resolve(&root).expect("config should resolve");
+    let refs: Vec<String> = resolved
+        .secret_refs
+        .iter()
+        .map(|site| format!("{}@{}", site.name(), site.version()))
+        .collect();
+    assert_eq!(refs, ["domain@2", "okta-secret@1", "support@3"]);
+    let support = resolved.secret_refs.last().expect("support ref");
+    assert!(support.span.file.ends_with("base.yaml"));
+    assert_eq!(support.span.start.line, 4);
+}
+
+#[test]
+fn file_objects_cannot_be_written_by_hand() {
+    // A hand-written `$file` object would let a configuration reference an
+    // asset hash without the CLI ever reading (and uploading) the file.
+    let dir = TempDir::new();
+    let path = dir.write(
+        "mattrax.yaml",
+        r#"tenant:
+  name: Acme
+  icon: {"$file": {"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "size": 0, "name": "x"}}
+"#,
+    );
+    assert_eq!(
+        codes(&resolve(&path).expect_err("hand-written $file")),
+        ["invalid-tag"]
+    );
+}
+
+#[test]
+fn binary_files_are_only_allowed_as_assets() {
+    let dir = TempDir::new();
+    dir.write("logo.png", [0xffu8, 0xfe, 0x00]);
+    let path = dir.write("mattrax.yaml", "tenant:\n  name: !File ./logo.png\n");
+    assert!(codes(&resolve(&path).expect_err("binary text")).contains(&"non-utf8"));
+
+    let secret_icon = dir.write(
+        "secret-icon.yaml",
+        "tenant:\n  name: Acme\n  icon: !Secret logo@1\n",
+    );
+    assert_eq!(
+        codes(&resolve(&secret_icon).expect_err("secret icon")),
+        ["schema"]
+    );
+}
+
+#[test]
+fn apple_enrollment_without_apns_is_rejected() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5\n",
+    );
+    assert_eq!(
+        codes(&resolve(&path).expect_err("no apns")),
+        ["missing-apns"]
+    );
+}
+
+#[test]
+fn malformed_policy_entries_are_reported() {
+    let dir = TempDir::new();
+    dir.write("android.yaml", ANDROID_POLICY);
+    let cases = [
+        ("- 42", "schema"),
+        ("- raw: true", "schema"),
+        ("- path: 7", "schema"),
+        ("- path: android.yaml\n    raw: \"yes\"", "schema"),
+        ("- path: android.yaml\n    colour: blue", "schema"),
+        (
+            "- path: android.yaml\n    kind: script",
+            "policy-invalid-kind",
+        ),
+        ("- missing.yaml", "io"),
+        (
+            "- path: android.yaml\n    conditions: ios",
+            "policy-invalid-condition",
+        ),
+    ];
+    for (index, (entry, code)) in cases.into_iter().enumerate() {
+        let path = dir.write(
+            &format!("case-{index}.yaml"),
+            format!("tenant:\n  name: Acme\npolicies:\n  {entry}\n"),
+        );
+        let diagnostics = resolve(&path).expect_err(entry);
+        assert!(
+            codes(&diagnostics).contains(&code),
+            "{entry}: expected {code}, got {:?}",
+            codes(&diagnostics)
+        );
+    }
+}
+
+fn secret_info(name: &str, latest_version: u32, deleted: bool) -> SecretInfo {
+    let now = Timestamp::now();
+    SecretInfo {
+        name: secret(name),
+        latest_version,
+        created_at: now,
+        updated_at: now,
+        deleted_at: deleted.then_some(now),
+    }
+}
+
+#[test]
+fn check_secrets_requires_the_latest_version_of_a_live_secret() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "mattrax.yaml",
+        r#"tenant:
+  name: Acme
+  domain: !Secret current@2
+  support:
+    name: !Secret stale@1
+    email: !Secret deleted@1
+accounts:
+  - email: admin@example.com
+    name: !Secret missing@1
+"#,
+    );
+    let resolved = resolve(&path).expect("config should resolve");
+    let diagnostics = resolved.check_secrets(&[
+        secret_info("current", 2, false),
+        secret_info("stale", 2, false),
+        secret_info("deleted", 1, true),
+    ]);
+    assert_eq!(
+        codes(&diagnostics),
+        ["stale-secret", "missing-secret", "missing-secret"]
+    );
+    assert!(diagnostics.render().contains("!Secret stale@2"));
 }
