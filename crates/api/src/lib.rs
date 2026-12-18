@@ -904,8 +904,6 @@ pub struct DeviceSummary {
     pub desired_manifest_token: Option<Sha256>,
     /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
     pub converged: bool,
-    /// Whether the device's user may unenroll it.
-    pub user_unenroll_allowed: bool,
     /// Identifiers of commands waiting to be delivered to the device.
     pub pending_commands: Vec<String>,
     /// When an unenroll was requested.
@@ -1039,13 +1037,6 @@ pub struct QueueUnenrollRequest {
     pub factory_reset: Option<bool>,
 }
 
-/// Whether a device's user may unenroll it.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct SetUserUnenrollRequest {
-    /// Allow the device's user to unenroll it.
-    pub allowed: bool,
-}
-
 /// Request to create an Android enrollment token.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct CreateEnrollmentRequest {
@@ -1135,22 +1126,6 @@ pub const CANCEL_DEVICE_UNENROLL: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description(
     "The device with the unenroll cancelled.",
 )));
-
-/// `PUT /tenants/{tenant}/devices/{device}/user-unenroll`.
-pub const SET_DEVICE_USER_UNENROLL: Endpoint<
-    (Path<DevicePath>, Json<SetUserUnenrollRequest>),
-    response::Ok<DeviceDetail>,
-    (),
-    With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::put(
-    "setDeviceUserUnenroll",
-    "/tenants/:tenant/devices/:device/user-unenroll",
-)
-.annotate(OpenAPI::Summary("Set whether the user can unenroll"))
-.annotate(OpenAPI::Description(
-    "Allows or prevents the device's user from unenrolling it from the device.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The updated device.")));
 
 /// `POST /tenants/{tenant}/enrollments/android`.
 pub const CREATE_ANDROID_ENROLLMENT: Endpoint<

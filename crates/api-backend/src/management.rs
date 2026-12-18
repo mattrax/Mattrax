@@ -1033,9 +1033,6 @@ async fn sync_device(state: &ApiState, peer_certs: Option<&[Vec<u8>]>, body: &[u
         manifest: manifest_change,
         status_ack,
         request_status,
-        device_settings: android_dm_protocol::DeviceSettings {
-            user_unenroll_allowed: outcome.device.user_unenroll_allowed,
-        },
         commands: outcome.commands,
         full_resync,
     }))
@@ -1167,12 +1164,6 @@ async fn user_unenroll_request(
     body: &[u8],
 ) -> ApiResult {
     let auth = authenticate_device(state, peer_certs, AuthOptions::active()).await?;
-    if !auth.device.user_unenroll_allowed {
-        return Err(forbidden(
-            "user-unenroll-disabled",
-            "an administrator has disabled user-initiated unenroll for this device",
-        ));
-    }
     let request: UserUnenrollRequest = if body.is_empty() {
         UserUnenrollRequest { reason: None }
     } else {

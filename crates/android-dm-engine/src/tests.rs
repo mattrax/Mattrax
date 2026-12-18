@@ -15,7 +15,7 @@ use android_dm_policy::{
 };
 use android_dm_protocol::{
     CertificateId, Command, CommandId, CommandOutcome, ConfirmCertificateRequest,
-    ConfirmCertificateResponse, DeviceSettings, DiscoveryDocument, EnrollmentCompleteRequest,
+    ConfirmCertificateResponse, DiscoveryDocument, EnrollmentCompleteRequest,
     EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
     EnrollmentStartResponse, ManifestChange, RenewCertificateRequest, RenewCertificateResponse,
     SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
@@ -148,7 +148,6 @@ struct ServerState {
     manifest: Option<Manifest>,
     declarations: BTreeMap<(DeclarationId, Sha256), Declaration>,
     commands: VecDeque<Command>,
-    device_settings: DeviceSettings,
     sync_requests: Vec<SyncRequest>,
     last_statuses: Option<Vec<android_dm_declarations::DeclarationStatus>>,
     request_status: bool,
@@ -283,7 +282,6 @@ impl TestServer {
             manifest: None,
             declarations: BTreeMap::new(),
             commands: VecDeque::new(),
-            device_settings: DeviceSettings::default(),
             sync_requests: Vec::new(),
             last_statuses: None,
             request_status: false,
@@ -348,10 +346,6 @@ impl TestServer {
 
     fn queue_command(&self, command: Command) {
         self.state().commands.push_back(command);
-    }
-
-    fn set_device_settings(&self, settings: DeviceSettings) {
-        self.state().device_settings = settings;
     }
 
     fn set_request_status(&self, value: bool) {
@@ -648,7 +642,6 @@ fn route(
                 .clone()
                 .unwrap_or_else(|| Sha256::from_bytes(b"no-status")),
             request_status: std::mem::take(&mut state.request_status),
-            device_settings: state.device_settings.clone(),
             commands,
             full_resync: false,
         };
@@ -1162,7 +1155,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
 }
 
 #[test]
-fn user_unenroll_respects_permission_and_notifies_before_key_delete() {
+fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
     let server = TestServer::new();
     let (manifest, declarations) =
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
@@ -1175,10 +1168,19 @@ fn user_unenroll_respects_permission_and_notifies_before_key_delete() {
         ManagementMode::DeviceOwner,
     );
 
-    // Restrict user unenroll through sync.
-    server.set_device_settings(DeviceSettings {
-        user_unenroll_allowed: false,
-    });
+    // Allowed when no policy sets it.
+    let snapshot = engine.snapshot();
+    assert!(snapshot.user_unenroll_allowed);
+
+    // Restrict user unenroll through a policy setting.
+    let (manifest, declarations) = compile_single(
+        serde_json::json!({
+            "cameraDisabled": true,
+            "management.userUnenrollDisabled": true,
+        }),
+        None,
+    );
+    server.set_manifest(manifest, declarations);
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(!snapshot.user_unenroll_allowed);
     let snapshot = engine.submit_intent(Intent::Unenroll);
@@ -1191,10 +1193,10 @@ fn user_unenroll_respects_permission_and_notifies_before_key_delete() {
     assert_eq!(platform.key_count(), 1);
     assert_eq!(server.state().unenroll_request_count, 0);
 
-    // Allow again, then unenroll.
-    server.set_device_settings(DeviceSettings {
-        user_unenroll_allowed: true,
-    });
+    // Removing the setting restores the default, then unenroll notifies the server.
+    let (manifest, declarations) =
+        compile_single(serde_json::json!({"cameraDisabled": true}), None);
+    server.set_manifest(manifest, declarations);
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(snapshot.user_unenroll_allowed);
     let snapshot = engine.submit_intent(Intent::Unenroll);

@@ -21,12 +21,12 @@ use android_dm_policy::{
 };
 use android_dm_protocol::{
     CertificateId, Command, CommandAck, CommandId, CommandOutcome, ConfirmCertificateRequest,
-    ConfirmCertificateResponse, DeviceId, DeviceSettings, DiscoveryDocument, EnrollLink,
-    EnrollmentCompleteRequest, EnrollmentCompleteResponse, EnrollmentSessionId,
-    EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
-    ManifestChange as WireManifestChange, RenewCertificateRequest, RenewCertificateResponse,
-    SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
-    WELL_KNOWN_ENROLLMENT, parse_enroll_callback, parse_enroll_uri,
+    ConfirmCertificateResponse, DeviceId, DiscoveryDocument, EnrollLink, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
+    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange,
+    RenewCertificateRequest, RenewCertificateResponse, SyncRequest, SyncResponse,
+    UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT,
+    parse_enroll_callback, parse_enroll_uri,
 };
 use mttx_domain::{Email, Sha256, TenantId, Timestamp};
 use serde::de::DeserializeOwned;
@@ -52,6 +52,14 @@ use crate::store::Store;
 const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 60;
 const RENEWAL_NUMERATOR: i64 = 2;
 const RENEWAL_DENOMINATOR: i64 = 3;
+const USER_UNENROLL_DISABLED_SETTING: &str = "management.userUnenrollDisabled";
+
+fn user_unenroll_allowed(management_values: &BTreeMap<String, SettingValue>) -> bool {
+    !matches!(
+        management_values.get(USER_UNENROLL_DISABLED_SETTING),
+        Some(SettingValue::Bool(true))
+    )
+}
 
 /// The persisted device identity and active certificate.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,7 +131,6 @@ pub(crate) struct PersistedState {
     pub reported_status_token: Option<Sha256>,
     pub force_status_report: bool,
     pub desired: Vec<DeclarationStatus>,
-    pub device_settings: DeviceSettings,
     pub facts: DeviceFacts,
     pub ledger: BTreeMap<String, LedgerEntry>,
     pub management_values: BTreeMap<String, SettingValue>,
@@ -463,7 +470,7 @@ impl Inner {
             last_error: state.last_error.clone(),
             last_error_detail: state.last_error_detail.clone(),
             sync_in_progress: self.sync_in_progress.load(Ordering::SeqCst),
-            user_unenroll_allowed: state.device_settings.user_unenroll_allowed,
+            user_unenroll_allowed: user_unenroll_allowed(&state.management_values),
             desired,
             declarations,
             certificate: enrollment.map(|value| crate::model::CertificateSnapshot {
@@ -725,9 +732,8 @@ impl Inner {
                 }
             };
 
-        // Device settings and acknowledgements.
+        // Acknowledgements.
         self.update_state(|state| {
-            state.device_settings = response.device_settings.clone();
             state
                 .pending_command_acks
                 .retain(|ack| !sent_ack_ids.contains(&ack.id));
@@ -1113,6 +1119,7 @@ impl Inner {
                 }
             }
             ("management.playIntegrityEnabled", SettingValue::Bool(_)) => Ok(()),
+            ("management.userUnenrollDisabled", SettingValue::Bool(_)) => Ok(()),
             _ => Err("unsupported_management_setting".to_owned()),
         }
     }
@@ -1840,7 +1847,7 @@ impl Inner {
 
     async fn user_unenroll(&self) -> Result<(), EngineError> {
         let state = self.state_clone()?;
-        if !state.device_settings.user_unenroll_allowed {
+        if !user_unenroll_allowed(&state.management_values) {
             return Err(EngineError::new(
                 "user_unenroll_disabled",
                 "your administrator has disabled user-initiated unenroll",
@@ -1957,7 +1964,6 @@ impl Inner {
             state.last_error_detail = None;
             state.pending_command_acks.clear();
             state.pending_command = None;
-            state.device_settings = DeviceSettings::default();
             state.next_renewal_attempt_at = None;
             state.certificate_retry_attempts = 0;
             aliases

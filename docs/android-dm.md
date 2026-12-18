@@ -38,6 +38,13 @@ denylists/blocked packages union, allowlists intersect (empty intersection is a
 conflict), Wi-Fi networks and delegated grants union with per-identity conflict,
 and schedules/always-on VPN/global proxy conflict unless equal.
 
+Mattrax-defined settings in the `management` area control the app and runtime
+rather than Android's device policy manager. Setting
+`management.userUnenrollDisabled: true` prevents the device user from
+unenrolling it from the app; when no active policy sets it, user-initiated
+unenroll is allowed. Like other settings it supports conditions and merges
+most-restrictively across policies.
+
 ## Server configuration
 
 Environment variables:
@@ -69,7 +76,6 @@ server also serves the discovery document for publicly trusted TLS setups.
 - `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and unenroll state.
 - `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll` — queue unenroll (optional `factory_reset`).
 - `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll/cancel` — cancel while undelivered.
-- `PUT /api/v1/tenants/{tenant}/devices/{device}/user-unenroll` — `{"allowed": true|false}`.
 - `POST /api/v1/tenants/{tenant}/enrollments/android` — create a one-time enrollment token and link.
 
 CLI:
@@ -80,7 +86,6 @@ mttx enrollment create --mode device_owner
 mttx devices list
 mttx devices get <device-id>
 mttx devices unenroll [--factory-reset] <device-id>
-mttx devices user-unenroll <device-id> allow|server-only
 mttx policies validate mdm/policies/hello_android.yaml
 ```
 

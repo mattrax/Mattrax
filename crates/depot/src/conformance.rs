@@ -1480,7 +1480,6 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(device.tenant_id, tenant);
     assert_eq!(device.mode, ManagementMode::DeviceOwner);
     assert_eq!(device.state, DeviceState::Enrolled);
-    assert!(device.user_unenroll_allowed);
     assert_eq!(device.facts, DeviceFacts::default());
     assert_eq!(device.manifest_token, None);
     assert_eq!(device.last_status_token, None);
@@ -1815,34 +1814,6 @@ async fn test_android_devices(depot: &dyn Depot) {
         )
         .await);
     assert!(facts_search.items.iter().any(|item| item.id == device.id));
-
-    let before_wake = ok(depot.wake_latest_id().await);
-    let change_now = now2.add_seconds(1);
-    let changed = some(
-        ok(depot
-            .device_set_user_unenroll(&tenant, &device.id, false, change_now)
-            .await),
-        "set user unenroll",
-    );
-    assert!(!changed.user_unenroll_allowed);
-    let reloaded = some(
-        ok(depot.device_get(&tenant, &device.id).await),
-        "reloaded device",
-    );
-    assert!(!reloaded.user_unenroll_allowed);
-    let wakes = ok(depot.wake_list_after(&device.id, before_wake, 10).await);
-    assert_eq!(wakes.len(), 1);
-    assert_eq!(wakes[0].tenant_id, tenant);
-    assert_eq!(wakes[0].device_id, device.id);
-    assert_eq!(wakes[0].reason, WakeReason::UserUnenrollChanged);
-    assert_eq!(wakes[0].created_at, change_now);
-    assert!(wakes[0].id > before_wake);
-    assert_eq!(
-        ok(depot
-            .device_set_user_unenroll(&tenant, &DeviceId::generate(), true, change_now)
-            .await),
-        None
-    );
 }
 async fn test_android_unenroll(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Unenroll").await;
@@ -2392,26 +2363,36 @@ async fn test_android_wake_rows(depot: &dyn Depot) {
     let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let before = ok(depot.wake_latest_id().await);
     let now = Timestamp::now();
-    for (offset, allowed) in [(0, false), (1, true), (2, false)] {
+    let mut times = Vec::new();
+    for offset in 0..3 {
+        let at = now.add_seconds(offset);
+        match ok(depot
+            .device_queue_unenroll(&tenant, &device.id, false, at)
+            .await)
+        {
+            UnenrollQueueOutcome::Queued(_) => {}
+            other => panic!("unexpected queue outcome: {other:?}"),
+        }
         ok(depot
-            .device_set_user_unenroll(&tenant, &device.id, allowed, now.add_seconds(offset))
+            .device_cancel_unenroll(&tenant, &device.id, at.add_seconds(1))
             .await);
+        times.push(at);
     }
     let rows = ok(depot.wake_list_after(&device.id, before, 10).await);
     assert_eq!(rows.len(), 3);
     for row in &rows {
         assert_eq!(row.device_id, device.id);
         assert_eq!(row.tenant_id, tenant);
-        assert_eq!(row.reason, WakeReason::UserUnenrollChanged);
+        assert_eq!(row.reason, WakeReason::CommandQueued);
     }
     assert!(rows[0].id < rows[1].id);
     assert!(rows[1].id < rows[2].id);
-    assert_eq!(rows[0].created_at, now);
-    assert_eq!(rows[1].created_at, now.add_seconds(1));
-    assert_eq!(rows[2].created_at, now.add_seconds(2));
+    assert_eq!(rows[0].created_at, times[0]);
+    assert_eq!(rows[1].created_at, times[1]);
+    assert_eq!(rows[2].created_at, times[2]);
     assert!(ok(depot.wake_latest_id().await) >= rows[2].id);
 
-    let limited = ok(depot.wake_list_after(&device.id, before, 0).await);
+    let limited = ok(depot.wake_list_after(&device.id, before, 1).await);
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].id, rows[0].id);
     let after_first = ok(depot.wake_list_after(&device.id, rows[0].id, 10).await);

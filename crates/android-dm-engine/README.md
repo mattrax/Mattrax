@@ -37,8 +37,9 @@ management state and protocol work.
   with jittered backoff.
 - Server-initiated unenroll acknowledges receipt before cleanup, releases
   managed settings, reports completion, then deletes the key. User-initiated
-  unenroll respects the cached `user_unenroll_allowed` flag and notifies the
-  server best-effort before deletion.
+  unenroll is disabled by the evaluated `management.userUnenrollDisabled`
+  policy setting (allowed when unset) and notifies the server best-effort
+  before deletion.
 - Capability-gated paths return explicit `play_services_missing` or
   `managed_google_play_unavailable` failures.
 

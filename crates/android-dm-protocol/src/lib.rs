@@ -573,21 +573,6 @@ pub enum ManifestChange {
     },
 }
 
-/// Per-device settings delivered outside declarations.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceSettings {
-    /// Whether the user may unenroll the device from the app.
-    pub user_unenroll_allowed: bool,
-}
-
-impl Default for DeviceSettings {
-    fn default() -> Self {
-        Self {
-            user_unenroll_allowed: true,
-        }
-    }
-}
-
 /// A durable server-initiated command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -649,7 +634,6 @@ pub struct SyncResponse {
     pub status_ack: Sha256,
     /// True when the server has no matching report and asks for full statuses.
     pub request_status: bool,
-    pub device_settings: DeviceSettings,
     pub commands: Vec<Command>,
     /// True when the device reported an out-of-date manifest token that the
     /// server no longer retains; the response contains the full manifest.
@@ -738,7 +722,6 @@ pub enum WakeReason {
     DesiredStateChanged,
     CommandQueued,
     CertificateRevoked,
-    UserUnenrollChanged,
     Unenrolled,
 }
 

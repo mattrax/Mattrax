@@ -805,20 +805,6 @@ impl Client {
         .await
     }
 
-    pub async fn set_device_user_unenroll(
-        &mut self,
-        tenant: &TenantId,
-        device: &str,
-        allowed: bool,
-    ) -> Result<DeviceDetail, Error> {
-        self.send_json(
-            Method::PUT,
-            &format!("/tenants/{tenant}/devices/{device}/user-unenroll"),
-            Some(&mttx_api::SetUserUnenrollRequest { allowed }),
-        )
-        .await
-    }
-
     pub async fn create_android_enrollment(
         &mut self,
         tenant: &TenantId,

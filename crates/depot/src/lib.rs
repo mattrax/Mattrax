@@ -415,17 +415,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device sync"))
     }
 
-    async fn device_set_user_unenroll(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        allowed: bool,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, allowed, now);
-        Err(unsupported("device set user unenroll"))
-    }
-
     async fn device_queue_unenroll(
         &self,
         tenant: &TenantId,

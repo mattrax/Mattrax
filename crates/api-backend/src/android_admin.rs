@@ -10,7 +10,7 @@ use mttx_api::{
     CANCEL_DEVICE_UNENROLL, CREATE_ANDROID_ENROLLMENT, DeclarationReport, DeviceDetail,
     DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary, DevicesManage,
     DevicesRead, Enrollment, EnrollmentTokenCreated, EnrollmentsCreate, GET_DEVICE, LIST_DEVICES,
-    QUEUE_DEVICE_UNENROLL, SET_DEVICE_USER_UNENROLL,
+    QUEUE_DEVICE_UNENROLL,
 };
 use mttx_depot::{
     AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
@@ -31,8 +31,7 @@ pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
         .with(list_devices(Arc::clone(&state)))
         .with(get_device(Arc::clone(&state)))
         .with(queue_unenroll(Arc::clone(&state)))
-        .with(cancel_unenroll(Arc::clone(&state)))
-        .with(set_user_unenroll(state))
+        .with(cancel_unenroll(state))
 }
 
 use mttx_api::Devices;
@@ -141,7 +140,6 @@ fn summary(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: desired_manifest.cloned(),
         converged: converged(device, desired_manifest),
-        user_unenroll_allowed: device.user_unenroll_allowed,
         pending_commands: pending_commands(device),
         unenroll_requested_at: device.unenroll_requested_at,
         unenroll_factory_reset: device.unenroll_factory_reset,
@@ -263,7 +261,6 @@ fn apple_summary(device: &AppleDeviceRecord) -> DeviceSummary {
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: None,
         converged: device.manifest_token.is_some(),
-        user_unenroll_allowed: false,
         pending_commands: Vec::new(),
         unenroll_requested_at: None,
         unenroll_factory_reset: false,
@@ -580,31 +577,6 @@ fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                     ))
                 }
             }
-        }
-    })
-}
-
-fn set_user_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    SET_DEVICE_USER_UNENROLL.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            let id = DeviceId::new(&req.path.device);
-            let allowed = req.payload.allowed;
-            let Some(device) = state
-                .depot
-                .device_set_user_unenroll(&tenant, &id, allowed, Timestamp::now())
-                .await
-                .map_err(internal)?
-            else {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "device-not-found",
-                    "device not found",
-                ));
-            };
-            Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
         }
     })
 }

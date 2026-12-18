@@ -11,7 +11,7 @@ use crate::error::{Error, Usage};
 pub const COMMAND: Command = Command {
     name: "devices",
     about: "Search, inspect and act on devices",
-    actions: &[LIST, GET, ACTION, UNENROLL, USER_UNENROLL],
+    actions: &[LIST, GET, ACTION, UNENROLL],
     run: None,
 };
 
@@ -41,13 +41,6 @@ const UNENROLL: Action = Action {
     about: "Queue a server-initiated unenroll for a device",
     usage: "mttx devices unenroll [--factory-reset] <id>",
     run: unenroll,
-};
-
-const USER_UNENROLL: Action = Action {
-    name: "user-unenroll",
-    about: "Set whether the user may unenroll this device",
-    usage: "mttx devices user-unenroll <id> allow|server-only",
-    run: user_unenroll,
 };
 
 fn runtime() -> Result<tokio::runtime::Runtime, Error> {
@@ -159,15 +152,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} NAME",
-            "ID",
-            "PLATFORM",
-            "MODE",
-            "STATE",
-            "LAST CHECK-IN",
-            "CONVERGED",
-            "USER UNENROLL",
-            "LAST ERROR"
+            "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<12} NAME",
+            "ID", "PLATFORM", "MODE", "STATE", "LAST CHECK-IN", "CONVERGED", "LAST ERROR"
         );
         for device in &page.items {
             let check_in = device
@@ -181,18 +167,13 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                     state_text(device.state)
                 };
             println!(
-                "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<8} {:<12} {}",
+                "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<12} {}",
                 device.id,
                 platform_text(device.platform),
                 mode_text(device.mode),
                 state_label,
                 check_in,
                 if device.converged { "yes" } else { "no" },
-                if device.user_unenroll_allowed {
-                    "allowed"
-                } else {
-                    "server-only"
-                },
                 device.last_error.clone().unwrap_or_default(),
                 device.name.clone().unwrap_or_default(),
             );
@@ -243,14 +224,6 @@ fn print_detail(device: &DeviceDetail) {
             .clone()
             .map(|token| token.to_string())
             .unwrap_or_else(|| "none".to_owned())
-    );
-    println!(
-        "User unenroll: {}",
-        if device.summary.user_unenroll_allowed {
-            "allowed"
-        } else {
-            "disabled (server-only)"
-        }
     );
     if device.summary.unenroll_requested_at.is_some()
         || device.summary.unenroll_delivered_at.is_some()
@@ -440,59 +413,6 @@ fn unenroll(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
         }
         if factory_reset {
             println!("A factory reset was requested; it runs only if the device supports it and receives the command.");
-        }
-        Ok::<(), Error>(())
-    })
-}
-
-fn user_unenroll(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut id = None;
-    let mut setting = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                let text = value.string()?;
-                if id.is_none() {
-                    id = Some(text);
-                } else if setting.is_none() {
-                    setting = Some(text);
-                } else {
-                    return Err(Usage::new("unexpected extra argument").into());
-                }
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
-    let setting = setting.ok_or_else(|| Usage::new("specify allow or server-only"))?;
-    let allowed = match setting.as_str() {
-        "allow" | "allowed" => true,
-        "server-only" | "server_only" => false,
-        other => {
-            return Err(Usage::new(format!(
-                "unknown setting '{other}'; expected allow or server-only"
-            ))
-            .into());
-        }
-    };
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let device = client
-            .set_device_user_unenroll(&tenant, &id, allowed)
-            .await?;
-        if device.summary.user_unenroll_allowed {
-            println!("User-initiated unenroll is allowed for {id}.");
-        } else {
-            println!(
-                "User-initiated unenroll is disabled for {id}; only the server can unenroll it."
-            );
         }
         Ok::<(), Error>(())
     })

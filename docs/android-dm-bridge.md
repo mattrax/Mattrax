@@ -81,6 +81,9 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 }
 ```
 
+`user_unenroll_allowed` reflects the evaluated
+`management.userUnenrollDisabled` policy setting and is `true` when unset.
+
 State strings for declarations: `inactive`, `active`, `applied`, `failed`,
 `unsupported`, `released`. `failed` and `unsupported` carry a stable `error`
 code or reason.

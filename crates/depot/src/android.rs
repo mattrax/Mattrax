@@ -106,7 +106,6 @@ pub struct DeviceRecord {
     pub tenant_id: TenantId,
     pub mode: ManagementMode,
     pub state: DeviceState,
-    pub user_unenroll_allowed: bool,
     pub facts: DeviceFacts,
     pub manifest_token: Option<Sha256>,
     pub last_status_token: Option<Sha256>,

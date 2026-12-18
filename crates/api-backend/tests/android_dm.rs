@@ -517,37 +517,8 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Per-device user unenroll setting is delivered in sync and enforced.
-    let device_id = enrolled.device_id.clone();
-    state
-        .depot
-        .device_set_user_unenroll(&tenant, &device_id, false, Timestamp::now())
-        .await
-        .unwrap();
-    let (_, sync3): (StatusCode, SyncResponse) = call(
-        &state,
-        ListenerKind::Normal,
-        Some(&pending_peer),
-        Method::POST,
-        "/mdm/v1/sync",
-        &sync_req2,
-    )
-    .await;
-    assert!(!sync3.device_settings.user_unenroll_allowed);
-    assert_eq!(
-        call_status(
-            &state,
-            ListenerKind::Normal,
-            Some(&pending_peer),
-            Method::POST,
-            "/mdm/v1/unenroll/request",
-            &serde_json::json!({}),
-        )
-        .await,
-        StatusCode::FORBIDDEN
-    );
-
     // Server-initiated unenroll is a queued command acknowledged by the device.
+    let device_id = enrolled.device_id.clone();
     let queued = state
         .depot
         .device_queue_unenroll(&tenant, &device_id, false, Timestamp::now())

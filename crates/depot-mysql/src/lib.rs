@@ -51,6 +51,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_versioned_secrets.sql")),
     (6, include_str!("../migrations/0006_apple.sql")),
     (7, include_str!("../migrations/0007_indexes.sql")),
+    (
+        8,
+        include_str!("../migrations/0008_drop_device_user_unenroll.sql"),
+    ),
 ];
 
 /// MySQL marks `utf8mb4_bin` columns with the BINARY flag in its column
@@ -238,7 +242,7 @@ fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
-const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, user_unenroll_allowed, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at, last_check_in_at, unenroll_command_id, unenroll_factory_reset, unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at, unenroll_completed_at, unenroll_cancelled_at, created_at";
+const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at, last_check_in_at, unenroll_command_id, unenroll_factory_reset, unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at, unenroll_completed_at, unenroll_cancelled_at, created_at";
 const CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem, csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at";
 const SESSION_COLUMNS: &str = "id, tenant_id, mode, csr_public_key_sha256, pkce_challenge, state, token_sha256, email, code_sha256, approver, expires_at, approved_at, consumed_at, device_id, certificate_id, created_at";
 
@@ -276,7 +280,6 @@ fn wake_reason_str(reason: WakeReason) -> &'static str {
         WakeReason::DesiredStateChanged => "desired_state_changed",
         WakeReason::CommandQueued => "command_queued",
         WakeReason::CertificateRevoked => "certificate_revoked",
-        WakeReason::UserUnenrollChanged => "user_unenroll_changed",
         WakeReason::Unenrolled => "unenrolled",
     }
 }
@@ -286,7 +289,6 @@ fn decode_wake_reason(value: &str, operation: &'static str) -> Result<WakeReason
         "desired_state_changed" => Ok(WakeReason::DesiredStateChanged),
         "command_queued" => Ok(WakeReason::CommandQueued),
         "certificate_revoked" => Ok(WakeReason::CertificateRevoked),
-        "user_unenroll_changed" => Ok(WakeReason::UserUnenrollChanged),
         "unenrolled" => Ok(WakeReason::Unenrolled),
         other => Err(data_error(
             operation,
@@ -310,32 +312,30 @@ fn device_from_mysql_row(row: &MySqlRow, operation: &'static str) -> Result<Devi
     let tenant_id = row_text(row, 1, operation)?;
     let mode = row_text(row, 2, operation)?;
     let state = row_text(row, 3, operation)?;
-    let user_unenroll_allowed: i64 = row.try_get_unchecked(4).db(operation)?;
-    let facts = row_text(row, 5, operation)?;
-    let manifest_token = row_opt_text(row, 6, operation)?;
-    let last_status_token = row_opt_text(row, 7, operation)?;
-    let statuses = row_text(row, 8, operation)?;
-    let last_error = row_opt_text(row, 9, operation)?;
-    let current_certificate_id = row_opt_text(row, 10, operation)?;
-    let pending_certificate_id = row_opt_text(row, 11, operation)?;
-    let csr_public_key_sha256 = row_opt_text(row, 12, operation)?;
-    let approved_by = row_opt_text(row, 13, operation)?;
-    let enrolled_at = row_text(row, 14, operation)?;
-    let last_check_in_at = row_opt_text(row, 15, operation)?;
-    let unenroll_command_id = row_opt_text(row, 16, operation)?;
-    let unenroll_factory_reset: i64 = row.try_get_unchecked(17).db(operation)?;
-    let unenroll_requested_at = row_opt_text(row, 18, operation)?;
-    let unenroll_delivered_at = row_opt_text(row, 19, operation)?;
-    let unenroll_acknowledged_at = row_opt_text(row, 20, operation)?;
-    let unenroll_completed_at = row_opt_text(row, 21, operation)?;
-    let unenroll_cancelled_at = row_opt_text(row, 22, operation)?;
-    let created_at = row_text(row, 23, operation)?;
+    let facts = row_text(row, 4, operation)?;
+    let manifest_token = row_opt_text(row, 5, operation)?;
+    let last_status_token = row_opt_text(row, 6, operation)?;
+    let statuses = row_text(row, 7, operation)?;
+    let last_error = row_opt_text(row, 8, operation)?;
+    let current_certificate_id = row_opt_text(row, 9, operation)?;
+    let pending_certificate_id = row_opt_text(row, 10, operation)?;
+    let csr_public_key_sha256 = row_opt_text(row, 11, operation)?;
+    let approved_by = row_opt_text(row, 12, operation)?;
+    let enrolled_at = row_text(row, 13, operation)?;
+    let last_check_in_at = row_opt_text(row, 14, operation)?;
+    let unenroll_command_id = row_opt_text(row, 15, operation)?;
+    let unenroll_factory_reset: i64 = row.try_get_unchecked(16).db(operation)?;
+    let unenroll_requested_at = row_opt_text(row, 17, operation)?;
+    let unenroll_delivered_at = row_opt_text(row, 18, operation)?;
+    let unenroll_acknowledged_at = row_opt_text(row, 19, operation)?;
+    let unenroll_completed_at = row_opt_text(row, 20, operation)?;
+    let unenroll_cancelled_at = row_opt_text(row, 21, operation)?;
+    let created_at = row_text(row, 22, operation)?;
     Ok(DeviceRecord {
         id: DeviceId::new(id.to_owned()),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         mode: decode_mode(mode, operation)?,
         state: decode_device_state(state, operation)?,
-        user_unenroll_allowed: user_unenroll_allowed != 0,
         facts: serde_json::from_str(facts).db(operation)?,
         manifest_token: manifest_token
             .map(|value| decode_sha256(value, operation))
@@ -550,19 +550,18 @@ where
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
     sqlx::query(
         "INSERT INTO devices
-            (id, tenant_id, mode, state, user_unenroll_allowed, facts, manifest_token,
+            (id, tenant_id, mode, state, facts, manifest_token,
              last_status_token, statuses, last_error, current_certificate_id,
              pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
              last_check_in_at, unenroll_command_id, unenroll_factory_reset,
              unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at,
              unenroll_completed_at, unenroll_cancelled_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(device.id.as_str())
     .bind(device.tenant_id.as_str())
     .bind(device.mode.as_str())
     .bind(device.state.as_str())
-    .bind(bool_int(device.user_unenroll_allowed))
     .bind(facts.as_str())
     .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
     .bind(
@@ -605,7 +604,7 @@ where
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
     sqlx::query(
         "UPDATE devices SET
-            state = ?, user_unenroll_allowed = ?, facts = ?, manifest_token = ?,
+            state = ?, facts = ?, manifest_token = ?,
             last_status_token = ?, statuses = ?, last_error = ?,
             current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?,
             unenroll_command_id = ?, unenroll_factory_reset = ?, unenroll_requested_at = ?,
@@ -614,7 +613,6 @@ where
          WHERE tenant_id = ? AND id = ?",
     )
     .bind(device.state.as_str())
-    .bind(bool_int(device.user_unenroll_allowed))
     .bind(facts.as_str())
     .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
     .bind(
@@ -3302,7 +3300,6 @@ impl Depot for MysqlDepot {
             tenant_id: session.tenant_id.clone(),
             mode: completion.mode,
             state: DeviceState::Enrolled,
-            user_unenroll_allowed: true,
             facts: DeviceFacts::default(),
             manifest_token: None,
             last_status_token: None,
@@ -3614,40 +3611,6 @@ impl Depot for MysqlDepot {
             commands,
             stored_status_token,
         }))
-    }
-
-    async fn device_set_user_unenroll(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        allowed: bool,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        const OP: &str = "set device user unenroll";
-        let mut tx = self.pool.begin().await.db(OP)?;
-        let Some(mut device) = load_device_mysql(&mut *tx, tenant, id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(None);
-        };
-        sqlx::query("UPDATE devices SET user_unenroll_allowed = ? WHERE tenant_id = ? AND id = ?")
-            .bind(bool_int(allowed))
-            .bind(tenant.as_str())
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        device.user_unenroll_allowed = allowed;
-        insert_wake_row_mysql(
-            &mut *tx,
-            tenant,
-            id,
-            WakeReason::UserUnenrollChanged,
-            now,
-            OP,
-        )
-        .await?;
-        tx.commit().await.db(OP)?;
-        Ok(Some(device))
     }
 
     async fn device_queue_unenroll(
