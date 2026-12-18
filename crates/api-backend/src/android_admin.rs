@@ -1,26 +1,24 @@
-//! Admin API handlers for Android devices and enrollment.
+//! Admin API handlers for Android devices.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use android_dm_declarations::DeclarationState;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
 use mttx_api::{
-    CANCEL_DEVICE_UNENROLL, CREATE_ANDROID_ENROLLMENT, DeclarationReport, DeviceDetail,
-    DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary, DevicesManage,
-    DevicesRead, Enrollment, EnrollmentTokenCreated, EnrollmentsCreate, GET_DEVICE, LIST_DEVICES,
+    CANCEL_DEVICE_UNENROLL, DeclarationReport, DeviceDetail, DeviceFactsReport, DeviceList,
+    DeviceMode, DeviceStatus, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, LIST_DEVICES,
     QUEUE_DEVICE_UNENROLL,
 };
 use mttx_depot::{
     AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
-    DeviceState, NewAppleCommand, NewEnrollmentToken, UnenrollCancelOutcome, UnenrollQueueOutcome,
+    DeviceState, NewAppleCommand, UnenrollCancelOutcome, UnenrollQueueOutcome,
 };
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantScopeLayer, internal, problem, tenant_not_found};
+use crate::auth::{TenantScopeLayer, internal, problem};
 use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
@@ -35,13 +33,6 @@ pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
 }
 
 use mttx_api::Devices;
-
-pub fn enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
-    Group::<Enrollment>::new()
-        .annotate(OpenAPI::Description("Enroll devices into a tenant."))
-        .with(create_enrollment(Arc::clone(&state)))
-        .with(crate::apple_admin::create_apple_enrollment(state))
-}
 
 pub fn mode_to_wire(mode: ManagementMode) -> DeviceMode {
     match mode {
@@ -579,88 +570,6 @@ fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             }
         }
     })
-}
-
-fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
-    let layer = TenantScopeLayer::<EnrollmentsCreate>::new(&state);
-    CREATE_ANDROID_ENROLLMENT.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            if state
-                .depot
-                .tenant_get(&tenant)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(tenant_not_found());
-            }
-            let mode = req
-                .payload
-                .mode
-                .map(mode_from_wire)
-                .unwrap_or(ManagementMode::DeviceOwner);
-            let ttl_minutes = req
-                .payload
-                .expires_in_seconds
-                .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
-                .unwrap_or(state.mdm.enrollment_ttl_minutes.clamp(1, 1440));
-            let now = Timestamp::now();
-            let expires_at = now.add_minutes(ttl_minutes);
-            let token = format!("mtenr_{}", crate::crypto::generate_secret());
-            let hash = crate::crypto::hash_secret(&token);
-            state
-                .depot
-                .enrollment_token_create(NewEnrollmentToken {
-                    token_sha256: hash,
-                    tenant_id: tenant.clone(),
-                    mode: Some(mode),
-                    expires_at,
-                    created_at: now,
-                })
-                .await
-                .map_err(internal)?;
-            let root = state.pki.ensure_root().await.map_err(internal)?;
-            let server_url = state.mdm.server_url.clone();
-            let mode_text = mode.as_str();
-            let enroll_uri = format!(
-                "mattrax://enroll?v=1&server={}&ca={}&token={}&mode={}",
-                percent_encode(&server_url),
-                percent_encode(&root.spki_pin),
-                percent_encode(&token),
-                mode_text,
-            );
-            let mut provisioning_extras = BTreeMap::new();
-            provisioning_extras.insert("server".to_owned(), server_url.clone());
-            provisioning_extras.insert("ca".to_owned(), root.spki_pin.clone());
-            provisioning_extras.insert("token".to_owned(), token.clone());
-            provisioning_extras.insert("mode".to_owned(), mode_text.to_owned());
-            Ok(Responses::new(EnrollmentTokenCreated {
-                token,
-                expires_at,
-                mode: Some(mode_to_wire(mode)),
-                server_url,
-                ca_pin: root.spki_pin,
-                enroll_uri: enroll_uri.clone(),
-                qr_payload: enroll_uri,
-                provisioning_extras,
-            }))
-        }
-    })
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 /// Build the discovery document for a tenant matching the requested domain.

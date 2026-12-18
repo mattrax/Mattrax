@@ -1037,34 +1037,57 @@ pub struct QueueUnenrollRequest {
     pub factory_reset: Option<bool>,
 }
 
-/// Request to create an Android enrollment token.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+/// Request to create an enrollment token or link.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateEnrollmentRequest {
-    /// The mode to enroll devices in. Defaults to `device_owner`.
-    pub mode: Option<DeviceMode>,
-    /// How long the token is valid, rounded down to whole minutes and limited to 1 minute to 24 hours. Defaults to the server's setting.
+    /// The platform the enrollment is for.
+    pub platform: DevicePlatform,
+    /// How long the token or link is valid, rounded down to whole minutes and limited to 1 minute to 24 hours. Defaults to the platform's setting.
+    #[serde(default)]
     pub expires_in_seconds: Option<u32>,
 }
 
-/// A new enrollment token and the ways to give it to a device.
+/// A new enrollment token or link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct EnrollmentTokenCreated {
+pub struct EnrollmentCreated {
+    /// The platform the enrollment is for.
+    pub platform: DevicePlatform,
     /// The enrollment token. It is only returned once.
     pub token: String,
     /// When the token stops working.
     pub expires_at: Timestamp,
+    /// The enrollment link to give to the device or person.
+    pub url: String,
+    /// Android-specific enrollment details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android: Option<AndroidEnrollmentDetails>,
+    /// Apple-specific enrollment details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple: Option<AppleEnrollmentDetails>,
+}
+
+/// Android enrollment details beyond the common response fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AndroidEnrollmentDetails {
     /// The mode the token enrolls devices in.
-    pub mode: Option<DeviceMode>,
+    pub mode: DeviceMode,
     /// URL of the server the device enrolls with.
     pub server_url: String,
     /// SPKI pin of the server's root CA, which the device checks before trusting the server.
     pub ca_pin: String,
-    /// A `mattrax://enroll` link with the server URL, CA pin, token and mode.
-    pub enroll_uri: String,
-    /// Data to encode in a QR code. Currently the same as `enroll_uri`.
-    pub qr_payload: String,
     /// The server URL, CA pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
     pub provisioning_extras: BTreeMap<String, String>,
+}
+
+/// Apple enrollment details beyond the common response fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AppleEnrollmentDetails {
+    /// URL that serves the enrollment profile.
+    pub profile_url: String,
+    /// Whether an enrollment code is required.
+    pub code_required: bool,
+    /// Maximum number of enrolled devices. Unlimited when absent.
+    pub max_devices: Option<u32>,
 }
 
 /// `GET /tenants/{tenant}/devices`.
@@ -1127,21 +1150,20 @@ pub const CANCEL_DEVICE_UNENROLL: Endpoint<
     "The device with the unenroll cancelled.",
 )));
 
-/// `POST /tenants/{tenant}/enrollments/android`.
-pub const CREATE_ANDROID_ENROLLMENT: Endpoint<
+/// `POST /tenants/{tenant}/enrollments`.
+pub const CREATE_ENROLLMENT: Endpoint<
     (Path<TenantPath>, Json<CreateEnrollmentRequest>),
-    response::Created<EnrollmentTokenCreated>,
+    response::Created<EnrollmentCreated>,
     (),
     With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
-> = Endpoint::post(
-    "createAndroidEnrollment",
-    "/tenants/:tenant/enrollments/android",
-)
-.annotate(OpenAPI::Summary("Create an Android enrollment token"))
-.annotate(OpenAPI::Description(
-    "Creates a single-use token that enrolls an Android device into the tenant. The response includes a link, QR code payload and provisioning extras that carry the token to the device. The token is only returned once.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The enrollment token and ways to deliver it.")));
+> = Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments")
+    .annotate(OpenAPI::Summary("Create an enrollment token or link"))
+    .annotate(OpenAPI::Description(
+        "Creates a single-use enrollment token or link for the requested platform. The platform's enrollment settings come from the active deployment's configuration. The token is only returned once.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description(
+        "The enrollment token, link and platform-specific details.",
+    )));
 
 // ---------------------------------------------------------------------------
 // OAuth 2.1 authorization server protocol
@@ -1726,25 +1748,6 @@ pub struct AppleApnsStatus {
     pub warnings: Vec<String>,
 }
 
-/// Request to create an Apple enrollment link.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct CreateAppleEnrollmentRequest {
-    /// How long the link is valid, in seconds.
-    #[serde(default)]
-    pub expires_in_seconds: Option<u32>,
-}
-
-/// A new Apple enrollment link.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleEnrollmentCreated {
-    pub token: String,
-    pub expires_at: Timestamp,
-    pub enroll_url: String,
-    pub profile_url: String,
-    pub code_required: bool,
-    pub max_devices: Option<u32>,
-}
-
 pub const START_APPLE_APNS_REQUEST: Endpoint<
     (Path<TenantPath>, Json<StartAppleApnsRequest>),
     response::Created<StartAppleApnsResponse>,
@@ -1798,18 +1801,3 @@ pub const GET_APPLE_APNS: Endpoint<
         "Returns the active APNs certificate, any pending request and certificate history.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));
-
-pub const CREATE_APPLE_ENROLLMENT: Endpoint<
-    (Path<TenantPath>, Json<CreateAppleEnrollmentRequest>),
-    response::Created<AppleEnrollmentCreated>,
-    (),
-    With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
-> = Endpoint::post(
-    "createAppleEnrollment",
-    "/tenants/:tenant/enrollments/apple",
-)
-.annotate(OpenAPI::Summary("Create an Apple enrollment link"))
-.annotate(OpenAPI::Description(
-    "Creates an enrollment link for Apple devices. The token is only returned once.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The enrollment link.")));

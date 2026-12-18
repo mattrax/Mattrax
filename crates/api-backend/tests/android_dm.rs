@@ -13,15 +13,18 @@ use android_dm_protocol::{
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{Method, StatusCode};
+use mttx_api::Scope;
 use mttx_api_backend::android_deploy::{prepare_android_compilation, store_android_compilation};
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::mail::{LogMailer, Mailer};
 use mttx_api_backend::management::{ListenerKind, handle_request};
 use mttx_api_backend::state::ApiState;
-use mttx_config_schema::{ResolvedConfig, TenantConfig};
-use mttx_depot::{Depot, NewDeployment, NewEnrollmentToken};
+use mttx_config_schema::{
+    AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, ResolvedConfig, TenantConfig,
+};
+use mttx_depot::{Depot, NewDeployment, NewEnrollmentToken, NewSession};
 use mttx_depot_sqlite::SqliteDepot;
-use mttx_domain::{Actor, Email, Sha256, TenantId, Timestamp};
+use mttx_domain::{Actor, Email, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 
@@ -106,9 +109,18 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
             support: None,
             ci: None,
             sso: None,
+            android: Some(AndroidConfig {
+                enrollment: Some(AndroidEnrollment {
+                    mode: AndroidEnrollmentMode::DeviceOwner,
+                    token_ttl_minutes: Some(30),
+                }),
+            }),
             apple: None,
         },
-        accounts: vec![],
+        accounts: vec![mttx_config_schema::ConfigAccount {
+            name: None,
+            email: mttx_config_schema::Text::Plain("owner@acme.example".to_owned()),
+        }],
         policies: vec![mttx_config_schema::PolicyEntry::Android(
             mttx_config_schema::AndroidPolicy {
                 source: "policies/hello_android.yaml".to_owned(),
@@ -118,6 +130,14 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
     };
     let config_bytes = serde_json::to_vec(&config).unwrap();
     let sha = Sha256::from_bytes(&config_bytes);
+    state
+        .storage
+        .put(
+            &mttx_api_backend::state::config_key(&tenant, &sha),
+            &config_bytes,
+        )
+        .await
+        .unwrap();
     let created = state
         .depot
         .deployment_create(
@@ -127,7 +147,7 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
                 message: Some("android test".to_owned()),
                 secrets: vec![],
                 files: vec![],
-                accounts: vec![],
+                accounts: vec![owner.clone()],
             },
             &Actor::Account {
                 email: owner.clone(),
@@ -762,4 +782,86 @@ async fn email_discovery_enrollment_requires_approval_and_browser_code() {
         .await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn admin_enrollment_uses_merged_endpoint_and_config() {
+    let (state, tenant) = setup().await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let session_id = mttx_domain::SessionId::generate();
+    let token_id = mttx_domain::TokenId::generate();
+    let secret = "enrollment-test-secret";
+    let access_token = mttx_api_backend::crypto::format_token(
+        mttx_api_backend::crypto::TokenPrefix::Access,
+        &token_id,
+        secret,
+    );
+    let now = Timestamp::now();
+    state
+        .depot
+        .session_create(NewSession {
+            email: owner.clone(),
+            session_id,
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            scopes: mttx_api::EnrollmentsCreate::NAME.to_owned(),
+            idp: None,
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: Some(token_id.clone()),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(secret)),
+            created_at: now,
+            session_expires_at: now.add_days(1),
+            access_expires_at: Some(now.add_minutes(60)),
+        })
+        .await
+        .unwrap();
+    let router = mttx_api_backend::router(Arc::clone(&state));
+
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://mattrax.test/tenants/{tenant}/enrollments"))
+        .header("authorization", format!("Bearer {access_token}"))
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(Bytes::from_static(
+            br#"{"platform":"android"}"#,
+        )))
+        .unwrap();
+    let response = router.handle(request).await;
+    let status = response.status();
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let created: mttx_api::EnrollmentCreated = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created.platform, mttx_api::DevicePlatform::Android);
+    assert!(created.token.starts_with("mtenr_"));
+    assert!(created.url.contains("mode=device_owner"));
+    assert!(created.expires_at > now);
+    let android = created.android.expect("android details");
+    assert_eq!(android.mode, mttx_api::DeviceMode::DeviceOwner);
+    assert_eq!(
+        android.provisioning_extras.get("mode").map(String::as_str),
+        Some("device_owner")
+    );
+    assert!(created.apple.is_none());
+
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://mattrax.test/tenants/{tenant}/enrollments"))
+        .header("authorization", format!("Bearer {access_token}"))
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(Bytes::from_static(
+            br#"{"platform":"apple"}"#,
+        )))
+        .unwrap();
+    let response = router.handle(request).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
 }

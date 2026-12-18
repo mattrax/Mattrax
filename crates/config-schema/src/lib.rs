@@ -22,6 +22,38 @@ pub struct ResolvedConfig {
     pub policies: Vec<PolicyEntry>,
 }
 
+/// The `tenant.android:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidConfig {
+    /// Android enrollment settings. Enrollment is off when absent.
+    #[serde(default)]
+    pub enrollment: Option<AndroidEnrollment>,
+}
+
+/// The `tenant.android.enrollment:` block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidEnrollment {
+    /// How enrolled Android devices are managed. Defaults to `device_owner`.
+    #[serde(default)]
+    pub mode: AndroidEnrollmentMode,
+    /// How long enrollment tokens are valid, in minutes. Defaults to the server's setting when absent.
+    #[serde(default)]
+    pub token_ttl_minutes: Option<u32>,
+}
+
+/// How an Android device is managed. The same modes as `android-dm-policy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidEnrollmentMode {
+    /// Mattrax manages the whole device.
+    #[default]
+    DeviceOwner,
+    /// Mattrax manages a work profile on a personal device.
+    WorkProfile,
+}
+
 /// The `tenant.apple:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +210,9 @@ pub struct TenantConfig {
     /// Identity providers that can sign in the tenant's users.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
+    /// Android device management settings.
+    #[serde(default)]
+    pub android: Option<AndroidConfig>,
     /// Apple device management settings.
     #[serde(default)]
     pub apple: Option<AppleConfig>,

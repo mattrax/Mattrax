@@ -35,7 +35,8 @@ policies:
 ```
 
 - Apple management is enabled by `tenant.apple`. Enrollment is enabled when
-  `tenant.apple.enrollment` is present.
+  `tenant.apple.enrollment` is present. Create an enrollment link with
+  `POST /api/v1/tenants/{tenant}/enrollments` using `platform: apple`.
 - A deployment with Apple policies or Apple enrollment requires
   `tenant.apple.apns` with valid certificate and private key secret versions.
 - Policy entries are either a file path (the type comes from the extension:

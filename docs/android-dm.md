@@ -16,6 +16,23 @@ admin API/CLI routes.
 | `crates/android-dm-jni` | JNI glue between the Rust runtime and the Kotlin app. |
 | `apps/android` | Compose UI shell, DPC receiver, foreground service, provisioning and platform adapters. |
 
+## Configuration
+
+Android enrollment is enabled when `tenant.android.enrollment` is present in
+the active deployment:
+
+```yaml
+tenant:
+  name: Acme School Inc.
+  android:
+    enrollment:
+      mode: device_owner      # device_owner or work_profile; defaults to device_owner
+      token_ttl_minutes: 15   # optional default token lifetime
+```
+
+The management mode and default token lifetime come from this block rather than
+from each enrollment request. A request can still override the lifetime.
+
 ## Deployment and policies
 
 Android policies are files referenced from the tenant configuration:
@@ -76,13 +93,13 @@ server also serves the discovery document for publicly trusted TLS setups.
 - `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and unenroll state.
 - `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll` — queue unenroll (optional `factory_reset`).
 - `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll/cancel` — cancel while undelivered.
-- `POST /api/v1/tenants/{tenant}/enrollments/android` — create a one-time enrollment token and link.
+- `POST /api/v1/tenants/{tenant}/enrollments` — create a one-time enrollment token or link for a platform (`android` or `apple`).
 
 CLI:
 
 ```sh
 mttx enrollment show
-mttx enrollment create --mode device_owner
+mttx enrollment create --platform android
 mttx devices list
 mttx devices get <device-id>
 mttx devices unenroll [--factory-reset] <device-id>

@@ -9,6 +9,7 @@ use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
+use mttx_api::Scope;
 use mttx_api_backend::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
 use mttx_api_backend::apple_device;
 use mttx_api_backend::crypto::SecretCrypto;
@@ -19,10 +20,12 @@ use mttx_config_schema::{
 };
 use mttx_depot::{
     AppleDeviceFilter, AppleDeviceState, Depot, NewAppleCommand, NewAppleEnrollment, NewDeployment,
-    NewTenant,
+    NewSession, NewTenant,
 };
 use mttx_depot_sqlite::SqliteDepot;
-use mttx_domain::{Actor, Email, SecretName, SecretRef, Sha256, TenantId, Timestamp};
+use mttx_domain::{
+    Actor, Email, SecretName, SecretRef, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp,
+};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -200,6 +203,7 @@ async fn setup(apns_url: String) -> Setup {
             support: None,
             ci: None,
             sso: None,
+            android: None,
             apple: Some(AppleConfig {
                 enrollment: Some(AppleEnrollment {
                     code: None,
@@ -219,7 +223,10 @@ async fn setup(apns_url: String) -> Setup {
                 }),
             }),
         },
-        accounts: Vec::new(),
+        accounts: vec![mttx_config_schema::ConfigAccount {
+            name: None,
+            email: mttx_config_schema::Text::Plain("owner@acme.example".to_owned()),
+        }],
         policies: vec![PolicyEntry::Apple(ApplePolicy {
             source: "policies/apple/wifi.mobileconfig".to_owned(),
             kind: ApplePolicyKind::Profile,
@@ -244,7 +251,9 @@ async fn setup(apns_url: String) -> Setup {
     let prepared = prepare_apple_compilation(&state, &tenant, &config, "http://mattrax.test")
         .await
         .expect("compile apple policies");
-    let actor = Actor::Account { email: owner };
+    let actor = Actor::Account {
+        email: owner.clone(),
+    };
     let created = state
         .depot
         .deployment_create(
@@ -254,7 +263,7 @@ async fn setup(apns_url: String) -> Setup {
                 message: Some("apple test".to_owned()),
                 secrets: vec![cert_ref, key_ref],
                 files: Vec::new(),
-                accounts: Vec::new(),
+                accounts: vec![owner],
             },
             &actor,
         )
@@ -909,4 +918,69 @@ fn attr_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String
         .find(|(found, _)| found.as_slice() == oid)?;
     let (_, content) = der_tlv_parse(value)?;
     Some(String::from_utf8_lossy(content).into_owned())
+}
+
+#[tokio::test]
+async fn admin_enrollment_creates_apple_link_from_config() {
+    let apns = spawn_fake_apns().await;
+    let setup = setup(apns.0).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let session_id = mttx_domain::SessionId::generate();
+    let token_id = mttx_domain::TokenId::generate();
+    let secret = "apple-enrollment-test-secret";
+    let access_token = mttx_api_backend::crypto::format_token(
+        mttx_api_backend::crypto::TokenPrefix::Access,
+        &token_id,
+        secret,
+    );
+    let now = Timestamp::now();
+    setup
+        .state
+        .depot
+        .session_create(NewSession {
+            email: owner,
+            session_id,
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            scopes: mttx_api::EnrollmentsCreate::NAME.to_owned(),
+            idp: None,
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: Some(token_id),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(secret)),
+            created_at: now,
+            session_expires_at: now.add_days(1),
+            access_expires_at: Some(now.add_minutes(60)),
+        })
+        .await
+        .unwrap();
+    let request = http::Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://mattrax.test/tenants/{}/enrollments",
+            setup.tenant
+        ))
+        .header("authorization", format!("Bearer {access_token}"))
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(Bytes::from_static(
+            br#"{"platform":"apple","expires_in_seconds":3600}"#,
+        )))
+        .unwrap();
+    let response = setup.router.handle(request).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let created: mttx_api::EnrollmentCreated = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created.platform, mttx_api::DevicePlatform::Apple);
+    assert!(created.token.starts_with("aple_"));
+    assert!(created.url.contains("/enroll/apple/"));
+    assert!(created.android.is_none());
+    let apple = created.apple.expect("apple details");
+    assert!(apple.profile_url.ends_with("/profile"));
+    assert!(!apple.code_required);
+    assert_eq!(apple.max_devices, None);
+    assert!(created.expires_at > now);
 }

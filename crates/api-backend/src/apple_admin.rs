@@ -5,12 +5,11 @@ use std::sync::Arc;
 use base64::Engine as _;
 use mttx_api::{
     Apple, AppleApnsCertificateSummary, AppleApnsImported, AppleApnsPending,
-    AppleApnsRequestStatus, AppleApnsStatus, AppleEnrollmentCreated, CREATE_APPLE_ENROLLMENT,
-    GET_APPLE_APNS, GET_APPLE_APNS_REQUEST, IMPORT_APPLE_APNS, START_APPLE_APNS_REQUEST,
-    StartAppleApnsResponse,
+    AppleApnsRequestStatus, AppleApnsStatus, GET_APPLE_APNS, GET_APPLE_APNS_REQUEST,
+    IMPORT_APPLE_APNS, START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
-use mttx_depot::{NewAppleApnsRequest, NewAppleEnrollment};
-use mttx_domain::{DeploymentVersion, SecretName, SecretRef, Sha256, TenantId, Timestamp};
+use mttx_depot::NewAppleApnsRequest;
+use mttx_domain::{SecretName, SecretRef, Sha256, Timestamp};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use services_api::{CreateLinkRequest, LinkStatusResponse};
@@ -451,100 +450,4 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             }))
         }
     })
-}
-
-pub fn create_apple_enrollment(state: Arc<ApiState>) -> Handled<mttx_api::Enrollment> {
-    let layer = TenantScopeLayer::<mttx_api::EnrollmentsCreate>::new(&state);
-    CREATE_APPLE_ENROLLMENT.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let tenant = req.path.tenant.clone();
-            let _caller: &mttx_api::TenantCaller<mttx_api::EnrollmentsCreate> = req.provided.get();
-            let Some(tenant_record) = state.depot.tenant_get(&tenant).await.map_err(internal)?
-            else {
-                return Err(tenant_not_found());
-            };
-            let _ = tenant_record;
-            let Some((config, _)) = active_config_and_version(&state, &tenant)
-                .await
-                .map_err(internal)?
-            else {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "apple-enrollment-disabled",
-                    "Apple enrollment needs an active deployment with tenant.apple.enrollment",
-                ));
-            };
-            let Some(enrollment_config) = config
-                .tenant
-                .apple
-                .as_ref()
-                .and_then(|apple| apple.enrollment.as_ref())
-            else {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "apple-enrollment-disabled",
-                    "Apple enrollment is not enabled in the active deployment",
-                ));
-            };
-            let ttl_minutes = req
-                .payload
-                .expires_in_seconds
-                .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
-                .unwrap_or(60);
-            let now = Timestamp::now();
-            let expires_at = now.add_minutes(ttl_minutes);
-            let token = format!("aple_{}", crate::crypto::generate_secret());
-            let hash = crate::crypto::hash_secret(&token);
-            let id = format!("aen_{}", ulid::Ulid::generate());
-            state
-                .depot
-                .apple_enrollment_create(NewAppleEnrollment {
-                    id,
-                    tenant_id: tenant.clone(),
-                    token_sha256: hash,
-                    expires_at,
-                    max_devices: enrollment_config.max_devices,
-                    created_at: now,
-                })
-                .await
-                .map_err(internal)?;
-            let base = state.base_url(&req.raw().headers);
-            let enroll_url = format!("{base}/enroll/apple/{token}");
-            let profile_url = format!("{base}/enroll/apple/{token}/profile");
-            Ok(Responses::new(AppleEnrollmentCreated {
-                token,
-                expires_at,
-                enroll_url,
-                profile_url,
-                code_required: enrollment_config.code.is_some(),
-                max_devices: enrollment_config.max_devices,
-            }))
-        }
-    })
-}
-
-async fn active_config_and_version(
-    state: &ApiState,
-    tenant: &TenantId,
-) -> Result<Option<(mttx_config_schema::ResolvedConfig, DeploymentVersion)>, String> {
-    let Some(record) = state
-        .depot
-        .tenant_get(tenant)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(None);
-    };
-    let Some(version) = record.active_deployment else {
-        return Ok(None);
-    };
-    let Some(config) = state
-        .active_config(tenant, version)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(None);
-    };
-    Ok(Some((config, version)))
 }

@@ -3,15 +3,14 @@
 use std::time::Duration;
 
 use mttx_api::{
-    AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, AppleEnrollmentCreated,
-    ApproveDeploymentRequest, CompleteFileUploadRequest, CreateAppleEnrollmentRequest,
-    CreateDeploymentRequest, CreateEnrollmentRequest, CreateFileDownloadsRequest,
-    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
-    DeploymentList, DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus,
-    EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery,
-    MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList, StartAppleApnsRequest,
-    StartAppleApnsResponse, TenantList, UploadedPartInput,
+    AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, ApproveDeploymentRequest,
+    CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
+    CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
+    CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
+    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceDetail, DeviceList,
+    DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health, ImportAppleApnsRequest,
+    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
+    SecretList, StartAppleApnsRequest, StartAppleApnsResponse, TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -805,32 +804,19 @@ impl Client {
         .await
     }
 
-    pub async fn create_android_enrollment(
+    pub async fn create_enrollment(
         &mut self,
         tenant: &TenantId,
-        mode: Option<DeviceMode>,
+        platform: DevicePlatform,
         expires_in_seconds: Option<u32>,
-    ) -> Result<EnrollmentTokenCreated, Error> {
+    ) -> Result<EnrollmentCreated, Error> {
         self.send_json(
             Method::POST,
-            &format!("/tenants/{tenant}/enrollments/android"),
+            &format!("/tenants/{tenant}/enrollments"),
             Some(&CreateEnrollmentRequest {
-                mode,
+                platform,
                 expires_in_seconds,
             }),
-        )
-        .await
-    }
-
-    pub async fn create_apple_enrollment(
-        &mut self,
-        tenant: &TenantId,
-        expires_in_seconds: Option<u32>,
-    ) -> Result<AppleEnrollmentCreated, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/enrollments/apple"),
-            Some(&CreateAppleEnrollmentRequest { expires_in_seconds }),
         )
         .await
     }

@@ -399,6 +399,28 @@ impl ApiState {
             .map_err(|error| format!("stored config is invalid JSON: {error}"))
     }
 
+    /// Load the active deployment's configuration and version.
+    pub async fn active_config_and_version(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<(ResolvedConfig, mttx_domain::DeploymentVersion)>, String> {
+        let Some(record) = self
+            .depot
+            .tenant_get(tenant)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(version) = record.active_deployment else {
+            return Ok(None);
+        };
+        let Some(config) = self.active_config(tenant, version).await? else {
+            return Ok(None);
+        };
+        Ok(Some((config, version)))
+    }
+
     /// Check an admin bearer token in constant time.
     pub async fn authenticate_admin(&self, headers: &http::HeaderMap) -> Result<(), Errors<()>> {
         let expected = self.admin_token.as_deref().ok_or_else(|| {

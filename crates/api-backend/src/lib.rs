@@ -52,7 +52,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_files::files(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
-        .group(android_admin::enrollment(Arc::clone(&state)))
+        .group(enrollment::admin_enrollment(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()

@@ -651,3 +651,53 @@ policies:
     let diagnostics = resolve(&unclassified).expect_err("unknown extension must fail");
     assert!(first_code(&diagnostics, "policy-unclassified"));
 }
+
+#[test]
+fn android_enrollment_config_defaults_and_overrides() {
+    let dir = TempDir::new();
+    let defaults_path = dir.write(
+        "defaults.yaml",
+        r#"tenant:
+  name: Acme
+  android:
+    enrollment: {}
+"#,
+    );
+    let resolved = resolve(&defaults_path).expect("defaults should resolve");
+    let enrollment = resolved
+        .config
+        .tenant
+        .android
+        .as_ref()
+        .and_then(|android| android.enrollment.as_ref())
+        .expect("android enrollment");
+    assert_eq!(
+        enrollment.mode,
+        mttx_config::AndroidEnrollmentMode::DeviceOwner
+    );
+    assert_eq!(enrollment.token_ttl_minutes, None);
+
+    let explicit_path = dir.write(
+        "explicit.yaml",
+        r#"tenant:
+  name: Acme
+  android:
+    enrollment:
+      mode: work_profile
+      token_ttl_minutes: 30
+"#,
+    );
+    let resolved = resolve(&explicit_path).expect("explicit config should resolve");
+    let enrollment = resolved
+        .config
+        .tenant
+        .android
+        .as_ref()
+        .and_then(|android| android.enrollment.as_ref())
+        .expect("android enrollment");
+    assert_eq!(
+        enrollment.mode,
+        mttx_config::AndroidEnrollmentMode::WorkProfile
+    );
+    assert_eq!(enrollment.token_ttl_minutes, Some(30));
+}

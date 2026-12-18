@@ -13,8 +13,9 @@ pub use diagnostic::{
     Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
 };
 pub use mttx_config_schema::{
-    AndroidPolicy, AppleApns, AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset,
-    AssetFile, Ci, ConfigAccount, ConfigSecretRef, GithubRule, OidcConfig, PolicyEntry,
-    ResolvedConfig, SamlConfig, SsoConfig, SsoProtocol, SsoProvider, Support, TenantConfig, Text,
+    AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy, AppleApns, AppleConfig,
+    AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, Ci, ConfigAccount,
+    ConfigSecretRef, GithubRule, OidcConfig, PolicyEntry, ResolvedConfig, SamlConfig, SsoConfig,
+    SsoProtocol, SsoProvider, Support, TenantConfig, Text,
 };
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};
