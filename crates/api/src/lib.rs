@@ -28,16 +28,7 @@ pub use access::*;
 // Errors and issues
 // ---------------------------------------------------------------------------
 
-/// One problem with a request, returned in a `422` response.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Issue {
-    /// Stable machine-readable code, such as `missing-secret`.
-    pub code: String,
-    /// JSON pointer to the offending value in the request body or resolved configuration.
-    pub pointer: String,
-    /// Human-readable explanation of the problem.
-    pub message: String,
-}
+pub use mttx_domain::Issue;
 
 /// An error response in the RFC 9457 problem details format.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -53,7 +44,7 @@ pub struct Problem {
     pub detail: String,
     /// Stable machine-readable error code for clients to match on.
     pub code: String,
-    /// Problems with individual fields. Present on `422` responses.
+    /// Problems with individual fields, or warnings that must be acknowledged. Present on `422` responses and on approval conflicts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issues: Option<Vec<Issue>>,
     /// Attempts left after a wrong sign-in code.
@@ -623,9 +614,6 @@ pub struct CreateDeploymentRequest {
     pub config: ResolvedConfig,
     /// Note describing the change, such as a commit message.
     pub message: Option<String>,
-    /// Allow changing the Apple APNs topic. Defaults to `false`.
-    #[serde(default)]
-    pub allow_topic_change: Option<bool>,
 }
 
 /// Path addressing one deployment.
@@ -660,7 +648,7 @@ pub struct DeploymentList {
 /// Request to approve a deployment.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ApproveDeploymentRequest {
-    /// Approve even if the active deployment changed since this one was created. Defaults to `false`.
+    /// Approve even if the deployment has warnings, such as a stale base or an Apple APNs topic change. Defaults to `false`.
     pub force: Option<bool>,
 }
 
@@ -673,7 +661,7 @@ pub const CREATE_DEPLOYMENT: Endpoint<
 > = Endpoint::post("createDeployment", "/tenants/:tenant/deployments")
     .annotate(OpenAPI::Summary("Create a deployment"))
     .annotate(OpenAPI::Description(
-        "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. The deployment must be approved and promoted before it reaches devices.",
+        "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Risky changes are recorded as warnings on the deployment rather than rejected. The deployment must be approved and promoted before it reaches devices.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The new pending deployment.")));
 
@@ -731,7 +719,7 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
 )
 .annotate(OpenAPI::Summary("Approve a deployment"))
 .annotate(OpenAPI::Description(
-    "Approves a pending deployment so it can be promoted. Fails if the active deployment changed since this one was created, unless `force` is set.",
+    "Approves a pending deployment so it can be promoted. Fails if the deployment has warnings, such as a stale base or an Apple APNs topic change, unless `force` is set to acknowledge them.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The approved deployment.")));
 
@@ -1700,9 +1688,6 @@ pub struct AppleApnsRequestStatus {
 pub struct ImportAppleApnsRequest {
     /// The certificate in PEM format.
     pub certificate: String,
-    /// Allow changing the tenant's APNs topic. Defaults to \`false\`.
-    #[serde(default)]
-    pub allow_topic_change: Option<bool>,
 }
 
 /// The result of importing an APNs certificate.

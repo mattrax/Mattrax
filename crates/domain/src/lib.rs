@@ -649,6 +649,17 @@ pub struct Tenant {
     pub restore_by: Option<Timestamp>,
 }
 
+/// One problem or warning about a request, configuration or deployment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Issue {
+    /// Stable machine-readable code, such as `missing-secret` or `apns-topic-change`.
+    pub code: String,
+    /// JSON pointer to the offending value in the request body, resolved configuration or deployment.
+    pub pointer: String,
+    /// Human-readable explanation of the problem or warning.
+    pub message: String,
+}
+
 /// Where a deployment is in the approval flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -738,6 +749,10 @@ pub struct Deployment {
     pub approved_at: Option<Timestamp>,
     /// Who approved the deployment.
     pub approved_by: Option<Actor>,
+    /// Risky changes and problems recorded for this deployment. Approving a
+    /// deployment that has warnings requires acknowledging them.
+    #[serde(default)]
+    pub warnings: Vec<Issue>,
 }
 
 /// A deployment with the secrets and files it contains.

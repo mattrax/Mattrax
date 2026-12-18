@@ -172,14 +172,12 @@ fn open_browser(url: &str) -> Result<(), std::io::Error> {
 
 fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut file_arg = None;
-    let mut allow_topic_change = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!("Usage: mttx apple apns import <cert.pem> [--allow-topic-change]");
+                println!("Usage: mttx apple apns import <cert.pem>");
                 return Ok(());
             }
-            Long("allow-topic-change") => allow_topic_change = true,
             Value(value) => {
                 if file_arg.is_some() {
                     return Err(Usage::new("unexpected extra argument").into());
@@ -197,9 +195,7 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let imported = client
-            .import_apple_apns(&tenant, &certificate, allow_topic_change)
-            .await?;
+        let imported = client.import_apple_apns(&tenant, &certificate).await?;
         println!("Topic: {}", imported.topic);
         println!("Fingerprint: {}", imported.fingerprint);
         println!("Valid from: {}", imported.not_before);

@@ -84,9 +84,11 @@ tenant's server or its secrets.
 5. Commit the config change, then run `mttx deployment create`, approve it and
    promote it.
 
-A topic change means every enrolled device would have to re-enroll. Import and
-deployment validation refuse a different topic unless `--allow-topic-change`
-is passed explicitly.
+A topic change means every enrolled device would have to re-enroll. Import
+always creates the new secret versions. When a deployment points at a
+certificate with a different topic from the active deployment, creating it
+records an `apns-topic-change` warning. Approving a deployment with warnings,
+including a stale base, requires `--force` to acknowledge them.
 
 An admin who already has a certificate and key can skip setup: store them with
 `mttx secret create apple-apns-cert` and `mttx secret create apple-apns-key`

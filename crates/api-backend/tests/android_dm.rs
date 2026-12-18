@@ -148,6 +148,7 @@ async fn setup() -> (Arc<ApiState>, TenantId) {
                 secrets: vec![],
                 files: vec![],
                 accounts: vec![owner.clone()],
+                warnings: vec![],
             },
             &Actor::Account {
                 email: owner.clone(),

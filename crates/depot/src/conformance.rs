@@ -16,9 +16,9 @@ use android_dm_protocol::{
     CertificateId, Command, CommandAck, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
 };
 use mttx_domain::{
-    Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    SecretName, SecretRef, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp,
-    TokenId,
+    Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, Issue,
+    LoginId, SecretName, SecretRef, SessionId, SessionKind, SessionPrincipal, Sha256, TenantId,
+    Timestamp, TokenId,
 };
 
 use crate::apple::{
@@ -733,6 +733,7 @@ async fn test_deployments(depot: &dyn Depot) {
                     secrets: vec![ref1.clone(), missing_ref.clone()],
                     files: vec![file1.clone()],
                     accounts: vec![owner.clone()],
+                    warnings: vec![],
                 },
                 &actor_owner,
             )
@@ -753,6 +754,7 @@ async fn test_deployments(depot: &dyn Depot) {
                     secrets: vec![ref1.clone()],
                     files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
                     accounts: vec![owner.clone()],
+                    warnings: vec![],
                 },
                 &actor_owner,
             )
@@ -770,6 +772,7 @@ async fn test_deployments(depot: &dyn Depot) {
                 secrets: vec![ref1.clone()],
                 files: vec![file1.clone()],
                 accounts: vec![owner.clone(), other.clone()],
+                warnings: vec![],
             },
             &actor_owner,
         )
@@ -790,6 +793,7 @@ async fn test_deployments(depot: &dyn Depot) {
             created_by: actor_owner.clone(),
             approved_at: None,
             approved_by: None,
+            warnings: Vec::new(),
         }
     );
 
@@ -859,6 +863,7 @@ async fn test_deployments(depot: &dyn Depot) {
                     secrets: vec![ref1.clone()],
                     files: Vec::new(),
                     accounts: vec![owner.clone()],
+                    warnings: vec![],
                 },
                 &actor_owner,
             )
@@ -873,6 +878,11 @@ async fn test_deployments(depot: &dyn Depot) {
         Some(2)
     );
 
+    let stored_warning = Issue {
+        code: "apns-topic-change".to_owned(),
+        pointer: "/tenant/apple/apns/certificate".to_owned(),
+        message: "the APNs topic changed".to_owned(),
+    };
     match ok(depot
         .deployment_create(
             &tenant_id,
@@ -882,12 +892,16 @@ async fn test_deployments(depot: &dyn Depot) {
                 secrets: vec![ref1_v2.clone(), ref2.clone()],
                 files: vec![file1.clone(), file2.clone()],
                 accounts: vec![owner.clone()],
+                warnings: vec![stored_warning.clone()],
             },
             &actor_owner,
         )
         .await)
     {
-        DeploymentCreate::Created(deployment) => assert_eq!(deployment.version, version(2)),
+        DeploymentCreate::Created(deployment) => {
+            assert_eq!(deployment.version, version(2));
+            assert_eq!(deployment.warnings, vec![stored_warning.clone()]);
+        }
         other => panic!("unexpected create outcome: {other:?}"),
     }
     match ok(depot
@@ -899,6 +913,7 @@ async fn test_deployments(depot: &dyn Depot) {
                 secrets: Vec::new(),
                 files: Vec::new(),
                 accounts: vec![other.clone()],
+                warnings: vec![],
             },
             &actor_owner,
         )
@@ -968,17 +983,19 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(tenant.active_deployment, Some(version(1)));
     assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
 
-    // Version 2 was based on active=None, so approving without force is stale
-    // and must roll back its status change.
-    assert_eq!(
-        ok(depot
-            .deployment_approve(&tenant_id, version(2), false, &actor_owner)
-            .await),
-        DeploymentApprove::StaleBase {
-            base: None,
-            active: Some(version(1)),
+    // Version 2 has a stored warning and was based on active=None, so
+    // approving without force reports both warnings and changes nothing.
+    match ok(depot
+        .deployment_approve(&tenant_id, version(2), false, &actor_owner)
+        .await)
+    {
+        DeploymentApprove::Warnings(warnings) => {
+            assert_eq!(warnings.len(), 2);
+            assert_eq!(warnings[0], stored_warning);
+            assert_eq!(warnings[1].code, "stale-base");
         }
-    );
+        other => panic!("unexpected approve outcome: {other:?}"),
+    }
     let still_pending = some(
         ok(depot.deployment_get(&tenant_id, version(2)).await),
         "deployment 2",
@@ -1005,6 +1022,9 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(approved2.version, version(2));
     assert!(approved2.active);
     assert_eq!(approved2.base, None);
+    assert_eq!(approved2.warnings.len(), 2);
+    assert_eq!(approved2.warnings[0], stored_warning);
+    assert_eq!(approved2.warnings[1].code, "stale-base");
     assert_eq!(ok(depot.tenant_get_for(&other, &tenant_id).await), None);
     assert_eq!(
         some(
@@ -1047,6 +1067,8 @@ async fn test_deployments(depot: &dyn Depot) {
         "deployment 2",
     );
     assert!(!dep2_after.deployment.active);
+    assert_eq!(dep2_after.deployment.warnings.len(), 2);
+    assert_eq!(dep2_after.deployment.warnings[1].code, "stale-base");
     assert_eq!(
         ok(depot.deployment_promote(&tenant_id, version(99)).await),
         DeploymentPromote::NotFound
@@ -1113,12 +1135,50 @@ async fn test_deployments(depot: &dyn Depot) {
                     secrets: vec![ref2.clone()],
                     files: Vec::new(),
                     accounts: vec![owner.clone()],
+                    warnings: vec![],
                 },
                 &actor_owner,
             )
             .await),
         DeploymentCreate::MissingSecrets(vec![ref2])
     );
+
+    // A warning on an otherwise current deployment still requires force.
+    let dep4 = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-warning"),
+                message: Some("warning only".to_owned()),
+                secrets: Vec::new(),
+                files: Vec::new(),
+                accounts: vec![owner.clone()],
+                warnings: vec![stored_warning.clone()],
+            },
+            &actor_owner,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    assert_eq!(dep4.version, version(4));
+    assert_eq!(dep4.base, Some(version(1)));
+    assert_eq!(
+        ok(depot
+            .deployment_approve(&tenant_id, version(4), false, &actor_owner)
+            .await),
+        DeploymentApprove::Warnings(vec![stored_warning.clone()])
+    );
+    match ok(depot
+        .deployment_approve(&tenant_id, version(4), true, &actor_owner)
+        .await)
+    {
+        DeploymentApprove::Approved(deployment) => {
+            assert_eq!(deployment.warnings, vec![stored_warning]);
+        }
+        other => panic!("unexpected force approve outcome: {other:?}"),
+    }
 
     // A missing tenant returns TenantNotFound.
     assert_eq!(
@@ -1131,6 +1191,7 @@ async fn test_deployments(depot: &dyn Depot) {
                     secrets: Vec::new(),
                     files: Vec::new(),
                     accounts: vec![owner.clone()],
+                    warnings: vec![],
                 },
                 &actor_other,
             )
@@ -1318,6 +1379,7 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
                 secrets: Vec::new(),
                 files: Vec::new(),
                 accounts: vec![owner.clone()],
+                warnings: vec![],
             },
             &account(&owner),
         )
@@ -2517,6 +2579,7 @@ async fn test_android_cleanup(depot: &dyn Depot) {
                 secrets: Vec::new(),
                 files: Vec::new(),
                 accounts: vec![owner.clone()],
+                warnings: vec![],
             },
             &account(&owner),
         )
@@ -2599,6 +2662,7 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
         secrets: Vec::new(),
         files: Vec::new(),
         accounts: vec![owner.clone()],
+        warnings: vec![],
     };
     let dep1 = match ok(depot
         .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor)

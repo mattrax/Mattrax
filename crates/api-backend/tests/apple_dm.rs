@@ -264,6 +264,7 @@ async fn setup(apns_url: String) -> Setup {
                 secrets: vec![cert_ref, key_ref],
                 files: Vec::new(),
                 accounts: vec![owner],
+                warnings: vec![],
             },
             &actor,
         )

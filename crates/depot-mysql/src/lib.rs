@@ -33,7 +33,7 @@ use mttx_depot::{
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
+    FileInfo, Issue, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
     OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
     Tenant, TenantId, Timestamp, TokenId, TokenInfo,
@@ -54,6 +54,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (
         8,
         include_str!("../migrations/0008_drop_device_user_unenroll.sql"),
+    ),
+    (
+        9,
+        include_str!("../migrations/0009_deployment_warnings.sql"),
     ),
 ];
 
@@ -112,6 +116,7 @@ type DeploymentRow = (
     Option<Text>,
     Text,
     Text,
+    Option<Text>,
     Option<Text>,
     Option<Text>,
 );
@@ -715,12 +720,51 @@ fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Er
     })
 }
 
+fn encode_warnings(warnings: &[Issue], operation: &'static str) -> Result<String, Error> {
+    serde_json::to_string(warnings).db(operation)
+}
+
+fn decode_warnings(raw: Option<Text>, operation: &'static str) -> Result<Vec<Issue>, Error> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.as_str().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(raw.as_str()).db(operation)
+}
+
+fn stale_base_warning(base: Option<DeploymentVersion>, active: Option<DeploymentVersion>) -> Issue {
+    Issue {
+        code: "stale-base".to_owned(),
+        pointer: "/base".to_owned(),
+        message: format!(
+            "the active deployment changed since this one was created (base {}, active {})",
+            base.map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_owned()),
+            active
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_owned())
+        ),
+    }
+}
+
 fn deployment_from_row(
     row: DeploymentRow,
     active_version: Option<DeploymentVersion>,
     operation: &'static str,
 ) -> Result<Deployment, Error> {
-    let (version, status, base, message, created_at, created_by, approved_at, approved_by) = row;
+    let (
+        version,
+        status,
+        base,
+        message,
+        created_at,
+        created_by,
+        approved_at,
+        approved_by,
+        warnings,
+    ) = row;
     let version = parse_version(version, operation)?;
     let status = decode_status(&status, operation)?;
     let base = opt_version(base, operation)?;
@@ -741,6 +785,7 @@ fn deployment_from_row(
         created_by,
         approved_at,
         approved_by,
+        warnings: decode_warnings(warnings, operation)?,
     })
 }
 
@@ -2227,9 +2272,11 @@ impl Depot for MysqlDepot {
             secrets,
             files,
             accounts,
+            warnings,
         } = deployment;
         let created_at = Timestamp::now();
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
+        let warnings_json = encode_warnings(&warnings, OP)?;
         let secret_refs: Vec<SecretRef> = secrets
             .into_iter()
             .collect::<BTreeSet<_>>()
@@ -2270,8 +2317,8 @@ impl Depot for MysqlDepot {
         sqlx::query(
             "INSERT INTO deployments
                 (tenant_id, version, base_version, status, config_sha256, message,
-                 created_at, created_by, approved_at, approved_by)
-             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL)",
+                 created_at, created_by, approved_at, approved_by, warnings)
+             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, ?)",
         )
         .bind(tenant.as_str())
         .bind(latest_version)
@@ -2280,6 +2327,7 @@ impl Depot for MysqlDepot {
         .bind(message.as_deref())
         .bind(encode_ts(created_at))
         .bind(&created_by_json)
+        .bind(&warnings_json)
         .execute(&mut *tx)
         .await
         .db(OP)?;
@@ -2402,6 +2450,7 @@ impl Depot for MysqlDepot {
             created_by: created_by.clone(),
             approved_at: None,
             approved_by: None,
+            warnings,
         }))
     }
 
@@ -2427,7 +2476,7 @@ impl Depot for MysqlDepot {
         let rows: Vec<DeploymentRow> = match page.cursor {
             Some(cursor) => sqlx::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by
+                            approved_at, approved_by, warnings
                      FROM deployments
                      WHERE tenant_id = ? AND version < ?
                      ORDER BY version DESC
@@ -2441,7 +2490,7 @@ impl Depot for MysqlDepot {
             .db(OP)?,
             None => sqlx::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by
+                            approved_at, approved_by, warnings
                      FROM deployments
                      WHERE tenant_id = ?
                      ORDER BY version DESC
@@ -2493,7 +2542,7 @@ impl Depot for MysqlDepot {
         };
         let row: Option<DeploymentRow> = sqlx::query_as(
             "SELECT version, status, base_version, message, created_at, created_by,
-                    approved_at, approved_by
+                    approved_at, approved_by, warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2618,36 +2667,22 @@ impl Depot for MysqlDepot {
         let approved_by_json = serde_json::to_string(approved_by).db(OP)?;
         let version_value = i64::from(version.get());
         let mut tx = self.pool.begin().await.db(OP)?;
-        let row: Option<(Text, Option<i64>, Option<Text>, Text, Text)> = sqlx::query_as(
-            "SELECT status, base_version, message, created_at, created_by
-             FROM deployments WHERE tenant_id = ? AND version = ?",
-        )
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .fetch_optional(&mut *tx)
-        .await
-        .db(OP)?;
-        let Some((status, base_version, message, created_at, created_by)) = row else {
+        let row: Option<(Text, Option<i64>, Option<Text>, Text, Text, Option<Text>)> =
+            sqlx::query_as(
+                "SELECT status, base_version, message, created_at, created_by, warnings
+                 FROM deployments WHERE tenant_id = ? AND version = ?",
+            )
+            .bind(tenant.as_str())
+            .bind(version_value)
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        let Some((status, base_version, message, created_at, created_by, warnings_raw)) = row
+        else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::NotFound);
         };
         if status.as_str() != "pending" {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeploymentApprove::NotPending);
-        }
-
-        let updated = sqlx::query(
-            "UPDATE deployments SET status = 'approved', approved_at = ?, approved_by = ?
-             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
-        )
-        .bind(&now_text)
-        .bind(&approved_by_json)
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if updated.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::NotPending);
         }
@@ -2659,6 +2694,37 @@ impl Depot for MysqlDepot {
                 .await
                 .db(OP)?;
         let previous_active = previous_active_row.and_then(|(value,)| value);
+        let mut warnings = decode_warnings(warnings_raw, OP)?;
+        if previous_active != base_version {
+            warnings.push(stale_base_warning(
+                opt_version(base_version, OP)?,
+                opt_version(previous_active, OP)?,
+            ));
+        }
+        if !warnings.is_empty() && !force {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::Warnings(warnings));
+        }
+        let warnings_json = encode_warnings(&warnings, OP)?;
+
+        let updated = sqlx::query(
+            "UPDATE deployments
+             SET status = 'approved', approved_at = ?, approved_by = ?, warnings = ?
+             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
+        )
+        .bind(&now_text)
+        .bind(&approved_by_json)
+        .bind(&warnings_json)
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::NotPending);
+        }
+
         let tenant_update = if force {
             sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
                 .bind(version_value)
@@ -2702,7 +2768,9 @@ impl Depot for MysqlDepot {
                 Some((active_version,)) => opt_version(active_version, OP)?,
                 None => None,
             };
-            return Ok(DeploymentApprove::StaleBase { base, active });
+            return Ok(DeploymentApprove::Warnings(vec![stale_base_warning(
+                base, active,
+            )]));
         }
 
         sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
@@ -2745,6 +2813,7 @@ impl Depot for MysqlDepot {
             created_by: decode_actor(&created_by, OP)?,
             approved_at: Some(now),
             approved_by: Some(approved_by.clone()),
+            warnings,
         }))
     }
 
@@ -2766,8 +2835,10 @@ impl Depot for MysqlDepot {
             Text,
             Option<Text>,
             Option<Text>,
+            Option<Text>,
         )> = sqlx::query_as(
-            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by
+            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by,
+                    warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2775,8 +2846,16 @@ impl Depot for MysqlDepot {
         .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
-        let Some((status, base_version, message, created_at, created_by, approved_at, approved_by)) =
-            row
+        let Some((
+            status,
+            base_version,
+            message,
+            created_at,
+            created_by,
+            approved_at,
+            approved_by,
+            warnings_raw,
+        )) = row
         else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentPromote::NotFound);
@@ -2843,6 +2922,7 @@ impl Depot for MysqlDepot {
             created_by: decode_actor(&created_by, OP)?,
             approved_at: opt_ts(approved_at, OP)?,
             approved_by,
+            warnings: decode_warnings(warnings_raw, OP)?,
         }))
     }
 

@@ -226,10 +226,6 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .apple_apns_request_list(&tenant)
                 .await
                 .map_err(internal)?;
-            let previous_topic = requests
-                .iter()
-                .find(|record| record.state == "imported")
-                .and_then(|record| record.topic.clone());
             let Some(request) = requests
                 .into_iter()
                 .find(|record| matches!(record.state.as_str(), "pending" | "signed"))
@@ -250,8 +246,8 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let key = apple_certs::PrivateKey::from_pem(&key_pem)
                 .map_err(|error| internal(format!("parse pending APNs key: {error}")))?;
             let certificate_pem = req.payload.certificate.trim().to_owned();
-            let chain = apple_certs::Certificate::parse_pem_chain(&certificate_pem)
-                .map_err(|error| {
+            let chain =
+                apple_certs::Certificate::parse_pem_chain(&certificate_pem).map_err(|error| {
                     problem(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "invalid-certificate",
@@ -278,23 +274,6 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     error.to_string(),
                 )
             })?;
-            let current_topic = match crate::apple_push::active_credentials(&state, &tenant).await {
-                Ok(Some(current)) => Some(current.topic),
-                _ => previous_topic,
-            };
-            if let Some(current_topic) = current_topic
-                && current_topic != info.topic
-                && !req.payload.allow_topic_change.unwrap_or(false)
-            {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "topic-change",
-                    format!(
-                        "the certificate topic '{}' differs from the tenant's current topic '{}'; pass --allow-topic-change to replace it",
-                        info.topic, current_topic
-                    ),
-                ));
-            }
             let certificate_pem = certificate.to_pem();
             let certificate_envelope = state
                 .crypto
@@ -309,7 +288,9 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 )
                 .await
                 .map_err(internal)?;
-            let key_pem = key.to_pkcs8_pem().map_err(|error| internal(error.to_string()))?;
+            let key_pem = key
+                .to_pkcs8_pem()
+                .map_err(|error| internal(error.to_string()))?;
             let key_envelope = state
                 .crypto
                 .encrypt(&tenant, &request.private_key_secret_name, &key_pem)

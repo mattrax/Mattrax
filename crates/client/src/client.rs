@@ -544,16 +544,11 @@ impl Client {
         tenant: &TenantId,
         config: ResolvedConfig,
         message: Option<String>,
-        allow_topic_change: bool,
     ) -> Result<Deployment, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/deployments"),
-            Some(&CreateDeploymentRequest {
-                config,
-                message,
-                allow_topic_change: allow_topic_change.then_some(true),
-            }),
+            Some(&CreateDeploymentRequest { config, message }),
         )
         .await
     }
@@ -859,14 +854,12 @@ impl Client {
         &mut self,
         tenant: &TenantId,
         certificate: &str,
-        allow_topic_change: bool,
     ) -> Result<AppleApnsImported, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/apple/apns/import"),
             Some(&ImportAppleApnsRequest {
                 certificate: certificate.to_owned(),
-                allow_topic_change: allow_topic_change.then_some(true),
             }),
         )
         .await

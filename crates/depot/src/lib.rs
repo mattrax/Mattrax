@@ -9,8 +9,8 @@ use std::fmt;
 
 use async_trait::async_trait;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
+    LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
     PasskeyRecord, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind,
     SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
@@ -1113,6 +1113,8 @@ pub struct NewDeployment {
     pub files: Vec<Sha256>,
     /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
     pub accounts: Vec<Email>,
+    /// Warnings recorded when the deployment was created.
+    pub warnings: Vec<Issue>,
 }
 
 /// A page request for deployments, newest first.
@@ -1150,11 +1152,9 @@ pub enum DeploymentApprove {
     Approved(Deployment),
     NotFound,
     NotPending,
-    /// The active deployment changed since this one was created.
-    StaleBase {
-        base: Option<DeploymentVersion>,
-        active: Option<DeploymentVersion>,
-    },
+    /// The deployment has warnings, including a stale base, that must be
+    /// acknowledged before it can be approved.
+    Warnings(Vec<Issue>),
 }
 
 /// The outcome of promoting a deployment.

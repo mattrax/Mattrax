@@ -267,12 +267,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let actor = caller.actor();
             let tenant = req.path.tenant.clone();
             let origin = state.base_url(&req.raw().headers);
-            let CreateDeploymentRequest {
-                config,
-                message,
-                allow_topic_change,
-            } = req.payload;
-            let allow_topic_change = allow_topic_change.unwrap_or(false);
+            let CreateDeploymentRequest { config, message } = req.payload;
 
             let mut issues = Vec::new();
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
@@ -328,6 +323,8 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     &[],
                 ));
             }
+
+            let mut warnings = Vec::new();
 
             // Validate Apple APNs settings when Apple management is used.
             let has_apple_policy = config
@@ -425,13 +422,12 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                                                 )
                                                 .await
                                             && active_credentials.topic != info.topic
-                                            && !allow_topic_change
                                         {
-                                            apns_issues.push(Issue {
-                                                code: "topic-change".to_owned(),
+                                            warnings.push(Issue {
+                                                code: "apns-topic-change".to_owned(),
                                                 pointer: "/tenant/apple/apns/certificate".to_owned(),
                                                 message: format!(
-                                                    "the APNs topic '{}' differs from the active deployment's topic '{}'; pass --allow-topic-change to replace it",
+                                                    "the APNs topic '{}' differs from the active deployment's topic '{}'; every enrolled device will have to re-enroll",
                                                     info.topic, active_credentials.topic
                                                 ),
                                             });
@@ -533,6 +529,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         secrets,
                         files,
                         accounts: collected.accounts,
+                        warnings,
                     },
                     &actor,
                 )
@@ -719,16 +716,14 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "not-pending",
                     "the deployment has already been approved",
                 )),
-                DeploymentApprove::StaleBase { base, active } => Err(problem(
-                    StatusCode::CONFLICT,
-                    "stale-base",
-                    format!(
-                        "the active deployment changed since this one was created (base {}, active {})",
-                        base.map(|v| v.to_string()).unwrap_or_else(|| "none".to_owned()),
-                        active
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "none".to_owned())
-                    ),
+                DeploymentApprove::Warnings(warnings) => Err(crate::auth::problem_with(
+                    mttx_api::Problem::new(
+                        StatusCode::CONFLICT,
+                        "unacknowledged-warnings",
+                        "approving this deployment requires force to acknowledge its warnings",
+                    )
+                    .with_issues(warnings),
+                    &[],
                 )),
             }
         }
