@@ -454,3 +454,72 @@ impl StdError for Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, MAX_KEY_BYTES, validate_key, validate_prefix};
+
+    #[test]
+    fn keys_must_stay_inside_the_storage_root() {
+        for key in [
+            "",
+            "/etc/passwd",
+            "tenants/a/",
+            "../escape",
+            "tenants/../../escape",
+            "tenants/./a",
+            "tenants//a",
+            "tenants\\..\\escape",
+            "tenants/a\0b",
+            "..",
+            ".",
+        ] {
+            assert!(
+                matches!(validate_key(key), Err(Error::InvalidKey { .. })),
+                "{key:?} should be rejected"
+            );
+        }
+        for key in ["a", "tenants/a/files/sha256/abc", "a/..b/c..", "a/.hidden"] {
+            assert!(validate_key(key).is_ok(), "{key:?} should be accepted");
+        }
+    }
+
+    #[test]
+    fn keys_are_limited_to_1024_bytes() {
+        let longest = "a".repeat(MAX_KEY_BYTES);
+        assert!(validate_key(&longest).is_ok());
+        assert!(matches!(
+            validate_key(&format!("{longest}a")),
+            Err(Error::KeyTooLong { bytes: 1025, .. })
+        ));
+        // The limit is in bytes: 342 three-byte characters is 1026 bytes.
+        assert!(matches!(
+            validate_key(&"€".repeat(342)),
+            Err(Error::KeyTooLong { .. })
+        ));
+    }
+
+    #[test]
+    fn prefixes_may_be_empty_or_end_with_a_slash() {
+        for prefix in ["", "tenants/", "tenants/a/", "tenants/a"] {
+            assert!(
+                validate_prefix(prefix).is_ok(),
+                "{prefix:?} should be accepted"
+            );
+        }
+        for prefix in [
+            "/",
+            "/tenants/",
+            "../",
+            "tenants/../",
+            "tenants//",
+            "a\\b/",
+            "a\0/",
+        ] {
+            assert!(
+                matches!(validate_prefix(prefix), Err(Error::InvalidKey { .. })),
+                "{prefix:?} should be rejected"
+            );
+        }
+    }
+}
