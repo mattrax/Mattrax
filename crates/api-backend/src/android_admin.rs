@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use android_dm_declarations::DeclarationState;
+use android_dm_declarations::DeclarationState as EngineDeclarationState;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
 use mttx_api::{
-    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DeclarationReport, DeviceAction, DeviceActionType,
-    DeviceDetail, DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary,
-    DevicesManage, DevicesRead, GET_DEVICE, LIST_DEVICES,
+    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DeclarationReport, DeclarationState, DeviceAction,
+    DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus,
+    DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, LIST_DEVICES,
 };
 use mttx_depot::{
     AppleCommandRecord, AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter,
@@ -75,14 +75,16 @@ fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
         .iter()
         .map(|status| {
             let (state, error) = match &status.state {
-                DeclarationState::Inactive => ("inactive".to_owned(), None),
-                DeclarationState::Active => ("active".to_owned(), None),
-                DeclarationState::Applied => ("applied".to_owned(), None),
-                DeclarationState::Failed { code } => ("failed".to_owned(), Some(code.clone())),
-                DeclarationState::Unsupported { reason } => {
-                    ("unsupported".to_owned(), Some(reason.clone()))
+                EngineDeclarationState::Inactive => (DeclarationState::Inactive, None),
+                EngineDeclarationState::Active => (DeclarationState::Active, None),
+                EngineDeclarationState::Applied => (DeclarationState::Applied, None),
+                EngineDeclarationState::Failed { code } => {
+                    (DeclarationState::Failed, Some(code.clone()))
                 }
-                DeclarationState::Released => ("released".to_owned(), None),
+                EngineDeclarationState::Unsupported { reason } => {
+                    (DeclarationState::Unsupported, Some(reason.clone()))
+                }
+                EngineDeclarationState::Released => (DeclarationState::Released, None),
             };
             DeclarationReport {
                 id: status.id.to_string(),
@@ -167,7 +169,7 @@ fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha25
     let statuses_ok = device.statuses.iter().all(|status| {
         !matches!(
             status.state,
-            DeclarationState::Failed { .. } | DeclarationState::Unsupported { .. }
+            EngineDeclarationState::Failed { .. } | EngineDeclarationState::Unsupported { .. }
         )
     });
     manifest_ok && statuses_ok

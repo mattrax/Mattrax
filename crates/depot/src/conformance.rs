@@ -1116,7 +1116,7 @@ async fn test_deployments(depot: &dyn Depot) {
     let deleted = all
         .iter()
         .find(|info| info.name == secret2)
-        .expect("deleted secret is listed with --all");
+        .expect("deleted secret is listed when include_deleted is set");
     assert!(deleted.deleted_at.is_some());
     assert_eq!(
         ok(depot.deployment_secrets(&tenant_id, version(2)).await),

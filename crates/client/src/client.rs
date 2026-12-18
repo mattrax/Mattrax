@@ -497,10 +497,10 @@ impl Client {
     pub async fn list_secrets(
         &mut self,
         tenant: &TenantId,
-        all: bool,
+        include_deleted: bool,
     ) -> Result<SecretList, Error> {
-        let path = if all {
-            format!("/tenants/{tenant}/secrets?all=true")
+        let path = if include_deleted {
+            format!("/tenants/{tenant}/secrets?include_deleted=true")
         } else {
             format!("/tenants/{tenant}/secrets")
         };

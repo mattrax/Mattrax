@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use mttx_config_schema::ResolvedConfig;
+use mttx_config_schema::{ResolvedConfig, SsoProtocol};
 use mttx_domain::{
     Account, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
-    LoginId, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo, Sha256, Tenant,
-    TenantId, Timestamp, TokenInfo, UploadTarget,
+    LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo,
+    Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With, response,
@@ -509,7 +509,7 @@ pub const CREATE_FILE_UPLOADS: Endpoint<
     (Path<TenantPath>, Json<CreateFileUploadsRequest>),
     response::Ok<CreateFileUploadsResponse>,
     (),
-    With<Files, (TenantScope<FilesWrite>,)>,
+    With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads")
     .annotate(OpenAPI::Summary("Start file uploads"))
     .annotate(OpenAPI::Description(
@@ -522,7 +522,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
     (Path<UploadPath>, Json<CreateFileUploadPartsRequest>),
     response::Ok<CreateFileUploadPartsResponse>,
     (),
-    With<Files, (TenantScope<FilesWrite>,)>,
+    With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post(
     "createFileUploadParts",
     "/tenants/:tenant/files/uploads/:upload_id/parts",
@@ -538,7 +538,7 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
     (Path<UploadPath>, Json<CompleteFileUploadRequest>),
     response::Ok<FileInfo>,
     (),
-    With<Files, (TenantScope<FilesWrite>,)>,
+    With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::post(
     "completeFileUpload",
     "/tenants/:tenant/files/uploads/:upload_id/complete",
@@ -554,7 +554,7 @@ pub const ABORT_FILE_UPLOAD: Endpoint<
     Path<UploadPath>,
     response::NoContent<()>,
     (),
-    With<Files, (TenantScope<FilesWrite>,)>,
+    With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = Endpoint::delete(
     "abortFileUpload",
     "/tenants/:tenant/files/uploads/:upload_id",
@@ -570,7 +570,7 @@ pub const CREATE_FILE_DOWNLOADS: Endpoint<
     (Path<TenantPath>, Json<CreateFileDownloadsRequest>),
     response::Ok<CreateFileDownloadsResponse>,
     (),
-    With<Files, (TenantScope<FilesRead>,)>,
+    With<Files, (TenantScope<DeploymentsRead>,)>,
 > = Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads")
     .annotate(OpenAPI::Summary("Get file download URLs"))
     .annotate(OpenAPI::Description(
@@ -755,8 +755,8 @@ pub struct SecretPath {
 /// Filters for listing secrets.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListSecretsQuery {
-    /// Include soft-deleted secrets.
-    pub all: Option<bool>,
+    /// Include soft-deleted secrets. Defaults to `false`.
+    pub include_deleted: Option<bool>,
 }
 
 /// The tenant's secrets. Values are never returned.
@@ -782,7 +782,7 @@ pub const LIST_SECRETS: Endpoint<
 > = Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
     .annotate(OpenAPI::Summary("List secrets"))
     .annotate(OpenAPI::Description(
-        "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `all` is set. Values are never returned.",
+        "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `include_deleted` is set. Values are never returned.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The secrets.")));
 
@@ -887,14 +887,32 @@ pub struct DeviceAction {
 }
 
 /// The state of one declaration on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationState {
+    /// The declaration exists on the device but is not active.
+    Inactive,
+    /// The declaration is active on the device.
+    Active,
+    /// The device applied the declaration.
+    Applied,
+    /// The device failed to apply the declaration.
+    Failed,
+    /// The device does not support the declaration.
+    Unsupported,
+    /// The declaration was released by the device.
+    Released,
+}
+
+/// The state of one declaration on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeclarationReport {
     /// The declaration's identifier.
     pub id: String,
     /// Hash of the declaration's content that the device reported against.
     pub token: String,
-    /// The declaration's state on the device: `inactive`, `active`, `applied`, `failed`, `unsupported` or `released`.
-    pub state: String,
+    /// The declaration's state on the device.
+    pub state: DeclarationState,
     /// Why the declaration failed or is unsupported.
     #[serde(default)]
     pub error: Option<String>,
@@ -1340,6 +1358,26 @@ pub struct AuthRequestDecision {
     pub decision: AuthDecision,
 }
 
+/// The kind of authorization request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthRequestKind {
+    /// A browser authorization request.
+    Consent,
+    /// A device authorization request.
+    Device,
+}
+
+/// The outcome of a decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionStatus {
+    /// The request was approved.
+    Approved,
+    /// The request was denied.
+    Denied,
+}
+
 /// An OAuth scope and what it allows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ScopeInfo {
@@ -1354,22 +1392,18 @@ pub struct ScopeInfo {
 pub struct AuthRequestContext {
     /// The authorization request's identifier.
     pub id: String,
-    /// `consent` for a browser authorization request, or `device` for a device authorization request.
-    pub kind: String,
+    /// Whether this is a browser or device authorization request.
+    pub kind: AuthRequestKind,
     /// The requesting client's identifier.
     pub client_id: String,
     /// The requesting client's display name.
     pub client_name: String,
     /// URL of the client's logo.
     pub logo_uri: Option<String>,
-    /// How the client is known to the server: `built-in`, `cimd` for a client ID metadata document, or `dcr` for dynamic client registration.
-    pub client_source: String,
-    /// Whether the client is an official Mattrax client.
-    pub is_builtin: bool,
+    /// How the client is known to the server.
+    pub client_source: OAuthClientSource,
     /// Where the browser is sent after the decision.
     pub redirect_uri: Option<String>,
-    /// Origin of `redirect_uri`, for showing on the consent screen.
-    pub redirect_origin: Option<String>,
     /// The scopes the client is asking for.
     pub scopes: Vec<ScopeInfo>,
     /// The client's `state` parameter.
@@ -1387,8 +1421,8 @@ pub struct AuthRequestContext {
 pub struct AuthRequestDecisionResponse {
     /// Where to send the browser next. Absent for device authorization requests.
     pub redirect_to: Option<String>,
-    /// `approved` or `denied`.
-    pub status: String,
+    /// Whether the request was approved or denied.
+    pub status: DecisionStatus,
 }
 
 pub const GET_AUTH_UI_SESSION: Endpoint<(), response::Ok<BrowserSessionInfo>, (), AuthUi> =
@@ -1485,10 +1519,10 @@ pub struct EnrollmentContext {
     pub tenant_id: TenantId,
     /// The tenant's display name.
     pub tenant_name: String,
-    /// The device's platform, such as `android`.
-    pub platform: String,
-    /// How the device will be managed, such as `device_owner`.
-    pub mode: String,
+    /// The device's platform.
+    pub platform: DevicePlatform,
+    /// How the device will be managed.
+    pub mode: DeviceMode,
     /// SHA-256 fingerprint of the device's key, for comparing with the one shown on the device.
     pub key_fingerprint: String,
     /// When the enrollment session expires.
@@ -1521,8 +1555,8 @@ pub struct EnrollmentDecision {
 pub struct EnrollmentDecisionResponse {
     /// Where to send the browser next.
     pub redirect_to: String,
-    /// `approved` or `denied`.
-    pub status: String,
+    /// Whether the enrollment was approved or denied.
+    pub status: DecisionStatus,
 }
 
 pub const GET_ENROLL_CONTEXT: Endpoint<
@@ -1568,8 +1602,8 @@ pub struct SsoProviderInfo {
     pub id: String,
     /// The provider's display name.
     pub name: String,
-    /// `saml` or `oidc`.
-    pub protocol: String,
+    /// The protocol the provider speaks.
+    pub protocol: SsoProtocol,
     /// The tenant that configured the provider. Absent for providers configured on the server.
     pub tenant_id: Option<TenantId>,
     /// The display name of that tenant.

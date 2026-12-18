@@ -1,7 +1,9 @@
 //! mttx devices: search, inspect and act on devices.
 
 use lexopt::prelude::*;
-use mttx_api::{DeviceActionType, DeviceDetail, DeviceMode, DevicePlatform, DeviceStatus};
+use mttx_api::{
+    DeclarationState, DeviceActionType, DeviceDetail, DeviceMode, DevicePlatform, DeviceStatus,
+};
 use mttx_client::Client;
 use mttx_client::config as config_file;
 
@@ -114,6 +116,17 @@ fn platform_text(platform: DevicePlatform) -> &'static str {
     match platform {
         DevicePlatform::Android => "android",
         DevicePlatform::Apple => "apple",
+    }
+}
+
+fn declaration_state_text(state: DeclarationState) -> &'static str {
+    match state {
+        DeclarationState::Inactive => "inactive",
+        DeclarationState::Active => "active",
+        DeclarationState::Applied => "applied",
+        DeclarationState::Failed => "failed",
+        DeclarationState::Unsupported => "unsupported",
+        DeclarationState::Released => "released",
     }
 }
 
@@ -348,7 +361,10 @@ fn print_detail(device: &DeviceDetail) {
             let short_token: String = declaration.token.chars().take(12).collect();
             println!(
                 "  {} {} {}{}",
-                declaration.id, declaration.state, short_token, error
+                declaration.id,
+                declaration_state_text(declaration.state),
+                short_token,
+                error
             );
         }
     }

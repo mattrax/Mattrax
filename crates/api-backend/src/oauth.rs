@@ -11,6 +11,7 @@ use mttx_api::{
     ALL_SCOPES, GET_OAUTH_AUTHORIZATION_SERVER_METADATA, GET_OAUTH_AUTHORIZE,
     GET_OAUTH_PROTECTED_RESOURCE_METADATA, OAuth, OAuthAuthorizeQuery,
     POST_OAUTH_DEVICE_AUTHORIZATION, POST_OAUTH_REGISTER, POST_OAUTH_REVOKE, POST_OAUTH_TOKEN,
+    normalize_granted_scopes,
 };
 use mttx_depot::{NewSession, NextSessionTokens, RefreshProof, SessionRefresh};
 use mttx_domain::{
@@ -166,8 +167,6 @@ pub struct ClientSnapshot {
     #[serde(default)]
     pub logo_uri: Option<String>,
     pub redirect_uris: Vec<String>,
-    #[serde(default)]
-    pub is_builtin: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -178,7 +177,6 @@ pub struct ClientInfo {
     pub logo_uri: Option<String>,
     pub redirect_uris: Vec<String>,
     pub native_loopback: bool,
-    pub is_builtin: bool,
 }
 
 impl ClientInfo {
@@ -188,7 +186,6 @@ impl ClientInfo {
             client_name: self.client_name.clone(),
             logo_uri: self.logo_uri.clone(),
             redirect_uris: self.redirect_uris.clone(),
-            is_builtin: self.is_builtin,
         })
         .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -212,7 +209,6 @@ fn builtin_client(client_id: &str, base_url: &str) -> Option<ClientInfo> {
         logo_uri: None,
         redirect_uris,
         native_loopback,
-        is_builtin: true,
     })
 }
 
@@ -420,7 +416,6 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
         logo_uri: metadata.logo_uri,
         redirect_uris,
         native_loopback: false,
-        is_builtin: false,
     })
 }
 
@@ -506,7 +501,6 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
         logo_uri,
         redirect_uris,
         native_loopback: false,
-        is_builtin: false,
     };
     let mut cache = state
         .oauth
@@ -1031,7 +1025,7 @@ async fn complete_approved_request(
     let Ok(client) = resolve_client(state, &request.client_id).await else {
         return bad("invalid_client", "client no longer exists");
     };
-    let scopes = request.scope_list();
+    let scopes = normalize_granted_scopes(request.scope_list());
     let idp = state.session_idp(request.session_id.as_ref()).await;
     let issued = match create_oauth_session(state, &email, &client, &scopes, idp).await {
         Ok(issued) => issued,
@@ -1124,7 +1118,7 @@ async fn exchange_refresh_token(
         .await
     {
         Ok(SessionRefresh::Rotated { .. }) => {
-            let scopes = session.scope_list();
+            let scopes = normalize_granted_scopes(session.scope_list());
             json_response(
                 StatusCode::OK,
                 &token_payload(next_access_token, Some(next_refresh_token), &scopes),

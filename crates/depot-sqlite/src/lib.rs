@@ -60,6 +60,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         9,
         include_str!("../migrations/0009_deployment_warnings.sql"),
     ),
+    (10, include_str!("../migrations/0010_fold_file_scopes.sql")),
 ];
 
 type TenantRow = (String, String, String, Option<i64>, Option<String>);

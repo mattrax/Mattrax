@@ -6,15 +6,16 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_api::{
-    AuthDecision, AuthRequestContext, AuthRequestDecisionResponse, AuthUi, BrowserSessionInfo,
-    DECIDE_AUTH_UI_REQUEST, DELETE_AUTH_UI_SESSION, GET_AUTH_UI_REQUEST, GET_AUTH_UI_SESSION,
-    PASSKEY_UI_OPTIONS, PASSKEY_UI_VERIFY, PasskeyMode, Problem, START_AUTH_UI_EMAIL, ScopeInfo,
-    StartLoginResponse, VERIFY_AUTH_UI_EMAIL, scope_def,
+    AuthDecision, AuthRequestContext, AuthRequestDecisionResponse, AuthRequestKind, AuthUi,
+    BrowserSessionInfo, DECIDE_AUTH_UI_REQUEST, DELETE_AUTH_UI_SESSION, DecisionStatus,
+    GET_AUTH_UI_REQUEST, GET_AUTH_UI_SESSION, PASSKEY_UI_OPTIONS, PASSKEY_UI_VERIFY, PasskeyMode,
+    Problem, START_AUTH_UI_EMAIL, ScopeInfo, StartLoginResponse, VERIFY_AUTH_UI_EMAIL,
+    normalize_granted_scopes, scope_def,
 };
 use mttx_depot::{LoginVerify, NewLogin, NewSession, SessionRecord};
 use mttx_domain::{
-    Email, LoginId, NewPasskey, OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus,
-    SessionId, SessionKind, SessionPrincipal, Timestamp,
+    Email, LoginId, NewPasskey, OAuthRequestRecord, OAuthRequestStatus, SessionId, SessionKind,
+    SessionPrincipal, Timestamp,
 };
 use passkey_auth::{
     AuthenticationResponse, CosePublicKey, CredentialId, PasskeyCredential, RegistrationResponse,
@@ -742,10 +743,8 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                     client_name: "OAuth client".to_owned(),
                     logo_uri: None,
                     redirect_uris: Vec::new(),
-                    is_builtin: false,
                 });
-            let scopes = request
-                .scope_list()
+            let scopes = normalize_granted_scopes(request.scope_list())
                 .into_iter()
                 .map(|name| ScopeInfo {
                     description: scope_def(&name)
@@ -754,33 +753,21 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                     name,
                 })
                 .collect();
-            let redirect_origin = request.redirect_uri.as_deref().and_then(|uri| {
-                Url::parse(uri).ok().and_then(|url| {
-                    let host = url.host_str()?.to_owned();
-                    Some(match url.port() {
-                        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-                        None => format!("{}://{host}", url.scheme()),
-                    })
-                })
-            });
             let session = current_browser_session(&state, &headers)
                 .await
                 .map_err(internal)?;
             let context = AuthRequestContext {
                 id: request.id.clone(),
                 kind: if request.device_code_hash.is_some() {
-                    "device".to_owned()
+                    AuthRequestKind::Device
                 } else {
-                    "consent".to_owned()
+                    AuthRequestKind::Consent
                 },
                 client_id: snapshot.client_id.clone(),
                 client_name: snapshot.client_name.clone(),
                 logo_uri: snapshot.logo_uri.clone(),
-                client_source: request.client_source.as_str().to_owned(),
-                is_builtin: snapshot.is_builtin
-                    || request.client_source == OAuthClientSource::BuiltIn,
+                client_source: request.client_source,
                 redirect_uri: request.redirect_uri.clone(),
-                redirect_origin,
                 scopes,
                 state: request.state.clone(),
                 user_code: request.user_code.as_deref().map(display_user_code),
@@ -834,7 +821,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                 };
                 return Ok(Responses::new(AuthRequestDecisionResponse {
                     redirect_to,
-                    status: "denied".to_owned(),
+                    status: DecisionStatus::Denied,
                 }));
             }
             if is_device {
@@ -855,7 +842,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                 };
                 return Ok(Responses::new(AuthRequestDecisionResponse {
                     redirect_to: None,
-                    status: "approved".to_owned(),
+                    status: DecisionStatus::Approved,
                 }));
             }
             let code = URL_SAFE_NO_PAD.encode(crypto::generate_secret().as_bytes());
@@ -883,7 +870,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
             }
             Ok(Responses::new(AuthRequestDecisionResponse {
                 redirect_to: Some(append_query(redirect_uri, &params)),
-                status: "approved".to_owned(),
+                status: DecisionStatus::Approved,
             }))
         }
     })

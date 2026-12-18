@@ -20,13 +20,13 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List secrets",
-    usage: "mttx secret list",
+    usage: "mttx secret list [--deleted]",
     run: list,
 };
 const LS: Action = Action {
     name: "ls",
     about: "List secrets",
-    usage: "mttx secret ls",
+    usage: "mttx secret ls [--deleted]",
     run: list,
 };
 const CREATE: Action = Action {
@@ -62,14 +62,14 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut all = false;
+    let mut include_deleted = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
-            Long("all") => all = true,
+            Long("deleted") => include_deleted = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
@@ -78,7 +78,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let secrets = client.list_secrets(&tenant, all).await?;
+        let secrets = client.list_secrets(&tenant, include_deleted).await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {

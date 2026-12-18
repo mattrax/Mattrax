@@ -59,6 +59,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         9,
         include_str!("../migrations/0009_deployment_warnings.sql"),
     ),
+    (10, include_str!("../migrations/0010_fold_file_scopes.sql")),
 ];
 
 /// MySQL marks `utf8mb4_bin` columns with the BINARY flag in its column

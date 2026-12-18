@@ -225,7 +225,7 @@ fn json(body: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
-    let (_state, router, code_slot) = setup().await;
+    let (state, router, code_slot) = setup().await;
 
     let (status, _, body) = get(&router, "/.well-known/oauth-authorization-server").await;
     assert_eq!(status, StatusCode::OK);
@@ -235,13 +235,14 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
         serde_json::json!(["S256"])
     );
     assert_eq!(metadata["client_id_metadata_document_supported"], true);
+    let scopes_supported = metadata["scopes_supported"].as_array().unwrap();
     assert!(
-        metadata["scopes_supported"]
-            .as_array()
-            .unwrap()
+        scopes_supported
             .iter()
             .any(|scope| scope == "deployments:approve")
     );
+    assert!(!scopes_supported.iter().any(|scope| scope == "files:read"));
+    assert!(!scopes_supported.iter().any(|scope| scope == "files:write"));
 
     let (status, _, body) = send(
         &router,
@@ -294,7 +295,11 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let context = json(&body);
     assert_eq!(context["client_name"], "Third party");
     assert_eq!(context["signed_in"]["email"], "alice@example.com");
-    assert_eq!(context["redirect_origin"], "http://127.0.0.1:4321");
+    assert_eq!(context["kind"], "consent");
+    assert_eq!(context["client_source"], "dcr");
+    assert_eq!(context["redirect_uri"], redirect_uri);
+    assert!(context.get("redirect_origin").is_none());
+    assert!(context.get("is_builtin").is_none());
 
     let (status, _, body) = approve(
         &router,
@@ -431,4 +436,47 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let device_tokens = json(&body);
     assert!(device_tokens["access_token"].is_string());
     let _ = (access_token, new_refresh);
+
+    // Grants recorded before the files scopes were folded keep working, and
+    // scopes that no longer exist are ignored.
+    let legacy_token_id = mttx_domain::TokenId::generate();
+    let legacy_secret = "legacy-grant-secret";
+    let legacy_token = mttx_api_backend::crypto::format_token(
+        mttx_api_backend::crypto::TokenPrefix::Access,
+        &legacy_token_id,
+        legacy_secret,
+    );
+    let now = Timestamp::now();
+    state
+        .depot
+        .session_create(mttx_depot::NewSession {
+            email: "alice@example.com".parse().unwrap(),
+            session_id: mttx_domain::SessionId::generate(),
+            kind: mttx_domain::SessionKind::OAuth,
+            principal: mttx_domain::SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            scopes: "account:read files:read files:write retired:scope".to_owned(),
+            idp: None,
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: Some(legacy_token_id),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(legacy_secret)),
+            created_at: now,
+            session_expires_at: now.add_days(1),
+            access_expires_at: Some(now.add_minutes(60)),
+        })
+        .await
+        .unwrap();
+    let (status, _, body) = get_headers(
+        &router,
+        "/api/v1/me",
+        &[("authorization", &format!("Bearer {legacy_token}"))],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let legacy_me = json(&body);
+    assert_eq!(
+        legacy_me["scopes"],
+        serde_json::json!(["account:read", "deployments:read", "deployments:write"])
+    );
 }

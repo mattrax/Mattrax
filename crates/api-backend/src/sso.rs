@@ -347,10 +347,7 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
         key: provider.key.clone(),
         id: provider.id.clone(),
         name: provider.name.clone(),
-        protocol: match provider.protocol {
-            SsoProtocol::Saml => "saml".to_owned(),
-            SsoProtocol::Oidc => "oidc".to_owned(),
-        },
+        protocol: provider.protocol,
         tenant_id: provider.tenant_id.clone(),
         tenant_name: provider.tenant_name.clone(),
     }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mttx_api::AccountCaller;
-use mttx_api::{AccountRead, GET_ME, Me, MeInfo};
+use mttx_api::{AccountRead, GET_ME, Me, MeInfo, normalize_granted_scopes};
 use mttx_domain::Account;
 use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
@@ -27,7 +27,10 @@ fn get_me(state: Arc<ApiState>) -> Handled<Me> {
                 Some(id) => state.depot.session_get(id).await.map_err(internal)?,
                 None => None,
             };
-            let scopes = session.as_ref().map(|s| s.scope_list()).unwrap_or_default();
+            let scopes = session
+                .as_ref()
+                .map(|s| normalize_granted_scopes(s.scope_list()))
+                .unwrap_or_default();
             let client_id = session.as_ref().map(|s| s.client_id.clone());
             Ok(Responses::new(MeInfo {
                 account: Account {

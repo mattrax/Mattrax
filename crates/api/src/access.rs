@@ -60,8 +60,6 @@ define_scopes! {
     DeploymentsPromote => "deployments:promote", "Promote deployments to devices";
     SecretsRead => "secrets:read", "List secrets";
     SecretsWrite => "secrets:write", "Create and delete secrets";
-    FilesRead => "files:read", "Download files";
-    FilesWrite => "files:write", "Upload files";
     DevicesRead => "devices:read", "View managed devices";
     DevicesManage => "devices:manage", "Manage and unenroll devices";
     EnrollmentsCreate => "enrollments:create", "Create device enrollment tokens";
@@ -70,6 +68,30 @@ define_scopes! {
 
 pub fn scope_def(name: &str) -> Option<&'static ScopeDef> {
     ALL_SCOPES.iter().find(|scope| scope.name == name)
+}
+
+/// Normalize the scopes stored on an existing grant.
+///
+/// Scopes that were folded into another scope are mapped to their
+/// replacement, and names that are no longer defined are ignored so old
+/// grants keep working.
+pub fn normalize_granted_scopes(scopes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for scope in scopes {
+        let mapped = match scope.as_str() {
+            "files:read" => DeploymentsRead::NAME,
+            "files:write" => DeploymentsWrite::NAME,
+            other if scope_def(other).is_some() => other,
+            _ => continue,
+        };
+        if !normalized
+            .iter()
+            .any(|existing: &String| existing.as_str() == mapped)
+        {
+            normalized.push(mapped.to_owned());
+        }
+    }
+    normalized
 }
 
 pub fn all_scope_names() -> String {

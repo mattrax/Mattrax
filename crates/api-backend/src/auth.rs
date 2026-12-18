@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mttx_api::{
     ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, DeploymentsApprove,
     DeploymentsPromote, Issue, Problem, Public, Registration, Scope, TenantCaller, TenantScope,
-    TenantsWrite,
+    TenantsWrite, normalize_granted_scopes,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenId, TokenInfo};
@@ -271,7 +271,13 @@ impl ApiState {
         let session = caller.session;
         let info = self.token_info(&parsed.id).await;
         let idp = self.session_idp(Some(&session)).await;
-        Ok((caller.email, info, Some(session), caller.scopes, idp))
+        Ok((
+            caller.email,
+            info,
+            Some(session),
+            normalize_granted_scopes(caller.scopes),
+            idp,
+        ))
     }
 
     pub(crate) async fn session_idp(&self, session_id: Option<&SessionId>) -> Option<String> {

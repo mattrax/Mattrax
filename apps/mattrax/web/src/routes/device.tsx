@@ -9,6 +9,7 @@ import {
   firstSearchValue,
   loadSession,
   type AuthRequestContext,
+  type DecisionStatus,
 } from "~/lib/auth";
 
 export default function DevicePage() {
@@ -51,7 +52,7 @@ export default function DevicePage() {
     setBusy(true);
     setError(null);
     try {
-      const response = await apiRequest<{ status: string }>(
+      const response = await apiRequest<{ status: DecisionStatus }>(
         `/auth/requests/${encodeURIComponent(context()!.id)}`,
         { method: "POST", body: { decision } },
       );

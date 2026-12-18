@@ -8,8 +8,8 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::EnrollmentSessionId;
 use mttx_api::{
     AndroidEnrollmentDetails, AppleEnrollmentDetails, AuthDecision, CREATE_ENROLLMENT,
-    DECIDE_ENROLL, DevicePlatform, Enroll, Enrollment, EnrollmentContext, EnrollmentCreated,
-    EnrollmentDecisionResponse, EnrollmentsCreate, GET_ENROLL_CONTEXT,
+    DECIDE_ENROLL, DecisionStatus, DevicePlatform, Enroll, Enrollment, EnrollmentContext,
+    EnrollmentCreated, EnrollmentDecisionResponse, EnrollmentsCreate, GET_ENROLL_CONTEXT,
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{NewAppleEnrollment, NewEnrollmentToken};
@@ -300,8 +300,8 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
             Ok::<_, Errors<()>>(Responses::new(EnrollmentContext {
                 tenant_id: enrollment.tenant_id.clone(),
                 tenant_name: tenant.name,
-                platform: "android".to_owned(),
-                mode: enrollment.mode.as_str().to_owned(),
+                platform: DevicePlatform::Android,
+                mode: crate::android_admin::mode_to_wire(enrollment.mode),
                 key_fingerprint: enrollment.csr_public_key_sha256.clone(),
                 expires_at: enrollment.expires_at,
                 signed_in: Account {
@@ -332,7 +332,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
             if req.payload.decision == AuthDecision::Deny {
                 return Ok::<_, Errors<()>>(Responses::new(EnrollmentDecisionResponse {
                     redirect_to: list_to_redirect(&enrollment, None, true),
-                    status: "denied".to_owned(),
+                    status: DecisionStatus::Denied,
                 }));
             }
             let now = Timestamp::now();
@@ -351,7 +351,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
             };
             Ok(Responses::new(EnrollmentDecisionResponse {
                 redirect_to: list_to_redirect(&enrollment, Some(&code), false),
-                status: "approved".to_owned(),
+                status: DecisionStatus::Approved,
             }))
         }
     })

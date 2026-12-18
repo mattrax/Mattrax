@@ -1,6 +1,6 @@
 import { Button } from "@mattrax/ui";
 import { For, Show } from "solid-js";
-import type { AuthRequestContext } from "~/lib/auth";
+import { redirectOrigin, type AuthRequestContext } from "~/lib/auth";
 
 export default function ConsentCard(props: {
   context: AuthRequestContext;
@@ -19,22 +19,22 @@ export default function ConsentCard(props: {
             <p class="truncate text-xs text-subtle-foreground">{props.context.client_id}</p>
           </div>
         </div>
-        <Show when={!props.context.is_builtin || props.context.client_source !== "built-in"}>
+        <Show when={props.context.client_source !== "built-in"}>
           <p class="mt-3 rounded-md border border-destructive/25 bg-destructive/10 p-2.5 text-xs leading-relaxed text-destructive">
             This application was not created by Mattrax (
             {props.context.client_source === "cimd"
               ? "client metadata document"
-              : props.context.client_source === "dcr"
-                ? "dynamically registered client"
-                : props.context.client_source}
+              : "dynamically registered client"}
             ). Only continue if you trust it.
           </p>
         </Show>
-        <Show when={props.context.redirect_origin}>
-          <p class="mt-3 text-xs text-muted-foreground">
-            You will be returned to{" "}
-            <code class="rounded bg-muted px-1 py-0.5 text-foreground">{props.context.redirect_origin}</code>
-          </p>
+        <Show when={redirectOrigin(props.context.redirect_uri)}>
+          {(origin) => (
+            <p class="mt-3 text-xs text-muted-foreground">
+              You will be returned to{" "}
+              <code class="rounded bg-muted px-1 py-0.5 text-foreground">{origin()}</code>
+            </p>
+          )}
         </Show>
         <Show when={props.context.signed_in}>
           <p class="mt-2 text-xs text-muted-foreground">
