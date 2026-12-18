@@ -13,7 +13,8 @@ use android_dm_declarations::{
 };
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{
-    CertificateId, Command, CommandAck, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
+    CertificateId, Command, CommandAck, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId,
+    WakeReason,
 };
 use mttx_domain::{
     Actor, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo, Issue,
@@ -28,12 +29,12 @@ use crate::apple::{
 };
 use crate::{
     Caller, CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
-    DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceFilter, DeviceRecord,
+    DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceActionCancelOutcome,
+    DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceFilter, DevicePlatform, DeviceRecord,
     DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    IssuedCertificateRecord, LoginVerify, NewDeployment, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, NewLogin, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof,
-    SessionRefresh, TenantCreate, TenantDelete, TenantRestore, UnenrollCancelOutcome,
-    UnenrollQueueOutcome,
+    IssuedCertificateRecord, LoginVerify, NewDeployment, NewDeviceAction, NewEnrollmentSession,
+    NewEnrollmentToken, NewIssuedCertificate, NewLogin, NewSession, NewTenant, NextSessionTokens,
+    Page, RefreshProof, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
 };
 
 fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
@@ -106,7 +107,8 @@ pub async fn run(depot: &dyn Depot) {
     test_android_policies_and_domains(depot).await;
     test_android_enrollment(depot).await;
     test_android_devices(depot).await;
-    test_android_unenroll(depot).await;
+    test_device_actions(depot).await;
+    test_device_delete(depot).await;
     test_android_certificates(depot).await;
     test_android_pki_and_leases(depot).await;
     test_android_wake_rows(depot).await;
@@ -1553,8 +1555,6 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(device.approved_by, Some(approver.clone()));
     assert_eq!(device.enrolled_at, now);
     assert_eq!(device.last_check_in_at, None);
-    assert_eq!(device.unenroll_command_id, None);
-    assert!(!device.unenroll_factory_reset);
     assert_eq!(device.created_at, now);
     assert_eq!(issued.id, certificate.id);
     assert_eq!(issued.tenant_id, tenant);
@@ -1877,85 +1877,170 @@ async fn test_android_devices(depot: &dyn Depot) {
         .await);
     assert!(facts_search.items.iter().any(|item| item.id == device.id));
 }
-async fn test_android_unenroll(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Android Unenroll").await;
+fn action_request(
+    tenant: &TenantId,
+    id: &str,
+    device_id: &str,
+    platform: DevicePlatform,
+    action_type: &str,
+    requested_at: Timestamp,
+    actor: &Actor,
+) -> NewDeviceAction {
+    NewDeviceAction {
+        id: id.to_owned(),
+        tenant_id: tenant.clone(),
+        device_id: device_id.to_owned(),
+        platform,
+        action_type: action_type.to_owned(),
+        parameters: "{}".to_owned(),
+        encrypted_secret: None,
+        requested_at,
+        requested_by: actor.clone(),
+    }
+}
+
+async fn test_device_actions(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Device Actions").await;
+    let actor = Actor::Account {
+        email: email("actions-actor"),
+    };
     let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device_id = device.id.to_string();
     let now = Timestamp::now();
 
     assert_eq!(
         ok(depot
-            .device_queue_unenroll(&tenant, &DeviceId::generate(), false, now)
+            .device_action_create(action_request(
+                &tenant,
+                "act-missing",
+                &DeviceId::generate().to_string(),
+                DevicePlatform::Android,
+                "wipe",
+                now,
+                &actor,
+            ))
             .await),
-        UnenrollQueueOutcome::NotFound
+        DeviceActionCreateOutcome::DeviceNotFound
     );
     let before_wake = ok(depot.wake_latest_id().await);
-    let queued = match ok(depot
-        .device_queue_unenroll(&tenant, &device.id, true, now)
+    let wipe = match ok(depot
+        .device_action_create(action_request(
+            &tenant,
+            "act-wipe-1",
+            &device_id,
+            DevicePlatform::Android,
+            "wipe",
+            now,
+            &actor,
+        ))
         .await)
     {
-        UnenrollQueueOutcome::Queued(device) => device,
-        other => panic!("unexpected queue outcome: {other:?}"),
+        DeviceActionCreateOutcome::Created(record) => record,
+        other => panic!("unexpected create outcome: {other:?}"),
     };
-    let first_command = some(
-        queued.unenroll_command_id.clone(),
-        "queued unenroll command",
+    assert_eq!(wipe.id, "act-wipe-1");
+    assert_eq!(wipe.tenant_id, tenant);
+    assert_eq!(wipe.device_id, device_id);
+    assert_eq!(wipe.platform, DevicePlatform::Android);
+    assert_eq!(wipe.action_type, "wipe");
+    assert_eq!(wipe.requested_at, now);
+    assert_eq!(wipe.requested_by, actor);
+    assert_eq!(wipe.delivered_at, None);
+    assert_eq!(wipe.acknowledged_at, None);
+    assert_eq!(wipe.completed_at, None);
+    assert_eq!(wipe.cancelled_at, None);
+    assert_eq!(wipe.failed_at, None);
+    assert_eq!(wipe.error, None);
+    assert_eq!(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-wipe-1")
+            .await),
+        Some(wipe.clone())
     );
-    assert_eq!(queued.state, DeviceState::Enrolled);
-    assert!(queued.unenroll_factory_reset);
-    assert_eq!(queued.unenroll_requested_at, Some(now));
-    assert_eq!(queued.unenroll_delivered_at, None);
-    assert_eq!(queued.unenroll_acknowledged_at, None);
-    assert_eq!(queued.unenroll_completed_at, None);
-    assert_eq!(queued.unenroll_cancelled_at, None);
+    assert_eq!(
+        ok(depot.device_action_list(&tenant, &device_id).await),
+        vec![wipe.clone()]
+    );
     let wakes = ok(depot.wake_list_after(&device.id, before_wake, 10).await);
     assert_eq!(wakes.len(), 1);
     assert_eq!(wakes[0].reason, WakeReason::CommandQueued);
+
     match ok(depot
-        .device_queue_unenroll(&tenant, &device.id, false, now.add_seconds(1))
+        .device_action_create(action_request(
+            &tenant,
+            "act-wipe-duplicate",
+            &device_id,
+            DevicePlatform::Android,
+            "wipe",
+            now.add_seconds(1),
+            &actor,
+        ))
         .await)
     {
-        UnenrollQueueOutcome::AlreadyQueued(device) => {
-            assert_eq!(device.unenroll_command_id, Some(first_command.clone()));
+        DeviceActionCreateOutcome::AlreadyPending(record) => {
+            assert_eq!(record.id, "act-wipe-1");
         }
-        other => panic!("expected AlreadyQueued, got {other:?}"),
+        other => panic!("expected AlreadyPending, got {other:?}"),
     }
+    let _lock = match ok(depot
+        .device_action_create(action_request(
+            &tenant,
+            "act-lock-1",
+            &device_id,
+            DevicePlatform::Android,
+            "lock",
+            now,
+            &actor,
+        ))
+        .await)
+    {
+        DeviceActionCreateOutcome::Created(record) => record,
+        other => panic!("unexpected lock create outcome: {other:?}"),
+    };
 
     let cancel_now = now.add_seconds(2);
     let cancelled = match ok(depot
-        .device_cancel_unenroll(&tenant, &device.id, cancel_now)
+        .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now)
         .await)
     {
-        UnenrollCancelOutcome::Cancelled(device) => device,
+        DeviceActionCancelOutcome::Cancelled(record) => record,
         other => panic!("unexpected cancel outcome: {other:?}"),
     };
-    assert_eq!(cancelled.unenroll_cancelled_at, Some(cancel_now));
-    assert_eq!(cancelled.unenroll_command_id, None);
-    assert_eq!(cancelled.unenroll_requested_at, None);
-    assert!(!cancelled.unenroll_factory_reset);
-    assert_eq!(cancelled.state, DeviceState::Enrolled);
+    assert_eq!(cancelled.cancelled_at, Some(cancel_now));
     assert_eq!(
         ok(depot
-            .device_cancel_unenroll(&tenant, &DeviceId::generate(), cancel_now)
+            .device_action_cancel(&tenant, &device_id, "act-missing", cancel_now)
             .await),
-        UnenrollCancelOutcome::NotFound
+        DeviceActionCancelOutcome::NotFound
     );
-
-    let requeue_now = now.add_seconds(3);
-    let requeued = match ok(depot
-        .device_queue_unenroll(&tenant, &device.id, false, requeue_now)
+    match ok(depot
+        .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now)
         .await)
     {
-        UnenrollQueueOutcome::Queued(device) => device,
-        other => panic!("unexpected requeue outcome: {other:?}"),
-    };
-    let second_command = some(
-        requeued.unenroll_command_id.clone(),
-        "second unenroll command",
-    );
-    assert_ne!(second_command, first_command);
-    assert!(!requeued.unenroll_factory_reset);
+        DeviceActionCancelOutcome::InvalidState(record) => {
+            assert_eq!(record.cancelled_at, Some(cancel_now));
+        }
+        other => panic!("expected InvalidState, got {other:?}"),
+    }
 
-    let deliver_now = requeue_now.add_seconds(1);
+    let wipe_now = now.add_seconds(3);
+    match ok(depot
+        .device_action_create(action_request(
+            &tenant,
+            "act-wipe-2",
+            &device_id,
+            DevicePlatform::Android,
+            "wipe",
+            wipe_now,
+            &actor,
+        ))
+        .await)
+    {
+        DeviceActionCreateOutcome::Created(_) => {}
+        other => panic!("expected retry create, got {other:?}"),
+    }
+
+    let deliver_now = now.add_seconds(4);
     let delivered = some(
         ok(depot
             .device_sync(DeviceSyncUpdate {
@@ -1970,26 +2055,37 @@ async fn test_android_unenroll(depot: &dyn Depot) {
                 now: deliver_now,
             })
             .await),
-        "deliver unenroll",
+        "deliver actions",
     );
-    assert_eq!(
-        delivered.commands,
-        vec![Command::Unenroll {
-            id: second_command.clone(),
-            factory_reset: false,
-        }]
-    );
-    assert_eq!(delivered.device.unenroll_delivered_at, Some(deliver_now));
+    assert_eq!(delivered.commands.len(), 2);
+    assert!(delivered.commands.contains(&Command::Lock {
+        id: CommandId::new("act-lock-1"),
+    }));
+    assert!(delivered.commands.contains(&Command::Wipe {
+        id: CommandId::new("act-wipe-2"),
+    }));
     assert_eq!(delivered.device.state, DeviceState::Enrolled);
+    let delivered_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-wipe-2")
+            .await),
+        "delivered action",
+    );
+    assert_eq!(delivered_action.delivered_at, Some(deliver_now));
     match ok(depot
-        .device_cancel_unenroll(&tenant, &device.id, deliver_now.add_seconds(1))
+        .device_action_cancel(
+            &tenant,
+            &device_id,
+            "act-wipe-2",
+            deliver_now.add_seconds(1),
+        )
         .await)
     {
-        UnenrollCancelOutcome::InvalidState(_) => {}
+        DeviceActionCancelOutcome::InvalidState(_) => {}
         other => panic!("expected InvalidState after delivery, got {other:?}"),
     }
 
-    let ack_now = deliver_now.add_seconds(1);
+    let ack_now = now.add_seconds(5);
     let acknowledged = some(
         ok(depot
             .device_sync(DeviceSyncUpdate {
@@ -2000,28 +2096,26 @@ async fn test_android_unenroll(depot: &dyn Depot) {
                 statuses: None,
                 facts: DeviceFacts::default(),
                 command_acks: vec![CommandAck {
-                    id: second_command.clone(),
+                    id: CommandId::new("act-wipe-2"),
                     outcome: CommandOutcome::Received,
-                    detail: Some("received".to_owned()),
+                    detail: None,
                 }],
                 last_error: None,
                 now: ack_now,
             })
             .await),
-        "acknowledge unenroll",
+        "acknowledge action",
     );
-    assert!(acknowledged.commands.is_empty());
     assert_eq!(acknowledged.device.state, DeviceState::Unenrolling);
-    assert_eq!(acknowledged.device.unenroll_acknowledged_at, Some(ack_now));
-    match ok(depot
-        .device_cancel_unenroll(&tenant, &device.id, ack_now.add_seconds(1))
-        .await)
-    {
-        UnenrollCancelOutcome::InvalidState(_) => {}
-        other => panic!("expected InvalidState after acknowledgement, got {other:?}"),
-    }
+    let acked_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-wipe-2")
+            .await),
+        "acknowledged action",
+    );
+    assert_eq!(acked_action.acknowledged_at, Some(ack_now));
 
-    let complete_now = ack_now.add_seconds(1);
+    let complete_now = now.add_seconds(6);
     let completed = some(
         ok(depot
             .device_sync(DeviceSyncUpdate {
@@ -2031,44 +2125,123 @@ async fn test_android_unenroll(depot: &dyn Depot) {
                 status_token: None,
                 statuses: None,
                 facts: DeviceFacts::default(),
-                command_acks: vec![CommandAck {
-                    id: second_command.clone(),
-                    outcome: CommandOutcome::Completed,
-                    detail: Some("done".to_owned()),
-                }],
+                command_acks: vec![
+                    CommandAck {
+                        id: CommandId::new("act-wipe-2"),
+                        outcome: CommandOutcome::Completed,
+                        detail: Some("done".to_owned()),
+                    },
+                    CommandAck {
+                        id: CommandId::new("act-lock-1"),
+                        outcome: CommandOutcome::Completed,
+                        detail: None,
+                    },
+                ],
                 last_error: None,
                 now: complete_now,
             })
             .await),
-        "complete unenroll",
+        "complete actions",
     );
-    assert!(completed.commands.is_empty());
     assert_eq!(completed.device.state, DeviceState::Unenrolled);
-    assert_eq!(completed.device.unenroll_completed_at, Some(complete_now));
-    match ok(depot
-        .device_queue_unenroll(&tenant, &device.id, false, complete_now)
-        .await)
-    {
-        UnenrollQueueOutcome::InvalidState(device) => {
-            assert_eq!(device.state, DeviceState::Unenrolled);
-        }
-        other => panic!("expected InvalidState when queueing unenrolled device, got {other:?}"),
-    }
+    let completed_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-wipe-2")
+            .await),
+        "completed action",
+    );
+    assert_eq!(completed_action.completed_at, Some(complete_now));
+    let lock_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-lock-1")
+            .await),
+        "completed lock",
+    );
+    assert_eq!(lock_action.completed_at, Some(complete_now));
+    assert_eq!(
+        ok(depot.device_action_list(&tenant, &device_id).await).len(),
+        3
+    );
 
     let (failed_device, _) =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let failed_queue_now = Timestamp::now();
-    let failed_queued = match ok(depot
-        .device_queue_unenroll(&tenant, &failed_device.id, false, failed_queue_now)
-        .await)
-    {
-        UnenrollQueueOutcome::Queued(device) => device,
-        other => panic!("unexpected queue outcome: {other:?}"),
-    };
-    let failed_command = some(
-        failed_queued.unenroll_command_id.clone(),
-        "failed command id",
+    let failed_device_id = failed_device.id.to_string();
+    let failed_now = Timestamp::now();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-fail-1",
+                &failed_device_id,
+                DevicePlatform::Android,
+                "unenroll",
+                failed_now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    let delivered = some(
+        ok(depot
+            .device_sync(DeviceSyncUpdate {
+                tenant_id: tenant.clone(),
+                device_id: failed_device.id.clone(),
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: Vec::new(),
+                last_error: None,
+                now: failed_now.add_seconds(1),
+            })
+            .await),
+        "deliver failed action",
     );
+    assert_eq!(
+        delivered.commands,
+        vec![Command::Unenroll {
+            id: CommandId::new("act-fail-1"),
+        }]
+    );
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: failed_device.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: DeviceFacts::default(),
+            command_acks: vec![CommandAck {
+                id: CommandId::new("act-fail-1"),
+                outcome: CommandOutcome::Failed,
+                detail: Some("boom".to_owned()),
+            }],
+            last_error: None,
+            now: failed_now.add_seconds(2),
+        })
+        .await);
+    let failed_action = some(
+        ok(depot
+            .device_action_get(&tenant, &failed_device_id, "act-fail-1")
+            .await),
+        "failed action",
+    );
+    assert_eq!(failed_action.failed_at, Some(failed_now.add_seconds(2)));
+    assert_eq!(failed_action.error, Some("boom".to_owned()));
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-fail-2",
+                &failed_device_id,
+                DevicePlatform::Android,
+                "unenroll",
+                failed_now.add_seconds(3),
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
     ok(depot
         .device_sync(DeviceSyncUpdate {
             tenant_id: tenant.clone(),
@@ -2079,110 +2252,215 @@ async fn test_android_unenroll(depot: &dyn Depot) {
             facts: DeviceFacts::default(),
             command_acks: Vec::new(),
             last_error: None,
-            now: failed_queue_now.add_seconds(1),
+            now: failed_now.add_seconds(4),
         })
         .await);
-    let failed_outcome = some(
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: failed_device.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: DeviceFacts::default(),
+            command_acks: vec![CommandAck {
+                id: CommandId::new("act-fail-2"),
+                outcome: CommandOutcome::Unsupported,
+                detail: None,
+            }],
+            last_error: None,
+            now: failed_now.add_seconds(5),
+        })
+        .await);
+    let unsupported_action = some(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: failed_device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: vec![CommandAck {
-                    id: failed_command.clone(),
-                    outcome: CommandOutcome::Failed,
-                    detail: Some("boom".to_owned()),
-                }],
-                last_error: None,
-                now: failed_queue_now.add_seconds(2),
-            })
+            .device_action_get(&tenant, &failed_device_id, "act-fail-2")
             .await),
-        "failed unenroll",
+        "unsupported action",
     );
-    assert!(failed_outcome.commands.is_empty());
-    let retried = match ok(depot
-        .device_queue_unenroll(
+    assert_eq!(
+        unsupported_action.failed_at,
+        Some(failed_now.add_seconds(5))
+    );
+    assert_eq!(unsupported_action.error, Some("unsupported".to_owned()));
+
+    let (sync_device, _) =
+        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let sync_device_id = sync_device.id.to_string();
+    let sync_now = Timestamp::now();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-sync-1",
+                &sync_device_id,
+                DevicePlatform::Android,
+                "sync",
+                sync_now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: sync_device.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: DeviceFacts::default(),
+            command_acks: Vec::new(),
+            last_error: None,
+            now: sync_now.add_seconds(1),
+        })
+        .await);
+    let sync_action = some(
+        ok(depot
+            .device_action_get(&tenant, &sync_device_id, "act-sync-1")
+            .await),
+        "sync action",
+    );
+    assert_eq!(sync_action.completed_at, Some(sync_now.add_seconds(1)));
+    assert_eq!(sync_action.acknowledged_at, Some(sync_now.add_seconds(1)));
+
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-sync-2",
+                &sync_device_id,
+                DevicePlatform::Android,
+                "sync",
+                sync_now.add_seconds(2),
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    let completed_pending = ok(depot
+        .device_action_complete_pending(
             &tenant,
-            &failed_device.id,
-            false,
-            failed_queue_now.add_seconds(3),
+            &sync_device_id,
+            DevicePlatform::Android,
+            "sync",
+            sync_now.add_seconds(3),
         )
-        .await)
-    {
-        UnenrollQueueOutcome::Queued(device) => device,
-        other => panic!("expected retry queue after failure, got {other:?}"),
-    };
-    assert_ne!(retried.unenroll_command_id, Some(failed_command));
+        .await);
+    assert_eq!(completed_pending.len(), 1);
+    assert_eq!(completed_pending[0].id, "act-sync-2");
+    assert_eq!(
+        completed_pending[0].completed_at,
+        Some(sync_now.add_seconds(3))
+    );
 
     let (user_device, _) =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let user_device_id = user_device.id.to_string();
     let user_now = Timestamp::now();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-user-1",
+                &user_device_id,
+                DevicePlatform::Android,
+                "unenroll",
+                user_now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
     let user_updated = some(
         ok(depot
-            .device_user_unenroll(&tenant, &user_device.id, Some("user-requested"), user_now)
+            .device_user_unenroll(
+                &tenant,
+                &user_device.id,
+                Some("user-requested"),
+                user_now.add_seconds(1),
+            )
             .await),
         "user unenroll",
     );
     assert_eq!(user_updated.state, DeviceState::Unenrolled);
-    assert_eq!(user_updated.unenroll_completed_at, Some(user_now));
-    assert_eq!(
+    let user_action = some(
         ok(depot
-            .device_user_unenroll(&tenant, &DeviceId::generate(), None, user_now)
+            .device_action_get(&tenant, &user_device_id, "act-user-1")
             .await),
-        None
+        "user action",
     );
+    assert_eq!(user_action.completed_at, Some(user_now.add_seconds(1)));
 
     let (report_device, _) =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let report_device_id = report_device.id.to_string();
     let report_now = Timestamp::now();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-report-1",
+                &report_device_id,
+                DevicePlatform::Android,
+                "unenroll",
+                report_now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
     let report_updated = some(
         ok(depot
-            .device_report_unenrolled(&tenant, &report_device.id, Some("profile-gone"), report_now)
+            .device_report_unenrolled(
+                &tenant,
+                &report_device.id,
+                Some("profile-gone"),
+                report_now.add_seconds(1),
+            )
             .await),
         "report unenrolled",
     );
     assert_eq!(report_updated.state, DeviceState::Unenrolled);
-    assert_eq!(report_updated.unenroll_completed_at, Some(report_now));
-    assert_eq!(
+    let report_action = some(
         ok(depot
-            .device_report_unenrolled(&tenant, &DeviceId::generate(), None, report_now)
+            .device_action_get(&tenant, &report_device_id, "act-report-1")
             .await),
-        None
+        "report action",
     );
+    assert_eq!(report_action.completed_at, Some(report_now.add_seconds(1)));
 
     let (unconfirmed_device, _) =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let unconfirmed_device_id = unconfirmed_device.id.to_string();
     let base = Timestamp::now();
-    let _ = match ok(depot
-        .device_queue_unenroll(&tenant, &unconfirmed_device.id, false, base)
-        .await)
-    {
-        UnenrollQueueOutcome::Queued(device) => device,
-        other => panic!("unexpected queue outcome: {other:?}"),
-    };
-    let delivered = some(
+    assert!(matches!(
         ok(depot
-            .device_sync(DeviceSyncUpdate {
-                tenant_id: tenant.clone(),
-                device_id: unconfirmed_device.id.clone(),
-                manifest_token: None,
-                status_token: None,
-                statuses: None,
-                facts: DeviceFacts::default(),
-                command_acks: Vec::new(),
-                last_error: None,
-                now: base.add_seconds(1),
-            })
+            .device_action_create(action_request(
+                &tenant,
+                "act-unconfirmed-1",
+                &unconfirmed_device_id,
+                DevicePlatform::Android,
+                "unenroll",
+                base,
+                &actor,
+            ))
             .await),
-        "deliver unconfirmed",
-    );
-    let command_id = some(
-        delivered.device.unenroll_command_id.clone(),
-        "unconfirmed command id",
-    );
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: unconfirmed_device.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: DeviceFacts::default(),
+            command_acks: Vec::new(),
+            last_error: None,
+            now: base.add_seconds(1),
+        })
+        .await);
     ok(depot
         .device_sync(DeviceSyncUpdate {
             tenant_id: tenant.clone(),
@@ -2192,7 +2470,7 @@ async fn test_android_unenroll(depot: &dyn Depot) {
             statuses: None,
             facts: DeviceFacts::default(),
             command_acks: vec![CommandAck {
-                id: command_id,
+                id: CommandId::new("act-unconfirmed-1"),
                 outcome: CommandOutcome::Received,
                 detail: None,
             }],
@@ -2208,6 +2486,305 @@ async fn test_android_unenroll(depot: &dyn Depot) {
         "unconfirmed device",
     );
     assert_eq!(unconfirmed.state, DeviceState::UnenrollUnconfirmed);
+
+    // Apple actions are linked to apple_commands by the shared action id.
+    let apple_now = Timestamp::now();
+    let apple = ok(depot
+        .apple_device_authenticate(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: "apple-action-device".to_owned(),
+            udid: "UDID-ACTION".to_owned(),
+            certificate_id: "cert-action".to_owned(),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now: apple_now,
+        })
+        .await);
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-wipe",
+                &apple.id,
+                DevicePlatform::Apple,
+                "wipe",
+                apple_now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .apple_command_queue(NewAppleCommand {
+            id: "act-apple-wipe".to_owned(),
+            tenant_id: tenant.clone(),
+            device_id: apple.id.clone(),
+            user_id: None,
+            command_type: "wipe".to_owned(),
+            payload: "{}".to_owned(),
+            created_at: apple_now,
+        })
+        .await);
+    let next = some(
+        ok(depot
+            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(1))
+            .await),
+        "apple command next",
+    );
+    assert_eq!(next.id, "act-apple-wipe");
+    let delivered_apple_action = some(
+        ok(depot
+            .device_action_get(&tenant, &apple.id, "act-apple-wipe")
+            .await),
+        "delivered apple action",
+    );
+    assert_eq!(
+        delivered_apple_action.delivered_at,
+        Some(apple_now.add_seconds(1))
+    );
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-wipe",
+            "Acknowledged",
+            Some("{}"),
+            apple_now.add_seconds(2),
+        )
+        .await));
+    let apple_action = some(
+        ok(depot
+            .device_action_get(&tenant, &apple.id, "act-apple-wipe")
+            .await),
+        "apple action",
+    );
+    assert_eq!(apple_action.acknowledged_at, Some(apple_now.add_seconds(2)));
+    assert_eq!(apple_action.completed_at, Some(apple_now.add_seconds(2)));
+
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-error",
+                &apple.id,
+                DevicePlatform::Apple,
+                "restart",
+                apple_now.add_seconds(3),
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .apple_command_queue(NewAppleCommand {
+            id: "act-apple-error".to_owned(),
+            tenant_id: tenant.clone(),
+            device_id: apple.id.clone(),
+            user_id: None,
+            command_type: "restart".to_owned(),
+            payload: "{}".to_owned(),
+            created_at: apple_now.add_seconds(3),
+        })
+        .await);
+    ok(depot
+        .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(4))
+        .await);
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-error",
+            "Error",
+            Some("nope"),
+            apple_now.add_seconds(5),
+        )
+        .await));
+    let apple_error = some(
+        ok(depot
+            .device_action_get(&tenant, &apple.id, "act-apple-error")
+            .await),
+        "apple error action",
+    );
+    assert_eq!(apple_error.failed_at, Some(apple_now.add_seconds(5)));
+    assert_eq!(apple_error.error, Some("nope".to_owned()));
+
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-cancel",
+                &apple.id,
+                DevicePlatform::Apple,
+                "lock",
+                apple_now.add_seconds(6),
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .apple_command_queue(NewAppleCommand {
+            id: "act-apple-cancel".to_owned(),
+            tenant_id: tenant.clone(),
+            device_id: apple.id.clone(),
+            user_id: None,
+            command_type: "lock".to_owned(),
+            payload: "{}".to_owned(),
+            created_at: apple_now.add_seconds(6),
+        })
+        .await);
+    assert!(matches!(
+        ok(depot
+            .device_action_cancel(
+                &tenant,
+                &apple.id,
+                "act-apple-cancel",
+                apple_now.add_seconds(7),
+            )
+            .await),
+        DeviceActionCancelOutcome::Cancelled(_)
+    ));
+    assert!(
+        ok(depot
+            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8))
+            .await)
+        .is_none()
+    );
+}
+
+async fn test_device_delete(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Device Delete").await;
+    let actor = Actor::Account {
+        email: email("delete-actor"),
+    };
+    let (android, certificate) =
+        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Android, android.id.as_str())
+            .await),
+        DeviceDeleteOutcome::StillManaged
+    );
+    let now = Timestamp::now();
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-delete-1",
+                android.id.as_str(),
+                DevicePlatform::Android,
+                "unenroll",
+                now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .device_user_unenroll(&tenant, &android.id, None, now.add_seconds(1))
+        .await);
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Android, android.id.as_str())
+            .await),
+        DeviceDeleteOutcome::Deleted
+    );
+    assert_eq!(ok(depot.device_get(&tenant, &android.id).await), None);
+    assert_eq!(
+        ok(depot.device_action_list(&tenant, android.id.as_str()).await),
+        Vec::new()
+    );
+    assert_eq!(
+        ok(depot.certificate_get(&tenant, &certificate.id).await),
+        None
+    );
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Android, android.id.as_str())
+            .await),
+        DeviceDeleteOutcome::NotFound
+    );
+
+    let enrolling = ok(depot
+        .apple_device_authenticate(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: "apple-enrolling-delete".to_owned(),
+            udid: "UDID-DELETE-1".to_owned(),
+            certificate_id: "cert-delete-1".to_owned(),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now,
+        })
+        .await);
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Apple, &enrolling.id)
+            .await),
+        DeviceDeleteOutcome::Deleted
+    );
+    assert_eq!(
+        ok(depot.apple_device_get(&tenant, &enrolling.id).await),
+        None
+    );
+
+    let apple = ok(depot
+        .apple_device_authenticate(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: "apple-enrolled-delete".to_owned(),
+            udid: "UDID-DELETE-2".to_owned(),
+            certificate_id: "cert-delete-2".to_owned(),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now,
+        })
+        .await);
+    ok(depot
+        .apple_device_token_update(
+            &tenant,
+            &apple.id,
+            AppleTokenUpdateInput {
+                topic: "com.apple.mgmt.test".to_owned(),
+                token: vec![1, 2, 3],
+                push_magic: "magic".to_owned(),
+                unlock_token: None,
+                awaiting_configuration: None,
+                now: now.add_seconds(1),
+            },
+        )
+        .await);
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Apple, &apple.id)
+            .await),
+        DeviceDeleteOutcome::StillManaged
+    );
+    ok(depot
+        .apple_device_checkout(&tenant, &apple.id, now.add_seconds(2))
+        .await);
+    assert_eq!(
+        ok(depot
+            .device_delete(&tenant, DevicePlatform::Apple, &apple.id)
+            .await),
+        DeviceDeleteOutcome::Deleted
+    );
+    assert_eq!(ok(depot.apple_device_get(&tenant, &apple.id).await), None);
+    assert!(ok(depot.apple_command_list(&tenant, &apple.id).await).is_empty());
 }
 
 async fn test_android_certificates(depot: &dyn Depot) {
@@ -2422,22 +2999,36 @@ async fn test_android_pki_and_leases(depot: &dyn Depot) {
 
 async fn test_android_wake_rows(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Wake Rows").await;
+    let actor = Actor::Account {
+        email: email("wake-actor"),
+    };
     let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let before = ok(depot.wake_latest_id().await);
     let now = Timestamp::now();
     let mut times = Vec::new();
     for offset in 0..3 {
         let at = now.add_seconds(offset);
-        match ok(depot
-            .device_queue_unenroll(&tenant, &device.id, false, at)
-            .await)
-        {
-            UnenrollQueueOutcome::Queued(_) => {}
-            other => panic!("unexpected queue outcome: {other:?}"),
-        }
-        ok(depot
-            .device_cancel_unenroll(&tenant, &device.id, at.add_seconds(1))
-            .await);
+        let id = format!("act-wake-{offset}");
+        assert!(matches!(
+            ok(depot
+                .device_action_create(action_request(
+                    &tenant,
+                    &id,
+                    device.id.as_str(),
+                    DevicePlatform::Android,
+                    "unenroll",
+                    at,
+                    &actor,
+                ))
+                .await),
+            DeviceActionCreateOutcome::Created(_)
+        ));
+        assert!(matches!(
+            ok(depot
+                .device_action_cancel(&tenant, device.id.as_str(), &id, at.add_seconds(1))
+                .await),
+            DeviceActionCancelOutcome::Cancelled(_)
+        ));
         times.push(at);
     }
     let rows = ok(depot.wake_list_after(&device.id, before, 10).await);

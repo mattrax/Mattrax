@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 
 use mttx_config_schema::{ResolvedConfig, SsoProtocol};
 use mttx_domain::{
-    Account, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
-    LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretRef, SecretVersionInfo,
-    Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
+    Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
+    FileInfo, LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretRef,
+    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With, response,
@@ -861,13 +861,97 @@ pub enum DeviceStatus {
 }
 
 /// The kind of action requested on a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DeviceActionType {
+    /// Ask the device to check in now.
+    Sync,
+    /// Restart the device.
+    Restart,
+    /// Shut the device down.
+    Shutdown,
+    /// Lock the device.
+    Lock {
+        /// Message shown on the lock screen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// Phone number shown on the lock screen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone_number: Option<String>,
+    },
+    /// Factory reset the device.
+    Wipe,
     /// Unenroll the device from management.
     Unenroll,
-    /// Unenroll the device and factory reset it.
+    /// Clear the device passcode.
+    ClearPasscode,
+    /// Enable lost mode on a supervised iOS or iPadOS device.
+    EnableLostMode {
+        /// Message shown on the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// Phone number shown on the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone_number: Option<String>,
+        /// Footnote shown on the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footnote: Option<String>,
+    },
+    /// Disable lost mode.
+    DisableLostMode,
+    /// Play a sound on a device in lost mode.
+    PlayLostModeSound,
+}
+
+/// The name of a device action, without parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceActionKind {
+    Sync,
+    Restart,
+    Shutdown,
+    Lock,
     Wipe,
+    Unenroll,
+    ClearPasscode,
+    EnableLostMode,
+    DisableLostMode,
+    PlayLostModeSound,
+}
+
+impl DeviceActionType {
+    /// The action's name without its parameters.
+    pub fn kind(&self) -> DeviceActionKind {
+        match self {
+            Self::Sync => DeviceActionKind::Sync,
+            Self::Restart => DeviceActionKind::Restart,
+            Self::Shutdown => DeviceActionKind::Shutdown,
+            Self::Lock { .. } => DeviceActionKind::Lock,
+            Self::Wipe => DeviceActionKind::Wipe,
+            Self::Unenroll => DeviceActionKind::Unenroll,
+            Self::ClearPasscode => DeviceActionKind::ClearPasscode,
+            Self::EnableLostMode { .. } => DeviceActionKind::EnableLostMode,
+            Self::DisableLostMode => DeviceActionKind::DisableLostMode,
+            Self::PlayLostModeSound => DeviceActionKind::PlayLostModeSound,
+        }
+    }
+}
+
+impl DeviceActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Restart => "restart",
+            Self::Shutdown => "shutdown",
+            Self::Lock => "lock",
+            Self::Wipe => "wipe",
+            Self::Unenroll => "unenroll",
+            Self::ClearPasscode => "clear_passcode",
+            Self::EnableLostMode => "enable_lost_mode",
+            Self::DisableLostMode => "disable_lost_mode",
+            Self::PlayLostModeSound => "play_lost_mode_sound",
+        }
+    }
 }
 
 /// A server-initiated action on a device.
@@ -880,6 +964,8 @@ pub struct DeviceAction {
     pub action_type: DeviceActionType,
     /// When the action was requested.
     pub requested_at: Option<Timestamp>,
+    /// Who requested the action.
+    pub requested_by: Actor,
     /// When the action was delivered to the device.
     pub delivered_at: Option<Timestamp>,
     /// When the device acknowledged the action.
@@ -888,6 +974,13 @@ pub struct DeviceAction {
     pub completed_at: Option<Timestamp>,
     /// When the action was cancelled before delivery.
     pub cancelled_at: Option<Timestamp>,
+    /// When the action failed.
+    pub failed_at: Option<Timestamp>,
+    /// Why the action failed.
+    pub error: Option<String>,
+    /// Device PIN for macOS lock and wipe actions. Only returned when creating or fetching an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
 }
 
 /// The state of one declaration on a device.
@@ -985,6 +1078,8 @@ pub struct DeviceDetail {
     pub certificate: Option<DeviceCertificateInfo>,
     /// Account that approved the enrollment.
     pub approved_by: Option<Email>,
+    /// Actions this device currently supports.
+    pub available_actions: Vec<DeviceActionKind>,
 }
 
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
@@ -1156,9 +1251,25 @@ pub const CREATE_DEVICE_ACTION: Endpoint<
 )
 .annotate(OpenAPI::Summary("Create a device action"))
 .annotate(OpenAPI::Description(
-    "Queues an action for the device's next check-in. `unenroll` removes management from the device; `wipe` also factory resets it where the platform supports it.",
+    "Queues an action for the device's next check-in. The device must support the action and have no other pending action of the same type.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The created action.")));
+
+/// `GET /tenants/{tenant}/devices/{device}/actions/{action}`.
+pub const GET_DEVICE_ACTION: Endpoint<
+    Path<DeviceActionPath>,
+    response::Ok<DeviceAction>,
+    (),
+    With<Devices, (TenantScope<DevicesManage>,)>,
+> = Endpoint::get(
+    "getDeviceAction",
+    "/tenants/:tenant/devices/:device/actions/:action",
+)
+.annotate(OpenAPI::Summary("Get a device action"))
+.annotate(OpenAPI::Description(
+    "Returns one device action. For macOS lock and wipe actions the response includes the device's PIN.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The device action.")));
 
 /// `DELETE /tenants/{tenant}/devices/{device}/actions/{action}`.
 pub const CANCEL_DEVICE_ACTION: Endpoint<
@@ -1175,6 +1286,19 @@ pub const CANCEL_DEVICE_ACTION: Endpoint<
     "Cancels a queued action before it is delivered to the device.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The cancelled action.")));
+
+/// `DELETE /tenants/{tenant}/devices/{device}`.
+pub const DELETE_DEVICE: Endpoint<
+    Path<DevicePath>,
+    response::NoContent<()>,
+    (),
+    With<Devices, (TenantScope<DevicesManage>,)>,
+> = Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device")
+    .annotate(OpenAPI::Summary("Remove a device"))
+    .annotate(OpenAPI::Description(
+        "Deletes a device record that is no longer managed, along with its actions, certificates and platform data.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The device was removed.")));
 
 /// `POST /tenants/{tenant}/enrollments`.
 pub const CREATE_ENROLLMENT: Endpoint<

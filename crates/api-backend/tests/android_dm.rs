@@ -22,7 +22,7 @@ use mttx_api_backend::state::ApiState;
 use mttx_config_schema::{
     AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, ResolvedConfig, TenantConfig,
 };
-use mttx_depot::{Depot, NewDeployment, NewEnrollmentToken, NewSession};
+use mttx_depot::{Depot, DeviceSyncUpdate, NewDeployment, NewEnrollmentToken, NewSession};
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Actor, Email, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
@@ -719,7 +719,6 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
         .unwrap()
         .unwrap();
     assert_eq!(device.state, mttx_depot::DeviceState::Unenrolling);
-    assert!(device.unenroll_acknowledged_at.is_some());
 
     let (status, report): (StatusCode, android_dm_protocol::UnenrollResponse) = call(
         &state,
@@ -1175,4 +1174,251 @@ async fn list_devices_paginates_and_filters_across_platforms() {
     assert_eq!(status, StatusCode::OK);
     let page: mttx_api::DeviceList = serde_json::from_slice(&body).unwrap();
     assert!(page.items.is_empty());
+}
+
+#[tokio::test]
+async fn android_device_actions_capabilities_queue_and_delete() {
+    let (state, tenant) = setup().await;
+    let device_id = enroll_android_device(&state, &tenant).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&state, &owner, "devices:read devices:manage").await;
+    let router = mttx_api_backend::router(Arc::clone(&state));
+    let device_path = format!("/tenants/{tenant}/devices/{device_id}");
+    let actions_path = format!("{device_path}/actions");
+
+    let (status, body) = admin_call(&router, Method::GET, &device_path, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        detail.available_actions,
+        vec![
+            mttx_api::DeviceActionKind::Sync,
+            mttx_api::DeviceActionKind::Restart,
+            mttx_api::DeviceActionKind::Lock,
+            mttx_api::DeviceActionKind::Wipe,
+            mttx_api::DeviceActionKind::Unenroll,
+        ]
+    );
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"shutdown"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-unsupported");
+    assert!(problem.detail.contains("shutdown"));
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"lock","message":"Lost"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-unsupported");
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"lock"}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let lock: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        lock.action_type,
+        mttx_api::DeviceActionType::Lock {
+            message: None,
+            phone_number: None
+        }
+    );
+    assert_eq!(
+        lock.requested_by,
+        Actor::Account {
+            email: owner.clone()
+        }
+    );
+    assert!(lock.pin.is_none());
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"lock"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-pending");
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"sync"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sync: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sync.action_type, mttx_api::DeviceActionType::Sync);
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"restart"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let restart: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let (status, body) = admin_call(
+        &router,
+        Method::DELETE,
+        &format!("{actions_path}/{}", restart.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let cancelled: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(cancelled.cancelled_at.is_some());
+
+    let now = Timestamp::now();
+    let outcome = state
+        .depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_dm_protocol::DeviceId::new(&device_id),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_dm_policy::DeviceFacts::default(),
+            command_acks: Vec::new(),
+            last_error: None,
+            now,
+        })
+        .await
+        .unwrap()
+        .expect("sync outcome");
+    assert_eq!(
+        outcome.commands,
+        vec![android_dm_protocol::Command::Lock {
+            id: android_dm_protocol::CommandId::new(&lock.id),
+        }]
+    );
+
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("{actions_path}/{}", sync.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let synced: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(synced.completed_at.is_some());
+
+    state
+        .depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_dm_protocol::DeviceId::new(&device_id),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_dm_policy::DeviceFacts::default(),
+            command_acks: vec![CommandAck {
+                id: android_dm_protocol::CommandId::new(&lock.id),
+                outcome: CommandOutcome::Received,
+                detail: None,
+            }],
+            last_error: None,
+            now: now.add_seconds(1),
+        })
+        .await
+        .unwrap();
+    state
+        .depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_dm_protocol::DeviceId::new(&device_id),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_dm_policy::DeviceFacts::default(),
+            command_acks: vec![CommandAck {
+                id: android_dm_protocol::CommandId::new(&lock.id),
+                outcome: CommandOutcome::Completed,
+                detail: None,
+            }],
+            last_error: None,
+            now: now.add_seconds(2),
+        })
+        .await
+        .unwrap();
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("{actions_path}/{}", lock.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let locked: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(locked.acknowledged_at.is_some());
+    assert!(locked.completed_at.is_some());
+
+    let (status, body) = admin_call(&router, Method::DELETE, &device_path, &token, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "device-still-managed");
+
+    state
+        .depot
+        .device_report_unenrolled(
+            &tenant,
+            &android_dm_protocol::DeviceId::new(&device_id),
+            Some("done"),
+            now.add_seconds(3),
+        )
+        .await
+        .unwrap();
+    let (status, body) = admin_call(&router, Method::DELETE, &device_path, &token, None).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _) = admin_call(&router, Method::GET, &device_path, &token, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = admin_call(
+        &router,
+        Method::GET,
+        &format!("{actions_path}/{}", lock.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

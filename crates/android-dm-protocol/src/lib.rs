@@ -577,17 +577,19 @@ pub enum ManifestChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Command {
-    Unenroll {
-        id: CommandId,
-        #[serde(default)]
-        factory_reset: bool,
-    },
+    Unenroll { id: CommandId },
+    Restart { id: CommandId },
+    Lock { id: CommandId },
+    Wipe { id: CommandId },
 }
 
 impl Command {
     pub fn id(&self) -> &CommandId {
         match self {
-            Self::Unenroll { id, .. } => id,
+            Self::Unenroll { id }
+            | Self::Restart { id }
+            | Self::Lock { id }
+            | Self::Wipe { id } => id,
         }
     }
 }
@@ -599,6 +601,7 @@ pub enum CommandOutcome {
     Received,
     Completed,
     Failed,
+    Unsupported,
 }
 
 /// A command acknowledgement sent by the device.

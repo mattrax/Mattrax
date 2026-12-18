@@ -22,6 +22,7 @@ Items marked **Open** still need a decision.
 - **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account authenticates either through SSO (SAML or OIDC) from a tenant-linked identity provider, or as a Mattrax account stored in the database using passkeys and email sign-in codes. A login gives access to every tenant whose active configuration lists the email. Only accounts can approve or promote deployments.
 - **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant. Users authenticate only through SAML SSO from a tenant-linked identity provider.
 - **Device**: an endpoint managed by Mattrax.
+- **Device action**: a server-initiated operation on one device, such as sync, restart, lock, wipe or unenroll. Actions are queued, delivered to the device, acknowledged and then completed or failed; a queued action can be cancelled before delivery.
 - **Enrollment**: the process that gives a device an identity and a management channel.
 - **Group**: a set of devices or users. Groups decide which policies and software apply to which devices.
 - **Condition**: a rule on a policy entry that the server checks against facts a device reports, such as OS or OS version. A policy with conditions applies only to devices that match. Facts choose which policies apply and are never used for authorisation.

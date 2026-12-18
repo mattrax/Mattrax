@@ -813,8 +813,30 @@ impl Inner {
 
         // Server-initiated commands take priority over applying new policy.
         if let Some(command) = response.commands.first() {
-            self.execute_server_unenroll(command).await;
-            return Ok(());
+            match command {
+                Command::Unenroll { .. } => {
+                    self.execute_server_unenroll(command, false).await;
+                    return Ok(());
+                }
+                Command::Wipe { .. } => {
+                    self.execute_server_unenroll(command, true).await;
+                    return Ok(());
+                }
+                Command::Restart { .. } | Command::Lock { .. } => {
+                    // Restart and lock execution are implemented by the Android
+                    // engine update; report them unsupported until then.
+                    let ack = CommandAck {
+                        id: command.id().clone(),
+                        outcome: CommandOutcome::Unsupported,
+                        detail: Some("unsupported_command".to_owned()),
+                    };
+                    let _ = self.update_state(|state| {
+                        state.pending_command_acks.push(ack.clone());
+                    });
+                    let _ = self.send_sync_acks(vec![ack]).await;
+                    return Ok(());
+                }
+            }
         }
 
         let result = self.reconcile(false).await;
@@ -1789,11 +1811,8 @@ impl Inner {
     // Unenroll
     // -------------------------------------------------------------------
 
-    async fn execute_server_unenroll(&self, command: &Command) {
+    async fn execute_server_unenroll(&self, command: &Command, factory_reset: bool) {
         let command_id = command.id().clone();
-        let factory_reset = match command {
-            Command::Unenroll { factory_reset, .. } => *factory_reset,
-        };
         // 1. Acknowledge receipt before destructive cleanup.
         let ack = CommandAck {
             id: command_id.clone(),

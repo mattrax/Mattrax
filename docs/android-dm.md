@@ -90,10 +90,26 @@ server also serves the discovery document for publicly trusted TLS setups.
 ## Admin API and CLI
 
 - `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable device summaries across Android and Apple, including each device's actions.
-- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and actions.
-- `POST /api/v1/tenants/{tenant}/devices/{device}/actions` — queue an action (`{"type": "unenroll"}` or `{"type": "wipe"}`; `wipe` also factory resets where supported).
-- `DELETE /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — cancel an action before delivery (`409` once delivered).
+- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate, actions and `available_actions` computed from platform, OS, mode and state.
+- `POST /api/v1/tenants/{tenant}/devices/{device}/actions` — queue an action. Returns `409 action-unsupported` when the device cannot run it and `409 action-pending` when a non-terminal action of the same type is already queued.
+- `GET /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — fetch one action, including its macOS lock/wipe `pin` for callers with `devices:manage`.
+- `DELETE /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — cancel an action before delivery (`409 action-already-delivered` once delivered).
+- `DELETE /api/v1/tenants/{tenant}/devices/{device}` — remove a device record that is no longer managed (unenrolled, unenroll unconfirmed or revoked), along with its actions, certificates and platform rows. Returns `409 device-still-managed` otherwise.
 - `POST /api/v1/tenants/{tenant}/enrollments` — create a one-time enrollment token or link for a platform (`android` or `apple`).
+
+### Android device actions
+
+| Action | Device owner | Work profile | Behaviour |
+| --- | --- | --- | --- |
+| `sync` | yes | yes | Wakes the device through the SSE wake channel; completes on the next sync check-in. |
+| `restart` | yes | no | Queues `DevicePolicyManager.reboot`. |
+| `lock` | yes | no | Queues `DevicePolicyManager.lockNow`. `message` and `phone_number` are rejected on Android. |
+| `wipe` | yes | yes | Queues `wipeData`. On a device owner it factory resets the device; on a work profile it removes the work profile, which is effectively an unenroll. |
+| `unenroll` | yes | yes | Removes Mattrax management from the device. |
+| `shutdown` | no | no | Unsupported on Android. |
+| `clear_passcode`, `enable_lost_mode`, `disable_lost_mode`, `play_lost_mode_sound` | no | no | Apple-only actions. |
+
+Actions are stored in the platform-neutral `device_actions` table and delivered in sync responses; device acknowledgements update the action and the device state.
 
 CLI:
 

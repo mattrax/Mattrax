@@ -173,9 +173,31 @@ and transient server errors never unenroll a device.
 - `GET /api/v1/tenants/:tenant/devices` shows Apple devices alongside Android
   devices, including their enrollment state, certificate, reported facts and
   device actions.
-- `POST /api/v1/tenants/:tenant/devices/:device/actions` with
-  `{"type":"unenroll"}` queues an unenroll for an Apple device. `wipe` and
-  cancelling a queued action are not supported yet and return `409`.
+- `POST /api/v1/tenants/:tenant/devices/:device/actions` queues an action;
+  `GET .../actions/:action` returns it and `DELETE .../actions/:action` cancels
+  it before delivery. `DELETE /api/v1/tenants/:tenant/devices/:device` removes a
+  device that is unenrolled or revoked, or an Apple device whose enrollment never
+  finished; it returns `409 device-still-managed` otherwise.
+
+### Apple device actions
+
+| Action | iOS/iPadOS | macOS | MDM request and notes |
+| --- | --- | --- | --- |
+| `sync` | yes | yes | Sends an APNs push; completes when the device next checks in. |
+| `restart` | yes | yes | `RestartDevice`. Supervised iOS/iPadOS only; the server gates on OS family and the device rejects it if unsupervised. |
+| `shutdown` | yes | yes | `ShutDownDevice`; supervised iOS/iPadOS only. |
+| `lock` | yes | yes | `DeviceLock` with optional `Message` and `PhoneNumber`. macOS also gets a server-generated 6-digit `PIN`. |
+| `wipe` | yes | yes | `EraseDevice`. macOS gets a server-generated 6-digit `PIN`. |
+| `unenroll` | yes | yes | `RemoveProfile` for `app.mattrax.profile`. |
+| `clear_passcode` | if unlock token | if unlock token | `ClearPasscode` with the stored `UnlockToken`; not offered when the device has never reported one. |
+| `enable_lost_mode` | yes | no | `EnableLostMode` with optional `Message`, `PhoneNumber` and `Footnote`; supervised iOS/iPadOS only. |
+| `disable_lost_mode`, `play_lost_mode_sound` | yes | no | `DisableLostMode` and `PlayLostModeSound`; supervised iOS/iPadOS only. |
+
+macOS lock and wipe PINs are encrypted at rest and only returned when creating
+an action and from `GET .../actions/:action` to callers with
+`devices:manage`. Each action maps to an `apple_commands` row with the same id,
+so command results (`Acknowledged`, `Error`, `NotNow`) complete or fail the
+action. Only one non-terminal action of each type may be pending per device.
 - Server logs report APNs push failures, rejected tokens (which are cleared
   automatically), missing or invalid APNs certificates and tenant CA errors.
 - Pending APNs requests and certificate history are in the depot; per-deployment

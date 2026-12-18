@@ -15,17 +15,22 @@ use mttx_domain::{
     SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
+pub mod actions;
 pub mod android;
 pub mod apple;
 pub mod conformance;
 mod oauth_sql;
 
+pub use actions::{
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DevicePlatform, NewDeviceAction,
+};
 pub use android::{
     CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
     CommandRow, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
     DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
     EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
+    NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
@@ -415,25 +420,68 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device sync"))
     }
 
-    async fn device_queue_unenroll(
+    // Device actions
+
+    async fn device_action_create(
         &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        factory_reset: bool,
-        now: Timestamp,
-    ) -> Result<UnenrollQueueOutcome, Error> {
-        let _ = (tenant, id, factory_reset, now);
-        Err(unsupported("device queue unenroll"))
+        action: NewDeviceAction,
+    ) -> Result<DeviceActionCreateOutcome, Error> {
+        let _ = action;
+        Err(unsupported("device action create"))
     }
 
-    async fn device_cancel_unenroll(
+    async fn device_action_get(
         &self,
         tenant: &TenantId,
-        id: &DeviceId,
+        device_id: &str,
+        id: &str,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id);
+        Err(unsupported("device action get"))
+    }
+
+    async fn device_action_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id);
+        Err(unsupported("device action list"))
+    }
+
+    async fn device_action_cancel(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
         now: Timestamp,
-    ) -> Result<UnenrollCancelOutcome, Error> {
-        let _ = (tenant, id, now);
-        Err(unsupported("device cancel unenroll"))
+    ) -> Result<DeviceActionCancelOutcome, Error> {
+        let _ = (tenant, device_id, id, now);
+        Err(unsupported("device action cancel"))
+    }
+
+    /// Complete pending actions of one type when the device checks in.
+    async fn device_action_complete_pending(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        platform: DevicePlatform,
+        action_type: &str,
+        now: Timestamp,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, platform, action_type, now);
+        Err(unsupported("device action complete pending"))
+    }
+
+    /// Remove a device that is no longer managed and its dependent rows.
+    async fn device_delete(
+        &self,
+        tenant: &TenantId,
+        platform: DevicePlatform,
+        device_id: &str,
+    ) -> Result<DeviceDeleteOutcome, Error> {
+        let _ = (tenant, platform, device_id);
+        Err(unsupported("device delete"))
     }
 
     /// Record a device-initiated unenroll notice.

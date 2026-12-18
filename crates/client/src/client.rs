@@ -784,6 +784,20 @@ impl Client {
         .await
     }
 
+    pub async fn get_device_action(
+        &mut self,
+        tenant: &TenantId,
+        device: &str,
+        action: &str,
+    ) -> Result<DeviceAction, Error> {
+        self.send_json::<DeviceAction, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
+            None,
+        )
+        .await
+    }
+
     pub async fn cancel_device_action(
         &mut self,
         tenant: &TenantId,
@@ -793,6 +807,15 @@ impl Client {
         self.send_json::<DeviceAction, ()>(
             Method::DELETE,
             &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn delete_device(&mut self, tenant: &TenantId, device: &str) -> Result<(), Error> {
+        self.send_empty::<()>(
+            Method::DELETE,
+            &format!("/tenants/{tenant}/devices/{device}"),
             None,
         )
         .await

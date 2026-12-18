@@ -117,13 +117,6 @@ pub struct DeviceRecord {
     pub approved_by: Option<Email>,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
-    pub unenroll_command_id: Option<CommandId>,
-    pub unenroll_factory_reset: bool,
-    pub unenroll_requested_at: Option<Timestamp>,
-    pub unenroll_delivered_at: Option<Timestamp>,
-    pub unenroll_acknowledged_at: Option<Timestamp>,
-    pub unenroll_completed_at: Option<Timestamp>,
-    pub unenroll_cancelled_at: Option<Timestamp>,
     pub created_at: Timestamp,
 }
 
@@ -299,23 +292,6 @@ pub struct DeviceSyncOutcome {
     pub stored_status_token: Option<Sha256>,
 }
 
-/// Result of queueing an unenroll command.
-#[derive(Clone, Debug, PartialEq)]
-pub enum UnenrollQueueOutcome {
-    Queued(DeviceRecord),
-    AlreadyQueued(DeviceRecord),
-    NotFound,
-    InvalidState(DeviceRecord),
-}
-
-/// Result of cancelling an unenroll command.
-#[derive(Clone, Debug, PartialEq)]
-pub enum UnenrollCancelOutcome {
-    Cancelled(DeviceRecord),
-    NotFound,
-    InvalidState(DeviceRecord),
-}
-
 /// A wake row for SSE fan-out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeRow {
@@ -332,7 +308,7 @@ pub struct CommandRow {
     pub id: CommandId,
     pub tenant_id: TenantId,
     pub device_id: DeviceId,
-    pub factory_reset: bool,
+    pub action_type: String,
     pub state: String,
     pub created_at: Timestamp,
     pub delivered_at: Option<Timestamp>,

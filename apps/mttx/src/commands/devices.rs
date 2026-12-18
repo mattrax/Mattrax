@@ -85,10 +85,18 @@ fn parse_action_type(value: &str) -> Result<DeviceActionType, Error> {
     }
 }
 
-fn action_type_text(action_type: DeviceActionType) -> &'static str {
+fn action_type_text(action_type: &DeviceActionType) -> &'static str {
     match action_type {
-        DeviceActionType::Unenroll => "unenroll",
+        DeviceActionType::Sync => "sync",
+        DeviceActionType::Restart => "restart",
+        DeviceActionType::Shutdown => "shutdown",
+        DeviceActionType::Lock { .. } => "lock",
         DeviceActionType::Wipe => "wipe",
+        DeviceActionType::Unenroll => "unenroll",
+        DeviceActionType::ClearPasscode => "clear_passcode",
+        DeviceActionType::EnableLostMode { .. } => "enable_lost_mode",
+        DeviceActionType::DisableLostMode => "disable_lost_mode",
+        DeviceActionType::PlayLostModeSound => "play_lost_mode_sound",
     }
 }
 
@@ -265,7 +273,7 @@ fn print_detail(device: &DeviceDetail) {
             println!(
                 "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
                 action.id,
-                action_type_text(action.action_type),
+                action_type_text(&action.action_type),
                 action
                     .requested_at
                     .map(|at| at.to_string())
@@ -428,9 +436,9 @@ fn action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
         let action = client
-            .create_device_action(&tenant, &id, action_type)
+            .create_device_action(&tenant, &id, action_type.clone())
             .await?;
-        let label = action_type_text(action.action_type);
+        let label = action_type_text(&action.action_type);
         if action.completed_at.is_some() {
             println!("Device {id} has completed {label}.");
         } else if action.acknowledged_at.is_some() {
@@ -485,7 +493,7 @@ fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result
             .await?;
         println!(
             "Cancelled {} action {} for {id}.",
-            action_type_text(action.action_type),
+            action_type_text(&action.action_type),
             action.id
         );
         Ok::<(), Error>(())

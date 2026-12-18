@@ -1109,7 +1109,6 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
 
     server.queue_command(Command::Unenroll {
         id: CommandId::new("cmd-unenroll-1"),
-        factory_reset: false,
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(!snapshot.enrolled);

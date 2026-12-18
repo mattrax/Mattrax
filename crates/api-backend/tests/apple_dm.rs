@@ -1067,6 +1067,24 @@ async fn admin_device_actions_for_apple_device() {
     assert_eq!(action.action_type, mttx_api::DeviceActionType::Unenroll);
     assert!(action.requested_at.is_some());
     assert!(action.delivered_at.is_none());
+    assert_eq!(
+        action.requested_by,
+        Actor::Account {
+            email: owner.clone()
+        }
+    );
+
+    let (status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        &actions_path,
+        headers.clone(),
+        br#"{"type":"unenroll"}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-pending");
 
     let (status, _, body) = call(
         &setup.router,
@@ -1080,8 +1098,21 @@ async fn admin_device_actions_for_apple_device() {
     let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
     assert_eq!(detail.summary.actions.len(), 1);
     assert_eq!(detail.summary.actions[0].id, action.id);
+    assert!(detail.available_actions.is_empty());
 
     let action_path = format!("{actions_path}/{}", action.id);
+    let (status, _, body) = call(
+        &setup.router,
+        Method::GET,
+        &action_path,
+        headers.clone(),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fetched: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(fetched.id, action.id);
+
     let (status, _, body) = call(
         &setup.router,
         Method::DELETE,
@@ -1090,21 +1121,40 @@ async fn admin_device_actions_for_apple_device() {
         Vec::new(),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
-    assert_eq!(problem.code, "action-not-cancellable");
+    assert_eq!(status, StatusCode::OK);
+    let cancelled: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cancelled.id, action.id);
+    assert!(cancelled.cancelled_at.is_some());
 
-    setup
+    let (status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        &actions_path,
+        headers.clone(),
+        br#"{"type":"unenroll"}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let second: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_ne!(second.id, action.id);
+
+    let next = setup
         .state
         .depot
         .apple_command_next(&setup.tenant, &device.id, now.add_seconds(1))
         .await
         .unwrap()
         .expect("delivered command");
+    assert_eq!(next.id, second.id);
     let (status, _, body) = call(
         &setup.router,
         Method::DELETE,
-        &action_path,
+        &format!("{actions_path}/{}", second.id),
         headers,
         Vec::new(),
     )
@@ -1309,4 +1359,550 @@ async fn apple_apns_status_polls_signing_service() {
         .expect("stored APNs request");
     assert_eq!(record.state, "signed");
     assert_eq!(record.plist, Some(plist_bytes));
+}
+
+async fn enroll_signed_apple_device(
+    setup: &Setup,
+    udid: &str,
+    product_name: &str,
+    unlock_token: Option<Vec<u8>>,
+    complete_token_update: bool,
+) -> (
+    mttx_depot::AppleDeviceRecord,
+    apple_certs::Certificate,
+    apple_certs::PrivateKey,
+) {
+    let key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
+    let csr = apple_certs::generate_csr(&key, Some("Acme"), Some("Device")).expect("csr");
+    let issued = setup
+        .state
+        .apple_pki
+        .issue_certificate(&setup.tenant, &csr)
+        .await
+        .expect("issue certificate");
+    let chain =
+        apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem).expect("chain");
+    let cert = chain[0].clone();
+    let checkin_type = "application/x-apple-aspen-mdm-checkin";
+    let authenticate = plist_body(&checkin_value(vec![
+        ("MessageType", string("Authenticate")),
+        ("UDID", string(udid)),
+        ("DeviceName", string("Test Device")),
+        ("Model", string("MacBookPro18,1")),
+        ("ModelName", string("MacBook Pro")),
+        ("OSVersion", string("15.0")),
+        ("BuildVersion", string("24A")),
+        ("ProductName", string(product_name)),
+        ("SerialNumber", string(&format!("SER-{udid}"))),
+        ("Topic", string("com.apple.mgmt.test")),
+    ]));
+    let headers = signed_mdm_headers(&authenticate, &cert, &key, checkin_type);
+    let (status, _, _) = call(
+        &setup.router,
+        Method::POST,
+        "/mdm/apple/mdm",
+        headers,
+        authenticate,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    if complete_token_update {
+        let mut entries = vec![
+            ("MessageType", string("TokenUpdate")),
+            ("UDID", string(udid)),
+            ("Topic", string("com.apple.mgmt.test")),
+            ("Token", plist::Value::Data(vec![1u8, 2, 3, 4])),
+            ("PushMagic", string(&format!("magic-{udid}"))),
+        ];
+        if let Some(token) = unlock_token {
+            entries.push(("UnlockToken", plist::Value::Data(token)));
+        }
+        let token_update = plist_body(&checkin_value(entries));
+        let headers = signed_mdm_headers(&token_update, &cert, &key, checkin_type);
+        let (status, _, _) = call(
+            &setup.router,
+            Method::POST,
+            "/mdm/apple/mdm",
+            headers,
+            token_update,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let device = setup
+        .state
+        .depot
+        .apple_device_get_by_udid(&setup.tenant, udid)
+        .await
+        .unwrap()
+        .expect("enrolled device");
+    (device, cert, key)
+}
+
+async fn send_apple_idle(
+    setup: &Setup,
+    udid: &str,
+    cert: &apple_certs::Certificate,
+    key: &apple_certs::PrivateKey,
+) -> plist::Value {
+    let idle = plist_body(&checkin_value(vec![
+        ("Status", string("Idle")),
+        ("UDID", string(udid)),
+    ]));
+    let headers = signed_mdm_headers(&idle, cert, key, "application/xml");
+    let (status, _, body) =
+        call(&setup.router, Method::POST, "/mdm/apple/mdm", headers, idle).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    plist::from_bytes(&body).expect("command plist")
+}
+
+async fn send_apple_result(
+    setup: &Setup,
+    udid: &str,
+    cert: &apple_certs::Certificate,
+    key: &apple_certs::PrivateKey,
+    command_id: &str,
+    status: &str,
+) {
+    let result = plist_body(&checkin_value(vec![
+        ("UDID", string(udid)),
+        ("CommandUUID", string(command_id)),
+        ("Status", string(status)),
+    ]));
+    let headers = signed_mdm_headers(&result, cert, key, "application/xml");
+    let (response_status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        "/mdm/apple/mdm",
+        headers,
+        result,
+    )
+    .await;
+    assert_eq!(
+        response_status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+async fn admin_apple_call(
+    setup: &Setup,
+    token: &str,
+    method: Method,
+    path: &str,
+    body: Option<&str>,
+) -> (StatusCode, Bytes) {
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    if body.is_some() {
+        headers.insert("content-type", "application/json".parse().unwrap());
+    }
+    let (status, _, body) = call(
+        &setup.router,
+        method,
+        path,
+        headers,
+        body.unwrap_or_default().as_bytes().to_vec(),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn apple_action_command_mapping_results_pins_and_delete() {
+    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
+    let setup = setup(apns_url).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
+
+    let (mac, mac_cert, mac_key) = enroll_signed_apple_device(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        "macOS",
+        Some(vec![9, 8, 7]),
+        true,
+    )
+    .await;
+    let mac_path = format!("/tenants/{}/devices/{}", setup.tenant, mac.id);
+    let mac_actions = format!("{mac_path}/actions");
+
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &mac_path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        detail.available_actions,
+        vec![
+            mttx_api::DeviceActionKind::Sync,
+            mttx_api::DeviceActionKind::Restart,
+            mttx_api::DeviceActionKind::Shutdown,
+            mttx_api::DeviceActionKind::Lock,
+            mttx_api::DeviceActionKind::Wipe,
+            mttx_api::DeviceActionKind::Unenroll,
+            mttx_api::DeviceActionKind::ClearPasscode,
+        ]
+    );
+
+    // macOS lock includes a generated six-digit PIN in the command and API.
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &mac_actions,
+        Some(r#"{"type":"lock","message":"Lost","phone_number":"123"}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let lock: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        lock.action_type,
+        mttx_api::DeviceActionType::Lock {
+            message: Some("Lost".to_owned()),
+            phone_number: Some("123".to_owned()),
+        }
+    );
+    let lock_pin = lock.pin.clone().expect("macOS lock pin");
+    assert_eq!(lock_pin.len(), 6);
+    assert!(lock_pin.chars().all(|character| character.is_ascii_digit()));
+
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::GET,
+        &format!("{mac_actions}/{}", lock.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fetched: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(fetched.pin, Some(lock_pin.clone()));
+
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &mac_path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert!(
+        detail
+            .summary
+            .actions
+            .iter()
+            .all(|action| action.pin.is_none())
+    );
+
+    let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
+    let idle_dict = idle.as_dictionary().unwrap();
+    assert_eq!(
+        idle_dict
+            .get("CommandUUID")
+            .and_then(|value| value.as_string()),
+        Some(lock.id.as_str())
+    );
+    let command = idle_dict
+        .get("Command")
+        .and_then(|value| value.as_dictionary())
+        .unwrap();
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("DeviceLock")
+    );
+    assert_eq!(
+        command.get("PIN").and_then(|value| value.as_string()),
+        Some(lock_pin.as_str())
+    );
+    assert_eq!(
+        command.get("Message").and_then(|value| value.as_string()),
+        Some("Lost")
+    );
+    assert_eq!(
+        command
+            .get("PhoneNumber")
+            .and_then(|value| value.as_string()),
+        Some("123")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &lock.id,
+        "Acknowledged",
+    )
+    .await;
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::GET,
+        &format!("{mac_actions}/{}", lock.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let completed_lock: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(completed_lock.acknowledged_at.is_some());
+    assert!(completed_lock.completed_at.is_some());
+
+    // macOS wipe maps to EraseDevice with its own PIN and records failures.
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &mac_actions,
+        Some(r#"{"type":"wipe"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let wipe: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let wipe_pin = wipe.pin.clone().expect("macOS wipe pin");
+    assert_ne!(wipe_pin, lock_pin);
+    let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
+    let command = idle
+        .as_dictionary()
+        .and_then(|dict| dict.get("Command"))
+        .and_then(|value| value.as_dictionary())
+        .unwrap();
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("EraseDevice")
+    );
+    assert_eq!(
+        command.get("PIN").and_then(|value| value.as_string()),
+        Some(wipe_pin.as_str())
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &wipe.id,
+        "Error",
+    )
+    .await;
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::GET,
+        &format!("{mac_actions}/{}", wipe.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let failed_wipe: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(failed_wipe.failed_at.is_some());
+    assert!(failed_wipe.error.is_some());
+
+    // ClearPasscode uses the stored unlock token.
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &mac_actions,
+        Some(r#"{"type":"clear_passcode"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let clear: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
+    let command = idle
+        .as_dictionary()
+        .and_then(|dict| dict.get("Command"))
+        .and_then(|value| value.as_dictionary())
+        .unwrap();
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("ClearPasscode")
+    );
+    assert_eq!(
+        command.get("UnlockToken").and_then(|value| value.as_data()),
+        Some([9u8, 8, 7].as_slice())
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &clear.id,
+        "Acknowledged",
+    )
+    .await;
+
+    // Sync is push-only and completes on the device's next check-in.
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &mac_actions,
+        Some(r#"{"type":"sync"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sync: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::GET,
+        &format!("{mac_actions}/{}", sync.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        serde_json::from_slice::<mttx_api::DeviceAction>(&body)
+            .unwrap()
+            .completed_at
+            .is_none()
+    );
+    let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
+    assert_eq!(
+        idle.as_dictionary()
+            .and_then(|dict| dict.get("Command"))
+            .and_then(|value| value.as_dictionary())
+            .and_then(|command| command.get("RequestType"))
+            .and_then(|value| value.as_string()),
+        Some("DeclarativeManagement")
+    );
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::GET,
+        &format!("{mac_actions}/{}", sync.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let synced: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(synced.completed_at.is_some());
+
+    // iOS supports lost mode actions but not ClearPasscode without an unlock token.
+    let (iphone, iphone_cert, iphone_key) =
+        enroll_signed_apple_device(&setup, "UDID-IPHONE-ACTIONS", "iPhone", None, true).await;
+    let iphone_path = format!("/tenants/{}/devices/{}", setup.tenant, iphone.id);
+    let iphone_actions = format!("{iphone_path}/actions");
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &iphone_path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::ClearPasscode)
+    );
+
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &iphone_actions,
+        Some(r#"{"type":"clear_passcode"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-unsupported");
+    assert!(problem.detail.contains("unlock token"));
+
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &iphone_actions,
+        Some(
+            r#"{"type":"enable_lost_mode","message":"Lost","phone_number":"555","footnote":"Call"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let lost: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(lost.pin.is_none());
+    let idle = send_apple_idle(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key).await;
+    let command = idle
+        .as_dictionary()
+        .and_then(|dict| dict.get("Command"))
+        .and_then(|value| value.as_dictionary())
+        .unwrap();
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("EnableLostMode")
+    );
+    assert_eq!(
+        command.get("Footnote").and_then(|value| value.as_string()),
+        Some("Call")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        &lost.id,
+        "Acknowledged",
+    )
+    .await;
+
+    // Delete rules: enrolled is still managed; unenrolled can be removed.
+    let (status, body) = admin_apple_call(&setup, &token, Method::DELETE, &iphone_path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "device-still-managed");
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &iphone_actions,
+        Some(r#"{"type":"unenroll"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let unenroll: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let idle = send_apple_idle(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key).await;
+    let command = idle
+        .as_dictionary()
+        .and_then(|dict| dict.get("Command"))
+        .and_then(|value| value.as_dictionary())
+        .unwrap();
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("RemoveProfile")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        &unenroll.id,
+        "Acknowledged",
+    )
+    .await;
+    let (status, body) = admin_apple_call(&setup, &token, Method::DELETE, &iphone_path, None).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, _) = admin_apple_call(&setup, &token, Method::GET, &iphone_path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // An Apple device that never finished enrolling can be removed.
+    let (enrolling, _cert, _key) =
+        enroll_signed_apple_device(&setup, "UDID-ENROLLING-DELETE", "iPhone", None, false).await;
+    let enrolling_path = format!("/tenants/{}/devices/{}", setup.tenant, enrolling.id);
+    let (status, _) = admin_apple_call(&setup, &token, Method::DELETE, &enrolling_path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
