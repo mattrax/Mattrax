@@ -209,6 +209,11 @@ where
         let link = self.pending_link(link_id, now).await?;
         let email = normalize_email(&request.email)?;
 
+        // Check Turnstile before counting the request, so callers who never pass the
+        // challenge cannot use up the quotas of a link, address or IP.
+        self.verify_turnstile(&request.turnstile_token, remote_ip)
+            .await?;
+
         let ip = remote_ip_key(remote_ip);
         self.check_rate_limit(
             &format!("email:link:{}", link.id),
@@ -223,9 +228,6 @@ where
         )
         .await?;
         self.check_rate_limit(&format!("email:ip:{ip}"), EMAIL_LIMIT_PER_IP_PER_HOUR, now)
-            .await?;
-
-        self.verify_turnstile(&request.turnstile_token, remote_ip)
             .await?;
 
         let code = generate_code()?;
