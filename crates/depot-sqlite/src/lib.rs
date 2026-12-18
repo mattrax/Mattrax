@@ -46,26 +46,7 @@ use sqlx::sqlite::{
     SqliteSynchronous,
 };
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_android.sql")),
-    (3, include_str!("../migrations/0003_oauth.sql")),
-    (4, include_str!("../migrations/0004_oauth_cutover.sql")),
-    (5, include_str!("../migrations/0005_versioned_secrets.sql")),
-    (6, include_str!("../migrations/0006_apple.sql")),
-    (7, include_str!("../migrations/0007_indexes.sql")),
-    (
-        8,
-        include_str!("../migrations/0008_drop_device_user_unenroll.sql"),
-    ),
-    (
-        9,
-        include_str!("../migrations/0009_deployment_warnings.sql"),
-    ),
-    (10, include_str!("../migrations/0010_fold_file_scopes.sql")),
-    (11, include_str!("../migrations/0011_device_actions.sql")),
-    (12, include_str!("../migrations/0012_apple_supervised.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 type TenantRow = (String, String, String, Option<i64>, Option<String>);
 type DeploymentRow = (

@@ -70,25 +70,19 @@ pub fn scope_def(name: &str) -> Option<&'static ScopeDef> {
     ALL_SCOPES.iter().find(|scope| scope.name == name)
 }
 
-/// Normalize the scopes stored on an existing grant.
-///
-/// Scopes that were folded into another scope are mapped to their
-/// replacement, and names that are no longer defined are ignored so old
-/// grants keep working.
+/// Filter stored grant scopes to the ones currently defined, removing
+/// duplicates and ignoring unknown names.
 pub fn normalize_granted_scopes(scopes: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut normalized = Vec::new();
     for scope in scopes {
-        let mapped = match scope.as_str() {
-            "files:read" => DeploymentsRead::NAME,
-            "files:write" => DeploymentsWrite::NAME,
-            other if scope_def(other).is_some() => other,
-            _ => continue,
-        };
+        if scope_def(&scope).is_none() {
+            continue;
+        }
         if !normalized
             .iter()
-            .any(|existing: &String| existing.as_str() == mapped)
+            .any(|existing: &String| existing == &scope)
         {
-            normalized.push(mapped.to_owned());
+            normalized.push(scope);
         }
     }
     normalized

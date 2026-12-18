@@ -437,14 +437,13 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     assert!(device_tokens["access_token"].is_string());
     let _ = (access_token, new_refresh);
 
-    // Grants recorded before the files scopes were folded keep working, and
-    // scopes that no longer exist are ignored.
-    let legacy_token_id = mttx_domain::TokenId::generate();
-    let legacy_secret = "legacy-grant-secret";
-    let legacy_token = mttx_api_backend::crypto::format_token(
+    // Unknown scopes on a stored grant are ignored.
+    let unknown_scope_token_id = mttx_domain::TokenId::generate();
+    let unknown_scope_secret = "unknown-scope-secret";
+    let unknown_scope_token = mttx_api_backend::crypto::format_token(
         mttx_api_backend::crypto::TokenPrefix::Access,
-        &legacy_token_id,
-        legacy_secret,
+        &unknown_scope_token_id,
+        unknown_scope_secret,
     );
     let now = Timestamp::now();
     state
@@ -455,12 +454,12 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
             kind: mttx_domain::SessionKind::OAuth,
             principal: mttx_domain::SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),
-            scopes: "account:read files:read files:write retired:scope".to_owned(),
+            scopes: "account:read retired:scope".to_owned(),
             idp: None,
             refresh_id: None,
             refresh_secret_sha256: None,
-            access_id: Some(legacy_token_id),
-            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(legacy_secret)),
+            access_id: Some(unknown_scope_token_id),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(unknown_scope_secret)),
             created_at: now,
             session_expires_at: now.add_days(1),
             access_expires_at: Some(now.add_minutes(60)),
@@ -470,13 +469,10 @@ async fn oauth_authorization_code_refresh_revoke_and_device_flow() {
     let (status, _, body) = get_headers(
         &router,
         "/api/v1/me",
-        &[("authorization", &format!("Bearer {legacy_token}"))],
+        &[("authorization", &format!("Bearer {unknown_scope_token}"))],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let legacy_me = json(&body);
-    assert_eq!(
-        legacy_me["scopes"],
-        serde_json::json!(["account:read", "deployments:read", "deployments:write"])
-    );
+    let me = json(&body);
+    assert_eq!(me["scopes"], serde_json::json!(["account:read"]));
 }
