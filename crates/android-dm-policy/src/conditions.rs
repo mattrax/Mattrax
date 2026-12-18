@@ -21,21 +21,26 @@ pub struct Conditions {
 }
 
 /// A parsed version constraint over OS version or API level.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct VersionConstraint {
-    /// Inclusive lower bound.
-    pub min: Option<Version>,
-    /// Exclusive upper bound.
-    pub max: Option<Version>,
-    /// Exact inequality restrictions are represented as min/max; `ne` keeps
-    /// an explicit exclusion.
+    /// The tightest lower bound.
+    pub min: Option<VersionBound>,
+    /// The tightest upper bound.
+    pub max: Option<VersionBound>,
+    /// Versions excluded with `!=`.
     pub excluded: Vec<Version>,
-    /// Whether the upper bound is exclusive.
-    pub exclusive_max: bool,
+}
+
+/// One end of a version range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionBound {
+    pub version: Version,
+    pub inclusive: bool,
 }
 
 /// A numeric dotted version, compared component-wise and never lexically.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Missing components count as zero, so `14`, `14.0` and `14.0.0` are equal.
+#[derive(Clone, Debug)]
 pub struct Version(pub Vec<u64>);
 
 impl Version {
@@ -63,6 +68,35 @@ impl Version {
     }
 }
 
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for Version {}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let len = self.0.len().max(other.0.len());
+        for index in 0..len {
+            let left = self.0.get(index).copied().unwrap_or(0);
+            let right = other.0.get(index).copied().unwrap_or(0);
+            match left.cmp(&right) {
+                std::cmp::Ordering::Equal => {}
+                ordering => return ordering,
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+}
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, part) in self.0.iter().enumerate() {
@@ -75,16 +109,47 @@ impl fmt::Display for Version {
     }
 }
 
+impl VersionBound {
+    fn inclusive(version: Version) -> Self {
+        Self {
+            version,
+            inclusive: true,
+        }
+    }
+
+    fn exclusive(version: Version) -> Self {
+        Self {
+            version,
+            inclusive: false,
+        }
+    }
+
+    /// Whether `version` is on the allowed side of this bound when used as a
+    /// lower bound.
+    fn admits_from_below(&self, version: &Version) -> bool {
+        if self.inclusive {
+            *version >= self.version
+        } else {
+            *version > self.version
+        }
+    }
+
+    /// Whether `version` is on the allowed side of this bound when used as an
+    /// upper bound.
+    fn admits_from_above(&self, version: &Version) -> bool {
+        if self.inclusive {
+            *version <= self.version
+        } else {
+            *version < self.version
+        }
+    }
+}
+
 impl VersionConstraint {
     /// Parse operators such as `> 10`, `>= 11`, `< 14`, `<= 13`, `= 12`,
-    /// `11-13`, `11..13`, or comma-separated conjunctions.
+    /// `!= 12`, `11-13`, `11..13`, or comma-separated conjunctions.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut constraint = Self {
-            min: None,
-            max: None,
-            excluded: Vec::new(),
-            exclusive_max: false,
-        };
+        let mut constraint = Self::default();
         for clause in text.split(',') {
             let clause = clause.trim();
             if clause.is_empty() {
@@ -101,8 +166,8 @@ impl VersionConstraint {
                 if start > end {
                     return Err(format!("range '{clause}' is empty"));
                 }
-                constraint.apply_min(start.clone());
-                constraint.apply_max(end, true);
+                constraint.apply_min(VersionBound::inclusive(start));
+                constraint.apply_max(VersionBound::inclusive(end));
                 continue;
             }
             let ops = [">=", "<=", "==", "!=", ">", "<", "="];
@@ -112,13 +177,13 @@ impl VersionConstraint {
                     let version = Version::parse(rest)
                         .ok_or_else(|| format!("invalid version '{}'", rest.trim()))?;
                     match op {
-                        ">=" => constraint.apply_min(version),
-                        ">" => constraint.apply_min(Version(version_major_plus_one(version.0))),
-                        "<=" => constraint.apply_max(version, true),
-                        "<" => constraint.apply_max(version, false),
+                        ">=" => constraint.apply_min(VersionBound::inclusive(version)),
+                        ">" => constraint.apply_min(VersionBound::exclusive(version)),
+                        "<=" => constraint.apply_max(VersionBound::inclusive(version)),
+                        "<" => constraint.apply_max(VersionBound::exclusive(version)),
                         "=" | "==" => {
-                            constraint.apply_min(version.clone());
-                            constraint.apply_max(version, true);
+                            constraint.apply_min(VersionBound::inclusive(version.clone()));
+                            constraint.apply_max(VersionBound::inclusive(version));
                         }
                         "!=" => constraint.excluded.push(version),
                         _ => {}
@@ -132,96 +197,92 @@ impl VersionConstraint {
             }
             let version = Version::parse(clause)
                 .ok_or_else(|| format!("invalid version constraint '{clause}'"))?;
-            constraint.apply_min(version.clone());
-            constraint.apply_max(version, true);
+            constraint.apply_min(VersionBound::inclusive(version.clone()));
+            constraint.apply_max(VersionBound::inclusive(version));
         }
-        if let (Some(min), Some(max)) = (&constraint.min, &constraint.max)
-            && (min > max || (constraint.exclusive_max && min == max))
-        {
+        if constraint.bounds_empty() {
             return Err("version range is empty".to_owned());
         }
         Ok(constraint)
     }
 
-    fn apply_min(&mut self, min: Version) {
-        if self.min.as_ref().is_none_or(|existing| min > *existing) {
-            self.min = Some(min);
+    /// Keep the tighter lower bound. At equal versions an exclusive bound is
+    /// tighter than an inclusive one.
+    fn apply_min(&mut self, bound: VersionBound) {
+        let tighter = match &self.min {
+            None => true,
+            Some(existing) => {
+                bound.version > existing.version
+                    || (bound.version == existing.version && !bound.inclusive)
+            }
+        };
+        if tighter {
+            self.min = Some(bound);
         }
     }
 
-    fn apply_max(&mut self, max: Version, inclusive: bool) {
-        if !inclusive {
-            // Represent an exclusive upper bound by the next major version only
-            // when the bound has a single component; otherwise keep the bound and
-            // mark exclusivity.
-            self.exclusive_max = true;
+    /// Keep the tighter upper bound. At equal versions an exclusive bound is
+    /// tighter than an inclusive one.
+    fn apply_max(&mut self, bound: VersionBound) {
+        let tighter = match &self.max {
+            None => true,
+            Some(existing) => {
+                bound.version < existing.version
+                    || (bound.version == existing.version && !bound.inclusive)
+            }
+        };
+        if tighter {
+            self.max = Some(bound);
         }
-        if self.max.as_ref().is_none_or(|existing| max < *existing) {
-            self.max = Some(max);
+    }
+
+    fn bounds_empty(&self) -> bool {
+        match (&self.min, &self.max) {
+            (Some(min), Some(max)) => {
+                min.version > max.version
+                    || (min.version == max.version && !(min.inclusive && max.inclusive))
+            }
+            _ => false,
         }
     }
 
     pub fn matches(&self, version: &Version) -> bool {
         if let Some(min) = &self.min
-            && version < min
+            && !min.admits_from_below(version)
         {
             return false;
         }
-        if let Some(max) = &self.max {
-            if version > max {
-                return false;
-            }
-            if self.exclusive_max && version == max {
-                return false;
-            }
+        if let Some(max) = &self.max
+            && !max.admits_from_above(version)
+        {
+            return false;
         }
         !self.excluded.iter().any(|excluded| excluded == version)
     }
 
     /// Whether no version can satisfy both constraints.
     pub fn is_disjoint(&self, other: &Self) -> bool {
-        let min = match (&self.min, &other.min) {
-            (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        if let Some(min) = min {
-            for (upper, exclusive) in [
-                (&self.max, self.exclusive_max),
-                (&other.max, other.exclusive_max),
-            ] {
-                if let Some(upper) = upper
-                    && (min > upper || (min == upper && exclusive))
-                {
-                    return true;
-                }
-            }
+        let mut combined = self.clone();
+        if let Some(min) = &other.min {
+            combined.apply_min(min.clone());
         }
-        // A single-point constraint can be tested directly against the other
-        // constraint and its exclusions.
-        for (point, other_constraint) in [(self, other), (other, self)] {
-            if let (Some(a), Some(b)) = (&point.min, &point.max)
-                && a == b
-                && !point.exclusive_max
-                && !point.excluded.contains(a)
-                && !other_constraint.matches(a)
-            {
-                return true;
-            }
+        if let Some(max) = &other.max {
+            combined.apply_max(max.clone());
+        }
+        if combined.bounds_empty() {
+            return true;
+        }
+        // A single-point range is empty when either side excludes the point.
+        if let (Some(min), Some(max)) = (&combined.min, &combined.max)
+            && min.version == max.version
+        {
+            return self
+                .excluded
+                .iter()
+                .chain(&other.excluded)
+                .any(|excluded| *excluded == min.version);
         }
         false
-    }
-}
-
-fn version_major_plus_one(parts: Vec<u64>) -> Vec<u64> {
-    let mut parts = parts;
-    if let Some(first) = parts.first_mut() {
-        *first += 1;
-        parts.truncate(1);
-        parts
-    } else {
-        vec![0]
     }
 }
 
@@ -294,13 +355,10 @@ impl DeviceFacts {
         self.capabilities.contains(name)
     }
 
+    /// The Android release version. API levels are a different scale, so a
+    /// missing or unparseable release version is not replaced by `sdk_int`.
     pub fn version(&self) -> Option<Version> {
-        if let Some(os) = &self.os_version
-            && let Some(version) = Version::parse(os)
-        {
-            return Some(version);
-        }
-        self.sdk_int.map(Version::from_u32)
+        self.os_version.as_deref().and_then(Version::parse)
     }
 }
 
@@ -445,13 +503,22 @@ impl Conditions {
 }
 
 impl Predicate {
-    /// Evaluate the conjunction. Unsupported short-circuits as `Unsupported`.
+    /// Evaluate the conjunction. Any unsupported constraint makes the result
+    /// `Unsupported`, whatever the other constraints evaluate to.
     pub fn evaluate(&self, facts: &DeviceFacts) -> ActivationResult {
+        if let Some(reason) = self
+            .constraints
+            .iter()
+            .find_map(|constraint| match constraint {
+                FactConstraint::Unsupported { reason, .. } => Some(reason.clone()),
+                _ => None,
+            })
+        {
+            return ActivationResult::Unsupported(reason);
+        }
         for constraint in &self.constraints {
             match constraint {
-                FactConstraint::Unsupported { reason, .. } => {
-                    return ActivationResult::Unsupported(reason.clone());
-                }
+                FactConstraint::Unsupported { .. } => {}
                 FactConstraint::Version { fact, constraint } => {
                     let version = if fact == "sdk_int" {
                         facts.sdk_int.map(Version::from_u32)
@@ -570,5 +637,267 @@ fn parse_capabilities(value: &Value) -> Option<Vec<String>> {
             Some(names)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn constraint(text: &str) -> VersionConstraint {
+        VersionConstraint::parse(text).unwrap()
+    }
+
+    fn matches(text: &str, version: &str) -> bool {
+        constraint(text).matches(&Version::parse(version).unwrap())
+    }
+
+    fn conditions(value: Value) -> Conditions {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn facts(os_version: Option<&str>, sdk_int: Option<u32>) -> DeviceFacts {
+        DeviceFacts {
+            os_version: os_version.map(str::to_owned),
+            sdk_int,
+            management_mode: Some(ManagementMode::DeviceOwner),
+            capabilities: BTreeSet::new(),
+        }
+    }
+
+    fn disjoint(a: Value, b: Value) -> bool {
+        predicates_disjoint(
+            &conditions(a).compile_predicate(),
+            &conditions(b).compile_predicate(),
+        )
+    }
+
+    #[test]
+    fn trailing_zero_components_compare_equal() {
+        assert!(matches("= 14", "14.0"));
+        assert!(matches("<= 14", "14.0.0"));
+        assert!(!matches("!= 14", "14.0"));
+        assert!(!matches("< 14", "14.0"));
+        assert!(matches("< 14.0.1", "14"));
+    }
+
+    #[test]
+    fn components_compare_numerically_not_lexically() {
+        assert!(matches(">= 9", "10"));
+        assert!(matches("< 8.10", "8.9"));
+        assert!(!matches("< 8.10", "8.10.0"));
+    }
+
+    #[test]
+    fn greater_than_is_strict_at_every_component() {
+        assert!(matches("> 13", "13.1"));
+        assert!(!matches("> 13", "13"));
+        assert!(!matches("> 13", "13.0"));
+        assert!(matches("> 10.5", "10.6"));
+        assert!(!matches("> 10.5", "10.5"));
+    }
+
+    #[test]
+    fn exclusivity_belongs_to_the_bound_that_wins() {
+        for text in ["< 16, <= 14", "<= 14, < 16"] {
+            assert!(matches(text, "14"), "{text} should include 14");
+            assert!(!matches(text, "15"), "{text} should exclude 15");
+        }
+        for text in ["> 12, >= 14", ">= 14, > 12"] {
+            assert!(matches(text, "14"), "{text} should include 14");
+        }
+        assert!(!matches(">= 14, > 14", "14"));
+        assert!(!matches("<= 14, < 14", "14"));
+    }
+
+    #[test]
+    fn ranges_include_both_ends() {
+        for text in ["11-13", "11..13", "11 - 13"] {
+            assert!(!matches(text, "10"), "{text}");
+            assert!(matches(text, "11"), "{text}");
+            assert!(matches(text, "13"), "{text}");
+            assert!(!matches(text, "14"), "{text}");
+        }
+    }
+
+    #[test]
+    fn empty_ranges_are_rejected() {
+        for text in [
+            "> 14, < 14",
+            "> 14, <= 14",
+            ">= 14, < 14",
+            "14-12",
+            "= 13, = 14",
+        ] {
+            assert!(VersionConstraint::parse(text).is_err(), "{text}");
+        }
+        assert!(VersionConstraint::parse(">= 14, <= 14").is_ok());
+    }
+
+    #[test]
+    fn malformed_versions_are_rejected() {
+        for text in [">= banana", ">= 14.", ">= .14", ">= 1..2.3", "~14", ">= -1"] {
+            assert!(VersionConstraint::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn os_version_conditions_ignore_the_api_level() {
+        let condition = conditions(json!({ "os_version": "< 15" }));
+        // API level 34 is Android 14, but 34 is not a release version.
+        assert_eq!(
+            condition.evaluate(&facts(None, Some(34))),
+            ActivationResult::Inactive
+        );
+        assert_eq!(
+            condition.evaluate(&facts(Some("VanillaIceCream"), Some(35))),
+            ActivationResult::Inactive
+        );
+        assert_eq!(
+            condition.evaluate(&facts(Some("14"), Some(34))),
+            ActivationResult::Active
+        );
+    }
+
+    #[test]
+    fn sdk_int_conditions_use_only_the_api_level() {
+        let condition = conditions(json!({ "sdk_int": ">= 33" }));
+        assert_eq!(
+            condition.evaluate(&facts(Some("99"), Some(32))),
+            ActivationResult::Inactive
+        );
+        assert_eq!(
+            condition.evaluate(&facts(Some("13"), Some(33))),
+            ActivationResult::Active
+        );
+        assert_eq!(
+            condition.evaluate(&facts(Some("13"), None)),
+            ActivationResult::Inactive
+        );
+    }
+
+    #[test]
+    fn numeric_condition_values_are_exact_versions() {
+        let condition = conditions(json!({ "sdk_int": 34 }));
+        assert_eq!(
+            condition.evaluate(&facts(None, Some(34))),
+            ActivationResult::Active
+        );
+        assert_eq!(
+            condition.evaluate(&facts(None, Some(35))),
+            ActivationResult::Inactive
+        );
+    }
+
+    #[test]
+    fn unsupported_constraints_win_over_inactive_ones() {
+        // `management_mode` sorts before `zz_unknown` and is inactive for a
+        // device owner, but the unknown fact must still be reported.
+        for value in [
+            json!({ "management_mode": "work_profile", "zz_unknown": true }),
+            json!({ "aa_unknown": true, "management_mode": "work_profile" }),
+            json!({ "has_nfc": "yes", "management_mode": "work_profile" }),
+            json!({ "is_rooted": true }),
+            json!({ "management_mode": "kiosk" }),
+            json!({ "management_mode": [] }),
+            json!({ "os_version": ">= soon" }),
+            json!({ "capabilities": [1] }),
+        ] {
+            assert!(
+                matches!(
+                    conditions(value.clone()).evaluate(&facts(Some("14"), Some(34))),
+                    ActivationResult::Unsupported(_)
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn management_mode_and_capability_facts() {
+        let device = DeviceFacts {
+            capabilities: BTreeSet::from(["nfc".to_owned()]),
+            ..facts(Some("14"), Some(34))
+        };
+        for (value, expected) in [
+            (json!({ "management_mode": "device_owner" }), true),
+            (json!({ "management_mode": ["work_profile", "DO"] }), true),
+            (json!({ "management_mode": "work_profile" }), false),
+            (json!({ "is_device_owner": true }), true),
+            (json!({ "is_work_profile": true }), false),
+            (json!({ "is_work_profile": false }), true),
+            (json!({ "has_nfc": true }), true),
+            (json!({ "has_nfc": false }), false),
+            (json!({ "has_play_services": false }), true),
+            (json!({ "capabilities": ["nfc", "play_services"] }), false),
+            (json!({ "requires_capabilities": "nfc" }), true),
+        ] {
+            let active = conditions(value.clone()).evaluate(&device) == ActivationResult::Active;
+            assert_eq!(active, expected, "{value}");
+        }
+        let unknown_mode = DeviceFacts {
+            management_mode: None,
+            ..device
+        };
+        assert_eq!(
+            conditions(json!({ "is_device_owner": true })).evaluate(&unknown_mode),
+            ActivationResult::Inactive
+        );
+    }
+
+    #[test]
+    fn adjacent_version_ranges_are_disjoint() {
+        assert!(disjoint(
+            json!({ "os_version": "< 14" }),
+            json!({ "os_version": ">= 14" })
+        ));
+        assert!(disjoint(
+            json!({ "os_version": "<= 13" }),
+            json!({ "os_version": "> 13" })
+        ));
+        assert!(disjoint(
+            json!({ "os_version": "= 14" }),
+            json!({ "os_version": "!= 14.0" })
+        ));
+        assert!(!disjoint(
+            json!({ "os_version": "<= 14" }),
+            json!({ "os_version": ">= 14" })
+        ));
+        assert!(!disjoint(
+            json!({ "os_version": "<= 13" }),
+            json!({ "os_version": "> 12.9" })
+        ));
+    }
+
+    #[test]
+    fn different_facts_are_never_provably_disjoint() {
+        assert!(!disjoint(
+            json!({ "os_version": "< 14" }),
+            json!({ "sdk_int": ">= 34" })
+        ));
+        assert!(!disjoint(
+            json!({ "has_nfc": true }),
+            json!({ "has_gps": false })
+        ));
+    }
+
+    #[test]
+    fn opposite_modes_and_capabilities_are_disjoint() {
+        assert!(disjoint(
+            json!({ "is_work_profile": true }),
+            json!({ "management_mode": "device_owner" })
+        ));
+        assert!(disjoint(
+            json!({ "has_nfc": true }),
+            json!({ "has_nfc": false })
+        ));
+        assert!(!disjoint(
+            json!({ "management_mode": ["device_owner", "work_profile"] }),
+            json!({ "management_mode": "work_profile" })
+        ));
     }
 }
