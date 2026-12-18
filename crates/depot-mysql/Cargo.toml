@@ -9,13 +9,8 @@ publish = false
 workspace = true
 
 [dependencies]
-async-trait.workspace = true
 mttx-depot.workspace = true
-mttx-domain.workspace = true
-android-dm-declarations = { path = "../android-dm-declarations" }
-android-dm-policy = { path = "../android-dm-policy", default-features = false }
-android-dm-protocol = { path = "../android-dm-protocol" }
-serde_json = "1"
+mttx-depot-sql = { path = "../depot-sql", features = ["mysql"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "mysql",
@@ -24,4 +19,5 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+mttx-domain.workspace = true
 tokio = { version = "1", features = ["macros", "rt"] }

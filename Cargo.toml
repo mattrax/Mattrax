@@ -11,6 +11,7 @@ members = [
     "crates/api-backend",
     "crates/depot",
     "crates/depot-mysql",
+    "crates/depot-sql",
     "crates/depot-sqlite",
     "crates/domain",
     "crates/storage",

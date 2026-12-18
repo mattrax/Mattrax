@@ -19,7 +19,6 @@ pub mod actions;
 pub mod android;
 pub mod apple;
 pub mod conformance;
-mod oauth_sql;
 
 pub use actions::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,

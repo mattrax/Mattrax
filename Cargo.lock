@@ -1688,19 +1688,15 @@ dependencies = [
 name = "mttx-depot-mysql"
 version = "0.1.0"
 dependencies = [
- "android-dm-declarations",
- "android-dm-policy",
- "android-dm-protocol",
- "async-trait",
  "mttx-depot",
+ "mttx-depot-sql",
  "mttx-domain",
- "serde_json",
  "sqlx",
  "tokio",
 ]
 
 [[package]]
-name = "mttx-depot-sqlite"
+name = "mttx-depot-sql"
 version = "0.1.0"
 dependencies = [
  "android-dm-declarations",
@@ -1710,6 +1706,16 @@ dependencies = [
  "mttx-depot",
  "mttx-domain",
  "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "mttx-depot-sqlite"
+version = "0.1.0"
+dependencies = [
+ "mttx-depot",
+ "mttx-depot-sql",
+ "mttx-domain",
  "sqlx",
  "tokio",
 ]
