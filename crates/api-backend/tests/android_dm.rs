@@ -265,6 +265,67 @@ async fn call_status(
     response.status()
 }
 
+async fn issue_access_token(state: &ApiState, email: &Email, scopes: &str) -> String {
+    let session_id = mttx_domain::SessionId::generate();
+    let token_id = mttx_domain::TokenId::generate();
+    let secret = format!("test-secret-{}", ulid::Ulid::generate());
+    let access_token = mttx_api_backend::crypto::format_token(
+        mttx_api_backend::crypto::TokenPrefix::Access,
+        &token_id,
+        &secret,
+    );
+    let now = Timestamp::now();
+    state
+        .depot
+        .session_create(NewSession {
+            email: email.clone(),
+            session_id,
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            scopes: scopes.to_owned(),
+            idp: None,
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: Some(token_id),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(&secret)),
+            created_at: now,
+            session_expires_at: now.add_days(1),
+            access_expires_at: Some(now.add_minutes(60)),
+        })
+        .await
+        .unwrap();
+    access_token
+}
+
+async fn admin_call(
+    router: &ruse::Router,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<&str>,
+) -> (StatusCode, Bytes) {
+    let mut builder = http::Request::builder()
+        .method(method)
+        .uri(format!("http://mattrax.test{path}"))
+        .header("authorization", format!("Bearer {token}"));
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let request = builder
+        .body(http_body_util::Full::new(Bytes::from(
+            body.unwrap_or_default().to_owned(),
+        )))
+        .unwrap();
+    let response = router.handle(request).await;
+    let status = response.status();
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    (status, body)
+}
+
 #[tokio::test]
 async fn token_enrollment_sync_renewal_unenroll_flow() {
     let (state, tenant) = setup().await;
@@ -538,17 +599,76 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Server-initiated unenroll is a queued command acknowledged by the device.
+    // Server-initiated actions are created, listed and cancelled through the admin API.
     let device_id = enrolled.device_id.clone();
-    let queued = state
-        .depot
-        .device_queue_unenroll(&tenant, &device_id, false, Timestamp::now())
-        .await
-        .unwrap();
-    assert!(matches!(
-        queued,
-        mttx_depot::UnenrollQueueOutcome::Queued(_)
-    ));
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&state, &owner, "devices:read devices:manage").await;
+    let router = mttx_api_backend::router(Arc::clone(&state));
+    let actions_path = format!("/tenants/{tenant}/devices/{device_id}/actions");
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"wipe"}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let wipe: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(wipe.action_type, mttx_api::DeviceActionType::Wipe);
+    assert!(wipe.requested_at.is_some());
+    assert!(wipe.delivered_at.is_none());
+
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("/tenants/{tenant}/devices/{device_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.summary.actions.len(), 1);
+    assert_eq!(detail.summary.actions[0].id, wipe.id);
+    assert_eq!(
+        detail.summary.actions[0].action_type,
+        mttx_api::DeviceActionType::Wipe
+    );
+
+    let (status, body) = admin_call(
+        &router,
+        Method::DELETE,
+        &format!("{actions_path}/{}", wipe.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let cancelled: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cancelled.id, wipe.id);
+    assert!(cancelled.cancelled_at.is_some());
+
+    let (status, body) = admin_call(
+        &router,
+        Method::POST,
+        &actions_path,
+        &token,
+        Some(r#"{"type":"unenroll"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let queued_action: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        queued_action.action_type,
+        mttx_api::DeviceActionType::Unenroll
+    );
+    assert_ne!(queued_action.id, wipe.id);
     let (_, sync4): (StatusCode, SyncResponse) = call(
         &state,
         ListenerKind::Normal,
@@ -560,6 +680,18 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     .await;
     let command = sync4.commands.first().expect("queued command");
     let command_id = command.id().clone();
+    assert_eq!(command_id.as_str(), queued_action.id);
+    let (status, body) = admin_call(
+        &router,
+        Method::DELETE,
+        &format!("{actions_path}/{}", queued_action.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-already-delivered");
     let ack = SyncRequest {
         manifest_token: Some(manifest.token.clone()),
         status_token: Some(status_report.token.clone()),
@@ -600,6 +732,25 @@ async fn token_enrollment_sync_renewal_unenroll_flow() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(report.state, "unenrolled");
+
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("/tenants/{tenant}/devices/{device_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    let action = detail
+        .summary
+        .actions
+        .iter()
+        .find(|action| action.id == queued_action.id)
+        .expect("completed action");
+    assert!(action.acknowledged_at.is_some());
+    assert!(action.completed_at.is_some());
 }
 
 #[tokio::test]

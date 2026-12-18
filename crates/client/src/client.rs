@@ -7,10 +7,11 @@ use mttx_api::{
     CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
     CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
     CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
-    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceDetail, DeviceList,
-    DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health, ImportAppleApnsRequest,
-    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
-    SecretList, StartAppleApnsRequest, StartAppleApnsResponse, TenantList, UploadedPartInput,
+    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
+    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
+    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
+    Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
+    TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -770,30 +771,29 @@ impl Client {
         .await
     }
 
-    pub async fn queue_device_unenroll(
+    pub async fn create_device_action(
         &mut self,
         tenant: &TenantId,
         device: &str,
-        factory_reset: bool,
-    ) -> Result<DeviceDetail, Error> {
+        action_type: DeviceActionType,
+    ) -> Result<DeviceAction, Error> {
         self.send_json(
             Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/unenroll"),
-            Some(&mttx_api::QueueUnenrollRequest {
-                factory_reset: factory_reset.then_some(true),
-            }),
+            &format!("/tenants/{tenant}/devices/{device}/actions"),
+            Some(&action_type),
         )
         .await
     }
 
-    pub async fn cancel_device_unenroll(
+    pub async fn cancel_device_action(
         &mut self,
         tenant: &TenantId,
         device: &str,
-    ) -> Result<DeviceDetail, Error> {
-        self.send_json::<DeviceDetail, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/unenroll/cancel"),
+        action: &str,
+    ) -> Result<DeviceAction, Error> {
+        self.send_json::<DeviceAction, ()>(
+            Method::DELETE,
+            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
             None,
         )
         .await

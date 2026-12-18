@@ -89,10 +89,10 @@ server also serves the discovery document for publicly trusted TLS setups.
 
 ## Admin API and CLI
 
-- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable summaries.
-- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and unenroll state.
-- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll` — queue unenroll (optional `factory_reset`).
-- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll/cancel` — cancel while undelivered.
+- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable summaries, including each device's actions.
+- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and actions.
+- `POST /api/v1/tenants/{tenant}/devices/{device}/actions` — queue an action (`{"type": "unenroll"}` or `{"type": "wipe"}`; `wipe` also factory resets where supported).
+- `DELETE /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — cancel an action before delivery (`409` once delivered).
 - `POST /api/v1/tenants/{tenant}/enrollments` — create a one-time enrollment token or link for a platform (`android` or `apple`).
 
 CLI:
@@ -102,7 +102,8 @@ mttx enrollment show
 mttx enrollment create --platform android
 mttx devices list
 mttx devices get <device-id>
-mttx devices unenroll [--factory-reset] <device-id>
+mttx devices action <device-id> unenroll|wipe
+mttx devices cancel-action <device-id> <action-id>
 mttx policies validate mdm/policies/hello_android.yaml
 ```
 

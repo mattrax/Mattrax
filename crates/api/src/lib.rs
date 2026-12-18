@@ -856,6 +856,36 @@ pub enum DeviceStatus {
     Revoked,
 }
 
+/// The kind of action requested on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceActionType {
+    /// Unenroll the device from management.
+    Unenroll,
+    /// Unenroll the device and factory reset it.
+    Wipe,
+}
+
+/// A server-initiated action on a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceAction {
+    /// The action's identifier.
+    pub id: String,
+    /// The action that was requested.
+    #[serde(flatten)]
+    pub action_type: DeviceActionType,
+    /// When the action was requested.
+    pub requested_at: Option<Timestamp>,
+    /// When the action was delivered to the device.
+    pub delivered_at: Option<Timestamp>,
+    /// When the device acknowledged the action.
+    pub acknowledged_at: Option<Timestamp>,
+    /// When the device finished the action.
+    pub completed_at: Option<Timestamp>,
+    /// When the action was cancelled before delivery.
+    pub cancelled_at: Option<Timestamp>,
+}
+
 /// The state of one declaration on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeclarationReport {
@@ -892,18 +922,8 @@ pub struct DeviceSummary {
     pub desired_manifest_token: Option<Sha256>,
     /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
     pub converged: bool,
-    /// Identifiers of commands waiting to be delivered to the device.
-    pub pending_commands: Vec<String>,
-    /// When an unenroll was requested.
-    pub unenroll_requested_at: Option<Timestamp>,
-    /// Whether the requested unenroll also factory resets the device.
-    pub unenroll_factory_reset: bool,
-    /// When the unenroll command was delivered to the device.
-    pub unenroll_delivered_at: Option<Timestamp>,
-    /// When the device acknowledged the unenroll command.
-    pub unenroll_acknowledged_at: Option<Timestamp>,
-    /// When the device finished unenrolling.
-    pub unenroll_completed_at: Option<Timestamp>,
+    /// Actions requested for the device, including completed and cancelled ones.
+    pub actions: Vec<DeviceAction>,
     /// The most recent error the device reported.
     pub last_error: Option<String>,
     /// Apple device name.
@@ -1017,12 +1037,15 @@ pub struct DevicePath {
     pub device: String,
 }
 
-/// Request to unenroll a device.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct QueueUnenrollRequest {
-    /// Also factory reset the device. Defaults to `false`.
-    #[serde(default)]
-    pub factory_reset: Option<bool>,
+/// Path addressing one device action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceActionPath {
+    /// The tenant's identifier.
+    pub tenant: TenantId,
+    /// The device's identifier.
+    pub device: String,
+    /// The action's identifier.
+    pub action: String,
 }
 
 /// Request to create an enrollment token or link.
@@ -1104,39 +1127,37 @@ pub const GET_DEVICE: Endpoint<
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The device.")));
 
-/// `POST /tenants/{tenant}/devices/{device}/unenroll`.
-pub const QUEUE_DEVICE_UNENROLL: Endpoint<
-    (Path<DevicePath>, Json<QueueUnenrollRequest>),
-    response::Ok<DeviceDetail>,
+/// `POST /tenants/{tenant}/devices/{device}/actions`.
+pub const CREATE_DEVICE_ACTION: Endpoint<
+    (Path<DevicePath>, Json<DeviceActionType>),
+    response::Created<DeviceAction>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
 > = Endpoint::post(
-    "queueDeviceUnenroll",
-    "/tenants/:tenant/devices/:device/unenroll",
+    "createDeviceAction",
+    "/tenants/:tenant/devices/:device/actions",
 )
-.annotate(OpenAPI::Summary("Unenroll a device"))
+.annotate(OpenAPI::Summary("Create a device action"))
 .annotate(OpenAPI::Description(
-    "Queues an unenroll command for the device's next check-in. Set `factory_reset` to also wipe the device.",
+    "Queues an action for the device's next check-in. `unenroll` removes management from the device; `wipe` also factory resets it where the platform supports it.",
 ))
-.responses(Response::new().annotate(OpenAPI::Description("The device with the unenroll queued.")));
+.responses(Response::new().annotate(OpenAPI::Description("The created action.")));
 
-/// `POST /tenants/{tenant}/devices/{device}/unenroll/cancel`.
-pub const CANCEL_DEVICE_UNENROLL: Endpoint<
-    Path<DevicePath>,
-    response::Ok<DeviceDetail>,
+/// `DELETE /tenants/{tenant}/devices/{device}/actions/{action}`.
+pub const CANCEL_DEVICE_ACTION: Endpoint<
+    Path<DeviceActionPath>,
+    response::Ok<DeviceAction>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::post(
-    "cancelDeviceUnenroll",
-    "/tenants/:tenant/devices/:device/unenroll/cancel",
+> = Endpoint::delete(
+    "cancelDeviceAction",
+    "/tenants/:tenant/devices/:device/actions/:action",
 )
-.annotate(OpenAPI::Summary("Cancel an unenroll"))
+.annotate(OpenAPI::Summary("Cancel a device action"))
 .annotate(OpenAPI::Description(
-    "Cancels a queued unenroll. Only possible before the command is delivered to the device.",
+    "Cancels a queued action before it is delivered to the device.",
 ))
-.responses(Response::new().annotate(OpenAPI::Description(
-    "The device with the unenroll cancelled.",
-)));
+.responses(Response::new().annotate(OpenAPI::Description("The cancelled action.")));
 
 /// `POST /tenants/{tenant}/enrollments`.
 pub const CREATE_ENROLLMENT: Endpoint<

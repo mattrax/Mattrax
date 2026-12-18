@@ -1,7 +1,7 @@
 //! mttx devices: search, inspect and act on devices.
 
 use lexopt::prelude::*;
-use mttx_api::{DeviceDetail, DeviceMode, DevicePlatform, DeviceStatus};
+use mttx_api::{DeviceActionType, DeviceDetail, DeviceMode, DevicePlatform, DeviceStatus};
 use mttx_client::Client;
 use mttx_client::config as config_file;
 
@@ -11,7 +11,7 @@ use crate::error::{Error, Usage};
 pub const COMMAND: Command = Command {
     name: "devices",
     about: "Search, inspect and act on devices",
-    actions: &[LIST, GET, ACTION, UNENROLL],
+    actions: &[LIST, GET, ACTION, CANCEL_ACTION],
     run: None,
 };
 
@@ -32,15 +32,15 @@ const GET: Action = Action {
 const ACTION: Action = Action {
     name: "action",
     about: "Queue an action for a device",
-    usage: "mttx devices action <id> <action>",
+    usage: "mttx devices action <id> unenroll|wipe",
     run: action,
 };
 
-const UNENROLL: Action = Action {
-    name: "unenroll",
-    about: "Queue a server-initiated unenroll for a device",
-    usage: "mttx devices unenroll [--factory-reset] <id>",
-    run: unenroll,
+const CANCEL_ACTION: Action = Action {
+    name: "cancel-action",
+    about: "Cancel a queued device action before delivery",
+    usage: "mttx devices cancel-action <id> <action-id>",
+    run: cancel_action,
 };
 
 fn runtime() -> Result<tokio::runtime::Runtime, Error> {
@@ -69,6 +69,24 @@ fn parse_platform(value: &str) -> Result<DevicePlatform, Error> {
             "unknown platform '{other}'; expected android or apple"
         ))
         .into()),
+    }
+}
+
+fn parse_action_type(value: &str) -> Result<DeviceActionType, Error> {
+    match value {
+        "unenroll" => Ok(DeviceActionType::Unenroll),
+        "wipe" => Ok(DeviceActionType::Wipe),
+        other => Err(Usage::new(format!(
+            "unknown action '{other}'; expected unenroll or wipe"
+        ))
+        .into()),
+    }
+}
+
+fn action_type_text(action_type: DeviceActionType) -> &'static str {
+    match action_type {
+        DeviceActionType::Unenroll => "unenroll",
+        DeviceActionType::Wipe => "wipe",
     }
 }
 
@@ -160,12 +178,15 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 .last_check_in_at
                 .map(|at| at.to_string())
                 .unwrap_or_else(|| "never".to_owned());
-            let state_label =
-                if !device.pending_commands.is_empty() && device.unenroll_delivered_at.is_none() {
-                    "unenroll pending"
-                } else {
-                    state_text(device.state)
-                };
+            let state_label = if device.actions.iter().any(|action| {
+                action.delivered_at.is_none()
+                    && action.completed_at.is_none()
+                    && action.cancelled_at.is_none()
+            }) {
+                "action pending"
+            } else {
+                state_text(device.state)
+            };
             println!(
                 "{:<32} {:<8} {:<14} {:<14} {:<20} {:<14} {:<12} {}",
                 device.id,
@@ -225,39 +246,34 @@ fn print_detail(device: &DeviceDetail) {
             .map(|token| token.to_string())
             .unwrap_or_else(|| "none".to_owned())
     );
-    if device.summary.unenroll_requested_at.is_some()
-        || device.summary.unenroll_delivered_at.is_some()
-        || device.summary.unenroll_acknowledged_at.is_some()
-        || device.summary.unenroll_completed_at.is_some()
-    {
-        println!(
-            "Unenroll: requested {}, delivered {}, acknowledged {}, completed {}",
-            device
-                .summary
-                .unenroll_requested_at
-                .map(|at| at.to_string())
-                .unwrap_or_else(|| "-".to_owned()),
-            device
-                .summary
-                .unenroll_delivered_at
-                .map(|at| at.to_string())
-                .unwrap_or_else(|| "-".to_owned()),
-            device
-                .summary
-                .unenroll_acknowledged_at
-                .map(|at| at.to_string())
-                .unwrap_or_else(|| "-".to_owned()),
-            device
-                .summary
-                .unenroll_completed_at
-                .map(|at| at.to_string())
-                .unwrap_or_else(|| "-".to_owned()),
-        );
-        if device.summary.unenroll_factory_reset {
-            println!("Unenroll will request factory reset.");
-        }
-        if !device.summary.pending_commands.is_empty() {
-            println!("A queued unenroll command is pending; the device has not acted yet.");
+    if !device.summary.actions.is_empty() {
+        println!("Actions:");
+        for action in &device.summary.actions {
+            println!(
+                "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
+                action.id,
+                action_type_text(action.action_type),
+                action
+                    .requested_at
+                    .map(|at| at.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+                action
+                    .delivered_at
+                    .map(|at| at.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+                action
+                    .acknowledged_at
+                    .map(|at| at.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+                action
+                    .completed_at
+                    .map(|at| at.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+                action
+                    .cancelled_at
+                    .map(|at| at.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+            );
         }
     }
     if let Some(error) = &device.summary.last_error {
@@ -371,49 +387,94 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
 }
 
 fn action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    super::stub(parser, action, "devices action")
-}
-
-fn unenroll(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut id = None;
-    let mut factory_reset = false;
+    let mut action_type = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
-            Long("factory-reset") => factory_reset = true,
             Value(value) => {
-                if id.is_some() {
+                if id.is_none() {
+                    id = Some(value.string()?);
+                } else if action_type.is_none() {
+                    action_type = Some(parse_action_type(&value.string()?)?);
+                } else {
                     return Err(Usage::new("unexpected extra argument").into());
                 }
-                id = Some(value.string()?);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
     let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
+    let action_type = action_type.ok_or_else(|| Usage::new("an action is required"))?;
     let metadata = config_file::load_metadata()?;
     let tenant = metadata.tenant_id()?;
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let device = client
-            .queue_device_unenroll(&tenant, &id, factory_reset)
+        let action = client
+            .create_device_action(&tenant, &id, action_type)
             .await?;
-        if device.summary.unenroll_completed_at.is_some() {
-            println!("Device {id} has completed unenroll.");
-        } else if device.summary.unenroll_acknowledged_at.is_some() {
-            println!("Device {id} acknowledged unenroll and is being cleaned up.");
-        } else if device.summary.unenroll_delivered_at.is_some() {
-            println!("Unenroll command for {id} was delivered; the device has not acknowledged it yet.");
+        let label = action_type_text(action.action_type);
+        if action.completed_at.is_some() {
+            println!("Device {id} has completed {label}.");
+        } else if action.acknowledged_at.is_some() {
+            println!("Device {id} acknowledged {label} and is being cleaned up.");
+        } else if action.delivered_at.is_some() {
+            println!(
+                "The {label} action for {id} was delivered; the device has not acknowledged it yet."
+            );
         } else {
-            println!("Queued unenroll for {id} (pending; the device has not acted yet).");
+            println!(
+                "Queued {label} for {id} as action {} (pending; the device has not acted yet).",
+                action.id
+            );
         }
-        if factory_reset {
-            println!("A factory reset was requested; it runs only if the device supports it and receives the command.");
+        if matches!(action_type, DeviceActionType::Wipe) {
+            println!("A factory reset was requested; it runs only if the device supports it and receives the action.");
         }
+        Ok::<(), Error>(())
+    })
+}
+
+fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut id = None;
+    let mut action_id = None;
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('h') | Long("help") => {
+                print_action_help(action);
+                return Ok(());
+            }
+            Value(value) => {
+                if id.is_none() {
+                    id = Some(value.string()?);
+                } else if action_id.is_none() {
+                    action_id = Some(value.string()?);
+                } else {
+                    return Err(Usage::new("unexpected extra argument").into());
+                }
+            }
+            arg => return Err(Usage::unexpected(arg).into()),
+        }
+    }
+    let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
+    let action_id = action_id.ok_or_else(|| Usage::new("an action id is required"))?;
+    let metadata = config_file::load_metadata()?;
+    let tenant = metadata.tenant_id()?;
+    let server = metadata.server_url();
+    runtime()?.block_on(async {
+        let mut client = Client::new(&server)?;
+        let action = client
+            .cancel_device_action(&tenant, &id, &action_id)
+            .await?;
+        println!(
+            "Cancelled {} action {} for {id}.",
+            action_type_text(action.action_type),
+            action.id
+        );
         Ok::<(), Error>(())
     })
 }

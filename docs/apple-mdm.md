@@ -166,7 +166,10 @@ and transient server errors never unenroll a device.
 - `GET /api/v1/tenants/:tenant/apple/apns` reports active certificate health,
   expiry warnings and pending requests.
 - `GET /api/v1/tenants/:tenant/devices` shows Apple devices, their enrollment
-  state, push topic, certificate and reported facts.
+  state, push topic, certificate, reported facts and device actions.
+- `POST /api/v1/tenants/:tenant/devices/:device/actions` with
+  `{"type":"unenroll"}` queues an unenroll for an Apple device. `wipe` and
+  cancelling a queued action are not supported yet and return `409`.
 - Server logs report APNs push failures, rejected tokens (which are cleared
   automatically), missing or invalid APNs certificates and tenant CA errors.
 - Pending APNs requests and certificate history are in the depot; per-deployment
@@ -194,8 +197,8 @@ Manual checks on a real Mac and iPhone/iPad:
 - [ ] Legacy profiles and certificate assets fetch successfully with
       `Mdm-Signature`; a URL fetched without a signature or by a device that no
       longer matches conditions is rejected.
-- [ ] Unenrolling from the dashboard/CLI sends the queued command once and the
-      device checks out.
+- [ ] Creating an `unenroll` device action from the CLI sends the queued
+      command once and the device checks out.
 - [ ] Renewing the APNs certificate creates new secret versions; promoting the
       deployment with the new certificate keeps the same topic and devices keep
       checking in without re-enrolling.

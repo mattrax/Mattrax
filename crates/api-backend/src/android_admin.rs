@@ -6,13 +6,13 @@ use android_dm_declarations::DeclarationState;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
 use mttx_api::{
-    CANCEL_DEVICE_UNENROLL, DeclarationReport, DeviceDetail, DeviceFactsReport, DeviceList,
-    DeviceMode, DeviceStatus, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, LIST_DEVICES,
-    QUEUE_DEVICE_UNENROLL,
+    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DeclarationReport, DeviceAction, DeviceActionType,
+    DeviceDetail, DeviceFactsReport, DeviceList, DeviceMode, DeviceStatus, DeviceSummary,
+    DevicesManage, DevicesRead, GET_DEVICE, LIST_DEVICES,
 };
 use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter, DeviceRecord,
-    DeviceState, NewAppleCommand, UnenrollCancelOutcome, UnenrollQueueOutcome,
+    AppleCommandRecord, AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceFilter,
+    DeviceRecord, DeviceState, NewAppleCommand, UnenrollCancelOutcome, UnenrollQueueOutcome,
 };
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -24,12 +24,12 @@ use crate::state::ApiState;
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
     Group::<Devices>::new()
         .annotate(OpenAPI::Description(
-            "View managed devices and unenroll them.",
+            "View managed devices and create or cancel their actions.",
         ))
         .with(list_devices(Arc::clone(&state)))
         .with(get_device(Arc::clone(&state)))
-        .with(queue_unenroll(Arc::clone(&state)))
-        .with(cancel_unenroll(state))
+        .with(create_action(Arc::clone(&state)))
+        .with(cancel_action(state))
 }
 
 use mttx_api::Devices;
@@ -94,15 +94,68 @@ fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
         .collect()
 }
 
-fn pending_commands(device: &DeviceRecord) -> Vec<String> {
-    match (
-        &device.unenroll_command_id,
-        device.unenroll_completed_at,
-        device.unenroll_cancelled_at,
-    ) {
-        (Some(id), None, None) => vec![id.to_string()],
-        _ => Vec::new(),
+fn android_actions(device: &DeviceRecord) -> Vec<DeviceAction> {
+    let first_timestamp = device
+        .unenroll_requested_at
+        .or(device.unenroll_delivered_at)
+        .or(device.unenroll_acknowledged_at)
+        .or(device.unenroll_completed_at)
+        .or(device.unenroll_cancelled_at);
+    if device.unenroll_command_id.is_none()
+        && !device.unenroll_factory_reset
+        && first_timestamp.is_none()
+    {
+        return Vec::new();
     }
+    let id = match &device.unenroll_command_id {
+        Some(id) => id.to_string(),
+        None => match first_timestamp {
+            Some(at) => format!("unenroll-{}", at.unix_timestamp()),
+            None => "unenroll".to_owned(),
+        },
+    };
+    vec![DeviceAction {
+        id,
+        action_type: if device.unenroll_factory_reset {
+            DeviceActionType::Wipe
+        } else {
+            DeviceActionType::Unenroll
+        },
+        requested_at: device.unenroll_requested_at,
+        delivered_at: device.unenroll_delivered_at,
+        acknowledged_at: device.unenroll_acknowledged_at,
+        completed_at: device.unenroll_completed_at,
+        cancelled_at: device.unenroll_cancelled_at,
+    }]
+}
+
+fn apple_action(device: &AppleDeviceRecord, command: &AppleCommandRecord) -> DeviceAction {
+    let action_type = match command.command_type.as_str() {
+        "wipe" => DeviceActionType::Wipe,
+        _ => DeviceActionType::Unenroll,
+    };
+    let completed_at = if command.acknowledged_at.is_some() {
+        device.unenrolled_at
+    } else {
+        None
+    };
+    DeviceAction {
+        id: command.id.clone(),
+        action_type,
+        requested_at: Some(command.created_at),
+        delivered_at: command.delivered_at,
+        acknowledged_at: command.acknowledged_at,
+        completed_at,
+        cancelled_at: None,
+    }
+}
+
+fn apple_actions(device: &AppleDeviceRecord, commands: &[AppleCommandRecord]) -> Vec<DeviceAction> {
+    commands
+        .iter()
+        .filter(|command| matches!(command.command_type.as_str(), "unenroll" | "wipe"))
+        .map(|command| apple_action(device, command))
+        .collect()
 }
 
 fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>) -> bool {
@@ -131,12 +184,7 @@ fn summary(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: desired_manifest.cloned(),
         converged: converged(device, desired_manifest),
-        pending_commands: pending_commands(device),
-        unenroll_requested_at: device.unenroll_requested_at,
-        unenroll_factory_reset: device.unenroll_factory_reset,
-        unenroll_delivered_at: device.unenroll_delivered_at,
-        unenroll_acknowledged_at: device.unenroll_acknowledged_at,
-        unenroll_completed_at: device.unenroll_completed_at,
+        actions: android_actions(device),
         last_error: device.last_error.clone(),
         name: None,
         udid: None,
@@ -241,7 +289,7 @@ fn apple_state_from_wire(state: DeviceStatus) -> Option<AppleDeviceState> {
     }
 }
 
-fn apple_summary(device: &AppleDeviceRecord) -> DeviceSummary {
+fn apple_summary(device: &AppleDeviceRecord, commands: &[AppleCommandRecord]) -> DeviceSummary {
     DeviceSummary {
         id: device.id.clone(),
         platform: mttx_api::DevicePlatform::Apple,
@@ -252,12 +300,7 @@ fn apple_summary(device: &AppleDeviceRecord) -> DeviceSummary {
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: None,
         converged: device.manifest_token.is_some(),
-        pending_commands: Vec::new(),
-        unenroll_requested_at: None,
-        unenroll_factory_reset: false,
-        unenroll_delivered_at: None,
-        unenroll_acknowledged_at: None,
-        unenroll_completed_at: device.unenrolled_at,
+        actions: apple_actions(device, commands),
         last_error: None,
         name: device.device_name.clone(),
         udid: Some(device.udid.clone()),
@@ -265,6 +308,19 @@ fn apple_summary(device: &AppleDeviceRecord) -> DeviceSummary {
         model: device.model.clone(),
         push_topic: device.topic.clone(),
     }
+}
+
+async fn apple_summary_with_commands<L>(
+    state: &ApiState,
+    tenant: &mttx_domain::TenantId,
+    device: &AppleDeviceRecord,
+) -> Result<DeviceSummary, ruse::Errors<L>> {
+    let commands = state
+        .depot
+        .apple_command_list(tenant, &device.id)
+        .await
+        .map_err(internal)?;
+    Ok(apple_summary(device, &commands))
 }
 
 async fn load_apple_detail<L>(
@@ -277,12 +333,7 @@ async fn load_apple_detail<L>(
         .apple_command_list(tenant, &device.id)
         .await
         .map_err(internal)?;
-    let mut summary = apple_summary(device);
-    summary.pending_commands = commands
-        .iter()
-        .filter(|command| command.acknowledged_at.is_none())
-        .map(|command| command.id.clone())
-        .collect();
+    let summary = apple_summary(device, &commands);
     let certificate = match &device.certificate_id {
         Some(id) => state
             .depot
@@ -336,7 +387,10 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     .apple_device_list(&tenant, filter)
                     .await
                     .map_err(internal)?;
-                let items = page.items.iter().map(apple_summary).collect();
+                let mut items = Vec::with_capacity(page.items.len());
+                for device in &page.items {
+                    items.push(apple_summary_with_commands(&state, &tenant, device).await?);
+                }
                 return Ok(Responses::new(DeviceList {
                     items,
                     next_cursor: page.next_cursor,
@@ -373,7 +427,9 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     .apple_device_list(&tenant, apple_filter)
                     .await
                     .map_err(internal)?;
-                items.extend(apple_page.items.iter().map(apple_summary));
+                for device in &apple_page.items {
+                    items.push(apple_summary_with_commands(&state, &tenant, device).await?);
+                }
                 items.sort_by(|a, b| a.id.cmp(&b.id));
                 if items.len() > limit as usize {
                     items.truncate(limit as usize);
@@ -421,14 +477,15 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
+fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    QUEUE_DEVICE_UNENROLL.handle_with((layer,), move |req| {
+    CREATE_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            let factory_reset = req.payload.factory_reset.unwrap_or(false);
+            let action_type = req.payload;
+            let factory_reset = matches!(action_type, DeviceActionType::Wipe);
             let now = Timestamp::now();
             match state
                 .depot
@@ -438,7 +495,11 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
             {
                 UnenrollQueueOutcome::Queued(device)
                 | UnenrollQueueOutcome::AlreadyQueued(device) => {
-                    Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
+                    let action = android_actions(&device)
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| internal("queued unenroll action is missing"))?;
+                    Ok(Responses::new(action))
                 }
                 UnenrollQueueOutcome::NotFound => {
                     let Some(apple) = state
@@ -453,6 +514,13 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                             "device not found",
                         ));
                     };
+                    if action_type == DeviceActionType::Wipe {
+                        return Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-unsupported",
+                            "Apple devices do not support wipe actions",
+                        ));
+                    }
                     if !matches!(
                         apple.state,
                         AppleDeviceState::Enrolling | AppleDeviceState::Enrolled
@@ -463,7 +531,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                             "device cannot be unenrolled in its current state",
                         ));
                     }
-                    state
+                    let command = state
                         .depot
                         .apple_command_queue(NewAppleCommand {
                             id: format!("acmd_{}", ulid::Ulid::generate()),
@@ -494,9 +562,7 @@ fn queue_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
                         crate::apple_push::push_device(&push_state, &push_tenant, &push_device)
                             .await;
                     });
-                    Ok(Responses::new(
-                        load_apple_detail(&state, &tenant, &updated).await?,
-                    ))
+                    Ok(Responses::new(apple_action(&updated, &command)))
                 }
                 UnenrollQueueOutcome::InvalidState(device) => {
                     let message = format!(
@@ -531,43 +597,130 @@ impl DeviceStatusStr for DeviceStatus {
     }
 }
 
-fn cancel_unenroll(state: Arc<ApiState>) -> Handled<Devices> {
+fn action_already_delivered<L>() -> ruse::Errors<L> {
+    problem(
+        StatusCode::CONFLICT,
+        "action-already-delivered",
+        "the action has already been delivered to the device",
+    )
+}
+
+fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    CANCEL_DEVICE_UNENROLL.handle_with((layer,), move |req| {
+    CANCEL_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            match state
+            let action_id = req.path.action.clone();
+            let now = Timestamp::now();
+            if let Some(device) = state
                 .depot
-                .device_cancel_unenroll(&tenant, &id, Timestamp::now())
+                .device_get(&tenant, &id)
                 .await
                 .map_err(internal)?
             {
-                UnenrollCancelOutcome::Cancelled(device) => {
-                    Ok(Responses::new(load_detail(&state, &tenant, &device).await?))
+                let Some(action) = android_actions(&device)
+                    .into_iter()
+                    .find(|action| action.id == action_id)
+                else {
+                    return Err(problem(
+                        StatusCode::NOT_FOUND,
+                        "action-not-found",
+                        "device action not found",
+                    ));
+                };
+                if action.delivered_at.is_some()
+                    || action.acknowledged_at.is_some()
+                    || action.completed_at.is_some()
+                {
+                    return Err(action_already_delivered());
                 }
-                UnenrollCancelOutcome::NotFound => Err(problem(
+                if action.cancelled_at.is_some() {
+                    return Err(problem(
+                        StatusCode::CONFLICT,
+                        "action-not-cancellable",
+                        "the action has already been cancelled",
+                    ));
+                }
+                return match state
+                    .depot
+                    .device_cancel_unenroll(&tenant, &id, now)
+                    .await
+                    .map_err(internal)?
+                {
+                    UnenrollCancelOutcome::Cancelled(_) => {
+                        let mut cancelled = action;
+                        cancelled.cancelled_at = Some(now);
+                        Ok(Responses::new(cancelled))
+                    }
+                    UnenrollCancelOutcome::NotFound => Err(problem(
+                        StatusCode::NOT_FOUND,
+                        "device-not-found",
+                        "device not found",
+                    )),
+                    UnenrollCancelOutcome::InvalidState(device) => {
+                        let message = if device.unenroll_delivered_at.is_some()
+                            || device.unenroll_acknowledged_at.is_some()
+                            || device.unenroll_completed_at.is_some()
+                        {
+                            "the action has already been delivered to the device".to_owned()
+                        } else {
+                            "there is no pending action to cancel".to_owned()
+                        };
+                        Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-not-cancellable",
+                            message,
+                        ))
+                    }
+                };
+            }
+            let Some(apple) = state
+                .depot
+                .apple_device_get(&tenant, req.path.device.as_str())
+                .await
+                .map_err(internal)?
+            else {
+                return Err(problem(
                     StatusCode::NOT_FOUND,
                     "device-not-found",
                     "device not found",
-                )),
-                UnenrollCancelOutcome::InvalidState(device) => {
-                    let message = if device.unenroll_delivered_at.is_some()
-                        || device.unenroll_acknowledged_at.is_some()
-                        || device.unenroll_completed_at.is_some()
-                    {
-                        "the unenroll command has already been delivered to the device".to_owned()
-                    } else {
-                        "there is no pending unenroll command for this device".to_owned()
-                    };
-                    Err(problem(
-                        StatusCode::CONFLICT,
-                        "unenroll-not-cancellable",
-                        message,
-                    ))
-                }
+                ));
+            };
+            let commands = state
+                .depot
+                .apple_command_list(&tenant, &apple.id)
+                .await
+                .map_err(internal)?;
+            let Some(action) = apple_actions(&apple, &commands)
+                .into_iter()
+                .find(|action| action.id == action_id)
+            else {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "action-not-found",
+                    "device action not found",
+                ));
+            };
+            if action.delivered_at.is_some()
+                || action.acknowledged_at.is_some()
+                || action.completed_at.is_some()
+            {
+                return Err(action_already_delivered());
             }
+            if action.cancelled_at.is_some() {
+                return Err(problem(
+                    StatusCode::CONFLICT,
+                    "action-not-cancellable",
+                    "the action has already been cancelled",
+                ));
+            }
+            Err(problem(
+                StatusCode::CONFLICT,
+                "action-not-cancellable",
+                "cancelling an Apple device action is not supported",
+            ))
         }
     })
 }

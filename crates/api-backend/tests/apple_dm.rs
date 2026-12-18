@@ -310,6 +310,39 @@ async fn setup(apns_url: String) -> Setup {
     }
 }
 
+async fn issue_access_token(state: &ApiState, email: &Email, scopes: &str) -> String {
+    let session_id = mttx_domain::SessionId::generate();
+    let token_id = mttx_domain::TokenId::generate();
+    let secret = format!("test-secret-{}", ulid::Ulid::generate());
+    let access_token = mttx_api_backend::crypto::format_token(
+        mttx_api_backend::crypto::TokenPrefix::Access,
+        &token_id,
+        &secret,
+    );
+    let now = Timestamp::now();
+    state
+        .depot
+        .session_create(NewSession {
+            email: email.clone(),
+            session_id,
+            kind: SessionKind::OAuth,
+            principal: SessionPrincipal::Account,
+            client_id: "mttx-cli".to_owned(),
+            scopes: scopes.to_owned(),
+            idp: None,
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: Some(token_id),
+            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(&secret)),
+            created_at: now,
+            session_expires_at: now.add_days(1),
+            access_expires_at: Some(now.add_minutes(60)),
+        })
+        .await
+        .unwrap();
+    access_token
+}
+
 async fn call(
     router: &ruse::Router,
     method: Method,
@@ -919,6 +952,115 @@ fn attr_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String
         .find(|(found, _)| found.as_slice() == oid)?;
     let (_, content) = der_tlv_parse(value)?;
     Some(String::from_utf8_lossy(content).into_owned())
+}
+
+#[tokio::test]
+async fn admin_device_actions_for_apple_device() {
+    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
+    let setup = setup(apns_url).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let now = Timestamp::now();
+    let device = setup
+        .state
+        .depot
+        .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
+            tenant_id: setup.tenant.clone(),
+            new_device_id: "apple-action-device".to_owned(),
+            udid: "UDID-ACTION".to_owned(),
+            certificate_id: "cert-action".to_owned(),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now,
+        })
+        .await
+        .unwrap();
+    let token = issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    headers.insert("content-type", "application/json".parse().unwrap());
+    let actions_path = format!("/tenants/{}/devices/{}/actions", setup.tenant, device.id);
+
+    let (status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        &actions_path,
+        headers.clone(),
+        br#"{"type":"wipe"}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-unsupported");
+
+    let (status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        &actions_path,
+        headers.clone(),
+        br#"{"type":"unenroll"}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let action: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert_eq!(action.action_type, mttx_api::DeviceActionType::Unenroll);
+    assert!(action.requested_at.is_some());
+    assert!(action.delivered_at.is_none());
+
+    let (status, _, body) = call(
+        &setup.router,
+        Method::GET,
+        &format!("/tenants/{}/devices/{}", setup.tenant, device.id),
+        headers.clone(),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.summary.actions.len(), 1);
+    assert_eq!(detail.summary.actions[0].id, action.id);
+
+    let action_path = format!("{actions_path}/{}", action.id);
+    let (status, _, body) = call(
+        &setup.router,
+        Method::DELETE,
+        &action_path,
+        headers.clone(),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-not-cancellable");
+
+    setup
+        .state
+        .depot
+        .apple_command_next(&setup.tenant, &device.id, now.add_seconds(1))
+        .await
+        .unwrap()
+        .expect("delivered command");
+    let (status, _, body) = call(
+        &setup.router,
+        Method::DELETE,
+        &action_path,
+        headers,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-already-delivered");
 }
 
 #[tokio::test]
