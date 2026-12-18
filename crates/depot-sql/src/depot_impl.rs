@@ -1402,7 +1402,7 @@ where
 
     async fn oauth_client_count_sql(&self) -> Result<u64, Error> {
         const OP: &str = "count oauth clients";
-        let count: i64 = crate::query_scalar::<D, _>("SELECT COUNT(*) FROM oauth_clients")
+        let count: i64 = crate::query_as::<D, _>("SELECT COUNT(*) FROM oauth_clients")
             .fetch_one(&self.pool)
             .await
             .db(OP)?;
@@ -1492,7 +1492,7 @@ where
 
     async fn health(&self) -> Result<(), Error> {
         const OP: &str = "check MySQL depot";
-        crate::query_scalar::<D, i64>("SELECT 1")
+        crate::query_as::<D, i64>("SELECT 1")
             .fetch_one(&self.pool)
             .await
             .db(OP)?;
@@ -1518,7 +1518,7 @@ where
              WHERE ta.email = ? AND t.deleted_at IS NULL{}",
             D::lock_clause()
         );
-        let active_count: i64 = crate::query_scalar::<D, _>(sqlx::AssertSqlSafe(lock_sql.as_str()))
+        let active_count: i64 = crate::query_as::<D, _>(sqlx::AssertSqlSafe(lock_sql.as_str()))
             .bind(owner.as_str())
             .fetch_one(&mut *tx)
             .await
@@ -1862,7 +1862,7 @@ where
         .await
         .db(OP)?;
         if result.rows_affected() == 1 {
-            let email: Text = crate::query_scalar::<D, _>("SELECT email FROM logins WHERE id = ?")
+            let email: Text = crate::query_as::<D, _>("SELECT email FROM logins WHERE id = ?")
                 .bind(id.as_str())
                 .fetch_one(&mut *tx)
                 .await
@@ -1902,12 +1902,11 @@ where
             tx.rollback().await.db(OP)?;
             return Ok(LoginVerify::Gone);
         }
-        let new_attempts: i64 =
-            crate::query_scalar::<D, _>("SELECT attempts FROM logins WHERE id = ?")
-                .bind(id.as_str())
-                .fetch_one(&mut *tx)
-                .await
-                .db(OP)?;
+        let new_attempts: i64 = crate::query_as::<D, _>("SELECT attempts FROM logins WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
         tx.commit().await.db(OP)?;
         let attempts_left = 5i64.saturating_sub(new_attempts).clamp(0, 255) as u8;
         Ok(LoginVerify::WrongCode { attempts_left })
@@ -2339,7 +2338,7 @@ where
                 .await
                 .db(OP)?;
         }
-        let max: Option<i64> = crate::query_scalar::<D, _>(
+        let max: Option<i64> = crate::query_as::<D, _>(
             "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ?",
         )
         .bind(tenant.as_str())
@@ -2782,7 +2781,7 @@ where
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         const OP: &str = "get deployment config";
-        let config: Option<Text> = crate::query_scalar::<D, _>(
+        let config: Option<Text> = crate::query_as::<D, _>(
             "SELECT config_sha256 FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -3115,7 +3114,7 @@ where
             placeholders(hashes.len())
         );
         let mut query =
-            crate::query_scalar::<D, Text>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+            crate::query_as::<D, Text>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
         for hash in hashes {
             query = query.bind(hash.as_hex());
         }
@@ -3285,7 +3284,7 @@ where
         token: &Sha256,
     ) -> Result<Option<Manifest>, Error> {
         const OP: &str = "get Android manifest";
-        let content: Option<Text> = crate::query_scalar::<D, _>(
+        let content: Option<Text> = crate::query_as::<D, _>(
             "SELECT manifest FROM android_manifests WHERE tenant_id = ? AND token = ?",
         )
         .bind(tenant.as_str())
@@ -3327,7 +3326,7 @@ where
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         const OP: &str = "get deployment Android manifest";
-        let token: Option<Text> = crate::query_scalar::<D, _>(
+        let token: Option<Text> = crate::query_as::<D, _>(
             "SELECT manifest_token FROM deployment_android WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -4614,7 +4613,7 @@ where
     async fn wake_latest_id(&self) -> Result<i64, Error> {
         const OP: &str = "get latest wake row id";
         let latest: Option<i64> =
-            crate::query_scalar::<D, Option<i64>>("SELECT MAX(id) FROM wake_rows")
+            crate::query_as::<D, Option<i64>>("SELECT MAX(id) FROM wake_rows")
                 .fetch_one(&self.pool)
                 .await
                 .db(OP)?;
@@ -4893,15 +4892,8 @@ where
         code_expires_at: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        self.oauth_request_approve_sql(
-            id,
-            session_id,
-            email,
-            code_hash,
-            code_expires_at,
-            now,
-        )
-        .await
+        self.oauth_request_approve_sql(id, session_id, email, code_hash, code_expires_at, now)
+            .await
     }
 
     async fn oauth_request_deny(
@@ -5063,7 +5055,7 @@ where
 
     async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
         const OP: &str = "count Apple devices";
-        let count: i64 = crate::query_scalar::<D, _>(
+        let count: i64 = crate::query_as::<D, _>(
             "SELECT COUNT(*) FROM apple_devices
              WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled')",
         )

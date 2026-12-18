@@ -325,57 +325,6 @@ where
     }
 }
 
-/// A query decoded into one scalar value.
-pub struct QueryScalar<'q, D: SqlDatabase, T> {
-    inner: QueryAs<'q, D, T>,
-}
-
-pub fn query_scalar<'q, D: SqlDatabase, T>(sql: impl SqlText<'q>) -> QueryScalar<'q, D, T> {
-    QueryScalar {
-        inner: query_as::<D, T>(sql),
-    }
-}
-
-impl<'q, D: SqlDatabase, T> QueryScalar<'q, D, T>
-where
-    T: FromSqlRow,
-{
-    pub fn bind(mut self, value: impl Into<Param>) -> Self {
-        self.inner = self.inner.bind(value);
-        self
-    }
-
-    pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<T>, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        self.inner.fetch_optional(executor).await
-    }
-
-    pub async fn fetch_one<'e, E>(self, executor: E) -> Result<T, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        self.inner.fetch_one(executor).await
-    }
-
-    pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<T>, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        self.inner.fetch_all(executor).await
-    }
-}
-
 impl From<&Option<String>> for Param {
     fn from(value: &Option<String>) -> Self {
         Self::OptText(value.clone())

@@ -19,7 +19,7 @@ mod depot_impl;
 pub mod query;
 pub mod rows;
 
-pub use query::{ExecResult, Query, QueryAs, QueryScalar, query, query_as, query_scalar};
+pub use query::{ExecResult, Query, QueryAs, query, query_as};
 pub use rows::{FromSqlRow, SqlRow, Text};
 
 /// Row-count access across backend query result types.
@@ -201,7 +201,7 @@ where
             .await
             .db(OP)?;
 
-        let applied: Vec<i64> = query_scalar::<D, _>("SELECT version FROM schema_migrations")
+        let applied: Vec<i64> = query_as::<D, _>("SELECT version FROM schema_migrations")
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
