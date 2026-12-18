@@ -1,13 +1,16 @@
-//! `mttx apple ...`: Apple MDM APNs certificate linking and status.
+//! `mttx apple ...`: Apple MDM APNs certificate setup, import and status.
+//!
+//! The APNs certificate is server state, not configuration. Importing a
+//! certificate makes it active immediately, so renewals need no deployment.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api::AppleApnsRequestState;
+use mttx_api::{AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest};
 use mttx_client::Client;
 use mttx_client::config as config_file;
-use mttx_domain::SecretName;
+use mttx_config::{PolicyEntry, ResolvedConfig};
 
 use super::{Action, Command, print_action_help};
 use crate::error::{Error, Usage};
@@ -22,10 +25,23 @@ pub const COMMAND: Command = Command {
 
 const APNS: Action = Action {
     name: "apns",
-    about: "Set up, import and inspect Apple APNs certificates",
+    about: "Set up, renew, import and inspect the Apple APNs certificate",
     usage: "mttx apple apns <setup|import|status>",
     run: apns,
 };
+
+/// Whether the configuration manages Apple devices and so needs an APNs certificate.
+pub fn uses_apple(config: &ResolvedConfig) -> bool {
+    config
+        .policies
+        .iter()
+        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
+        || config
+            .tenant
+            .apple
+            .as_ref()
+            .is_some_and(|apple| apple.enrollment.is_some())
+}
 
 fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     match parser.next()? {
@@ -55,59 +71,43 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 
 fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut apple_id_arg = None;
-    let mut cert_name_arg = None;
-    let mut key_name_arg = None;
     let mut no_open = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!(
-                    "Usage: mttx apple apns setup [--apple-id <id>] [--certificate-secret <name>] [--private-key-secret <name>] [--no-open]"
-                );
+                println!("Usage: mttx apple apns setup [--apple-id <id>] [--no-open]");
+                println!();
+                println!("Creates or renews the tenant's APNs certificate. Run it again to renew.");
                 return Ok(());
             }
             Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
-            Long("certificate-secret") => cert_name_arg = Some(parser.value()?.string()?),
-            Long("private-key-secret") => key_name_arg = Some(parser.value()?.string()?),
             Long("no-open") => no_open = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
     let metadata = config_file::load_metadata()?;
-    let path = metadata.path.clone();
-    let resolved = mttx_config::resolve(&path).ok();
-    let existing_apns = resolved
-        .as_ref()
-        .and_then(|resolved| resolved.config.tenant.apple.as_ref())
-        .and_then(|apple| apple.apns.as_ref());
-    let apple_id = match apple_id_arg.or_else(|| existing_apns.map(|apns| apns.apple_id.clone())) {
-        Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-        _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
-    };
-    if apple_id.trim().is_empty() {
-        return Err(Usage::new("an Apple ID is required").into());
-    }
-    let certificate_secret = match cert_name_arg {
-        Some(value) => Some(SecretName::parse(value).map_err(|error| error.to_string())?),
-        None => existing_apns.map(|apns| apns.certificate.name.clone()),
-    };
-    let private_key_secret = match key_name_arg {
-        Some(value) => Some(SecretName::parse(value).map_err(|error| error.to_string())?),
-        None => existing_apns.map(|apns| apns.private_key.name.clone()),
-    };
     let tenant = metadata.tenant_id()?;
     let server = metadata.server_url();
     let output_path = PathBuf::from("apple-apns-csr.plist");
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let created = client
-            .start_apple_apns_request(
-                &tenant,
-                &apple_id,
-                certificate_secret,
-                private_key_secret,
-            )
-            .await?;
+        let active = client.get_apple_apns(&tenant).await?.active;
+        if let Some(active) = &active {
+            println!(
+                "Renewing the APNs certificate for topic {} (expires {}).",
+                active.topic, active.not_after
+            );
+        }
+        let apple_id = match apple_id_arg
+            .or_else(|| active.as_ref().map(|active| active.apple_id.clone()))
+        {
+            Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
+        };
+        if apple_id.trim().is_empty() {
+            return Err(Usage::new("an Apple ID is required").into());
+        }
+        let created = client.start_apple_apns_request(&tenant, &apple_id).await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
         println!("Open this URL to verify your email and approve the CSR:");
@@ -140,22 +140,24 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                             format!("could not write '{}': {error}", output_path.display())
                         })?;
                         println!("Wrote {}", output_path.display());
-                        println!("Upload it at https://identity.apple.com/pushcert using Apple ID {apple_id}.");
+                        println!(
+                            "Sign in to https://identity.apple.com/pushcert as {apple_id} and upload it."
+                        );
+                        if let Some(active) = &active {
+                            println!(
+                                "Choose Renew on the existing certificate for {}. Creating a new certificate changes the topic and every enrolled device would have to re-enroll.",
+                                active.topic
+                            );
+                        }
                         println!("Then download the certificate and run:");
-                        println!("  mttx apple apns import cert.pem");
+                        println!("  mttx apple apns import <certificate.pem>");
                         return Ok::<(), Error>(());
                     }
                 }
-                AppleApnsRequestState::Expired => {
+                AppleApnsRequestState::Expired | AppleApnsRequestState::Denied => {
                     return Err(pending
                         .error
-                        .unwrap_or_else(|| "the signing request expired".to_owned())
-                        .into());
-                }
-                AppleApnsRequestState::Denied => {
-                    return Err(pending
-                        .error
-                        .unwrap_or_else(|| "the signing request was denied".to_owned())
+                        .unwrap_or_else(|| "the signing request failed".to_owned())
                         .into());
                 }
                 AppleApnsRequestState::Pending => {}
@@ -185,14 +187,32 @@ fn open_browser(url: &str) -> Result<(), std::io::Error> {
     }
 }
 
+fn read(path: &PathBuf) -> Result<String, Error> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("could not read '{}': {error}", path.display()).into())
+}
+
 fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
+    const USAGE: &str = "Usage: mttx apple apns import <certificate.pem> [--key <key.pem> --apple-id <id>] [--force]";
     let mut file_arg = None;
+    let mut key_arg = None;
+    let mut apple_id_arg = None;
+    let mut force = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!("Usage: mttx apple apns import <cert.pem>");
+                println!("{USAGE}");
+                println!();
+                println!("Imports the certificate from Apple and makes it active immediately.");
+                println!(
+                    "Without --key the certificate must match the request from `mttx apple apns setup`."
+                );
+                println!("Pass --key to import a certificate and key created elsewhere.");
                 return Ok(());
             }
+            Long("key") => key_arg = Some(PathBuf::from(parser.value()?.string()?)),
+            Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
+            Long("force") => force = true,
             Value(value) => {
                 if file_arg.is_some() {
                     return Err(Usage::new("unexpected extra argument").into());
@@ -202,167 +222,50 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let file = file_arg.ok_or_else(|| Usage::new("a certificate file is required"))?;
-    let certificate = std::fs::read_to_string(&file)
-        .map_err(|error| format!("could not read '{}': {error}", file.display()))?;
+    let file = file_arg.ok_or_else(|| Usage::new(USAGE))?;
+    let private_key = key_arg.as_ref().map(read).transpose()?;
+    let apple_id = match (&private_key, apple_id_arg) {
+        (Some(_), None) => Some(prompt::ask("Apple ID the certificate was created with: ")?),
+        (_, apple_id) => apple_id,
+    };
+    let mut request = ImportAppleApnsRequest {
+        certificate: read(&file)?,
+        private_key,
+        apple_id,
+        force,
+    };
     let metadata = config_file::load_metadata()?;
     let tenant = metadata.tenant_id()?;
     let server = metadata.server_url();
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        let imported = client.import_apple_apns(&tenant, &certificate).await?;
-        println!("Topic: {}", imported.topic);
-        println!("Fingerprint: {}", imported.fingerprint);
-        println!("Valid from: {}", imported.not_before);
-        println!("Valid until: {}", imported.not_after);
-        println!(
-            "Certificate reference: !Secret {}@{}",
-            imported.certificate.name, imported.certificate.version
-        );
-        println!(
-            "Private key reference: !Secret {}@{}",
-            imported.private_key.name, imported.private_key.version
-        );
+        let imported = match client.import_apple_apns(&tenant, &request).await {
+            Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
+                eprintln!("warning: {}", api.problem.detail);
+                if !prompt::confirm("Replace the active certificate anyway?", false)? {
+                    return Err("import cancelled".into());
+                }
+                request.force = true;
+                client.import_apple_apns(&tenant, &request).await?
+            }
+            result => result?,
+        };
+        println!("Imported and activated the APNs certificate.");
+        print_certificate("", &imported);
         Ok::<(), Error>(())
-    })?;
-    let path = metadata.path.clone();
-    let resolved = mttx_config::resolve(&path).ok();
-    let existing_apns = resolved
-        .as_ref()
-        .and_then(|resolved| resolved.config.tenant.apple.as_ref())
-        .and_then(|apple| apple.apns.as_ref());
-    let apple_id = match existing_apns.map(|apns| apns.apple_id.clone()) {
-        Some(value) => value,
-        None => prompt::ask("Apple ID for the apns block: ")?,
-    };
-    // Re-read the imported references from the client result is not available here,
-    // so ask the server status for the newest imported request's versions.
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    let (certificate, private_key) = runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let status = client.get_apple_apns(&tenant).await?;
-        let latest = status
-            .history
-            .into_iter()
-            .next()
-            .ok_or_else(|| "server did not return the imported certificate".to_owned())?;
-        let certificate = latest
-            .certificate
-            .ok_or_else(|| "imported certificate reference is missing".to_owned())?;
-        let private_key = latest
-            .private_key
-            .ok_or_else(|| "imported private key reference is missing".to_owned())?;
-        Ok::<(mttx_domain::SecretRef, mttx_domain::SecretRef), Error>((certificate, private_key))
-    })?;
-    if prompt::confirm(
-        &format!("Update the apns block in '{}'?", path.display()),
-        true,
-    )? {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
-        let updated =
-            update_apns_block(&text, &apple_id, &certificate, &private_key).map_err(|error| {
-                crate::error::msg(format!("could not update configuration: {error}"))
-            })?;
-        std::fs::write(&path, updated)
-            .map_err(|error| format!("could not write '{}': {error}", path.display()))?;
-        println!("Updated {}", path.display());
-    } else {
-        println!("Add this to your tenant block:");
-        print_apns_block("  ", &apple_id, &certificate, &private_key);
-    }
-    Ok(())
+    })
 }
 
-fn print_apns_block(
-    indent: &str,
-    apple_id: &str,
-    certificate: &mttx_domain::SecretRef,
-    private_key: &mttx_domain::SecretRef,
-) {
-    println!("{indent}apns:");
-    println!("{indent}  apple_id: '{}'", apple_id.replace('\'', "''"));
+fn print_certificate(indent: &str, certificate: &AppleApnsCertificateSummary) {
+    println!("{indent}Topic: {}", certificate.topic);
+    println!("{indent}Fingerprint: {}", certificate.fingerprint);
+    println!("{indent}Apple ID: {}", certificate.apple_id);
+    println!("{indent}Valid from: {}", certificate.not_before);
+    println!("{indent}Valid until: {}", certificate.not_after);
     println!(
-        "{indent}  certificate: !Secret \"{}@{}\"",
-        certificate.name, certificate.version
+        "{indent}Imported: {} by {}",
+        certificate.imported_at, certificate.imported_by
     );
-    println!(
-        "{indent}  private_key: !Secret \"{}@{}\"",
-        private_key.name, private_key.version
-    );
-}
-
-fn update_apns_block(
-    text: &str,
-    apple_id: &str,
-    certificate: &mttx_domain::SecretRef,
-    private_key: &mttx_domain::SecretRef,
-) -> Result<String, String> {
-    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let Some(tenant_line) = lines.iter().position(|line| line.trim_end() == "tenant:") else {
-        return Err("configuration has no top-level tenant block".to_owned());
-    };
-    let tenant_end = lines[tenant_line + 1..]
-        .iter()
-        .position(|line| {
-            !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t')
-        })
-        .map(|offset| tenant_line + 1 + offset)
-        .unwrap_or(lines.len());
-    let mut block = vec![
-        "  apple:".to_owned(),
-        "    apns:".to_owned(),
-        format!("      apple_id: '{}'", apple_id.replace('\'', "''")),
-        format!(
-            "      certificate: !Secret \"{}@{}\"",
-            certificate.name, certificate.version
-        ),
-        format!(
-            "      private_key: !Secret \"{}@{}\"",
-            private_key.name, private_key.version
-        ),
-    ];
-    let apple_line = lines[tenant_line + 1..tenant_end]
-        .iter()
-        .position(|line| line == "  apple:")
-        .map(|offset| tenant_line + 1 + offset);
-    if let Some(apple_line) = apple_line {
-        let apple_end = lines[apple_line + 1..tenant_end]
-            .iter()
-            .position(|line| {
-                !line.trim().is_empty() && !line.starts_with("    ") && !line.starts_with('\t')
-            })
-            .map(|offset| apple_line + 1 + offset)
-            .unwrap_or(tenant_end);
-        let apns_line = lines[apple_line + 1..apple_end]
-            .iter()
-            .position(|line| line == "    apns:")
-            .map(|offset| apple_line + 1 + offset);
-        if let Some(apns_line) = apns_line {
-            let apns_end = lines[apns_line + 1..apple_end]
-                .iter()
-                .position(|line| !line.trim().is_empty() && !line.starts_with("      "))
-                .map(|offset| apns_line + 1 + offset)
-                .unwrap_or(apple_end);
-            let mut out = Vec::new();
-            out.extend_from_slice(&lines[..apns_line]);
-            out.extend_from_slice(&block[1..]);
-            out.extend_from_slice(&lines[apns_end..]);
-            return Ok(out.join("\n") + "\n");
-        }
-        let mut out = Vec::new();
-        out.extend_from_slice(&lines[..apple_end]);
-        out.extend_from_slice(&block[1..]);
-        out.extend_from_slice(&lines[apple_end..]);
-        return Ok(out.join("\n") + "\n");
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(&lines[..tenant_end]);
-    out.extend_from_slice(&block);
-    out.extend_from_slice(&lines[tenant_end..]);
-    block.clear();
-    Ok(out.join("\n") + "\n")
 }
 
 fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
@@ -381,21 +284,12 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
         let status = client.get_apple_apns(&tenant).await?;
-        match status.active {
+        match &status.active {
             Some(active) => {
                 println!("Active certificate:");
-                println!("  Topic: {}", active.topic);
-                println!("  Fingerprint: {}", active.fingerprint);
-                println!("  Valid from: {}", active.not_before);
-                println!("  Valid until: {}", active.not_after);
-                if let Some(cert) = active.certificate {
-                    println!("  Certificate: !Secret {}@{}", cert.name, cert.version);
-                }
-                if let Some(key) = active.private_key {
-                    println!("  Private key: !Secret {}@{}", key.name, key.version);
-                }
+                print_certificate("  ", active);
             }
-            None => println!("No active APNs certificate in the active deployment."),
+            None => println!("No APNs certificate. Run `mttx apple apns setup` to create one."),
         }
         if let Some(pending) = status.pending {
             println!("Pending request:");
@@ -407,12 +301,17 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 println!("  Error: {error}");
             }
         }
-        if !status.history.is_empty() {
+        if status.history.len() > 1 {
             println!("Certificate history:");
-            for item in status.history {
+            for item in &status.history {
                 println!(
-                    "  {} {} (valid {} to {})",
-                    item.topic, item.fingerprint, item.not_before, item.not_after
+                    "  {} {} (valid {} to {}, imported {} by {})",
+                    item.topic,
+                    item.fingerprint,
+                    item.not_before,
+                    item.not_after,
+                    item.imported_at,
+                    item.imported_by
                 );
             }
         }

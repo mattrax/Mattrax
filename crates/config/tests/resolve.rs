@@ -545,11 +545,6 @@ fn apple_policies_conditions_and_warnings() {
         "mattrax.yaml",
         r#"tenant:
   name: Acme
-  apple:
-    apns:
-      apple_id: it@acme.example
-      certificate: !Secret apple-apns-cert@1
-      private_key: !Secret apple-apns-key@1
 policies:
   - policies/hello_android.yaml
   - path: policies/apple/wifi.mobileconfig

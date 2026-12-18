@@ -133,35 +133,6 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
-                    let has_apple_policy = parsed
-                        .policies
-                        .iter()
-                        .any(|entry| matches!(entry, mttx_config_schema::PolicyEntry::Apple(_)));
-                    let has_apple_enrollment = parsed
-                        .tenant
-                        .apple
-                        .as_ref()
-                        .and_then(|apple| apple.enrollment.as_ref())
-                        .is_some();
-                    if (has_apple_policy || has_apple_enrollment)
-                        && parsed
-                            .tenant
-                            .apple
-                            .as_ref()
-                            .and_then(|apple| apple.apns.as_ref())
-                            .is_none()
-                    {
-                        resolver.diagnostics.push(
-                            Diagnostic::new(
-                                "missing-apns",
-                                "Apple policies and enrollment require tenant.apple.apns",
-                                resolved_node.span.clone(),
-                            )
-                            .with_help(
-                                "run `mttx apple apns setup` to create and import an APNs certificate",
-                            ),
-                        );
-                    }
                     config = Some(parsed);
                 }
                 Err(error) => {

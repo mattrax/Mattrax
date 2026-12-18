@@ -15,17 +15,15 @@ use mttx_api_backend::apple_device;
 use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::state::ApiState;
 use mttx_config_schema::{
-    AppleApns, AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, ConfigSecretRef,
-    PolicyEntry, ResolvedConfig, TenantConfig,
+    AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, PolicyEntry, ResolvedConfig,
+    TenantConfig,
 };
 use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceState, Depot, NewAppleApnsRequest, NewAppleCommand,
-    NewAppleEnrollment, NewDeployment, NewSession, NewTenant,
+    AppleApnsImport, AppleDeviceFilter, AppleDeviceState, Depot, NewAppleApnsRequest,
+    NewAppleCommand, NewAppleEnrollment, NewDeployment, NewSession, NewTenant,
 };
 use mttx_depot_sqlite::SqliteDepot;
-use mttx_domain::{
-    Actor, Email, SecretName, SecretRef, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp,
-};
+use mttx_domain::{Actor, Email, SessionKind, SessionPrincipal, Sha256, TenantId, Timestamp};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -57,10 +55,6 @@ fn profile_plist() -> Vec<u8> {
 </dict></plist>"#
         .as_bytes()
         .to_vec()
-}
-
-fn secret_name(value: &str) -> SecretName {
-    SecretName::parse(value).expect("secret name")
 }
 
 async fn spawn_fake_apns() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
@@ -241,34 +235,49 @@ async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
         now.unix_timestamp() + 3600,
     )
     .expect("apns cert");
-    let cert_name = secret_name("apple-apns-cert");
-    let key_name = secret_name("apple-apns-key");
-    let cert_envelope = state
+    let owner_actor = Actor::Account {
+        email: owner.clone(),
+    };
+    let encrypted_key = state
         .crypto
-        .encrypt(&tenant, &cert_name, &apns_cert.to_pem())
+        .encrypt_bytes(
+            &mttx_api_backend::apple_push::key_purpose(&tenant, "apple-apns-setup"),
+            apns_key.to_pkcs8_pem().unwrap().as_bytes(),
+        )
         .unwrap();
-    let key_envelope = state
-        .crypto
-        .encrypt(&tenant, &key_name, &apns_key.to_pkcs8_pem().unwrap())
-        .unwrap();
-    let cert_version = state
+    state
         .depot
-        .secret_create(&tenant, &cert_name, &cert_envelope)
+        .apple_apns_request_create(NewAppleApnsRequest {
+            id: "apple-apns-setup".to_owned(),
+            tenant_id: tenant.clone(),
+            apple_id: "it@acme.example".to_owned(),
+            encrypted_key,
+            csr_der: None,
+            link_id: None,
+            poll_token: None,
+            verification_url: None,
+            created_by: owner_actor.clone(),
+            created_at: now,
+        })
         .await
         .unwrap();
-    let key_version = state
+    state
         .depot
-        .secret_create(&tenant, &key_name, &key_envelope)
+        .apple_apns_request_complete(
+            &tenant,
+            "apple-apns-setup",
+            AppleApnsImport {
+                certificate_pem: apns_cert.to_pem(),
+                topic: "com.apple.mgmt.test".to_owned(),
+                fingerprint: apns_cert.fingerprint_sha256(),
+                not_before: now.add_seconds(-60),
+                not_after: now.add_seconds(3600),
+                imported_by: owner_actor,
+                imported_at: now,
+            },
+        )
         .await
         .unwrap();
-    let cert_ref = SecretRef {
-        name: cert_name.clone(),
-        version: cert_version.version,
-    };
-    let key_ref = SecretRef {
-        name: key_name.clone(),
-        version: key_version.version,
-    };
 
     let config = ResolvedConfig {
         tenant: TenantConfig {
@@ -286,17 +295,6 @@ async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
                     code: None,
                     max_devices: None,
                     asset_tag: None,
-                }),
-                apns: Some(AppleApns {
-                    apple_id: "it@acme.example".to_owned(),
-                    certificate: ConfigSecretRef {
-                        name: cert_ref.name.clone(),
-                        version: cert_ref.version,
-                    },
-                    private_key: ConfigSecretRef {
-                        name: key_ref.name.clone(),
-                        version: key_ref.version,
-                    },
                 }),
             }),
         },
@@ -338,7 +336,7 @@ async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
             NewDeployment {
                 config: config_sha,
                 message: Some("apple test".to_owned()),
-                secrets: vec![cert_ref, key_ref],
+                secrets: Vec::new(),
                 files: Vec::new(),
                 accounts: vec![owner],
                 warnings: vec![],
@@ -1284,13 +1282,14 @@ async fn apple_apns_status_polls_signing_service() {
             id: "apple-apns-test".to_owned(),
             tenant_id: setup.tenant.clone(),
             apple_id: "it@acme.example".to_owned(),
-            certificate_secret_name: secret_name("apple-apns-cert"),
-            private_key_secret_name: secret_name("apple-apns-key"),
             encrypted_key: "encrypted-key".to_owned(),
-            csr_der: vec![0x30, 0x82, 0x01],
-            link_id: "link-test".to_owned(),
-            poll_token: "poll-test".to_owned(),
-            verification_url: "https://services.test/link/link-test".to_owned(),
+            csr_der: Some(vec![0x30, 0x82, 0x01]),
+            link_id: Some("link-test".to_owned()),
+            poll_token: Some("poll-test".to_owned()),
+            verification_url: Some("https://services.test/link/link-test".to_owned()),
+            created_by: Actor::Account {
+                email: owner.clone(),
+            },
             created_at: now,
         })
         .await

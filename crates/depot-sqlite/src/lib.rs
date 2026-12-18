@@ -20,11 +20,12 @@ use mttx_depot::android::{
     NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use mttx_depot::apple::{
-    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
+    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleEnrollmentRecord, AppleIssuedCertificateRecord, AppleScepChallengeRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge,
+    NewAppleUserChannel,
 };
 use mttx_depot::{
     Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
@@ -819,7 +820,7 @@ const APPLE_SCEP_COLUMNS: &str =
 const APPLE_CA_COLUMNS: &str = "tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at, not_after, retired_at, is_current";
 const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at";
 const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
-const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, certificate_secret_name, private_key_secret_name, encrypted_key, csr_der, link_id, poll_token, verification_url, state, plist, topic, fingerprint, not_before, not_after, certificate_version, private_key_version, created_at, updated_at, completed_at";
+const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token, verification_url, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
 
 fn decode_apple_device_state(
     value: &str,
@@ -1059,49 +1060,34 @@ fn apple_apns_request_from_sqlite_row(
     row: &SqliteRow,
     operation: &'static str,
 ) -> Result<AppleApnsRequestRecord, Error> {
-    let id: String = row.try_get_unchecked(0).db(operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let apple_id: String = row.try_get_unchecked(2).db(operation)?;
-    let certificate_secret_name = row_text(row, 3, operation)?;
-    let private_key_secret_name = row_text(row, 4, operation)?;
-    let encrypted_key: String = row.try_get_unchecked(5).db(operation)?;
-    let csr_der: Vec<u8> = row.try_get_unchecked(6).db(operation)?;
-    let link_id: String = row.try_get_unchecked(7).db(operation)?;
-    let poll_token: String = row.try_get_unchecked(8).db(operation)?;
-    let verification_url: String = row.try_get_unchecked(9).db(operation)?;
-    let state: String = row.try_get_unchecked(10).db(operation)?;
-    let plist: Option<Vec<u8>> = row.try_get_unchecked(11).db(operation)?;
-    let topic: Option<String> = row.try_get_unchecked(12).db(operation)?;
-    let fingerprint: Option<String> = row.try_get_unchecked(13).db(operation)?;
-    let not_before = row_opt_text(row, 14, operation)?;
-    let not_after = row_opt_text(row, 15, operation)?;
-    let certificate_version: Option<i64> = row.try_get_unchecked(16).db(operation)?;
-    let private_key_version: Option<i64> = row.try_get_unchecked(17).db(operation)?;
-    let created_at = row_text(row, 18, operation)?;
-    let updated_at = row_text(row, 19, operation)?;
-    let completed_at = row_opt_text(row, 20, operation)?;
+    let opt_text = |index| -> Result<Option<String>, Error> {
+        Ok(row_opt_text(row, index, operation)?.map(str::to_owned))
+    };
+    let csr_der: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
+    let plist: Option<Vec<u8>> = row.try_get_unchecked(9).db(operation)?;
     Ok(AppleApnsRequestRecord {
-        id,
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        apple_id,
-        certificate_secret_name: decode_secret_name(certificate_secret_name, operation)?,
-        private_key_secret_name: decode_secret_name(private_key_secret_name, operation)?,
-        encrypted_key,
+        id: row_text(row, 0, operation)?.to_owned(),
+        tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
+        apple_id: row_text(row, 2, operation)?.to_owned(),
+        encrypted_key: row_text(row, 3, operation)?.to_owned(),
         csr_der,
-        link_id,
-        poll_token,
-        verification_url,
-        state,
+        link_id: opt_text(5)?,
+        poll_token: opt_text(6)?,
+        verification_url: opt_text(7)?,
+        state: row_text(row, 8, operation)?.to_owned(),
         plist,
-        topic,
-        fingerprint,
-        not_before: opt_ts(not_before, operation)?,
-        not_after: opt_ts(not_after, operation)?,
-        certificate_version: opt_u32(certificate_version, operation)?,
-        private_key_version: opt_u32(private_key_version, operation)?,
-        created_at: decode_ts(created_at, operation)?,
-        updated_at: decode_ts(updated_at, operation)?,
-        completed_at: opt_ts(completed_at, operation)?,
+        certificate_pem: opt_text(10)?,
+        topic: opt_text(11)?,
+        fingerprint: opt_text(12)?,
+        not_before: opt_ts(row_opt_text(row, 13, operation)?, operation)?,
+        not_after: opt_ts(row_opt_text(row, 14, operation)?, operation)?,
+        created_by: decode_actor(row_text(row, 15, operation)?, operation)?,
+        imported_by: row_opt_text(row, 16, operation)?
+            .map(|value| decode_actor(value, operation))
+            .transpose()?,
+        created_at: decode_ts(row_text(row, 17, operation)?, operation)?,
+        updated_at: decode_ts(row_text(row, 18, operation)?, operation)?,
+        completed_at: opt_ts(row_opt_text(row, 19, operation)?, operation)?,
     })
 }
 
@@ -5768,8 +5754,6 @@ impl Depot for SqliteDepot {
             id: request.id,
             tenant_id: request.tenant_id,
             apple_id: request.apple_id,
-            certificate_secret_name: request.certificate_secret_name,
-            private_key_secret_name: request.private_key_secret_name,
             encrypted_key: request.encrypted_key,
             csr_der: request.csr_der,
             link_id: request.link_id,
@@ -5777,37 +5761,34 @@ impl Depot for SqliteDepot {
             verification_url: request.verification_url,
             state: "pending".to_owned(),
             plist: None,
+            certificate_pem: None,
             topic: None,
             fingerprint: None,
             not_before: None,
             not_after: None,
-            certificate_version: None,
-            private_key_version: None,
+            created_by: request.created_by,
+            imported_by: None,
             created_at: request.created_at,
             updated_at: request.created_at,
             completed_at: None,
         };
+        let created_by = serde_json::to_string(&record.created_by).db(OP)?;
         sqlx::query(
             "INSERT INTO apple_apns_requests
-                (id, tenant_id, apple_id, certificate_secret_name,
-                 private_key_secret_name, encrypted_key, csr_der, link_id, poll_token,
-                 verification_url, state, plist, topic, fingerprint, not_before, not_after,
-                 certificate_version, private_key_version, created_at, updated_at,
-                 completed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL,
-                     NULL, ?, ?, NULL)",
+                (id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token,
+                 verification_url, state, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&record.id)
+        .bind(record.id.as_str())
         .bind(record.tenant_id.as_str())
-        .bind(&record.apple_id)
-        .bind(record.certificate_secret_name.as_str())
-        .bind(record.private_key_secret_name.as_str())
-        .bind(&record.encrypted_key)
-        .bind(&record.csr_der)
-        .bind(&record.link_id)
-        .bind(&record.poll_token)
-        .bind(&record.verification_url)
-        .bind(&record.state)
+        .bind(record.apple_id.as_str())
+        .bind(record.encrypted_key.as_str())
+        .bind(record.csr_der.as_deref())
+        .bind(record.link_id.as_deref())
+        .bind(record.poll_token.as_deref())
+        .bind(record.verification_url.as_deref())
+        .bind(record.state.as_str())
+        .bind(created_by)
         .bind(encode_ts(record.created_at))
         .bind(encode_ts(record.updated_at))
         .execute(&self.pool)
@@ -5844,33 +5825,6 @@ impl Depot for SqliteDepot {
             .collect()
     }
 
-    async fn apple_apns_request_update_worker(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        link_id: &str,
-        poll_token: &str,
-        verification_url: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        const OP: &str = "update Apple APNs request worker state";
-        let result = sqlx::query(
-            "UPDATE apple_apns_requests
-             SET link_id = ?, poll_token = ?, verification_url = ?, updated_at = ?
-             WHERE tenant_id = ? AND id = ?",
-        )
-        .bind(link_id)
-        .bind(poll_token)
-        .bind(verification_url)
-        .bind(encode_ts(now))
-        .bind(tenant.as_str())
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
     async fn apple_apns_request_set_state(
         &self,
         tenant: &TenantId,
@@ -5899,28 +5853,23 @@ impl Depot for SqliteDepot {
         &self,
         tenant: &TenantId,
         id: &str,
-        topic: &str,
-        fingerprint: &str,
-        not_before: Timestamp,
-        not_after: Timestamp,
-        certificate_version: u32,
-        private_key_version: u32,
-        now: Timestamp,
+        import: AppleApnsImport,
     ) -> Result<bool, Error> {
         const OP: &str = "complete Apple APNs request";
-        let now_text = encode_ts(now);
+        let imported_by = serde_json::to_string(&import.imported_by).db(OP)?;
+        let now_text = encode_ts(import.imported_at);
         let result = sqlx::query(
             "UPDATE apple_apns_requests SET
-                state = 'imported', topic = ?, fingerprint = ?, not_before = ?, not_after = ?,
-                certificate_version = ?, private_key_version = ?, completed_at = ?, updated_at = ?
+                state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
+                not_before = ?, not_after = ?, imported_by = ?, completed_at = ?, updated_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
-        .bind(topic)
-        .bind(fingerprint)
-        .bind(encode_ts(not_before))
-        .bind(encode_ts(not_after))
-        .bind(i64::from(certificate_version))
-        .bind(i64::from(private_key_version))
+        .bind(import.certificate_pem.as_str())
+        .bind(import.topic.as_str())
+        .bind(import.fingerprint.as_str())
+        .bind(encode_ts(import.not_before))
+        .bind(encode_ts(import.not_after))
+        .bind(imported_by)
         .bind(&now_text)
         .bind(&now_text)
         .bind(tenant.as_str())
@@ -5928,17 +5877,6 @@ impl Depot for SqliteDepot {
         .execute(&self.pool)
         .await
         .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        const OP: &str = "delete Apple APNs request";
-        let result = sqlx::query("DELETE FROM apple_apns_requests WHERE tenant_id = ? AND id = ?")
-            .bind(tenant.as_str())
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
         Ok(result.rows_affected() > 0)
     }
 }

@@ -36,11 +36,12 @@ use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 pub use apple::{
-    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleDevice,
-    NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
+    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleEnrollmentRecord, AppleIssuedCertificateRecord, AppleScepChallengeRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
+    NewAppleScepChallenge, NewAppleUserChannel,
 };
 
 /// A storage backend for Mattrax metadata.
@@ -978,19 +979,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple apns request list"))
     }
 
-    async fn apple_apns_request_update_worker(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        link_id: &str,
-        poll_token: &str,
-        verification_url: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, link_id, poll_token, verification_url, now);
-        Err(unsupported("apple apns request update worker"))
-    }
-
     async fn apple_apns_request_set_state(
         &self,
         tenant: &TenantId,
@@ -1003,36 +991,15 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple apns request set state"))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Attach a validated certificate to a request and mark it imported.
     async fn apple_apns_request_complete(
         &self,
         tenant: &TenantId,
         id: &str,
-        topic: &str,
-        fingerprint: &str,
-        not_before: Timestamp,
-        not_after: Timestamp,
-        certificate_version: u32,
-        private_key_version: u32,
-        now: Timestamp,
+        import: AppleApnsImport,
     ) -> Result<bool, Error> {
-        let _ = (
-            tenant,
-            id,
-            topic,
-            fingerprint,
-            not_before,
-            not_after,
-            certificate_version,
-            private_key_version,
-            now,
-        );
+        let _ = (tenant, id, import);
         Err(unsupported("apple apns request complete"))
-    }
-
-    async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple apns request delete"))
     }
 }
 

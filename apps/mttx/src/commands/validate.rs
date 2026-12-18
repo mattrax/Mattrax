@@ -95,15 +95,11 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
                     let mut client = Client::new(&server)?;
                     let diagnostics =
                         deployment::check_secrets(&mut client, &tenant_id, &resolved).await?;
-                    let warnings = if resolved
-                        .config
-                        .tenant
-                        .apple
-                        .as_ref()
-                        .and_then(|apple| apple.apns.as_ref())
-                        .is_some()
-                    {
+                    let warnings = if super::apple::uses_apple(&resolved.config) {
                         match client.get_apple_apns(&tenant_id).await {
+                            Ok(status) if status.active.is_none() => vec![
+                                "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
+                            ],
                             Ok(status) => status.warnings,
                             Err(error) => vec![format!("could not check APNs status: {error}")],
                         }

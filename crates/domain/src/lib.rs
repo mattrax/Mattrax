@@ -665,7 +665,7 @@ pub struct Tenant {
 /// One problem or warning about a request, configuration or deployment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Issue {
-    /// Stable machine-readable code, such as `missing-secret` or `apns-topic-change`.
+    /// Stable machine-readable code, such as `missing-secret` or `stale-base`.
     pub code: String,
     /// JSON pointer to the offending value in the request body, resolved configuration or deployment.
     pub pointer: String,

@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use mttx_config_schema::{ResolvedConfig, SsoProtocol};
 use mttx_domain::{
     Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretRef,
-    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
+    FileInfo, LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretVersionInfo,
+    Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
     Body, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
@@ -652,7 +652,7 @@ pub struct DeploymentList {
 /// Request to approve a deployment.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ApproveDeploymentRequest {
-    /// Approve even if the deployment has warnings, such as a stale base or an Apple APNs topic change. Defaults to `false`.
+    /// Approve even if the deployment has warnings, such as a stale base. Defaults to `false`.
     pub force: Option<bool>,
 }
 
@@ -723,7 +723,7 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
 )
 .annotate(OpenAPI::Summary("Approve a deployment"))
 .annotate(OpenAPI::Description(
-    "Approves a pending deployment so it can be promoted. Fails if the deployment has warnings, such as a stale base or an Apple APNs topic change, unless `force` is set to acknowledge them.",
+    "Approves a pending deployment so it can be promoted. Fails if the deployment has warnings, such as a stale base, unless `force` is set to acknowledge them.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The approved deployment.")));
 
@@ -1832,12 +1832,6 @@ public_group!(Apple, "Apple", V1);
 pub struct StartAppleApnsRequest {
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Secret name for the certificate. Defaults to `apple-apns-cert`.
-    #[serde(default)]
-    pub certificate_secret: Option<SecretName>,
-    /// Secret name for the private key. Defaults to `apple-apns-key`.
-    #[serde(default)]
-    pub private_key_secret: Option<SecretName>,
 }
 
 /// A newly started APNs signing request.
@@ -1897,11 +1891,22 @@ impl AppleApnsRequestState {
 pub struct ImportAppleApnsRequest {
     /// The certificate in PEM format.
     pub certificate: String,
+    /// The certificate's private key in PEM format. Omit to use the key of the pending signing
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+    /// The Apple ID the certificate was created with. Required with `private_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_id: Option<String>,
+    /// Replace the active certificate even though its topic differs. Every enrolled Apple device
+    /// stops receiving pushes and must re-enroll. Defaults to `false`.
+    #[serde(default)]
+    pub force: bool,
 }
 
-/// The result of importing an APNs certificate.
+/// An imported APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsImported {
+pub struct AppleApnsCertificateSummary {
     /// APNs topic encoded in the certificate, starting with `com.apple.mgmt.`.
     pub topic: String,
     /// SHA-256 fingerprint of the certificate.
@@ -1910,27 +1915,10 @@ pub struct AppleApnsImported {
     pub not_before: Timestamp,
     /// When the certificate expires.
     pub not_after: Timestamp,
-    /// Reference to the new version of the certificate secret.
-    pub certificate: SecretRef,
-    /// Reference to the new version of the private key secret.
-    pub private_key: SecretRef,
-}
-
-/// A certificate recorded in a tenant's APNs history.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsCertificateSummary {
-    /// APNs topic encoded in the certificate.
-    pub topic: String,
-    /// SHA-256 fingerprint of the certificate.
-    pub fingerprint: String,
-    /// When the certificate became valid.
-    pub not_before: Timestamp,
-    /// When the certificate expires.
-    pub not_after: Timestamp,
-    /// Reference to the certificate secret, if the imported request recorded it.
-    pub certificate: Option<SecretRef>,
-    /// Reference to the private key secret, if the imported request recorded it.
-    pub private_key: Option<SecretRef>,
+    /// The Apple ID the certificate was created with. Renew with the same Apple ID.
+    pub apple_id: String,
+    /// Who imported the certificate.
+    pub imported_by: Actor,
     /// When the certificate was imported.
     pub imported_at: Timestamp,
 }
@@ -1959,13 +1947,13 @@ pub struct AppleApnsPending {
 /// A tenant's Apple APNs status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsStatus {
-    /// Certificate used by the active deployment, if any.
+    /// The certificate the server pushes with: the most recently imported one.
     pub active: Option<AppleApnsCertificateSummary>,
     /// Latest pending signing request, if any. Polled with the signing service on demand.
     pub pending: Option<AppleApnsPending>,
-    /// Certificates imported from earlier signing requests, newest first.
+    /// Every imported certificate, newest first.
     pub history: Vec<AppleApnsCertificateSummary>,
-    /// Warnings about the active or imported certificates.
+    /// Warnings about the active certificate.
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -1989,13 +1977,13 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
 /// `POST /tenants/{tenant}/apple/apns/import`.
 pub const IMPORT_APPLE_APNS: Endpoint<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
-    response::Ok<AppleApnsImported>,
+    response::Ok<AppleApnsCertificateSummary>,
     (),
     With<Apple, (TenantScope<SecretsWrite>,)>,
 > = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
     .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
     .annotate(OpenAPI::Description(
-        "Validates the certificate and creates new versions of the certificate and key secrets.",
+        "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The imported certificate.")));
 
@@ -2008,6 +1996,6 @@ pub const GET_APPLE_APNS: Endpoint<
 > = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
     .annotate(OpenAPI::Summary("Get Apple APNs status"))
     .annotate(OpenAPI::Description(
-        "Returns the active APNs certificate, any pending signing request and certificate history. Polls the signing service on demand for the pending request and includes its signed plist once available.",
+        "Returns the active APNs certificate, any pending signing request and every imported certificate. Polls the signing service on demand for the pending request and includes its signed plist once available.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));

@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use mttx_api::{
-    AppleApnsImported, AppleApnsStatus, ApproveDeploymentRequest, CompleteFileUploadRequest,
-    CreateDeploymentRequest, CreateEnrollmentRequest, CreateFileDownloadsRequest,
-    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
-    DeploymentList, DeviceAction, DeviceActionType, DeviceDetail, DeviceList, DeviceMode,
-    DevicePlatform, DeviceStatus, EnrollmentCreated, Health, ImportAppleApnsRequest,
-    ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant, Problem, PutSecretRequest,
-    SecretList, StartAppleApnsRequest, StartAppleApnsResponse, TenantList, UploadedPartInput,
+    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest,
+    CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
+    CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
+    CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
+    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
+    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
+    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
+    Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
+    TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -844,16 +845,12 @@ impl Client {
         &mut self,
         tenant: &TenantId,
         apple_id: &str,
-        certificate_secret: Option<SecretName>,
-        private_key_secret: Option<SecretName>,
     ) -> Result<StartAppleApnsResponse, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/apple/apns/requests"),
             Some(&StartAppleApnsRequest {
                 apple_id: apple_id.to_owned(),
-                certificate_secret,
-                private_key_secret,
             }),
         )
         .await
@@ -862,14 +859,12 @@ impl Client {
     pub async fn import_apple_apns(
         &mut self,
         tenant: &TenantId,
-        certificate: &str,
-    ) -> Result<AppleApnsImported, Error> {
+        request: &ImportAppleApnsRequest,
+    ) -> Result<AppleApnsCertificateSummary, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/apple/apns/import"),
-            Some(&ImportAppleApnsRequest {
-                certificate: certificate.to_owned(),
-            }),
+            Some(request),
         )
         .await
     }

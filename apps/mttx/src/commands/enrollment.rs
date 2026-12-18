@@ -148,17 +148,6 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 }
             );
         }
-        match &apple.apns {
-            Some(apns) => println!(
-                "Apple APNs: certificate {}@{}, private key {}@{} (Apple ID {})",
-                apns.certificate.name,
-                apns.certificate.version,
-                apns.private_key.name,
-                apns.private_key.version,
-                apns.apple_id
-            ),
-            None => println!("Apple APNs: not configured"),
-        }
     }
     Ok(())
 }

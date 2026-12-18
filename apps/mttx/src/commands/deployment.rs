@@ -136,13 +136,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        if resolved
-            .config
-            .tenant
-            .apple
-            .as_ref()
-            .and_then(|apple| apple.apns.as_ref())
-            .is_some()
+        if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
             for warning in status.warnings {

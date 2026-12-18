@@ -61,9 +61,6 @@ pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
     #[serde(default)]
     pub enrollment: Option<AppleEnrollment>,
-    /// Apple Push Notification service settings.
-    #[serde(default)]
-    pub apns: Option<AppleApns>,
 }
 
 /// The `tenant.apple.enrollment:` block.
@@ -79,18 +76,6 @@ pub struct AppleEnrollment {
     /// Whether to ask for an asset tag during enrollment.
     #[serde(default)]
     pub asset_tag: Option<bool>,
-}
-
-/// The `tenant.apple.apns:` block.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct AppleApns {
-    /// The Apple ID used to create the push certificate. Informational only.
-    pub apple_id: String,
-    /// The push certificate secret version.
-    pub certificate: ConfigSecretRef,
-    /// The push private key secret version.
-    pub private_key: ConfigSecretRef,
 }
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
