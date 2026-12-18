@@ -132,8 +132,8 @@ CREATE TABLE oauth_requests (
   CONSTRAINT fk_oauth_requests_session FOREIGN KEY (session_id) REFERENCES sessions (id),
   CONSTRAINT fk_oauth_requests_issued_session FOREIGN KEY (issued_session_id) REFERENCES sessions (id),
   UNIQUE KEY idx_oauth_requests_user_code (user_code),
-  INDEX idx_oauth_requests_code_hash (code_hash),
-  INDEX idx_oauth_requests_device_code_hash (device_code_hash)
+  INDEX idx_oauth_requests_code_hash (code_hash(32)),
+  INDEX idx_oauth_requests_device_code_hash (device_code_hash(32))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Deployments, secrets and files
