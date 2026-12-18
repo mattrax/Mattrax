@@ -1,5 +1,3 @@
-//! Interactive OAuth sign-in flows for the CLI.
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_client::{Client, DeviceTokenOutcome, StoredCredential};
@@ -8,39 +6,29 @@ use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-
 use crate::error::Error;
-
 const CLIENT_ID: &str = "mttx-cli";
-
 fn random_b64(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut buffer);
     URL_SAFE_NO_PAD.encode(buffer)
 }
-
 fn percent_encode(input: &str) -> String {
     url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
-
 fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", url])
-        .spawn();
+    let _ = std::process::Command::new("cmd").args(["/C", "start", url]).spawn();
 }
-
 pub fn credential_from_grant(
     email: mttx_domain::Email,
     grant: mttx_api::OAuthTokenGrant,
 ) -> Result<StoredCredential, Error> {
-    let refresh_token = grant
-        .refresh_token
-        .ok_or_else(|| "the server did not return a refresh token".to_owned())?;
+    let refresh_token = grant.refresh_token.ok_or_else(|| "the server did not return a refresh token".to_owned())?;
     let now = Timestamp::now();
     Ok(StoredCredential::Session {
         email,
@@ -50,23 +38,16 @@ pub fn credential_from_grant(
         refresh_expires_at: now.add_days(30),
     })
 }
-
-async fn finish_grant(
-    server: &str,
-    grant: mttx_api::OAuthTokenGrant,
-) -> Result<StoredCredential, Error> {
+async fn finish_grant(server: &str, grant: mttx_api::OAuthTokenGrant) -> Result<StoredCredential, Error> {
     let mut me_client = Client::with_token(server, grant.access_token.clone())?;
     let me = me_client.get_me().await?;
     credential_from_grant(me.account.email, grant)
 }
-
 pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     let mut client = Client::new(server)?;
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
+    let listener = TcpListener::bind("127.0.0.1:0").await
         .map_err(|error| format!("could not start the local callback listener: {error}"))?;
-    let port = listener
-        .local_addr()
+    let port = listener.local_addr()
         .map_err(|error| format!("could not read the local callback address: {error}"))?
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
@@ -85,19 +66,12 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     );
     println!("Open this URL in your browser to sign in:\n{url}");
     open_browser(&url);
-
-    let (mut stream, _) = listener
-        .accept()
-        .await
+    let (mut stream, _) = listener.accept().await
         .map_err(|error| format!("could not accept the callback: {error}"))?;
     let mut buffer = [0u8; 8192];
     let read = stream.read(&mut buffer).await.unwrap_or(0);
     let request = String::from_utf8_lossy(&buffer[..read]);
-    let path = request
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("/");
+    let path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/");
     let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");
     let mut code = None;
     let mut returned_state = None;
@@ -120,20 +94,14 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
     let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><title>Mattrax</title><p>You can close this window and return to the terminal.</p>";
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
-
-    if let Some(error) = error {
-        return Err(format!("sign-in was not completed: {error}").into());
-    }
+    if let Some(error) = error { return Err(format!("sign-in was not completed: {error}").into()); }
     if returned_state.as_deref() != Some(state.as_str()) {
         return Err("sign-in callback state did not match".into());
     }
     let code = code.ok_or_else(|| "sign-in callback did not include a code".to_owned())?;
-    let grant = client
-        .oauth_exchange_code(CLIENT_ID, &code, &redirect_uri, &verifier)
-        .await?;
+    let grant = client.oauth_exchange_code(CLIENT_ID, &code, &redirect_uri, &verifier).await?;
     finish_grant(server, grant).await
 }
-
 pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
     let mut client = Client::new(server)?;
     let scope = mttx_api::all_scope_names();
@@ -150,27 +118,17 @@ pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
     let mut interval = authorization.interval.max(1);
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
-        match client
-            .oauth_device_token(CLIENT_ID, &authorization.device_code)
-            .await?
-        {
+        match client.oauth_device_token(CLIENT_ID, &authorization.device_code).await? {
             DeviceTokenOutcome::Granted(grant) => return finish_grant(server, grant).await,
             DeviceTokenOutcome::Pending => {}
             DeviceTokenOutcome::SlowDown => interval = interval.saturating_add(5),
-            DeviceTokenOutcome::Denied => {
-                return Err("sign-in was denied".into());
-            }
+            DeviceTokenOutcome::Denied => return Err("sign-in was denied".into()),
             DeviceTokenOutcome::Expired => {
                 return Err("the device code expired; run `mttx auth login --device` again".into());
             }
         }
     }
 }
-
 pub async fn sign_in(server: &str, device: bool) -> Result<StoredCredential, Error> {
-    if device {
-        sign_in_device(server).await
-    } else {
-        sign_in_loopback(server).await
-    }
+    if device { sign_in_device(server).await } else { sign_in_loopback(server).await }
 }

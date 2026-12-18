@@ -1,89 +1,48 @@
-//! Parsed configuration nodes with source spans.
-//!
-//! YAML and JSON both go through saphyr and become this small owned tree. Every
-//! node remembers the file and byte range it came from so later stages can
-//! merge, resolve tags and report diagnostics without caring about the syntax.
-
-use std::path::{Path, PathBuf};
-
+use crate::diagnostic::{Diagnostic, Position, Span};
 use saphyr::{LoadableYamlNode, MarkedYamlOwned, ScalarOwned, YamlDataOwned};
 use serde_json::Value;
-
-use crate::diagnostic::{Diagnostic, Position, Span};
-
-/// A node in the span-carrying configuration tree.
+use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// The node's value.
     pub kind: NodeKind,
-    /// Where the node was written.
     pub span: Span,
 }
-
-/// A mapping entry, remembering the span of the key as well as the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapEntry {
-    /// The key text.
     pub key: String,
-    /// Where the key was written.
     pub key_span: Span,
-    /// The value.
     pub value: Node,
 }
-
-/// The value of a configuration node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
-    /// YAML null / JSON null.
     Null,
-    /// A boolean.
     Bool(bool),
-    /// A signed integer.
     Int(i64),
-    /// An unsigned integer generated while resolving assets.
     Uint(u64),
-    /// A floating-point number.
     Float(f64),
-    /// A string.
     String(String),
-    /// A sequence.
     Seq(Vec<Node>),
-    /// A mapping with insertion order preserved.
     Map(Vec<MapEntry>),
-    /// A YAML tag `!Name` applied to a node.
-    Tagged {
-        /// Tag text including the leading `!`, e.g. `!Secret`.
-        tag: String,
-        /// The tagged value.
-        value: Box<Node>,
-    },
+    Tagged { tag: String, value: Box<Node> },
 }
-
 impl Node {
-    /// Construct a node.
     pub fn new(kind: NodeKind, span: Span) -> Self {
         Self { kind, span }
     }
-
-    /// The string value, if this node is a plain string.
+    pub fn null(span: &Span) -> Self {
+        Self::new(NodeKind::Null, span.clone())
+    }
     pub fn as_string(&self) -> Option<&str> {
         match &self.kind {
             NodeKind::String(value) => Some(value),
             _ => None,
         }
     }
-
-    /// Whether two nodes came from the exact same place in the same file.
-    ///
-    /// A file reached twice through different `extends` branches yields nodes
-    /// with identical spans; they represent one definition and are merged once.
     pub fn same_origin(&self, other: &Node) -> bool {
         self.span.file == other.span.file
             && self.span.start.offset == other.span.start.offset
             && self.span.end.offset == other.span.end.offset
     }
-
-    /// Convert the node into a JSON value for schema validation.
     pub fn to_json(&self, diagnostics: &mut Vec<Diagnostic>) -> Option<Value> {
         match &self.kind {
             NodeKind::Null => Some(Value::Null),
@@ -103,10 +62,10 @@ impl Node {
             },
             NodeKind::String(value) => Some(Value::String(value.clone())),
             NodeKind::Seq(items) => {
-                let mut values = Vec::with_capacity(items.len());
-                for item in items {
-                    values.push(item.to_json(diagnostics)?);
-                }
+                let values = items
+                    .iter()
+                    .map(|item| item.to_json(diagnostics))
+                    .collect::<Option<Vec<_>>>()?;
                 Some(Value::Array(values))
             }
             NodeKind::Map(entries) => {
@@ -121,75 +80,73 @@ impl Node {
         }
     }
 }
-
-/// Line and column lookup for one source file.
-pub(crate) struct LineIndex {
+struct SourceMap<'a> {
+    file: &'a Path,
+    source: &'a str,
     line_starts: Vec<usize>,
+    char_offsets: Vec<usize>,
 }
-
-impl LineIndex {
-    pub(crate) fn new(source: &str) -> Self {
+impl<'a> SourceMap<'a> {
+    fn new(file: &'a Path, source: &'a str) -> Self {
         let mut line_starts = vec![0];
         for (index, byte) in source.bytes().enumerate() {
             if byte == b'\n' {
                 line_starts.push(index + 1);
             }
         }
-        Self { line_starts }
+        let mut char_offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
+        char_offsets.push(source.len());
+        Self {
+            file,
+            source,
+            line_starts,
+            char_offsets,
+        }
     }
-
-    pub(crate) fn position(&self, source: &str, offset: usize) -> Position {
-        let offset = offset.min(source.len());
+    fn position(&self, offset: usize) -> Position {
+        let offset = offset.min(self.source.len());
         let line_index = match self.line_starts.binary_search(&offset) {
             Ok(index) => index,
             Err(index) => index.saturating_sub(1),
         };
         let line_start = self.line_starts[line_index];
-        let column = source[line_start..offset].chars().count() + 1;
+        let column = self.source[line_start..offset].chars().count() + 1;
         Position::new(offset, line_index + 1, column)
     }
-
-    pub(crate) fn span(&self, source: &str, file: &Path, start: usize, end: usize) -> Span {
-        let start = start.min(source.len());
-        let end = end.max(start).min(source.len());
-        Span::new(
-            file,
-            self.position(source, start),
-            self.position(source, end),
-        )
+    fn span_bytes(&self, start: usize, end: usize) -> Span {
+        let start = start.min(self.source.len());
+        let end = end.max(start).min(self.source.len());
+        Span::new(self.file, self.position(start), self.position(end))
+    }
+    fn span_chars(&self, start: usize, end: usize) -> Span {
+        let max = self.char_offsets.len().saturating_sub(1);
+        let start = start.min(max);
+        let end = end.min(max).max(start);
+        self.span_bytes(self.char_offsets[start], self.char_offsets[end])
+    }
+    fn span_char_at(&self, index: usize) -> Span {
+        let max = self.char_offsets.len().saturating_sub(1);
+        let index = index.min(max);
+        self.span_chars(index, index + 1)
     }
 }
-
-/// Parse a YAML or JSON document into the span-carrying node tree.
-///
-/// JSON is a subset of YAML's flow syntax, so one parser handles both. The
-/// file extension is used by the caller only to choose how files are treated;
-/// both forms produce the same tags: YAML `!Tag` nodes and the reserved
-/// single-key objects `{"$tag": ...}`.
 pub(crate) fn parse_document(
     file: &Path,
     source: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Node> {
+    let map = SourceMap::new(file, source);
     let documents = match MarkedYamlOwned::load_from_str(source) {
         Ok(documents) => documents,
         Err(error) => {
-            let line_index = LineIndex::new(source);
-            let char_to_byte = char_offsets(source);
-            let marker = error.marker();
-            let start_char = marker.index().min(char_to_byte.len().saturating_sub(1));
-            let start = char_to_byte[start_char];
-            let end_char = (start_char + 1).min(char_to_byte.len().saturating_sub(1));
-            let end = char_to_byte[end_char].max(start);
             diagnostics.push(Diagnostic::new(
                 "parse",
                 error.info().to_owned(),
-                line_index.span(source, file, start, end),
+                map.span_char_at(error.marker().index()),
             ));
             return None;
         }
     };
-
     if documents.is_empty() {
         diagnostics.push(Diagnostic::new(
             "parse",
@@ -198,55 +155,27 @@ pub(crate) fn parse_document(
         ));
         return None;
     }
-
     if documents.len() > 1 {
-        let line_index = LineIndex::new(source);
-        let char_to_byte = char_offsets(source);
-        let marker = documents[1].span.start;
-        let index = marker.index().min(char_to_byte.len().saturating_sub(1));
-        let start = char_to_byte[index];
+        let index = documents[1].span.start.index();
         diagnostics.push(Diagnostic::new(
             "parse",
             "expected a single YAML document, found multiple documents",
-            line_index.span(source, file, start, start),
+            map.span_chars(index, index),
         ));
         return None;
     }
-
-    let mut converter = Converter {
-        file: file.to_path_buf(),
-        source,
-        line_index: LineIndex::new(source),
-        char_to_byte: char_offsets(source),
-        diagnostics,
-    };
+    let mut converter = Converter { map, diagnostics };
     Some(converter.convert(&documents[0]))
 }
-
-fn char_offsets(source: &str) -> Vec<usize> {
-    let mut offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
-    offsets.push(source.len());
-    offsets
+struct Converter<'a, 'b> {
+    map: SourceMap<'a>,
+    diagnostics: &'b mut Vec<Diagnostic>,
 }
-
-struct Converter<'a> {
-    file: PathBuf,
-    source: &'a str,
-    line_index: LineIndex,
-    char_to_byte: Vec<usize>,
-    diagnostics: &'a mut Vec<Diagnostic>,
-}
-
-impl Converter<'_> {
+impl Converter<'_, '_> {
     fn span(&self, start_marker: saphyr::Marker, end_marker: saphyr::Marker) -> Span {
-        let max_index = self.char_to_byte.len().saturating_sub(1);
-        let start_index = start_marker.index().min(max_index);
-        let end_index = end_marker.index().min(max_index);
-        let start = self.char_to_byte[start_index];
-        let end = self.char_to_byte[end_index].max(start);
-        self.line_index.span(self.source, &self.file, start, end)
+        self.map
+            .span_chars(start_marker.index(), end_marker.index())
     }
-
     fn convert(&mut self, node: &MarkedYamlOwned) -> Node {
         let span = self.span(node.span.start, node.span.end);
         let kind = match &node.data {

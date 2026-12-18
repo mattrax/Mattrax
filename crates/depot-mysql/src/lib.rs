@@ -1,14 +1,13 @@
 //! MySQL backend for the shared SQL depot.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use mttx_depot::Error;
 use mttx_depot_sql::SqlDatabase;
 use mttx_depot_sql::query::Param;
 use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlPoolOptions};
-use sqlx::{Arguments as _, Connection as _, Database, Pool};
+use sqlx::{Connection as _, Database, Pool};
 
 const MIGRATIONS: &[(i64, &'static str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
@@ -30,19 +29,7 @@ impl SqlDatabase for MysqlBackend {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin";
 
     fn arguments(params: &[Param]) -> Result<<MySql as Database>::Arguments, sqlx::Error> {
-        let mut args = <MySql as Database>::Arguments::default();
-        for param in params {
-            let result = match param {
-                Param::Text(value) => args.add(value.as_str()),
-                Param::OptText(value) => args.add(value.as_deref()),
-                Param::Int(value) => args.add(*value),
-                Param::OptInt(value) => args.add(*value),
-                Param::Bytes(value) => args.add(value.as_slice()),
-                Param::OptBytes(value) => args.add(value.as_deref()),
-            };
-            result.map_err(sqlx::Error::Encode)?;
-        }
-        Ok(args)
+        mttx_depot_sql::encode_arguments!(<MySql as Database>::Arguments, params)
     }
 
     fn lock_clause() -> &'static str {
@@ -70,8 +57,8 @@ impl SqlDatabase for MysqlBackend {
         format!("ON DUPLICATE KEY UPDATE {noop_col} = VALUES({noop_col})")
     }
 
-    fn connect(url: &str) -> Pin<Box<dyn Future<Output = Result<Pool<MySql>, Error>> + Send + '_>> {
-        Box::pin(async move {
+    fn connect(url: &str) -> impl Future<Output = Result<Pool<MySql>, Error>> + Send {
+        async move {
             const OP: &str = "connect to MySQL depot";
             let options = url
                 .parse::<MySqlConnectOptions>()
@@ -93,7 +80,7 @@ impl SqlDatabase for MysqlBackend {
                 .connect_with(options)
                 .await
                 .map_err(|error| Error::backend(OP, error))
-        })
+        }
     }
 }
 

@@ -1,119 +1,37 @@
 import type { ComponentProps, JSX } from "@solidjs/web";
 import { splitProps } from "./lib/solid";
 import {
-  Dialog as DialogPrimitive,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent as DialogContentPrimitive,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
+  Dialog as DialogPrimitive, DialogBackdrop, DialogClose, DialogContent as DialogContentPrimitive,
+  DialogDescription, DialogTitle, DialogTrigger,
 } from "@ui-sdk/solid/dialog";
 import { cn } from "./lib/cn";
-import { X } from "./icons";
-
-/** A side panel that keeps the page in view, built on the same dialog behaviour. */
-function Sheet(props: ComponentProps<typeof DialogPrimitive> & { children?: JSX.Element }) {
-  return <DialogPrimitive {...props} />;
-}
-
-function SheetTrigger(props: ComponentProps<typeof DialogTrigger>) {
-  return <DialogTrigger {...props} />;
-}
-
-function SheetContent(
-  props: ComponentProps<typeof DialogContentPrimitive> & {
-    class?: string;
-    children?: JSX.Element;
-    showCloseButton?: boolean;
-    side?: "right" | "left";
-  },
-) {
+import { classed, divSlot } from "./lib/slot";
+import { backdropClass, OverlayCloseButton } from "./dialog";
+const Sheet = DialogPrimitive;
+const SheetTrigger = DialogTrigger;
+const SheetClose = DialogClose;
+function SheetContent(props: ComponentProps<typeof DialogContentPrimitive> & {
+  class?: string; children?: JSX.Element; showCloseButton?: boolean; side?: "right" | "left";
+}) {
   const [local, others] = splitProps(props, ["class", "children", "showCloseButton", "side"]);
-
   return (
     <>
-      <DialogBackdrop
-        class={cn(
-          "fixed inset-0 z-50 bg-scrim backdrop-blur-xs transition-opacity duration-150 ease-out",
-          "data-[starting-style]:opacity-0 data-[ending-style]:opacity-0",
-        )}
-      />
+      <DialogBackdrop class={backdropClass} />
       <DialogContentPrimitive
         class={cn(
           "fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col gap-5 overflow-y-auto border-l border-border bg-background p-5 shadow-panel outline-none",
-          "transition-transform duration-200 ease-in-out data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full",
-          local.class,
-        )}
-        {...others}
-      >
+          "transition-transform duration-200 ease-in-out data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full", local.class)}
+        {...others}>
         {local.children}
-        {local.showCloseButton === false ? null : (
-          <DialogClose
-            aria-label="Close"
-            class="absolute right-4 top-4 flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30"
-          >
-            <X class="size-4" />
-          </DialogClose>
-        )}
+        {local.showCloseButton === false ? null : <OverlayCloseButton class="right-4 top-4" />}
       </DialogContentPrimitive>
     </>
   );
 }
-
-function SheetHeader(props: Omit<ComponentProps<"div">, "style">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return <div class={cn("grid gap-1 pr-8", local.class)} {...others} />;
-}
-
-function SheetFooter(props: Omit<ComponentProps<"div">, "style">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      class={cn(
-        "mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4",
-        local.class,
-      )}
-      {...others}
-    />
-  );
-}
-
-function SheetTitle(props: ComponentProps<typeof DialogTitle>) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <DialogTitle
-      class={cn("text-sm font-semibold leading-6 tracking-tight", local.class)}
-      {...others}
-    />
-  );
-}
-
-function SheetDescription(props: ComponentProps<typeof DialogDescription>) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <DialogDescription
-      class={cn("text-xs leading-5 text-muted-foreground", local.class)}
-      {...others}
-    />
-  );
-}
-
+const SheetHeader = divSlot(undefined, "grid gap-1 pr-8");
+const SheetFooter = divSlot(undefined, "mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4");
+const SheetTitle = classed(DialogTitle, "text-sm font-semibold leading-6 tracking-tight");
+const SheetDescription = classed(DialogDescription, "text-xs leading-5 text-muted-foreground");
 export {
-  Sheet,
-  SheetCloseButton as SheetClose,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
+  Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,
 };
-
-function SheetCloseButton(props: ComponentProps<typeof DialogClose>) {
-  return <DialogClose {...props} />;
-}

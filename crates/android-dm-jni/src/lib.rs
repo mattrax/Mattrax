@@ -1,16 +1,5 @@
-//! JNI bridge for the Android device management engine.
-//!
-//! Kotlin's `app.mattrax.android.Engine` forwards lifecycle calls, intents and OS
-//! events here. Rust calls the static `app.mattrax.android.PlatformBridge` methods
-//! from its own threads, caching the `JavaVM` and attaching worker threads as
-//! daemon threads through the `jni` crate.
-
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-
 use android_dm_engine::{
-    DeviceInfo, DpmCommand, DpmReleaseCommand, DpmResult, DpmScope, Engine, GeneratedKey,
+    DeviceInfo, DpmCommand, DpmReleaseCommand, DpmResult, Engine, GeneratedKey,
     GoogleAdapterRequest, GoogleAdapterResult, Intent, KeyBacking, ManagementRole, NetworkState,
     Notification, OsEvent, PackageInstallRequest, PackageInstallResult, Platform, PlatformError,
     ProvisioningRequest, ProvisioningResult, ScheduledWork, SigningAlgorithm,
@@ -21,22 +10,26 @@ use jni::signature::MethodSignature;
 use jni::strings::{JNIStr, JNIString};
 use jni::sys::{jint, jstring};
 use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
-use serde::Deserialize;
-
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 fn bridge_error(message: impl Into<String>) -> PlatformError {
     PlatformError::new("platform_bridge", message)
 }
-
 fn bridge_jni_error(error: JniError) -> PlatformError {
-    PlatformError::new("platform_bridge", error.to_string())
+    bridge_error(error.to_string())
 }
-
-/// The JavaVM and cached PlatformBridge class, used from engine threads.
+fn from_json<T: DeserializeOwned>(raw: &str) -> Result<T, PlatformError> {
+    serde_json::from_str(raw).map_err(|error| bridge_error(error.to_string()))
+}
+fn to_json(value: &impl Serialize) -> Result<String, PlatformError> {
+    serde_json::to_string(value).map_err(|error| bridge_error(error.to_string()))
+}
 struct JniPlatform {
     vm: JavaVM,
     class: Global<JClass<'static>>,
 }
-
 impl JniPlatform {
     fn new(env: &mut Env<'_>) -> Result<Arc<Self>, PlatformError> {
         let vm = env.get_java_vm().map_err(bridge_jni_error)?;
@@ -46,7 +39,6 @@ impl JniPlatform {
         let class = env.new_global_ref(class).map_err(bridge_jni_error)?;
         Ok(Arc::new(Self { vm, class }))
     }
-
     fn attach<T>(
         &self,
         callback: impl FnOnce(&mut Env<'_>) -> Result<T, PlatformError>,
@@ -61,30 +53,65 @@ impl JniPlatform {
             Err(error) => Err(bridge_jni_error(error)),
         }
     }
-
     fn read_string(env: &mut Env<'_>, value: JValueOwned) -> Result<String, PlatformError> {
         let object = value.l().map_err(bridge_jni_error)?;
-        let string = JString::cast_local(env, object).map_err(bridge_jni_error)?;
-        string.try_to_string(env).map_err(bridge_jni_error)
+        JString::cast_local(env, object)
+            .map_err(bridge_jni_error)?
+            .try_to_string(env)
+            .map_err(bridge_jni_error)
     }
-
-    fn call_no_arg(
-        &self,
-        method: &'static JNIStr,
-        signature: MethodSignature<'static, 'static>,
-    ) -> Result<String, PlatformError> {
+    fn call_no_arg(&self, method: &'static JNIStr) -> Result<String, PlatformError> {
         self.attach(|env| {
             let result = env
-                .call_static_method(&self.class, method, signature, &[])
+                .call_static_method(&self.class, method, jni_sig!("()Ljava/lang/String;"), &[])
                 .map_err(bridge_jni_error)?;
             Self::read_string(env, result)
         })
     }
-
+    fn call_args(
+        &self,
+        method: &'static JNIStr,
+        signature: MethodSignature<'static, 'static>,
+        args: &[&str],
+        read: bool,
+    ) -> Result<String, PlatformError> {
+        self.attach(|env| {
+            let strings = args
+                .iter()
+                .map(|arg| env.new_string(arg).map_err(bridge_jni_error))
+                .collect::<Result<Vec<_>, _>>()?;
+            let values = strings.iter().map(JValue::from).collect::<Vec<_>>();
+            let result = env
+                .call_static_method(&self.class, method, signature, &values)
+                .map_err(bridge_jni_error)?;
+            if read {
+                Self::read_string(env, result)
+            } else {
+                Ok(String::new())
+            }
+        })
+    }
+    fn call_one(&self, method: &'static JNIStr, arg: &str) -> Result<String, PlatformError> {
+        self.call_args(
+            method,
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[arg],
+            true,
+        )
+    }
+    fn call_void_one(&self, method: &'static JNIStr, arg: &str) -> Result<(), PlatformError> {
+        self.call_args(method, jni_sig!("(Ljava/lang/String;)V"), &[arg], false)?;
+        Ok(())
+    }
+    fn call_json<T: DeserializeOwned>(
+        &self,
+        argument: &impl Serialize,
+        method: &'static JNIStr,
+    ) -> Result<T, PlatformError> {
+        from_json(&self.call_one(method, &to_json(argument)?)?)
+    }
     fn call_action(&self, method: &'static JNIStr) -> Result<(), PlatformError> {
-        let raw = self.call_no_arg(method, jni_sig!("()Ljava/lang/String;"))?;
-        let parsed: ActionResult =
-            serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))?;
+        let parsed: ActionResult = from_json(&self.call_no_arg(method)?)?;
         if parsed.ok {
             Ok(())
         } else {
@@ -98,41 +125,9 @@ impl JniPlatform {
             ))
         }
     }
-
-    fn call_str_arg(
+    fn call_str_bool(
         &self,
         method: &'static JNIStr,
-        signature: MethodSignature<'static, 'static>,
-        argument: &str,
-    ) -> Result<String, PlatformError> {
-        self.attach(|env| {
-            let arg = env.new_string(argument).map_err(bridge_jni_error)?;
-            let result = env
-                .call_static_method(&self.class, method, signature, &[JValue::from(&arg)])
-                .map_err(bridge_jni_error)?;
-            Self::read_string(env, result)
-        })
-    }
-
-    fn call_void_str_arg(
-        &self,
-        method: &'static JNIStr,
-        signature: MethodSignature<'static, 'static>,
-        argument: &str,
-    ) -> Result<(), PlatformError> {
-        self.attach(|env| {
-            let arg = env.new_string(argument).map_err(bridge_jni_error)?;
-            let _ = env
-                .call_static_method(&self.class, method, signature, &[JValue::from(&arg)])
-                .map_err(bridge_jni_error)?;
-            Ok(())
-        })
-    }
-
-    fn call_str_bool_arg(
-        &self,
-        method: &'static JNIStr,
-        signature: MethodSignature<'static, 'static>,
         first: &str,
         second: bool,
     ) -> Result<String, PlatformError> {
@@ -142,62 +137,36 @@ impl JniPlatform {
                 .call_static_method(
                     &self.class,
                     method,
-                    signature,
+                    jni_sig!("(Ljava/lang/String;Z)Ljava/lang/String;"),
                     &[JValue::from(&arg), JValue::Bool(second)],
                 )
                 .map_err(bridge_jni_error)?;
             Self::read_string(env, result)
         })
     }
-
-    fn call_two_str_and_str(
-        &self,
-        method: &'static JNIStr,
-        signature: MethodSignature<'static, 'static>,
-        first: &str,
-        second: &str,
-        third: &str,
-    ) -> Result<String, PlatformError> {
-        self.attach(|env| {
-            let a = env.new_string(first).map_err(bridge_jni_error)?;
-            let b = env.new_string(second).map_err(bridge_jni_error)?;
-            let c = env.new_string(third).map_err(bridge_jni_error)?;
-            let result = env
-                .call_static_method(
-                    &self.class,
-                    method,
-                    signature,
-                    &[JValue::from(&a), JValue::from(&b), JValue::from(&c)],
-                )
-                .map_err(bridge_jni_error)?;
-            Self::read_string(env, result)
-        })
-    }
 }
-
 fn decode_b64(text: &str) -> Result<Vec<u8>, PlatformError> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
         .decode(text)
         .map_err(|error| bridge_error(format!("invalid base64 from PlatformBridge: {error}")))
 }
-
 fn encode_b64(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
-
+fn parse_backing(text: &str) -> Result<KeyBacking, PlatformError> {
+    KeyBacking::parse(text).ok_or_else(|| bridge_error("unknown key backing from PlatformBridge"))
+}
 #[derive(Deserialize)]
 struct GenerateResponse {
     public_key_der_b64: String,
     backing: String,
 }
-
 #[derive(Deserialize)]
 struct DnsResponse {
     records: Vec<String>,
 }
-
 #[derive(Deserialize)]
 struct ActionResult {
     ok: bool,
@@ -206,7 +175,6 @@ struct ActionResult {
     #[serde(default)]
     message: Option<String>,
 }
-
 #[async_trait::async_trait]
 impl Platform for JniPlatform {
     async fn keystore_generate(
@@ -214,218 +182,170 @@ impl Platform for JniPlatform {
         alias: &str,
         prefer_strongbox: bool,
     ) -> Result<GeneratedKey, PlatformError> {
-        let raw = self.call_str_bool_arg(
-            jni_str!("keystoreGenerate"),
-            jni_sig!("(Ljava/lang/String;Z)Ljava/lang/String;"),
-            alias,
-            prefer_strongbox,
-        )?;
-        let parsed: GenerateResponse =
-            serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))?;
-        let public_key_spki = decode_b64(&parsed.public_key_der_b64)?;
-        let backing = KeyBacking::parse(&parsed.backing)
-            .ok_or_else(|| bridge_error("unknown key backing from PlatformBridge"))?;
+        let raw = self.call_str_bool(jni_str!("keystoreGenerate"), alias, prefer_strongbox)?;
+        let parsed: GenerateResponse = from_json(&raw)?;
         Ok(GeneratedKey {
-            public_key_spki,
-            backing,
+            public_key_spki: decode_b64(&parsed.public_key_der_b64)?,
+            backing: parse_backing(&parsed.backing)?,
         })
     }
-
     async fn keystore_sign(
         &self,
         alias: &str,
         data: &[u8],
         algorithm: SigningAlgorithm,
     ) -> Result<Vec<u8>, PlatformError> {
-        let raw = self.call_two_str_and_str(
+        let raw = self.call_args(
             jni_str!("keystoreSign"),
             jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
-            alias,
-            &encode_b64(data),
-            algorithm.as_str(),
+            &[alias, &encode_b64(data), algorithm.as_str()],
+            true,
         )?;
         decode_b64(&raw)
     }
-
     async fn keystore_public_key(&self, alias: &str) -> Result<Vec<u8>, PlatformError> {
-        let raw = self.call_str_arg(
-            jni_str!("keystorePublicKey"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            alias,
-        )?;
-        decode_b64(&raw)
+        decode_b64(&self.call_one(jni_str!("keystorePublicKey"), alias)?)
     }
-
     async fn keystore_backing(&self, alias: &str) -> Result<KeyBacking, PlatformError> {
-        let raw = self.call_str_arg(
-            jni_str!("keystoreBacking"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            alias,
-        )?;
-        KeyBacking::parse(&raw)
-            .ok_or_else(|| bridge_error("unknown key backing from PlatformBridge"))
+        parse_backing(&self.call_one(jni_str!("keystoreBacking"), alias)?)
     }
-
     async fn keystore_delete(&self, alias: &str) -> Result<(), PlatformError> {
-        self.call_void_str_arg(
-            jni_str!("keystoreDelete"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            alias,
-        )
+        self.call_void_one(jni_str!("keystoreDelete"), alias)
     }
-
     async fn dpm_apply(&self, command: &DpmCommand) -> Result<DpmResult, PlatformError> {
-        let command_json =
-            serde_json::to_string(command).map_err(|error| bridge_error(error.to_string()))?;
-        let raw = self.call_str_arg(
-            jni_str!("dpmApply"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            &command_json,
-        )?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        self.call_json(command, jni_str!("dpmApply"))
     }
-
     async fn dpm_release(&self, command: &DpmReleaseCommand) -> Result<DpmResult, PlatformError> {
-        let command_json =
-            serde_json::to_string(command).map_err(|error| bridge_error(error.to_string()))?;
-        let raw = self.call_str_arg(
-            jni_str!("dpmRelease"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            &command_json,
-        )?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        self.call_json(command, jni_str!("dpmRelease"))
     }
-
     async fn management_role(&self) -> Result<ManagementRole, PlatformError> {
-        let raw = self.call_no_arg(jni_str!("managementRole"), jni_sig!("()Ljava/lang/String;"))?;
-        ManagementRole::parse(&raw)
+        ManagementRole::parse(&self.call_no_arg(jni_str!("managementRole"))?)
             .ok_or_else(|| bridge_error("unknown management role from PlatformBridge"))
     }
-
     async fn device_info(&self) -> Result<DeviceInfo, PlatformError> {
-        let raw = self.call_no_arg(jni_str!("deviceInfo"), jni_sig!("()Ljava/lang/String;"))?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        from_json(&self.call_no_arg(jni_str!("deviceInfo"))?)
     }
-
     async fn device_reboot(&self) -> Result<(), PlatformError> {
         self.call_action(jni_str!("deviceReboot"))
     }
-
     async fn device_lock(&self) -> Result<(), PlatformError> {
         self.call_action(jni_str!("deviceLock"))
     }
-
     async fn device_wipe(&self) -> Result<(), PlatformError> {
         self.call_action(jni_str!("deviceWipe"))
     }
-
     async fn schedule(&self, work: &ScheduledWork) -> Result<(), PlatformError> {
-        let work_json =
-            serde_json::to_string(work).map_err(|error| bridge_error(error.to_string()))?;
-        self.call_void_str_arg(
-            jni_str!("schedule"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &work_json,
-        )
+        self.call_void_one(jni_str!("schedule"), &to_json(work)?)
     }
-
     async fn notify(&self, notification: &Notification) -> Result<(), PlatformError> {
-        let notification_json =
-            serde_json::to_string(notification).map_err(|error| bridge_error(error.to_string()))?;
-        self.call_void_str_arg(
-            jni_str!("notify"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &notification_json,
-        )
+        self.call_void_one(jni_str!("notify"), &to_json(notification)?)
     }
-
     async fn dns_lookup(&self, name: &str) -> Result<Vec<String>, PlatformError> {
-        let raw = self.call_str_arg(
-            jni_str!("dnsLookup"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            name,
-        )?;
-        let parsed: DnsResponse =
-            serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))?;
-        Ok(parsed.records)
+        let raw = self.call_one(jni_str!("dnsLookup"), name)?;
+        Ok(from_json::<DnsResponse>(&raw)?.records)
     }
-
     async fn network_state(&self) -> Result<NetworkState, PlatformError> {
-        let raw = self.call_no_arg(jni_str!("networkState"), jni_sig!("()Ljava/lang/String;"))?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        from_json(&self.call_no_arg(jni_str!("networkState"))?)
     }
-
     async fn start_provisioning(
         &self,
         request: &ProvisioningRequest,
     ) -> Result<ProvisioningResult, PlatformError> {
-        let request_json =
-            serde_json::to_string(request).map_err(|error| bridge_error(error.to_string()))?;
-        let raw = self.call_str_arg(
-            jni_str!("startProvisioning"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            &request_json,
-        )?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        self.call_json(request, jni_str!("startProvisioning"))
     }
-
     async fn google_adapter(
         &self,
         request: &GoogleAdapterRequest,
     ) -> Result<GoogleAdapterResult, PlatformError> {
-        let request_json =
-            serde_json::to_string(request).map_err(|error| bridge_error(error.to_string()))?;
-        let raw = self.call_str_arg(
-            jni_str!("googleAdapter"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            &request_json,
-        )?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        self.call_json(request, jni_str!("googleAdapter"))
     }
-
     async fn install_package(
         &self,
         request: &PackageInstallRequest,
     ) -> Result<PackageInstallResult, PlatformError> {
-        let request_json =
-            serde_json::to_string(request).map_err(|error| bridge_error(error.to_string()))?;
-        let raw = self.call_str_arg(
-            jni_str!("installPackage"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-            &request_json,
-        )?;
-        serde_json::from_str(&raw).map_err(|error| bridge_error(error.to_string()))
+        self.call_json(request, jni_str!("installPackage"))
     }
 }
-
 static ENGINE: OnceLock<Mutex<Option<Engine>>> = OnceLock::new();
-
 fn engine_slot() -> &'static Mutex<Option<Engine>> {
     ENGINE.get_or_init(|| Mutex::new(None))
 }
-
 fn current_engine() -> Option<Engine> {
     engine_slot().lock().ok().and_then(|guard| guard.clone())
 }
-
 fn throw_java(env: &mut Env<'_>, class: &JNIStr, message: &str) {
     let _ = env.throw_new(class, JNIString::new(message));
 }
-
+fn throw_runtime(env: &mut Env<'_>, message: impl std::fmt::Display) {
+    throw_java(
+        env,
+        jni_str!("java/lang/RuntimeException"),
+        &message.to_string(),
+    );
+}
+fn throw_illegal(env: &mut Env<'_>, message: impl std::fmt::Display) {
+    throw_java(
+        env,
+        jni_str!("java/lang/IllegalArgumentException"),
+        &message.to_string(),
+    );
+}
 fn java_string(env: &mut Env<'_>, value: &str) -> jstring {
     match JString::from_str(env, value) {
         Ok(string) => string.into_raw(),
         Err(error) => {
-            throw_java(
-                env,
-                jni_str!("java/lang/RuntimeException"),
-                &error.to_string(),
-            );
+            throw_runtime(env, error);
             std::ptr::null_mut()
         }
     }
 }
-
+fn read_arg(env: &mut Env<'_>, value: JString<'_>) -> Option<String> {
+    match value.try_to_string(env) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            throw_illegal(env, error);
+            None
+        }
+    }
+}
+fn parse_arg<T: DeserializeOwned>(env: &mut Env<'_>, raw: &str) -> Option<T> {
+    match serde_json::from_str(raw) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            throw_illegal(env, error);
+            None
+        }
+    }
+}
+fn snapshot_json(env: &mut Env<'_>, snapshot: &android_dm_engine::Snapshot) -> jstring {
+    match serde_json::to_string(snapshot) {
+        Ok(json) => java_string(env, &json),
+        Err(error) => {
+            throw_runtime(env, error);
+            std::ptr::null_mut()
+        }
+    }
+}
+fn require_engine(env: &mut Env<'_>) -> Option<Engine> {
+    let engine = current_engine();
+    if engine.is_none() {
+        throw_java(
+            env,
+            jni_str!("java/lang/IllegalStateException"),
+            "engine is not started",
+        );
+    }
+    engine
+}
+fn status_result(env: &mut Env<'_>, result: Result<(), String>) -> jni::errors::Result<jint> {
+    match result {
+        Ok(()) => Ok(0),
+        Err(error) => {
+            throw_runtime(env, error);
+            Ok(-1)
+        }
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeStart<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -434,68 +354,25 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeStart<'caller>(
 ) -> jint {
     unowned_env
         .with_env(|env| -> jni::errors::Result<jint> {
-            let data_dir: String = match data_dir.try_to_string(env) {
-                Ok(value) => value,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/IllegalArgumentException"),
-                        &error.to_string(),
-                    );
-                    return Ok(-1);
-                }
-            };
-            let platform = match JniPlatform::new(env) {
-                Ok(platform) => platform,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    return Ok(-1);
-                }
-            };
-            let engine = match Engine::new(PathBuf::from(data_dir), platform) {
-                Ok(engine) => engine,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    return Ok(-1);
-                }
-            };
-            if let Err(error) = engine.start() {
-                throw_java(
-                    env,
-                    jni_str!("java/lang/RuntimeException"),
-                    &error.to_string(),
-                );
+            let Some(data_dir) = read_arg(env, data_dir) else {
                 return Ok(-1);
-            }
-            match engine_slot().lock() {
-                Ok(mut slot) => {
-                    if let Some(previous) = slot.take() {
-                        let _ = previous.stop();
-                    }
-                    *slot = Some(engine);
-                    Ok(0)
+            };
+            let result = (|| {
+                let platform = JniPlatform::new(env).map_err(|error| error.to_string())?;
+                let engine = Engine::new(PathBuf::from(data_dir), platform)
+                    .map_err(|error| error.to_string())?;
+                engine.start().map_err(|error| error.to_string())?;
+                let mut slot = engine_slot().lock().map_err(|error| error.to_string())?;
+                if let Some(previous) = slot.take() {
+                    let _ = previous.stop();
                 }
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    Ok(-1)
-                }
-            }
+                *slot = Some(engine);
+                Ok(())
+            })();
+            status_result(env, result)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeStop<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -503,31 +380,17 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeStop<'caller>(
 ) -> jint {
     unowned_env
         .with_env(|env| -> jni::errors::Result<jint> {
-            let result = match engine_slot().lock() {
-                Ok(mut slot) => match slot.take() {
-                    Some(engine) => engine.stop(),
+            let result = (|| {
+                let mut slot = engine_slot().lock().map_err(|error| error.to_string())?;
+                match slot.take() {
+                    Some(engine) => engine.stop().map_err(|error| error.to_string()),
                     None => Ok(()),
-                },
-                Err(error) => Err(android_dm_engine::EngineError::new(
-                    "engine_lock",
-                    error.to_string(),
-                )),
-            };
-            match result {
-                Ok(()) => Ok(0),
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    Ok(-1)
                 }
-            }
+            })();
+            status_result(env, result)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeSubmitIntent<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -536,53 +399,19 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeSubmitIntent<'calle
 ) -> jstring {
     unowned_env
         .with_env(|env| -> jni::errors::Result<jstring> {
-            let intent_json: String = match intent_json.try_to_string(env) {
-                Ok(value) => value,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/IllegalArgumentException"),
-                        &error.to_string(),
-                    );
-                    return Ok(std::ptr::null_mut());
-                }
-            };
-            let intent: Intent = match serde_json::from_str(&intent_json) {
-                Ok(intent) => intent,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/IllegalArgumentException"),
-                        &error.to_string(),
-                    );
-                    return Ok(std::ptr::null_mut());
-                }
-            };
-            let Some(engine) = current_engine() else {
-                throw_java(
-                    env,
-                    jni_str!("java/lang/IllegalStateException"),
-                    "engine is not started",
-                );
+            let Some(intent_json) = read_arg(env, intent_json) else {
                 return Ok(std::ptr::null_mut());
             };
-            let snapshot = engine.submit_intent(intent);
-            let json = match serde_json::to_string(&snapshot) {
-                Ok(json) => json,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    return Ok(std::ptr::null_mut());
-                }
+            let Some(intent): Option<Intent> = parse_arg(env, &intent_json) else {
+                return Ok(std::ptr::null_mut());
             };
-            Ok(java_string(env, &json))
+            let Some(engine) = require_engine(env) else {
+                return Ok(std::ptr::null_mut());
+            };
+            Ok(snapshot_json(env, &engine.submit_intent(intent)))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeSnapshot<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -593,22 +422,10 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeSnapshot<'caller>(
             let snapshot = current_engine()
                 .map(|engine| engine.snapshot())
                 .unwrap_or_default();
-            let json = match serde_json::to_string(&snapshot) {
-                Ok(json) => json,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/RuntimeException"),
-                        &error.to_string(),
-                    );
-                    return Ok(std::ptr::null_mut());
-                }
-            };
-            Ok(java_string(env, &json))
+            Ok(snapshot_json(env, &snapshot))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeOnEvent<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -617,45 +434,17 @@ pub extern "system" fn Java_app_mattrax_android_Engine_nativeOnEvent<'caller>(
 ) -> jint {
     unowned_env
         .with_env(|env| -> jni::errors::Result<jint> {
-            let event_json: String = match event_json.try_to_string(env) {
-                Ok(value) => value,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/IllegalArgumentException"),
-                        &error.to_string(),
-                    );
-                    return Ok(-1);
-                }
+            let Some(event_json) = read_arg(env, event_json) else {
+                return Ok(-1);
             };
-            let event: OsEvent = match serde_json::from_str(&event_json) {
-                Ok(event) => event,
-                Err(error) => {
-                    throw_java(
-                        env,
-                        jni_str!("java/lang/IllegalArgumentException"),
-                        &error.to_string(),
-                    );
-                    return Ok(-1);
-                }
+            let Some(event): Option<OsEvent> = parse_arg(env, &event_json) else {
+                return Ok(-1);
             };
-            let Some(engine) = current_engine() else {
-                throw_java(
-                    env,
-                    jni_str!("java/lang/IllegalStateException"),
-                    "engine is not started",
-                );
+            let Some(engine) = require_engine(env) else {
                 return Ok(-1);
             };
             let _ = engine.on_event(event);
             Ok(0)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-// Keep the crate's direct serde_json/serde imports honest for type checks.
-#[allow(dead_code)]
-fn _json_types(value: &BTreeMap<String, serde_json::Value>) -> DpmScope {
-    let _ = value;
-    DpmScope::Device
 }

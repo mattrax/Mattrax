@@ -28,8 +28,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     // The depot applies the restore window itself, so it gets the current
     // time rather than a cutoff.
     let tenants = match state.depot.tenant_claim_purge(now, CLAIM_LIMIT).await {
-        Ok(tenants) => tenants,
-        Err(error) => {
+        Ok(tenants) => tenants, Err(error) => {
             eprintln!("purge: could not claim tenants: {error}");
             return;
         }

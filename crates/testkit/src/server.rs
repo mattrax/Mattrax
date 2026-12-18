@@ -163,6 +163,29 @@ pub struct TestTenant {
     pub token: String,
 }
 
+impl TestTenant {
+    /// A GET to `server` authorised as this tenant's owner.
+    pub fn get<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
+        server.get(path).bearer(&self.token)
+    }
+
+    pub fn post<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
+        server.post(path).bearer(&self.token)
+    }
+
+    pub fn put<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
+        server.put(path).bearer(&self.token)
+    }
+
+    pub fn patch<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
+        server.patch(path).bearer(&self.token)
+    }
+
+    pub fn delete<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
+        server.delete(path).bearer(&self.token)
+    }
+}
+
 impl TestServer {
     pub async fn new() -> Self {
         Self::builder().build().await

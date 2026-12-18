@@ -1,86 +1,56 @@
-//! Following `extends`, resolving tags and validating the schema.
-
-use std::collections::HashMap;
-
+use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
+use crate::node::{MapEntry, Node, NodeKind, parse_document};
 use base64::Engine as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-
+use mttx_config_schema::{AssetFile, ResolvedConfig};
 use mttx_domain::{SecretInfo, SecretName, SecretRef, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
-
-use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
-use mttx_config_schema::{AssetFile, ResolvedConfig};
-
-use crate::node::{MapEntry, Node, NodeKind, parse_document};
-
-/// A secret reference found while resolving, with the location it appeared at.
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretRefSite {
-    /// The referenced secret version.
     pub reference: SecretRef,
-    /// Where the reference was written.
     pub span: Span,
 }
-
 impl SecretRefSite {
-    /// The referenced secret's name.
     pub fn name(&self) -> &SecretName {
         &self.reference.name
     }
-
-    /// The referenced secret's version.
     pub fn version(&self) -> u32 {
         self.reference.version
     }
 }
-
-/// Where an asset came from on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetPath {
     pub path: PathBuf,
     pub file: AssetFile,
 }
-
-/// A successfully resolved configuration and the facts discovered on the way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
-    /// The validated configuration document.
     pub config: ResolvedConfig,
-    /// Every secret reference in the document, in source order.
     pub secret_refs: Vec<SecretRefSite>,
-    /// Unique binary assets referenced by the document.
     pub assets: Vec<AssetFile>,
-    /// Local source paths for the assets, keyed by content hash.
     pub asset_paths: Vec<AssetPath>,
-    /// All files consulted during resolution, for rendering diagnostics later.
     pub sources: Vec<SourceFile>,
-    /// Non-blocking warnings discovered while resolving.
     pub warnings: Vec<Diagnostic>,
 }
-
 impl Resolved {
-    /// Check every secret reference against the secrets the server knows about.
-    ///
-    /// A reference must point at the latest live version of an existing secret.
     pub fn check_secrets(&self, known: &[SecretInfo]) -> Diagnostics {
         let mut diagnostics = Vec::new();
         for site in &self.secret_refs {
+            let name = &site.reference.name;
             let Some(info) = known
                 .iter()
-                .find(|info| info.name == site.reference.name && info.deleted_at.is_none())
+                .find(|info| &info.name == name && info.deleted_at.is_none())
             else {
                 diagnostics.push(
                     Diagnostic::new(
                         "missing-secret",
-                        format!("secret `{}` does not exist", site.reference.name),
+                        format!("secret `{name}` does not exist"),
                         site.span.clone(),
                     )
-                    .with_help(format!(
-                        "create it with `mttx secret create {}`",
-                        site.reference.name
-                    )),
+                    .with_help(format!("create it with `mttx secret create {name}`")),
                 );
                 continue;
             };
@@ -89,14 +59,14 @@ impl Resolved {
                     Diagnostic::new(
                         "stale-secret",
                         format!(
-                            "secret `{}` is referenced at version {}, but the latest live version is {}",
-                            site.reference.name, site.reference.version, info.latest_version
+                            "secret `{name}` is referenced at version {}, but the latest live version is {}",
+                            site.reference.version, info.latest_version
                         ),
                         site.span.clone(),
                     )
                     .with_help(format!(
-                        "update the reference to `!Secret {}@{}`",
-                        site.reference.name, info.latest_version
+                        "update the reference to `!Secret {name}@{}`",
+                        info.latest_version
                     )),
                 );
             }
@@ -104,8 +74,6 @@ impl Resolved {
         Diagnostics::from_parts(diagnostics, self.sources.clone())
     }
 }
-
-/// Resolve and validate a configuration file and everything it extends or references.
 pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
     let path = path.as_ref();
     let mut resolver = Resolver {
@@ -119,129 +87,85 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
         asset_paths: Vec::new(),
         root_path: path.to_path_buf(),
     };
-
-    let merged = resolver.resolve_file(path, None);
-    let mut config = None;
-
-    if let Some(root) = merged {
+    if let Some(root) = resolver.resolve_file(path, None) {
         let mut path_stack = Vec::new();
-        let mut resolved_node = resolver.resolve_tags(root, &mut path_stack);
-        resolver.expand_policies(&mut resolved_node);
-
-        let mut conversion_diagnostics = Vec::new();
-        if let Some(value) = resolved_node.to_json(&mut conversion_diagnostics) {
-            resolver.diagnostics.extend(conversion_diagnostics);
-            match deserialize_config(value) {
-                Ok(parsed) => {
-                    config = Some(parsed);
-                }
-                Err(error) => {
-                    let path = error.path().clone();
-                    let inner_message = error.inner().to_string();
-                    let message = error.to_string();
-                    let span = find_error_span(&resolved_node, &path, &inner_message)
-                        .unwrap_or_else(|| resolved_node.span.clone());
-                    resolver
-                        .diagnostics
-                        .push(Diagnostic::new("schema", message, span));
-                }
+        let mut node = resolver.resolve_tags(root, &mut path_stack);
+        resolver.expand_policies(&mut node);
+        let mut conversion = Vec::new();
+        if let Some(value) = node.to_json(&mut conversion) {
+            resolver.diagnostics.extend(conversion);
+            if let Some(config) = resolver.deserialize(value, &node)
+                && resolver.diagnostics.is_empty()
+            {
+                return Ok(Resolved {
+                    config,
+                    secret_refs: resolver.secret_refs,
+                    assets: resolver.assets,
+                    asset_paths: resolver.asset_paths,
+                    sources: resolver.sources,
+                    warnings: resolver.warnings,
+                });
             }
         } else {
-            resolver.diagnostics.extend(conversion_diagnostics);
-        }
-
-        if resolver.diagnostics.is_empty()
-            && let Some(config) = config
-        {
-            return Ok(Resolved {
-                config,
-                secret_refs: resolver.secret_refs,
-                assets: resolver.assets,
-                asset_paths: resolver.asset_paths,
-                sources: resolver.sources,
-                warnings: resolver.warnings,
-            });
+            resolver.diagnostics.extend(conversion);
         }
     }
-
     Err(Diagnostics::from_parts(
         resolver.diagnostics,
         resolver.sources,
     ))
 }
-
 fn deserialize_config(
     value: Value,
 ) -> Result<ResolvedConfig, serde_path_to_error::Error<serde_json::Error>> {
-    let deserializer = value.into_deserializer();
-    serde_path_to_error::deserialize(deserializer)
+    serde_path_to_error::deserialize(value.into_deserializer())
 }
-
-fn find_error_span(
-    root: &Node,
-    path: &serde_path_to_error::Path,
-    inner_message: &str,
-) -> Option<Span> {
+fn find_error_span(root: &Node, path: &serde_path_to_error::Path, inner: &str) -> Option<Span> {
     let mut current = root;
-    let mut last_span = root.span.clone();
-
+    let mut last = root.span.clone();
     for segment in path {
         match segment {
             serde_path_to_error::Segment::Seq { index } => {
-                if let NodeKind::Seq(items) = &current.kind {
-                    if let Some(item) = items.get(*index) {
-                        current = item;
-                        last_span = item.span.clone();
-                    } else {
-                        break;
-                    }
-                } else {
+                let NodeKind::Seq(items) = &current.kind else {
                     break;
-                }
+                };
+                let Some(item) = items.get(*index) else {
+                    break;
+                };
+                current = item;
+                last = item.span.clone();
             }
             serde_path_to_error::Segment::Map { key } => {
-                if let NodeKind::Map(entries) = &current.kind {
-                    let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
-                        break;
-                    };
-                    // Remember the key as a fallback so "unknown field" errors
-                    // can point at the key itself.
-                    let key_span = entry.key_span.clone();
-                    current = &entry.value;
-                    last_span = entry.value.span.clone();
-                    if inner_message.contains("unknown field") && inner_message.contains(key) {
-                        return Some(key_span);
-                    }
-                } else {
+                let NodeKind::Map(entries) = &current.kind else {
                     break;
+                };
+                let Some(entry) = entries.iter().find(|entry| &entry.key == key) else {
+                    break;
+                };
+                current = &entry.value;
+                if inner.contains("unknown field") && inner.contains(key) {
+                    return Some(entry.key_span.clone());
                 }
+                last = entry.value.span.clone();
             }
-            serde_path_to_error::Segment::Enum { .. } | serde_path_to_error::Segment::Unknown => {}
+            _ => {}
         }
     }
-
-    if let Some(field) = backticked_field(inner_message) {
-        if let Some(entry) = map_entry(current, field) {
-            return Some(entry.key_span.clone());
-        }
-        if let Some(entry) = map_entry(root, field) {
-            return Some(entry.key_span.clone());
-        }
+    if let Some(field) = backticked_field(inner)
+        && let Some(entry) = map_entry(current, field).or_else(|| map_entry(root, field))
+    {
+        return Some(entry.key_span.clone());
     }
-
-    Some(last_span)
+    Some(last)
 }
-
 fn backticked_field(message: &str) -> Option<&str> {
     if !message.contains("unknown field") && !message.contains("missing field") {
         return None;
     }
     let start = message.find('`')? + 1;
     let rest = &message[start..];
-    let end = rest.find('`')?;
-    Some(&rest[..end])
+    Some(&rest[..rest.find('`')?])
 }
-
 fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
     match &node.kind {
         NodeKind::Map(entries) => entries.iter().find(|entry| entry.key == key),
@@ -249,7 +173,29 @@ fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
         _ => None,
     }
 }
-
+fn map_entry_node(key: &str, value: Node, span: &Span) -> MapEntry {
+    MapEntry {
+        key: key.to_owned(),
+        key_span: span.clone(),
+        value,
+    }
+}
+fn map_node(entries: Vec<MapEntry>, span: &Span) -> Node {
+    Node::new(NodeKind::Map(entries), span.clone())
+}
+fn string_node(value: impl Into<String>, span: &Span) -> Node {
+    Node::new(NodeKind::String(value.into()), span.clone())
+}
+fn join_relative(base: &Path, raw: &str) -> PathBuf {
+    if Path::new(raw).is_absolute() || base.as_os_str().is_empty() {
+        PathBuf::from(raw)
+    } else {
+        base.join(raw)
+    }
+}
+fn file_span(include: Option<Span>, path: &Path) -> Span {
+    include.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()))
+}
 struct Resolver {
     diagnostics: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
@@ -261,10 +207,71 @@ struct Resolver {
     asset_paths: Vec<AssetPath>,
     root_path: PathBuf,
 }
-
 impl Resolver {
-    /// Load every file listed in the root `policies:` array and replace each
-    /// entry with the schema shape for Android or Apple policies.
+    fn d(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
+        self.diagnostics.push(Diagnostic::new(code, message, span));
+    }
+    fn dh(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+        span: Span,
+        help: impl Into<String>,
+    ) {
+        self.diagnostics
+            .push(Diagnostic::new(code, message, span).with_help(help));
+    }
+    fn ds(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+        span: Span,
+        secondary: Span,
+        label: impl Into<String>,
+        help: impl Into<String>,
+    ) {
+        self.diagnostics.push(
+            Diagnostic::new(code, message, span)
+                .with_secondary(secondary, label)
+                .with_help(help),
+        );
+    }
+    fn schema(&mut self, message: impl Into<String>, span: Span) {
+        self.d("schema", message, span);
+    }
+    fn condition_error(&mut self, message: impl Into<String>, span: Span) {
+        self.d("policy-invalid-condition", message, span);
+    }
+    fn tag_error(
+        &mut self,
+        message: impl Into<String>,
+        span: &Span,
+        help: impl Into<String>,
+    ) -> Node {
+        self.dh("invalid-tag", message, span.clone(), help);
+        Node::null(span)
+    }
+    fn version_required(&mut self, name: &SecretName, span: &Span) -> Node {
+        self.dh(
+            "secret-version-required",
+            format!("secret `{name}` must name a version"),
+            span.clone(),
+            format!("write !Secret {name}@1"),
+        );
+        Node::null(span)
+    }
+    fn deserialize(&mut self, value: Value, node: &Node) -> Option<ResolvedConfig> {
+        match deserialize_config(value) {
+            Ok(config) => Some(config),
+            Err(error) => {
+                let span = find_error_span(node, error.path(), &error.inner().to_string())
+                    .unwrap_or_else(|| node.span.clone());
+                self.diagnostics
+                    .push(Diagnostic::new("schema", error.to_string(), span));
+                None
+            }
+        }
+    }
     fn expand_policies(&mut self, root: &mut Node) {
         let NodeKind::Map(entries) = &mut root.kind else {
             return;
@@ -272,14 +279,10 @@ impl Resolver {
         let Some(index) = entries.iter().position(|entry| entry.key == "policies") else {
             return;
         };
-        let policies_span = entries[index].value.span.clone();
-        let policies_node = std::mem::replace(
-            &mut entries[index].value,
-            Node::new(NodeKind::Null, policies_span.clone()),
-        );
-        let NodeKind::Seq(items) = policies_node.kind else {
-            // Let schema deserialization report a type error if it is not a list.
-            entries[index].value = Node::new(NodeKind::Null, policies_span);
+        let span = entries[index].value.span.clone();
+        let NodeKind::Seq(items) =
+            std::mem::replace(&mut entries[index].value, Node::null(&span)).kind
+        else {
             return;
         };
         let root_dir = self
@@ -287,228 +290,156 @@ impl Resolver {
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
-        let mut expanded = Vec::new();
-        for item in items {
-            if let Some(node) = self.expand_policy_item(item, &root_dir) {
-                expanded.push(node);
-            }
-        }
-        entries[index].value = Node::new(NodeKind::Seq(expanded), policies_span);
+        let expanded = items
+            .into_iter()
+            .filter_map(|item| self.expand_policy_item(item, &root_dir))
+            .collect();
+        entries[index].value = Node::new(NodeKind::Seq(expanded), span);
     }
-
     fn expand_policy_item(&mut self, item: Node, root_dir: &Path) -> Option<Node> {
-        let entry_span = item.span.clone();
-        // Like `extends` and `!File`, policy paths resolve from the file that
-        // lists them, which may be an extended file in another directory.
-        let base = entry_span
+        let span = item.span.clone();
+        let base = span
             .file
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
-        let mut raw_path: Option<(String, Span)> = None;
-        let mut explicit_kind: Option<apple_dm_policy::ApplePolicyKind> = None;
-        let mut send_raw = false;
-        let mut conditions: Option<apple_dm_policy::PolicyConditions> = None;
-        let mut is_android = false;
-
+        let (mut raw, mut kind, mut send_raw, mut conditions_node) = (None, None, false, None);
         match item.kind {
-            NodeKind::String(path) => {
-                raw_path = Some((path, entry_span.clone()));
-            }
+            NodeKind::String(path) => raw = Some(path),
             NodeKind::Map(entries) => {
-                let mut conditions_node: Option<Node> = None;
                 for entry in entries {
                     match entry.key.as_str() {
                         "path" => match entry.value.as_string() {
-                            Some(path) => {
-                                raw_path = Some((path.to_owned(), entry.value.span.clone()))
-                            }
+                            Some(path) => raw = Some(path.to_owned()),
                             None => {
-                                self.diagnostics.push(Diagnostic::new(
-                                    "schema",
-                                    "`path` must be a file path string",
-                                    entry.value.span.clone(),
-                                ));
+                                self.schema("`path` must be a file path string", entry.value.span)
                             }
                         },
                         "kind" => match entry.value.as_string() {
                             Some(value) => {
                                 match value.parse::<apple_dm_policy::ApplePolicyKind>() {
-                                    Ok(kind) => explicit_kind = Some(kind),
+                                    Ok(parsed) => kind = Some(parsed),
                                     Err(error) => {
-                                        self.diagnostics.push(Diagnostic::new(
-                                            "policy-invalid-kind",
-                                            error,
-                                            entry.value.span.clone(),
-                                        ));
+                                        self.d("policy-invalid-kind", error, entry.value.span)
                                     }
                                 }
                             }
-                            None => {
-                                self.diagnostics.push(Diagnostic::new(
-                                    "schema",
-                                    "`kind` must be profile, declaration or certificate",
-                                    entry.value.span.clone(),
-                                ));
-                            }
+                            None => self.schema(
+                                "`kind` must be profile, declaration or certificate",
+                                entry.value.span,
+                            ),
                         },
                         "raw" => match entry.value.kind {
                             NodeKind::Bool(value) => send_raw = value,
-                            _ => {
-                                self.diagnostics.push(Diagnostic::new(
-                                    "schema",
-                                    "`raw` must be true or false",
-                                    entry.value.span.clone(),
-                                ));
-                            }
+                            _ => self.schema("`raw` must be true or false", entry.value.span),
                         },
                         "conditions" => conditions_node = Some(entry.value),
-                        key => {
-                            self.diagnostics.push(Diagnostic::new(
-                                "schema",
-                                format!("unknown policy field `{key}`"),
-                                entry.key_span,
-                            ));
-                        }
+                        key => self.schema(format!("unknown policy field `{key}`"), entry.key_span),
                     }
-                }
-                if let Some(node) = conditions_node {
-                    conditions = self.parse_policy_conditions(node);
                 }
             }
             _ => {
-                self.diagnostics.push(Diagnostic::new(
-                    "schema",
+                self.schema(
                     "policy entries must be file paths or objects with a `path`",
-                    entry_span,
-                ));
+                    span,
+                );
                 return None;
             }
         }
-
-        let Some((raw, _path_span)) = raw_path else {
-            self.diagnostics.push(Diagnostic::new(
-                "schema",
-                "policy entry is missing `path`",
-                entry_span,
-            ));
+        let conditions = conditions_node.and_then(|node| self.parse_policy_conditions(node));
+        let Some(raw) = raw else {
+            self.schema("policy entry is missing `path`", span);
             return None;
         };
-        let joined = if Path::new(&raw).is_absolute() || base.as_os_str().is_empty() {
-            PathBuf::from(&raw)
-        } else {
-            base.join(&raw)
-        };
+        let joined = join_relative(&base, &raw);
         let source = policy_source(&joined, root_dir, &raw);
-
-        let kind = match explicit_kind {
-            Some(kind) => Some(kind),
-            None => match joined
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.to_ascii_lowercase())
-                .as_deref()
-            {
-                Some("yaml" | "yml" | "json") => {
-                    is_android = true;
-                    None
-                }
-                Some("mobileconfig" | "plist") => Some(apple_dm_policy::ApplePolicyKind::Profile),
+        let extension = joined
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase());
+        let is_android =
+            kind.is_none() && matches!(extension.as_deref(), Some("yaml" | "yml" | "json"));
+        let kind = match kind {
+            Some(kind) => kind,
+            None if is_android => apple_dm_policy::ApplePolicyKind::Profile,
+            None => match extension.as_deref() {
+                Some("mobileconfig" | "plist") => apple_dm_policy::ApplePolicyKind::Profile,
                 _ => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "policy-unclassified",
-                            format!("cannot classify policy `{raw}` from its file extension"),
-                            entry_span.clone(),
-                        )
-                        .with_help(
-                            "add `kind: declaration` or `kind: certificate` to the policy entry",
-                        ),
+                    self.dh(
+                        "policy-unclassified",
+                        format!("cannot classify policy `{raw}` from its file extension"),
+                        span.clone(),
+                        "add `kind: declaration` or `kind: certificate` to the policy entry",
                     );
                     return None;
                 }
             },
         };
-
         let bytes = match fs::read(&joined) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "io",
-                        format!("could not read policy `{raw}`: {error}"),
-                        entry_span,
-                    )
-                    .with_help(format!("resolved path: {}", joined.display())),
+                self.dh(
+                    "io",
+                    format!("could not read policy `{raw}`: {error}"),
+                    span,
+                    format!("resolved path: {}", joined.display()),
                 );
                 return None;
             }
         };
-
         if is_android {
-            let contents = match String::from_utf8(bytes) {
-                Ok(contents) => contents,
-                Err(_) => {
-                    self.diagnostics.push(Diagnostic::new(
-                        "non-utf8",
-                        format!("policy `{raw}` is not valid UTF-8"),
-                        entry_span,
-                    ));
-                    return None;
-                }
+            let Ok(contents) = String::from_utf8(bytes) else {
+                self.d(
+                    "non-utf8",
+                    format!("policy `{raw}` is not valid UTF-8"),
+                    span,
+                );
+                return None;
             };
             if !self.sources.iter().any(|existing| existing.path == joined) {
                 self.sources
                     .push(SourceFile::new(joined.clone(), contents.clone()));
             }
-            let json = joined
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            let json = extension.as_deref() == Some("json");
             let document = match android_dm_policy::PolicyDocument::parse(&contents, json) {
                 Ok(document) => {
                     if let Err(issues) = document.validate() {
                         for issue in issues {
-                            self.diagnostics.push(Diagnostic::new(
+                            self.d(
                                 policy_code(&issue.code),
                                 format!("{}: {}", raw, issue.message),
-                                entry_span.clone(),
-                            ));
+                                span.clone(),
+                            );
                         }
                         return None;
                     }
                     document
                 }
                 Err(issue) => {
-                    self.diagnostics.push(Diagnostic::new(
+                    self.d(
                         policy_code(&issue.code),
                         format!("{}: {}", raw, issue.message),
-                        entry_span,
-                    ));
+                        span,
+                    );
                     return None;
                 }
             };
-            let source_key = document.id.clone().unwrap_or_else(|| source.clone());
             let value = serde_json::json!({
-                "source": source_key,
+                "source": document.id.clone().unwrap_or_else(|| source.clone()),
                 "document": serde_json::to_value(&document).ok()?,
             });
-            return Some(json_to_node(&value, &entry_span));
+            return Some(json_to_node(&value, &span));
         }
-
-        let kind = kind?;
         match kind {
             apple_dm_policy::ApplePolicyKind::Profile => {
                 match apple_dm_policy::validate_profile(&bytes) {
                     Ok(info) => {
                         if !send_raw && !info.is_signed {
                             self.warnings.push(Diagnostic::warning(
-                                "unverified-profile",
-                                format!(
-                                    "profile `{raw}` is unsigned and will be signed by the tenant CA; devices will show it as unverified unless `raw: true` is set"
-                                ),
-                                entry_span.clone(),
-                            ));
+                            "unverified-profile",
+                            format!("profile `{raw}` is unsigned and will be signed by the tenant CA; devices will show it as unverified unless `raw: true` is set"),
+                            span.clone(),
+                        ));
                         }
                     }
                     Err(issues) => {
@@ -518,11 +449,7 @@ impl Resolver {
                                 "mdm-payload" => "profile-mdm-payload",
                                 _ => "profile-invalid",
                             };
-                            self.diagnostics.push(Diagnostic::new(
-                                code,
-                                format!("{}: {}", raw, issue.message),
-                                entry_span.clone(),
-                            ));
+                            self.d(code, format!("{}: {}", raw, issue.message), span.clone());
                         }
                         return None;
                     }
@@ -530,31 +457,26 @@ impl Resolver {
             }
             apple_dm_policy::ApplePolicyKind::Declaration => {
                 if let Err(error) = apple_dm_policy::validate_declaration(&bytes) {
-                    self.diagnostics.push(Diagnostic::new(
+                    self.d(
                         "policy-invalid-declaration",
                         format!("{}: {}", raw, error),
-                        entry_span,
-                    ));
+                        span,
+                    );
                     return None;
                 }
             }
             apple_dm_policy::ApplePolicyKind::Certificate => {
                 if let Err(error) = apple_dm_policy::validate_certificate(&bytes) {
-                    self.diagnostics.push(Diagnostic::new(
+                    self.d(
                         "policy-invalid-certificate",
                         format!("{}: {}", raw, error),
-                        entry_span,
-                    ));
+                        span,
+                    );
                     return None;
                 }
             }
         }
-
         let sha256 = Sha256::from_bytes(&bytes);
-        let content = serde_json::json!({
-            "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            "sha256": sha256.as_hex(),
-        });
         let mut value = serde_json::Map::new();
         value.insert("source".to_owned(), Value::String(source));
         value.insert("kind".to_owned(), Value::String(kind.as_str().to_owned()));
@@ -565,56 +487,47 @@ impl Resolver {
                 serde_json::to_value(conditions).ok()?,
             );
         }
-        value.insert("content".to_owned(), content);
-        Some(json_to_node(&Value::Object(value), &entry_span))
+        value.insert(
+            "content".to_owned(),
+            serde_json::json!({
+                "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                "sha256": sha256.as_hex(),
+            }),
+        );
+        Some(json_to_node(&Value::Object(value), &span))
     }
-
     fn parse_policy_conditions(&mut self, node: Node) -> Option<apple_dm_policy::PolicyConditions> {
         let span = node.span.clone();
         let NodeKind::Map(entries) = node.kind else {
-            self.diagnostics.push(Diagnostic::new(
-                "policy-invalid-condition",
+            self.condition_error(
                 "`conditions` must be an object with `os` and/or `os_version`",
                 span,
-            ));
+            );
             return None;
         };
-        let mut os = None;
-        let mut os_version = None;
-        let mut ok = true;
+        let (mut os, mut os_version, mut ok) = (None, None, true);
         for entry in entries {
-            match entry.key.as_str() {
-                "os" => match entry.value.as_string() {
-                    Some(value) => os = Some(value.to_owned()),
-                    None => {
-                        self.diagnostics.push(Diagnostic::new(
-                            "policy-invalid-condition",
-                            "`os` must be one of macos, ios, ipados, tvos, visionos",
-                            entry.value.span.clone(),
-                        ));
-                        ok = false;
-                    }
-                },
-                "os_version" => match entry.value.as_string() {
-                    Some(value) => os_version = Some(value.to_owned()),
-                    None => {
-                        self.diagnostics.push(Diagnostic::new(
-                            "policy-invalid-condition",
-                            "`os_version` must be a version constraint string such as \">= 14, < 18\"",
-                            entry.value.span.clone(),
-                        ));
-                        ok = false;
-                    }
-                },
+            let missing = match entry.key.as_str() {
+                "os" => "`os` must be one of macos, ios, ipados, tvos, visionos",
+                "os_version" => {
+                    "`os_version` must be a version constraint string such as \">= 14, < 18\""
+                }
                 key => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "policy-invalid-condition",
-                            format!("unknown condition key `{key}`"),
-                            entry.key_span,
-                        )
-                        .with_help("supported condition keys are `os` and `os_version`"),
+                    self.dh(
+                        "policy-invalid-condition",
+                        format!("unknown condition key `{key}`"),
+                        entry.key_span,
+                        "supported condition keys are `os` and `os_version`",
                     );
+                    ok = false;
+                    continue;
+                }
+            };
+            match entry.value.as_string() {
+                Some(value) if entry.key == "os" => os = Some(value.to_owned()),
+                Some(value) => os_version = Some(value.to_owned()),
+                None => {
+                    self.condition_error(missing, entry.value.span);
                     ok = false;
                 }
             }
@@ -623,27 +536,23 @@ impl Resolver {
             Ok(conditions) if ok => Some(conditions),
             Ok(_) => None,
             Err(error) => {
-                self.diagnostics
-                    .push(Diagnostic::new("policy-invalid-condition", error, span));
+                self.condition_error(error, span);
                 None
             }
         }
     }
-
-    fn resolve_file(&mut self, path: &Path, include_span: Option<Span>) -> Option<Node> {
+    fn resolve_file(&mut self, path: &Path, include: Option<Span>) -> Option<Node> {
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
             Err(error) => {
-                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
-                self.diagnostics.push(Diagnostic::new(
+                self.d(
                     "io",
                     format!("could not read `{}`: {error}", path.display()),
-                    span,
-                ));
+                    file_span(include, path),
+                );
                 return None;
             }
         };
-
         if let Some(position) = self
             .loading
             .iter()
@@ -654,97 +563,74 @@ impl Resolver {
                 .map(|(_, display)| display.display().to_string())
                 .collect();
             chain.push(path.display().to_string());
-            let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "extends-cycle",
-                    format!("extends cycle detected: {}", chain.join(" -> ")),
-                    span,
-                )
-                .with_help("remove the circular `extends` reference"),
+            self.dh(
+                "extends-cycle",
+                format!("extends cycle detected: {}", chain.join(" -> ")),
+                file_span(include, path),
+                "remove the circular `extends` reference",
             );
             return None;
         }
-
         if let Some(cached) = self.cache.get(&canonical) {
             return cached.clone();
         }
-
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
-                self.diagnostics.push(Diagnostic::new(
+                self.d(
                     "io",
                     format!("could not read `{}`: {error}", path.display()),
-                    span,
-                ));
-                self.cache.insert(canonical, None);
-                return None;
-            }
-        };
-
-        let source = match String::from_utf8(bytes) {
-            Ok(source) => source,
-            Err(error) => {
-                let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "non-utf8",
-                        format!(
-                            "`{}` is not valid UTF-8: {}",
-                            path.display(),
-                            error.utf8_error()
-                        ),
-                        span,
-                    )
-                    .with_help("configuration files must be UTF-8 text"),
+                    file_span(include, path),
                 );
                 self.cache.insert(canonical, None);
                 return None;
             }
         };
-
+        let source = match String::from_utf8(bytes) {
+            Ok(source) => source,
+            Err(error) => {
+                self.dh(
+                    "non-utf8",
+                    format!(
+                        "`{}` is not valid UTF-8: {}",
+                        path.display(),
+                        error.utf8_error()
+                    ),
+                    file_span(include, path),
+                    "configuration files must be UTF-8 text",
+                );
+                self.cache.insert(canonical, None);
+                return None;
+            }
+        };
         let display = path.to_path_buf();
         if !self.sources.iter().any(|existing| existing.path == display) {
             self.sources
                 .push(SourceFile::new(display.clone(), source.clone()));
         }
-
         self.loading.push((canonical.clone(), display.clone()));
-
-        let parsed = parse_document(&display, &source, &mut self.diagnostics);
-        let Some(mut root) = parsed else {
+        let Some(mut merged) = parse_document(&display, &source, &mut self.diagnostics) else {
             self.loading.pop();
             self.cache.insert(canonical, None);
             return None;
         };
-
-        let extends = extract_extends(&mut root, &mut self.diagnostics);
-        let mut merged = root;
+        let extends = extract_extends(&mut merged, &mut self.diagnostics);
         for (relative_path, span) in extends {
             let parent = display.parent().unwrap_or_else(|| Path::new(""));
-            let joined = if Path::new(&relative_path).is_absolute() || parent.as_os_str().is_empty()
+            if let Some(extended) =
+                self.resolve_file(&join_relative(parent, &relative_path), Some(span))
             {
-                PathBuf::from(&relative_path)
-            } else {
-                parent.join(&relative_path)
-            };
-            if let Some(extended) = self.resolve_file(&joined, Some(span)) {
                 merged = self.merge_nodes(merged, extended, &mut Vec::new());
             }
         }
-
         self.loading.pop();
         self.cache.insert(canonical, Some(merged.clone()));
         Some(merged)
     }
-
     fn merge_nodes(&mut self, previous: Node, current: Node, path: &mut Vec<String>) -> Node {
         if previous.same_origin(&current) {
             return previous;
         }
-
         let Node {
             kind: previous_kind,
             span: previous_span,
@@ -753,7 +639,6 @@ impl Resolver {
             kind: current_kind,
             span: current_span,
         } = current;
-
         match (previous_kind, current_kind) {
             (NodeKind::Map(mut previous_entries), NodeKind::Map(current_entries)) => {
                 for current_entry in current_entries {
@@ -765,10 +650,9 @@ impl Resolver {
                             continue;
                         }
                         path.push(key);
-                        let merged =
+                        existing.value =
                             self.merge_nodes(existing.value.clone(), current_entry.value, path);
                         path.pop();
-                        existing.value = merged;
                     } else {
                         previous_entries.push(current_entry);
                     }
@@ -776,7 +660,7 @@ impl Resolver {
                 Node::new(NodeKind::Map(previous_entries), previous_span)
             }
             (previous_kind, current_kind) => {
-                let path_text = if path.is_empty() {
+                let path = if path.is_empty() {
                     "root".to_owned()
                 } else {
                     path.join(".")
@@ -784,20 +668,22 @@ impl Resolver {
                 let message = if matches!(previous_kind, NodeKind::Seq(_))
                     && matches!(current_kind, NodeKind::Seq(_))
                 {
-                    format!("`{path_text}` is defined as an array in more than one file")
+                    format!("`{path}` is defined as an array in more than one file")
                 } else {
-                    format!("`{path_text}` is defined in more than one file")
+                    format!("`{path}` is defined in more than one file")
                 };
-                self.diagnostics.push(
-                    Diagnostic::new("extends-conflict", message, current_span.clone())
-                        .with_secondary(previous_span.clone(), "previously defined here")
-                        .with_help("remove the duplicate definition from one of the files"),
+                self.ds(
+                    "extends-conflict",
+                    message,
+                    current_span,
+                    previous_span.clone(),
+                    "previously defined here",
+                    "remove the duplicate definition from one of the files",
                 );
                 Node::new(previous_kind, previous_span)
             }
         }
     }
-
     fn resolve_tags(&mut self, node: Node, path: &mut Vec<String>) -> Node {
         let span = node.span.clone();
         match node.kind {
@@ -817,174 +703,126 @@ impl Resolver {
                     let entry = entries.remove(0);
                     return self.resolve_dollar(entry, span, path);
                 }
-                let mut resolved = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    path.push(entry.key.clone());
-                    let value = self.resolve_tags(entry.value, path);
-                    path.pop();
-                    resolved.push(MapEntry {
-                        key: entry.key,
-                        key_span: entry.key_span,
-                        value,
-                    });
-                }
+                let resolved = entries
+                    .into_iter()
+                    .map(|entry| {
+                        path.push(entry.key.clone());
+                        let value = self.resolve_tags(entry.value, path);
+                        path.pop();
+                        MapEntry {
+                            key: entry.key,
+                            key_span: entry.key_span,
+                            value,
+                        }
+                    })
+                    .collect();
                 Node::new(NodeKind::Map(resolved), span)
             }
             other => Node::new(other, span),
         }
     }
-
-    fn resolve_secret_map(&mut self, entries: Vec<MapEntry>, node_span: Span) -> Node {
-        let mut name_entry = None;
-        let mut version_entry = None;
+    fn resolve_secret_map(&mut self, entries: Vec<MapEntry>, span: Span) -> Node {
+        let (mut name_entry, mut version_entry) = (None, None);
         for entry in entries {
             match entry.key.as_str() {
                 "$secret" => name_entry = Some(entry),
                 "version" => version_entry = Some(entry),
-                key => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            format!("unknown key `{key}` in secret reference"),
-                            entry.key_span,
-                        )
-                        .with_help("a secret reference has only `$secret` and `version`"),
-                    );
-                }
+                key => self.dh(
+                    "invalid-tag",
+                    format!("unknown key `{key}` in secret reference"),
+                    entry.key_span,
+                    "a secret reference has only `$secret` and `version`",
+                ),
             }
         }
         let Some(name_entry) = name_entry else {
-            return Node::new(NodeKind::Null, node_span);
+            return Node::null(&span);
         };
         let Some(raw) = name_entry.value.as_string() else {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "invalid-tag",
-                    "`$secret` expects a secret name string",
-                    node_span.clone(),
-                )
-                .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
+            return self.tag_error(
+                "`$secret` expects a secret name string",
+                &span,
+                "write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1",
             );
-            return Node::new(NodeKind::Null, node_span);
         };
-        let name = match SecretName::parse(raw) {
-            Ok(name) => name,
-            Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret name `{raw}`: {error}"),
-                        name_entry.value.span.clone(),
-                    )
-                    .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                );
-                return Node::new(NodeKind::Null, node_span);
-            }
+        let Some(name) = self.secret_name(raw, &name_entry.value.span) else {
+            return Node::null(&span);
         };
         let Some(version_entry) = version_entry else {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "secret-version-required",
-                    format!("secret `{name}` must name a version"),
-                    node_span.clone(),
-                )
-                .with_help(format!(
-                    "write {{\"$secret\": \"{name}\", \"version\": 1}} or use !Secret {name}@1"
-                )),
-            );
-            return Node::new(NodeKind::Null, node_span);
+            return self.version_required(&name, &span);
         };
         let version = match &version_entry.value.kind {
             NodeKind::Int(value) if *value >= 1 && *value <= i64::from(u32::MAX) => *value as u32,
             NodeKind::Uint(value) if *value >= 1 && *value <= u64::from(u32::MAX) => *value as u32,
             _ => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        "secret version must be a positive integer",
-                        version_entry.value.span.clone(),
-                    )
-                    .with_help("for example \"version\": 1"),
+                return self.tag_error(
+                    "secret version must be a positive integer",
+                    &version_entry.value.span,
+                    "for example \"version\": 1",
                 );
-                return Node::new(NodeKind::Null, node_span);
             }
         };
-        let reference = SecretRef { name, version };
+        self.secret_node(SecretRef { name, version }, span)
+    }
+    fn secret_name(&mut self, raw: &str, span: &Span) -> Option<SecretName> {
+        match SecretName::parse(raw) {
+            Ok(name) => Some(name),
+            Err(error) => {
+                self.dh(
+                    "invalid-tag",
+                    format!("invalid secret name `{raw}`: {error}"),
+                    span.clone(),
+                    "secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$",
+                );
+                None
+            }
+        }
+    }
+    fn secret_node(&mut self, reference: SecretRef, span: Span) -> Node {
         self.secret_refs.push(SecretRefSite {
             reference: reference.clone(),
-            span: node_span.clone(),
+            span: span.clone(),
         });
-        Node::new(
-            NodeKind::Map(vec![
-                MapEntry {
-                    key: "$secret".to_owned(),
-                    key_span: node_span.clone(),
-                    value: Node::new(
-                        NodeKind::String(reference.name.to_string()),
-                        node_span.clone(),
-                    ),
-                },
-                MapEntry {
-                    key: "version".to_owned(),
-                    key_span: node_span.clone(),
-                    value: Node::new(
-                        NodeKind::Uint(u64::from(reference.version)),
-                        node_span.clone(),
-                    ),
-                },
-            ]),
-            node_span,
+        map_node(
+            vec![
+                map_entry_node(
+                    "$secret",
+                    string_node(reference.name.to_string(), &span),
+                    &span,
+                ),
+                map_entry_node(
+                    "version",
+                    Node::new(NodeKind::Uint(u64::from(reference.version)), span.clone()),
+                    &span,
+                ),
+            ],
+            &span,
         )
     }
-
-    fn resolve_dollar(&mut self, entry: MapEntry, node_span: Span, path: &mut Vec<String>) -> Node {
+    fn resolve_dollar(&mut self, entry: MapEntry, span: Span, path: &mut Vec<String>) -> Node {
         match entry.key.as_str() {
-            "$secret" => {
-                match entry.value.as_string() {
-                    Some(raw) => {
-                        let raw = raw.to_owned();
-                        self.resolve_secret_text(&raw, node_span)
-                    }
-                    None => {
-                        self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`$secret` expects a secret name string",
-                            node_span.clone(),
-                        )
-                        .with_help("write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1"),
-                    );
-                        Node::new(NodeKind::Null, node_span)
-                    }
-                }
-            }
+            "$secret" => match entry.value.as_string() {
+                Some(raw) => self.resolve_secret_text(&raw.to_owned(), span),
+                None => self.tag_error(
+                    "`$secret` expects a secret name string",
+                    &span,
+                    "write {\"$secret\": \"name\", \"version\": 1} or use !Secret name@1",
+                ),
+            },
             "$file" => match entry.value.as_string() {
-                Some(raw) => {
-                    let raw = raw.to_owned();
-                    self.resolve_file_tag(&raw, node_span, path)
-                }
-                None => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`$file` expects a file path string",
-                            node_span.clone(),
-                        )
-                        .with_help("write {\"$file\": \"./path\"} or use !File ./path"),
-                    );
-                    Node::new(NodeKind::Null, node_span)
-                }
+                Some(raw) => self.resolve_file_tag(&raw.to_owned(), span, path),
+                None => self.tag_error(
+                    "`$file` expects a file path string",
+                    &span,
+                    "write {\"$file\": \"./path\"} or use !File ./path",
+                ),
             },
             key => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "reserved-key",
-                        format!("unknown reserved key `{key}`"),
-                        node_span.clone(),
-                    )
-                    .with_help(
-                        "objects whose only key starts with `$` are reserved for `$secret` and `$file`",
-                    ),
+                self.dh(
+                    "reserved-key",
+                    format!("unknown reserved key `{key}`"),
+                    span.clone(),
+                    "objects whose only key starts with `$` are reserved for `$secret` and `$file`",
                 );
                 let value = self.resolve_tags(entry.value, path);
                 Node::new(
@@ -993,12 +831,11 @@ impl Resolver {
                         key_span: entry.key_span,
                         value,
                     }]),
-                    node_span,
+                    span,
                 )
             }
         }
     }
-
     fn resolve_tag(
         &mut self,
         tag: String,
@@ -1008,132 +845,58 @@ impl Resolver {
     ) -> Node {
         match tag.as_str() {
             "!Secret" => match value.as_string() {
-                Some(raw) => {
-                    let raw = raw.to_owned();
-                    self.resolve_secret_text(&raw, span)
-                }
-                None => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            "`!Secret` expects a secret reference",
-                            span.clone(),
-                        )
-                        .with_help(
-                            "write !Secret name@version, for example !Secret support-email@1",
-                        ),
-                    );
-                    Node::new(NodeKind::Null, span)
-                }
+                Some(raw) => self.resolve_secret_text(&raw.to_owned(), span),
+                None => self.tag_error(
+                    "`!Secret` expects a secret reference",
+                    &span,
+                    "write !Secret name@version, for example !Secret support-email@1",
+                ),
             },
             "!File" => match value.as_string() {
-                Some(raw) => {
-                    let raw = raw.to_owned();
-                    self.resolve_file_tag(&raw, span, path)
-                }
-                None => {
-                    self.diagnostics.push(
-                        Diagnostic::new("invalid-tag", "`!File` expects a file path", span.clone())
-                            .with_help("write !File ./path, for example !File ./logo.png"),
-                    );
-                    Node::new(NodeKind::Null, span)
-                }
+                Some(raw) => self.resolve_file_tag(&raw.to_owned(), span, path),
+                None => self.tag_error(
+                    "`!File` expects a file path",
+                    &span,
+                    "write !File ./path, for example !File ./logo.png",
+                ),
             },
             _ => {
-                self.diagnostics.push(
-                    Diagnostic::new("unknown-tag", format!("unknown tag `{tag}`"), span)
-                        .with_help("supported tags are `!Secret` and `!File`"),
+                self.dh(
+                    "unknown-tag",
+                    format!("unknown tag `{tag}`"),
+                    span,
+                    "supported tags are `!Secret` and `!File`",
                 );
                 self.resolve_tags(value, path)
             }
         }
     }
-
     fn resolve_secret_text(&mut self, raw: &str, span: Span) -> Node {
         let Some((name_raw, version_raw)) = raw.rsplit_once('@') else {
-            let name = match SecretName::parse(raw) {
-                Ok(name) => name.to_string(),
-                Err(error) => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "invalid-tag",
-                            format!("invalid secret name `{raw}`: {error}"),
-                            span.clone(),
-                        )
-                        .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                    );
-                    return Node::new(NodeKind::Null, span);
-                }
+            let Some(name) = self.secret_name(raw, &span) else {
+                return Node::null(&span);
             };
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "secret-version-required",
-                    format!("secret `{name}` must name a version"),
-                    span.clone(),
-                )
-                .with_help(format!("write !Secret {name}@1")),
-            );
-            return Node::new(NodeKind::Null, span);
+            return self.version_required(&name, &span);
         };
-        let name = match SecretName::parse(name_raw) {
-            Ok(name) => name,
-            Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret name `{name_raw}`: {error}"),
-                        span.clone(),
-                    )
-                    .with_help("secret names must match ^[a-z0-9][a-z0-9_-]{0,62}$"),
-                );
-                return Node::new(NodeKind::Null, span);
-            }
+        let Some(name) = self.secret_name(name_raw, &span) else {
+            return Node::null(&span);
         };
-        let version = match version_raw.parse::<u32>() {
-            Ok(version) if version >= 1 => version,
+        match version_raw.parse::<u32>() {
+            Ok(version) if version >= 1 => self.secret_node(SecretRef { name, version }, span),
             _ => {
-                self.diagnostics.push(
-                    Diagnostic::new(
-                        "invalid-tag",
-                        format!("invalid secret version `{version_raw}`"),
-                        span.clone(),
-                    )
-                    .with_help(format!("write !Secret {name}@1")),
+                self.dh(
+                    "invalid-tag",
+                    format!("invalid secret version `{version_raw}`"),
+                    span.clone(),
+                    format!("write !Secret {name}@1"),
                 );
-                return Node::new(NodeKind::Null, span);
+                Node::null(&span)
             }
-        };
-        let reference = SecretRef { name, version };
-        self.secret_refs.push(SecretRefSite {
-            reference: reference.clone(),
-            span: span.clone(),
-        });
-        Node::new(
-            NodeKind::Map(vec![
-                MapEntry {
-                    key: "$secret".to_owned(),
-                    key_span: span.clone(),
-                    value: Node::new(NodeKind::String(reference.name.to_string()), span.clone()),
-                },
-                MapEntry {
-                    key: "version".to_owned(),
-                    key_span: span.clone(),
-                    value: Node::new(NodeKind::Uint(u64::from(reference.version)), span.clone()),
-                },
-            ]),
-            span,
-        )
+        }
     }
-
     fn resolve_file_tag(&mut self, raw: &str, span: Span, path: &[String]) -> Node {
         let parent = span.file.parent().unwrap_or_else(|| Path::new(""));
-        let joined = if Path::new(raw).is_absolute() || parent.as_os_str().is_empty() {
-            PathBuf::from(raw)
-        } else {
-            parent.join(raw)
-        };
-
-        let is_asset = path.len() == 2 && path[0] == "tenant" && path[1] == "icon";
+        let joined = join_relative(parent, raw);
         let metadata = match fs::metadata(&joined) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -1148,130 +911,90 @@ impl Resolver {
                 } else {
                     format!("relative paths resolve from `{}`", parent.display())
                 };
-                self.diagnostics
-                    .push(Diagnostic::new(code, message, span.clone()).with_help(help));
-                return Node::new(NodeKind::Null, span);
+                self.dh(code, message, span.clone(), help);
+                return Node::null(&span);
             }
         };
-
         if !metadata.is_file() {
-            self.diagnostics.push(
-                Diagnostic::new(
-                    "not-a-file",
-                    format!("`{raw}` is not a regular file"),
-                    span.clone(),
-                )
-                .with_help("point `!File` and `$file` at a file, not a directory"),
+            self.dh(
+                "not-a-file",
+                format!("`{raw}` is not a regular file"),
+                span.clone(),
+                "point `!File` and `$file` at a file, not a directory",
             );
-            return Node::new(NodeKind::Null, span);
+            return Node::null(&span);
         }
-
         let bytes = match fs::read(&joined) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.diagnostics.push(Diagnostic::new(
+                self.d(
                     "io",
                     format!("could not read `{raw}`: {error}"),
                     span.clone(),
-                ));
-                return Node::new(NodeKind::Null, span);
+                );
+                return Node::null(&span);
             }
         };
-
-        if is_asset {
-            let sha256 = Sha256::from_bytes(&bytes);
-            let size = bytes.len() as u64;
-            let name = Path::new(raw)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-                .or_else(|| {
-                    joined
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| raw.to_owned());
-
-            let file = AssetFile {
-                sha256: sha256.clone(),
-                size,
-                name: name.clone(),
-            };
-            if !self.assets.iter().any(|asset| asset.sha256 == sha256) {
-                self.assets.push(file.clone());
-                let canonical = fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
-                self.asset_paths.push(AssetPath {
-                    path: canonical,
-                    file,
-                });
-            }
-
-            let object = Node::new(
-                NodeKind::Map(vec![
-                    MapEntry {
-                        key: "sha256".to_owned(),
-                        key_span: span.clone(),
-                        value: Node::new(
-                            NodeKind::String(sha256.as_hex().to_owned()),
-                            span.clone(),
-                        ),
-                    },
-                    MapEntry {
-                        key: "size".to_owned(),
-                        key_span: span.clone(),
-                        value: Node::new(NodeKind::Uint(size), span.clone()),
-                    },
-                    MapEntry {
-                        key: "name".to_owned(),
-                        key_span: span.clone(),
-                        value: Node::new(NodeKind::String(name), span.clone()),
-                    },
-                ]),
-                span.clone(),
-            );
-            Node::new(
-                NodeKind::Map(vec![MapEntry {
-                    key: "$file".to_owned(),
-                    key_span: span.clone(),
-                    value: object,
-                }]),
-                span,
-            )
-        } else {
-            match String::from_utf8(bytes) {
+        if !(path.len() == 2 && path[0] == "tenant" && path[1] == "icon") {
+            return match String::from_utf8(bytes) {
                 Ok(contents) => Node::new(NodeKind::String(contents), span),
                 Err(error) => {
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            "non-utf8",
-                            format!("`{raw}` is not valid UTF-8: {}", error.utf8_error()),
-                            span.clone(),
-                        )
-                        .with_help(
-                            "binary files can only be used in asset fields such as `tenant.icon`",
-                        ),
+                    self.dh(
+                        "non-utf8",
+                        format!("`{raw}` is not valid UTF-8: {}", error.utf8_error()),
+                        span.clone(),
+                        "binary files can only be used in asset fields such as `tenant.icon`",
                     );
-                    Node::new(NodeKind::Null, span)
+                    Node::null(&span)
                 }
-            }
+            };
         }
+        let sha256 = Sha256::from_bytes(&bytes);
+        let size = bytes.len() as u64;
+        let name = Path::new(raw)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .or_else(|| {
+                joined
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| raw.to_owned());
+        let file = AssetFile {
+            sha256: sha256.clone(),
+            size,
+            name: name.clone(),
+        };
+        if !self.assets.iter().any(|asset| asset.sha256 == sha256) {
+            self.assets.push(file.clone());
+            let canonical = fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
+            self.asset_paths.push(AssetPath {
+                path: canonical,
+                file,
+            });
+        }
+        let object = map_node(
+            vec![
+                map_entry_node("sha256", string_node(sha256.as_hex(), &span), &span),
+                map_entry_node("size", Node::new(NodeKind::Uint(size), span.clone()), &span),
+                map_entry_node("name", string_node(name, &span), &span),
+            ],
+            &span,
+        );
+        map_node(vec![map_entry_node("$file", object, &span)], &span)
     }
 }
-
 fn json_to_node(value: &Value, span: &Span) -> Node {
     let kind = match value {
         Value::Null => NodeKind::Null,
         Value::Bool(value) => NodeKind::Bool(*value),
-        Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                NodeKind::Int(value)
-            } else if let Some(value) = number.as_u64() {
-                NodeKind::Uint(value)
-            } else {
-                NodeKind::Float(number.as_f64().unwrap_or_default())
-            }
-        }
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(value), _) => NodeKind::Int(value),
+            (None, Some(value)) => NodeKind::Uint(value),
+            _ => NodeKind::Float(number.as_f64().unwrap_or_default()),
+        },
         Value::String(value) => NodeKind::String(value.clone()),
         Value::Array(items) => {
             NodeKind::Seq(items.iter().map(|item| json_to_node(item, span)).collect())
@@ -1288,7 +1011,6 @@ fn json_to_node(value: &Value, span: &Span) -> Node {
     };
     Node::new(kind, span.clone())
 }
-
 fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, Span)> {
     let NodeKind::Map(entries) = &mut root.kind else {
         return Vec::new();
@@ -1296,24 +1018,23 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
     let Some(index) = entries.iter().position(|entry| entry.key == "extends") else {
         return Vec::new();
     };
-    let entry = entries.remove(index);
-    let value = entry.value;
+    let value = entries.remove(index).value;
     match value.kind {
         NodeKind::String(path) => vec![(path, value.span)],
-        NodeKind::Seq(items) => {
-            let mut paths = Vec::new();
-            for item in items {
-                match &item.kind {
-                    NodeKind::String(path) => paths.push((path.clone(), item.span.clone())),
-                    _ => diagnostics.push(Diagnostic::new(
+        NodeKind::Seq(items) => items
+            .into_iter()
+            .filter_map(|item| match item.kind {
+                NodeKind::String(path) => Some((path, item.span)),
+                _ => {
+                    diagnostics.push(Diagnostic::new(
                         "schema",
                         "`extends` entries must be file paths",
                         item.span,
-                    )),
+                    ));
+                    None
                 }
-            }
-            paths
-        }
+            })
+            .collect(),
         _ => {
             diagnostics.push(Diagnostic::new(
                 "schema",
@@ -1324,8 +1045,6 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
         }
     }
 }
-
-/// The policy's path relative to the configuration root, used as its stable identity.
 fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
     let normalized = normalize_lexically(joined);
     let relative = if root_dir.as_os_str().is_empty() {
@@ -1342,8 +1061,6 @@ fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
         None => raw.trim_start_matches("./").replace('\\', "/"),
     }
 }
-
-/// Remove `.` components and fold `..` into the preceding component.
 fn normalize_lexically(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -1351,10 +1068,10 @@ fn normalize_lexically(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    out.push("..");
-                } else {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
                     out.pop();
+                } else {
+                    out.push("..");
                 }
             }
             other => out.push(other),
@@ -1362,7 +1079,6 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     }
     out
 }
-
 fn policy_code(code: &str) -> &'static str {
     match code {
         "parse" => "policy-parse",

@@ -29,6 +29,7 @@ pub mod handlers_deployments;
 pub mod handlers_files;
 pub mod handlers_secrets;
 pub mod handlers_tenants;
+pub(crate) mod http_util;
 pub mod login;
 pub mod mail;
 pub mod management;
@@ -46,17 +47,11 @@ pub use state::ApiState;
 
 /// Build the API router containing every resource group.
 pub fn router(state: Arc<ApiState>) -> Router {
-    Api::<mttx_api::V1>::new()
-        .group(handlers_account::me(Arc::clone(&state)))
-        .group(handlers_tenants::tenants(Arc::clone(&state)))
-        .group(handlers_secrets::secrets(Arc::clone(&state)))
-        .group(handlers_files::files(Arc::clone(&state)))
-        .group(handlers_deployments::deployments(Arc::clone(&state)))
-        .group(android_admin::devices(Arc::clone(&state)))
-        .group(enrollment::admin_enrollment(Arc::clone(&state)))
-        .group(apple_admin::apple(Arc::clone(&state)))
-        .group(system::system(state))
-        .into_router()
+    Api::<mttx_api::V1>::new().group(handlers_account::me(Arc::clone(&state)))
+.group(handlers_tenants::tenants(Arc::clone(&state))).group(handlers_secrets::secrets(Arc::clone(&state)))
+.group(handlers_files::files(Arc::clone(&state))).group(handlers_deployments::deployments(Arc::clone(&state)))
+.group(android_admin::devices(Arc::clone(&state))).group(enrollment::admin_enrollment(Arc::clone(&state)))
+.group(apple_admin::apple(Arc::clone(&state))).group(system::system(state)).into_router()
 }
 
 pub fn validate_access_control(router: &Router) -> Result<(), String> {
@@ -64,21 +59,13 @@ pub fn validate_access_control(router: &Router) -> Result<(), String> {
         let middleware: Vec<&str> = endpoint.middleware().collect();
         let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
         if !is_public && endpoint.scopes().next().is_none() {
-            return Err(format!(
-                "endpoint {:?} {} has no declared scope and is not Public",
-                endpoint.method(),
-                endpoint.path()
-            ));
+            return Err(format!("endpoint {:?} {} has no declared scope and is not Public", endpoint.method(),
+                endpoint.path()));
         }
-        let is_tenant_scoped = middleware
-            .iter()
-            .any(|name| name.contains("::TenantScope<"));
+        let is_tenant_scoped = middleware.iter().any(|name| name.contains("::TenantScope<"));
         if is_tenant_scoped && !endpoint.path_params().any(|name| name == "tenant") {
-            return Err(format!(
-                "tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
-                endpoint.method(),
-                endpoint.path()
-            ));
+            return Err(format!("tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
+                endpoint.method(), endpoint.path()));
         }
     }
     Ok(())
@@ -94,45 +81,22 @@ mod tests {
 
     #[tokio::test]
     async fn router_scopes_match_all_scopes() {
-        let dir = std::env::temp_dir().join(format!(
-            "mattrax-access-test-{}-{}",
-            std::process::id(),
-            ulid::Ulid::generate()
-        ));
+        let dir = std::env::temp_dir().join(format!("mattrax-access-test-{}-{}", std::process::id(),
+            ulid::Ulid::generate()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let storage: Arc<dyn mttx_storage::Storage> = Arc::new(
-            mttx_storage_fs::FsStorage::from_url(&format!(
-                "fs://{}",
-                dir.join("storage").display()
-            ))
-            .unwrap(),
-        );
-        let depot_impl = mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let storage: Arc<dyn mttx_storage::Storage> = Arc::new(mttx_storage_fs::FsStorage::from_url(&format!(
+                "fs://{}", dir.join("storage").display())).unwrap(),);
+        let depot_impl = mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:").await.unwrap();
         let depot: Arc<dyn mttx_depot::Depot> = Arc::new(depot_impl);
-        let state = ApiState::new(
-            storage,
-            depot,
-            SecretCrypto::new([7u8; 32]),
-            None,
-            Some("http://mattrax.test".to_owned()),
-            None,
-            mttx_api::Registration::Disabled,
-        );
+        let state = ApiState::new(storage, depot, SecretCrypto::new([7u8; 32]), None,
+            Some("http://mattrax.test".to_owned()), None, mttx_api::Registration::Disabled,);
         let router = router(state);
         validate_access_control(&router).expect("valid access declarations");
-        let declared: BTreeSet<&'static str> = router
-            .endpoints()
-            .iter()
-            .flat_map(|endpoint| endpoint.scopes())
-            .collect();
-        let expected: BTreeSet<&'static str> = ALL_SCOPES
-            .iter()
-            .map(|scope| scope.name)
-            .filter(|name| *name != OfflineAccess::NAME)
-            .collect();
+        let declared: BTreeSet<&'static str> = router.endpoints().iter().flat_map(|endpoint| endpoint.scopes())
+.collect();
+        let expected: BTreeSet<&'static str> = ALL_SCOPES.iter().map(|scope| scope.name)
+.filter(|name| *name != OfflineAccess::NAME).collect();
         assert_eq!(declared, expected);
     }
 }

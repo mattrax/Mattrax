@@ -2,55 +2,24 @@
 @import "tw-animate-css";
 @import "@mattrax/ui/styles.css";
 
-/* Tailwind only scans the app by default; the shared component package lives
-   outside this app, so register it explicitly. */
+/* Tailwind only scans the app by default; register the shared outside package. */
 @source "../../../../packages/ui/src";
 
-html {
-  scrollbar-gutter: stable;
-  min-height: 100%;
-  background-color: var(--background);
-}
+html { scrollbar-gutter: stable; min-height: 100%; background-color: var(--background); }
+body { min-height: 100svh; }
 
-body {
-  min-height: 100svh;
-}
-
-/* Page entrance. Applied by the auth shell, which remounts with the route, so it
-   restarts on navigation without touching query state. */
-.page-enter {
-  animation: mattax-page-in 200ms var(--ease-swift) backwards;
-}
-
+/* Auth shell entrance; remounting per route restarts it without touching query state. */
+.page-enter { animation: mattax-page-in 200ms var(--ease-swift) backwards; }
 @keyframes mattax-page-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .page-enter {
-    animation: none;
-  }
+  .page-enter { animation: none; }
 }
 
-/* Auth pages use the console palette but keep their compact centred card. */
-/* iOS zooms the viewport when a focused field is under 16px. */
-.auth-page input,
-.auth-page textarea,
-.auth-page select {
-  font-size: 16px;
-}
-
+/* Auth pages keep their compact centred card; 16px avoids iOS focus zoom. */
+.auth-page input, .auth-page textarea, .auth-page select { font-size: 16px; }
 @media (min-width: 640px) {
-  .auth-page input,
-  .auth-page textarea,
-  .auth-page select {
-    font-size: 14px;
-  }
+  .auth-page input, .auth-page textarea, .auth-page select { font-size: 14px; }
 }

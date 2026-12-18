@@ -1,11 +1,8 @@
 import { Button } from "@mattrax/ui";
 import { For, Show } from "solid-js";
 import { redirectOrigin, type AuthRequestContext } from "~/lib/auth";
-
 export default function ConsentCard(props: {
-  context: AuthRequestContext;
-  busy?: boolean;
-  onDecision: (decision: "approve" | "deny") => void;
+  context: AuthRequestContext; busy?: boolean; onDecision: (decision: "approve" | "deny") => void;
 }) {
   return (
     <div class="space-y-5">
@@ -21,35 +18,25 @@ export default function ConsentCard(props: {
         </div>
         <Show when={props.context.client_source !== "built-in"}>
           <p class="mt-3 rounded-md border border-destructive/25 bg-destructive/10 p-2.5 text-xs leading-relaxed text-destructive">
-            This application was not created by Mattrax (
-            {props.context.client_source === "cimd"
-              ? "client metadata document"
-              : "dynamically registered client"}
-            ). Only continue if you trust it.
+            This application was not created by Mattrax ({props.context.client_source === "cimd" ? "client metadata document" : "dynamically registered client"}). Only continue if you trust it.
           </p>
         </Show>
         <Show when={redirectOrigin(props.context.redirect_uri)}>
           {(origin) => (
             <p class="mt-3 text-xs text-muted-foreground">
-              You will be returned to{" "}
-              <code class="rounded bg-muted px-1 py-0.5 text-foreground">{origin()}</code>
+              You will be returned to <code class="rounded bg-muted px-1 py-0.5 text-foreground">{origin()}</code>
             </p>
           )}
         </Show>
         <Show when={props.context.signed_in}>
           <p class="mt-2 text-xs text-muted-foreground">
-            Signed in as{" "}
-            <span class="font-medium text-foreground">{props.context.signed_in?.email}</span>
+            Signed in as <span class="font-medium text-foreground">{props.context.signed_in?.email}</span>
           </p>
         </Show>
       </div>
-
       <div class="space-y-2 text-left">
         <p class="text-sm font-medium text-foreground">This will allow it to:</p>
-        <Show
-          when={props.context.scopes.length > 0}
-          fallback={<p class="text-sm text-muted-foreground">Access your Mattrax account.</p>}
-        >
+        <Show when={props.context.scopes.length > 0} fallback={<p class="text-sm text-muted-foreground">Access your Mattrax account.</p>}>
           <ul class="space-y-1.5">
             <For each={props.context.scopes}>
               {(scope) => (
@@ -62,20 +49,9 @@ export default function ConsentCard(props: {
           </ul>
         </Show>
       </div>
-
       <div class="space-y-2">
-        <Button size="lg" class="w-full" disabled={props.busy} onClick={() => props.onDecision("approve")}>
-          Approve
-        </Button>
-        <Button
-          size="lg"
-          variant="outline"
-          class="w-full"
-          disabled={props.busy}
-          onClick={() => props.onDecision("deny")}
-        >
-          Deny
-        </Button>
+        <Button size="lg" class="w-full" disabled={props.busy} onClick={() => props.onDecision("approve")}>Approve</Button>
+        <Button size="lg" variant="outline" class="w-full" disabled={props.busy} onClick={() => props.onDecision("deny")}>Deny</Button>
       </div>
     </div>
   );

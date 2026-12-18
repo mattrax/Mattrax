@@ -2,8 +2,9 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -18,9 +19,7 @@ pub struct TestClock {
 
 impl TestClock {
     pub fn new(now: i64) -> Self {
-        Self {
-            now: Arc::new(AtomicI64::new(now)),
-        }
+        Self { now: Arc::new(AtomicI64::new(now)) }
     }
 
     pub fn advance(&self, seconds: i64) {
@@ -203,10 +202,10 @@ impl VendorSigner for TestSigner {
 
 #[derive(Default)]
 struct FakeState {
-    links: std::collections::HashMap<String, LinkRecord>,
+    links: HashMap<String, LinkRecord>,
     codes: Vec<CodeRecord>,
-    sessions: std::collections::HashMap<String, SessionRecord>,
-    rate: std::collections::HashMap<String, Vec<i64>>,
+    sessions: HashMap<String, SessionRecord>,
+    rate: HashMap<String, Vec<i64>>,
 }
 
 #[derive(Clone)]
@@ -216,33 +215,30 @@ pub struct TestStore {
 
 impl TestStore {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(FakeState::default())),
-        }
+        Self { state: Arc::new(Mutex::new(FakeState::default())) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, FakeState> {
+        self.state.lock().expect("store lock")
     }
 
     pub fn link(&self, id: &str) -> Option<LinkRecord> {
-        self.state
-            .lock()
-            .expect("store lock")
-            .links
-            .get(id)
-            .cloned()
+        self.lock().links.get(id).cloned()
     }
 
     pub fn codes(&self) -> Vec<CodeRecord> {
-        self.state.lock().expect("store lock").codes.clone()
+        self.lock().codes.clone()
     }
 
     pub fn session_count(&self) -> usize {
-        self.state.lock().expect("store lock").sessions.len()
+        self.lock().sessions.len()
     }
 }
 
 #[async_trait(?Send)]
 impl ApnsLinkStore for TestStore {
     async fn link_create(&self, link: NewLink) -> StoreResult<()> {
-        self.state.lock().expect("store lock").links.insert(
+        self.lock().links.insert(
             link.id.clone(),
             LinkRecord {
                 id: link.id,
@@ -273,8 +269,8 @@ impl ApnsLinkStore for TestStore {
         plist: Option<&[u8]>,
         now: i64,
     ) -> StoreResult<()> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        if let Some(link) = state_guard.links.get_mut(id) {
+        let mut links = self.lock();
+        if let Some(link) = links.links.get_mut(id) {
             link.state = state.to_string();
             if let Some(plist) = plist {
                 link.plist = Some(plist.to_vec());
@@ -287,33 +283,28 @@ impl ApnsLinkStore for TestStore {
     }
 
     async fn link_set_verified_email(&self, id: &str, email: &str) -> StoreResult<()> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        if let Some(link) = state_guard.links.get_mut(id) {
+        if let Some(link) = self.lock().links.get_mut(id) {
             link.verified_email = Some(email.to_string());
         }
         Ok(())
     }
 
     async fn code_create(&self, code: NewCode) -> StoreResult<()> {
-        self.state
-            .lock()
-            .expect("store lock")
-            .codes
-            .push(CodeRecord {
-                id: code.id,
-                link_id: code.link_id,
-                email: code.email,
-                code_hash: code.code_hash,
-                attempts: 0,
-                created_at: code.created_at,
-                expires_at: code.expires_at,
-                consumed_at: None,
-            });
+        self.lock().codes.push(CodeRecord {
+            id: code.id,
+            link_id: code.link_id,
+            email: code.email,
+            code_hash: code.code_hash,
+            attempts: 0,
+            created_at: code.created_at,
+            expires_at: code.expires_at,
+            consumed_at: None,
+        });
         Ok(())
     }
 
     async fn code_invalidate(&self, link_id: &str, email: &str, now: i64) -> StoreResult<()> {
-        for code in &mut self.state.lock().expect("store lock").codes {
+        for code in &mut self.lock().codes {
             if code.link_id == link_id && code.email == email && code.consumed_at.is_none() {
                 code.consumed_at = Some(now);
             }
@@ -328,8 +319,8 @@ impl ApnsLinkStore for TestStore {
         code_hash: &str,
         now: i64,
     ) -> StoreResult<VerifyOutcome> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        let Some(index) = state_guard
+        let mut state = self.lock();
+        let Some(index) = state
             .codes
             .iter()
             .enumerate()
@@ -341,7 +332,7 @@ impl ApnsLinkStore for TestStore {
         else {
             return Ok(VerifyOutcome::Gone);
         };
-        let code = &mut state_guard.codes[index];
+        let code = &mut state.codes[index];
         if now >= code.expires_at || code.attempts >= MAX_CODE_ATTEMPTS {
             return Ok(VerifyOutcome::Gone);
         }
@@ -356,7 +347,7 @@ impl ApnsLinkStore for TestStore {
     }
 
     async fn session_create(&self, session: NewSession) -> StoreResult<()> {
-        self.state.lock().expect("store lock").sessions.insert(
+        self.lock().sessions.insert(
             session.token_hash.clone(),
             SessionRecord {
                 token_hash: session.token_hash,
@@ -370,13 +361,7 @@ impl ApnsLinkStore for TestStore {
     }
 
     async fn session_get(&self, token_hash: &str) -> StoreResult<Option<SessionRecord>> {
-        Ok(self
-            .state
-            .lock()
-            .expect("store lock")
-            .sessions
-            .get(token_hash)
-            .cloned())
+        Ok(self.lock().sessions.get(token_hash).cloned())
     }
 
     async fn rate_limit_hit(
@@ -386,10 +371,9 @@ impl ApnsLinkStore for TestStore {
         window_seconds: i64,
         now: i64,
     ) -> StoreResult<bool> {
-        let mut state_guard = self.state.lock().expect("store lock");
-        let hits = state_guard.rate.entry(key.to_string()).or_default();
-        let cutoff = now - window_seconds;
-        hits.retain(|hit| *hit > cutoff);
+        let mut state = self.lock();
+        let hits = state.rate.entry(key.to_string()).or_default();
+        hits.retain(|hit| *hit > now - window_seconds);
         if hits.len() as u32 >= limit {
             Ok(false)
         } else {
@@ -412,11 +396,13 @@ pub const START_TIME: i64 = 1_800_000_000;
 pub const TEST_IP: &str = "203.0.113.10";
 
 pub fn harness() -> Harness {
-    let store = TestStore::new();
-    let clock = TestClock::new(START_TIME);
-    let email = TestEmail::new();
-    let turnstile = TestTurnstile::new();
-    let signer = TestSigner::new();
+    let (store, clock, email, turnstile, signer) = (
+        TestStore::new(),
+        TestClock::new(START_TIME),
+        TestEmail::new(),
+        TestTurnstile::new(),
+        TestSigner::new(),
+    );
     let service = ApnsService::new(
         store.clone(),
         clock.clone(),
@@ -425,14 +411,7 @@ pub fn harness() -> Harness {
         signer.clone(),
         "https://services.example/",
     );
-    Harness {
-        service,
-        store,
-        clock,
-        email,
-        turnstile,
-        signer,
-    }
+    Harness { service, store, clock, email, turnstile, signer }
 }
 
 pub fn test_csr_der() -> &'static [u8] {
@@ -467,10 +446,7 @@ pub async fn send_email(
     h.service
         .send_email(
             link_id,
-            &SendEmailRequest {
-                email: email.to_string(),
-                turnstile_token: "turnstile-ok".into(),
-            },
+            &SendEmailRequest { email: email.to_string(), turnstile_token: "turnstile-ok".into() },
             Some(TEST_IP),
         )
         .await
@@ -530,11 +506,7 @@ pub fn wrong_code(code: &str) -> &'static str {
 
 #[track_caller]
 pub fn assert_error(err: &ServiceError, status: u16, code: &str) {
-    assert_eq!(
-        (err.status, err.code),
-        (status, code),
-        "unexpected error: {err}"
-    );
+    assert_eq!((err.status, err.code), (status, code), "unexpected error: {err}");
 }
 
 impl Harness {
@@ -555,26 +527,17 @@ impl Harness {
         self.service
             .send_email(
                 link_id,
-                &SendEmailRequest {
-                    email: email.to_string(),
-                    turnstile_token: "turnstile-ok".into(),
-                },
+                &SendEmailRequest { email: email.to_string(), turnstile_token: "turnstile-ok".into() },
                 Some(ip),
             )
             .await
     }
 
-    pub async fn approve(
-        &self,
-        link_id: &str,
-        session_token: &str,
-    ) -> Result<ApproveResponse, ServiceError> {
+    pub async fn approve(&self, link_id: &str, session_token: &str) -> Result<ApproveResponse, ServiceError> {
         self.service
             .approve(
                 link_id,
-                &ApproveRequest {
-                    session_token: session_token.to_string(),
-                },
+                &ApproveRequest { session_token: session_token.to_string() },
             )
             .await
     }
@@ -591,12 +554,8 @@ impl Harness {
     /// Create a link and approve it, returning the link.
     pub async fn signed_link(&self) -> CreateLinkResponse {
         let link = create_link(self).await;
-        let session = self
-            .verified_session(&link.link_id, "admin@example.com")
-            .await;
-        self.approve(&link.link_id, &session)
-            .await
-            .expect("approve");
+        let session = self.verified_session(&link.link_id, "admin@example.com").await;
+        self.approve(&link.link_id, &session).await.expect("approve");
         link
     }
 }

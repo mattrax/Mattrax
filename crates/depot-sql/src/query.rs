@@ -18,153 +18,123 @@ pub enum Param {
     OptBytes(Option<Vec<u8>>),
 }
 
-impl From<&str> for Param {
-    fn from(value: &str) -> Self {
-        Self::Text(value.to_owned())
-    }
+macro_rules! param_from {
+    ($($ty:ty => |$v:ident| $body:expr),* $(,)?) => {$(
+        impl From<$ty> for Param {
+            fn from($v: $ty) -> Self {
+                $body
+            }
+        }
+        impl Bind for $ty {
+            fn bind_into(self, params: &mut Vec<Param>) {
+                params.push(self.into());
+            }
+        }
+    )*};
 }
 
-impl From<String> for Param {
-    fn from(value: String) -> Self {
-        Self::Text(value)
-    }
+param_from!(
+    &str => |v| Self::Text(v.to_owned()),
+    String => |v| Self::Text(v),
+    &String => |v| Self::Text(v.clone()),
+    Text => |v| Self::Text(v.into_string()),
+    &Text => |v| Self::Text(v.as_str().to_owned()),
+    Option<&str> => |v| Self::OptText(v.map(str::to_owned)),
+    Option<String> => |v| Self::OptText(v),
+    Option<Text> => |v| Self::OptText(v.map(Text::into_string)),
+    Option<&String> => |v| Self::OptText(v.cloned()),
+    &[u8] => |v| Self::Bytes(v.to_vec()),
+    Vec<u8> => |v| Self::Bytes(v),
+    &Vec<u8> => |v| Self::Bytes(v.clone()),
+    Option<&[u8]> => |v| Self::OptBytes(v.map(<[u8]>::to_vec)),
+    Option<Vec<u8>> => |v| Self::OptBytes(v),
+    i64 => |v| Self::Int(v),
+    i32 => |v| Self::Int(i64::from(v)),
+    u32 => |v| Self::Int(i64::from(v)),
+    Option<i64> => |v| Self::OptInt(v),
+    bool => |v| Self::Int(i64::from(v)),
+    &Option<String> => |v| Self::OptText(v.clone()),
+    &Option<Text> => |v| Self::OptText(v.as_ref().map(Text::as_str).map(str::to_owned)),
+);
+
+/// Encode dynamic parameters into a backend argument buffer.
+#[macro_export]
+macro_rules! encode_arguments {
+    ($args:ty, $params:expr) => {{
+        let mut args = <$args as Default>::default();
+        for param in $params {
+            let result = match param {
+                $crate::query::Param::Text(value) => {
+                    sqlx::Arguments::add(&mut args, value.as_str())
+                }
+                $crate::query::Param::OptText(value) => {
+                    sqlx::Arguments::add(&mut args, value.as_deref())
+                }
+                $crate::query::Param::Int(value) => sqlx::Arguments::add(&mut args, *value),
+                $crate::query::Param::OptInt(value) => sqlx::Arguments::add(&mut args, *value),
+                $crate::query::Param::Bytes(value) => {
+                    sqlx::Arguments::add(&mut args, value.as_slice())
+                }
+                $crate::query::Param::OptBytes(value) => {
+                    sqlx::Arguments::add(&mut args, value.as_deref())
+                }
+            };
+            result.map_err(sqlx::Error::Encode)?;
+        }
+        Ok::<$args, sqlx::Error>(args)
+    }};
 }
 
-impl From<&String> for Param {
-    fn from(value: &String) -> Self {
-        Self::Text(value.clone())
-    }
+/// One value or a flat tuple of values accepted by [`Query::bind_all`].
+pub trait Bind {
+    fn bind_into(self, params: &mut Vec<Param>);
 }
 
-impl From<Text> for Param {
-    fn from(value: Text) -> Self {
-        Self::Text(value.into_string())
-    }
+impl Bind for () {
+    fn bind_into(self, _params: &mut Vec<Param>) {}
 }
 
-impl From<&Text> for Param {
-    fn from(value: &Text) -> Self {
-        Self::Text(value.as_str().to_owned())
-    }
+macro_rules! impl_bind_tuple {
+    ($($name:ident),+) => {
+        impl<$($name: Bind),+> Bind for ($($name,)+) {
+            #[allow(non_snake_case)]
+            fn bind_into(self, params: &mut Vec<Param>) {
+                let ($($name,)+) = self;
+                $($name.bind_into(params);)+
+            }
+        }
+    };
 }
 
-impl From<Option<&str>> for Param {
-    fn from(value: Option<&str>) -> Self {
-        Self::OptText(value.map(str::to_owned))
-    }
+macro_rules! bind_tuples {
+    () => {};
+    ($head:ident $(, $tail:ident)*) => {
+        impl_bind_tuple!($head $(, $tail)*);
+        bind_tuples!($($tail),*);
+    };
 }
-
-impl From<Option<String>> for Param {
-    fn from(value: Option<String>) -> Self {
-        Self::OptText(value)
-    }
-}
-
-impl From<Option<Text>> for Param {
-    fn from(value: Option<Text>) -> Self {
-        Self::OptText(value.map(Text::into_string))
-    }
-}
-
-impl From<Option<&String>> for Param {
-    fn from(value: Option<&String>) -> Self {
-        Self::OptText(value.cloned())
-    }
-}
-
-impl From<&[u8]> for Param {
-    fn from(value: &[u8]) -> Self {
-        Self::Bytes(value.to_vec())
-    }
-}
-
-impl From<Vec<u8>> for Param {
-    fn from(value: Vec<u8>) -> Self {
-        Self::Bytes(value)
-    }
-}
-
-impl From<&Vec<u8>> for Param {
-    fn from(value: &Vec<u8>) -> Self {
-        Self::Bytes(value.clone())
-    }
-}
-
-impl From<Option<&[u8]>> for Param {
-    fn from(value: Option<&[u8]>) -> Self {
-        Self::OptBytes(value.map(<[u8]>::to_vec))
-    }
-}
-
-impl From<Option<Vec<u8>>> for Param {
-    fn from(value: Option<Vec<u8>>) -> Self {
-        Self::OptBytes(value)
-    }
-}
-
-impl From<i64> for Param {
-    fn from(value: i64) -> Self {
-        Self::Int(value)
-    }
-}
-
-impl From<i32> for Param {
-    fn from(value: i32) -> Self {
-        Self::Int(i64::from(value))
-    }
-}
-
-impl From<u32> for Param {
-    fn from(value: u32) -> Self {
-        Self::Int(i64::from(value))
-    }
-}
-
-impl From<Option<i64>> for Param {
-    fn from(value: Option<i64>) -> Self {
-        Self::OptInt(value)
-    }
-}
-
-impl From<bool> for Param {
-    fn from(value: bool) -> Self {
-        Self::Int(i64::from(value))
-    }
-}
+bind_tuples!(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P);
 
 /// Text source accepted by the query builders.
 pub trait SqlText<'q> {
     fn into_cow(self) -> Cow<'q, str>;
 }
 
-impl<'q> SqlText<'q> for &'q str {
-    fn into_cow(self) -> Cow<'q, str> {
-        Cow::Borrowed(self)
-    }
+macro_rules! sql_text {
+    ($($ty:ty => |$v:ident| $body:expr),* $(,)?) => {$(
+        impl<'q> SqlText<'q> for $ty {
+            fn into_cow(self) -> Cow<'q, str> {
+                let $v = self;
+                $body
+            }
+        }
+    )*};
 }
 
-impl<'q> SqlText<'q> for String {
-    fn into_cow(self) -> Cow<'q, str> {
-        Cow::Owned(self)
-    }
-}
-
-impl<'q> SqlText<'q> for &'q String {
-    fn into_cow(self) -> Cow<'q, str> {
-        Cow::Borrowed(self)
-    }
-}
-
-impl<'q> SqlText<'q> for sqlx::AssertSqlSafe<&'q str> {
-    fn into_cow(self) -> Cow<'q, str> {
-        Cow::Borrowed(self.0)
-    }
-}
-
-impl<'q> SqlText<'q> for sqlx::AssertSqlSafe<String> {
-    fn into_cow(self) -> Cow<'q, str> {
-        Cow::Owned(self.0)
-    }
+sql_text! {
+    &'q str => |v| Cow::Borrowed(v),
+    String => |v| Cow::Owned(v),
+    &'q String => |v| Cow::Borrowed(v),
 }
 
 /// Result of executing a statement.
@@ -194,9 +164,41 @@ pub fn query<'q, D: SqlDatabase>(sql: impl SqlText<'q>) -> Query<'q, D> {
     }
 }
 
-impl<'q, D: SqlDatabase> Query<'q, D> {
+macro_rules! fetch_methods {
+    ($($name:ident -> $ret:ty),* $(,)?) => {$(
+        pub async fn $name<'e, E>(self, executor: E) -> Result<$ret, sqlx::Error>
+        where
+            E: Executor<'e, Database = D::Db>,
+        {
+            let args = self.arguments()?;
+            let query = sqlx::query_with::<D::Db, _>(sqlx::AssertSqlSafe(self.sql.as_ref()), args);
+            query.$name(executor).await
+        }
+    )*};
+}
+
+impl<'q, D: SqlDatabase> Query<'q, D>
+where
+    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
+    <D::Db as Database>::QueryResult: RowsAffected,
+    for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
+{
     pub fn bind(mut self, value: impl Into<Param>) -> Self {
         self.params.push(value.into());
+        self
+    }
+
+    pub fn bind_all(mut self, values: impl Bind) -> Self {
+        values.bind_into(&mut self.params);
+        self
+    }
+
+    pub fn bind_each<I>(mut self, values: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Param>,
+    {
+        self.params.extend(values.into_iter().map(Into::into));
         self
     }
 
@@ -207,9 +209,6 @@ impl<'q, D: SqlDatabase> Query<'q, D> {
     pub async fn execute<'e, E>(self, executor: E) -> Result<ExecResult, sqlx::Error>
     where
         E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
     {
         let args = self.arguments()?;
         let result = sqlx::query_with::<D::Db, _>(sqlx::AssertSqlSafe(self.sql.as_ref()), args)
@@ -220,52 +219,10 @@ impl<'q, D: SqlDatabase> Query<'q, D> {
         })
     }
 
-    pub async fn fetch_optional<'e, E>(
-        self,
-        executor: E,
-    ) -> Result<Option<<D::Db as Database>::Row>, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        let args = self.arguments()?;
-        sqlx::query_with::<D::Db, _>(sqlx::AssertSqlSafe(self.sql.as_ref()), args)
-            .fetch_optional(executor)
-            .await
-    }
-
-    pub async fn fetch_all<'e, E>(
-        self,
-        executor: E,
-    ) -> Result<Vec<<D::Db as Database>::Row>, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        let args = self.arguments()?;
-        sqlx::query_with::<D::Db, _>(sqlx::AssertSqlSafe(self.sql.as_ref()), args)
-            .fetch_all(executor)
-            .await
-    }
-
-    pub async fn fetch_one<'e, E>(
-        self,
-        executor: E,
-    ) -> Result<<D::Db as Database>::Row, sqlx::Error>
-    where
-        E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
-    {
-        let args = self.arguments()?;
-        sqlx::query_with::<D::Db, _>(sqlx::AssertSqlSafe(self.sql.as_ref()), args)
-            .fetch_one(executor)
-            .await
+    fetch_methods! {
+        fetch_optional -> Option<<D::Db as Database>::Row>,
+        fetch_all -> Vec<<D::Db as Database>::Row>,
+        fetch_one -> <D::Db as Database>::Row,
     }
 }
 
@@ -285,18 +242,32 @@ pub fn query_as<'q, D: SqlDatabase, T>(sql: impl SqlText<'q>) -> QueryAs<'q, D, 
 impl<'q, D: SqlDatabase, T> QueryAs<'q, D, T>
 where
     T: FromSqlRow,
+    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
+    <D::Db as Database>::QueryResult: RowsAffected,
+    for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
 {
     pub fn bind(mut self, value: impl Into<Param>) -> Self {
         self.inner = self.inner.bind(value);
         self
     }
 
+    pub fn bind_all(mut self, values: impl Bind) -> Self {
+        self.inner = self.inner.bind_all(values);
+        self
+    }
+
+    pub fn bind_each<I>(mut self, values: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Param>,
+    {
+        self.inner = self.inner.bind_each(values);
+        self
+    }
+
     pub async fn fetch_optional<'e, E>(self, executor: E) -> Result<Option<T>, sqlx::Error>
     where
         E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
     {
         let row = self.inner.fetch_optional(executor).await?;
         row.map(|row| T::from_sql_row(&row)).transpose()
@@ -305,9 +276,6 @@ where
     pub async fn fetch_one<'e, E>(self, executor: E) -> Result<T, sqlx::Error>
     where
         E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
     {
         let row = self.inner.fetch_one(executor).await?;
         T::from_sql_row(&row)
@@ -316,23 +284,8 @@ where
     pub async fn fetch_all<'e, E>(self, executor: E) -> Result<Vec<T>, sqlx::Error>
     where
         E: Executor<'e, Database = D::Db>,
-        for<'c> &'c mut <D::Db as Database>::Connection: Executor<'c, Database = D::Db>,
-        <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-        <D::Db as Database>::QueryResult: RowsAffected,
     {
         let rows = self.inner.fetch_all(executor).await?;
         rows.iter().map(|row| T::from_sql_row(row)).collect()
-    }
-}
-
-impl From<&Option<String>> for Param {
-    fn from(value: &Option<String>) -> Self {
-        Self::OptText(value.clone())
-    }
-}
-
-impl From<&Option<Text>> for Param {
-    fn from(value: &Option<Text>) -> Self {
-        Self::OptText(value.as_ref().map(Text::as_str).map(str::to_owned))
     }
 }

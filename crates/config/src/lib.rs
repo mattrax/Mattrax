@@ -1,14 +1,6 @@
-//! Schema and resolution for the Mattrax deployment config file.
-//!
-//! Both YAML and JSON configuration files are parsed into a span-carrying node
-//! tree, merged through `extends`, with `!File`/`!Secret` (and their JSON
-//! object equivalents) resolved, and finally validated against the shared
-//! schema in `mttx-config-schema`.
-
 mod diagnostic;
 mod node;
 mod resolve;
-
 pub use diagnostic::{
     Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
 };

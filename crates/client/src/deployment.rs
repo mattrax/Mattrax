@@ -1,19 +1,15 @@
-//! High-level deployment operations shared by Mattrax clients.
-
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use mttx_api::DeploymentList;
-use mttx_config::Diagnostics;
-use mttx_config::{AssetFile, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
-
 use crate::client::Client;
 use crate::error::Error;
 use crate::transfer;
-
-/// Check every secret referenced by the configuration against the server.
+use mttx_api::DeploymentList;
+use mttx_config::{AssetFile, Diagnostics, Resolved};
+use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+fn other(message: impl Into<String>) -> Error {
+    Error::Other(message.into())
+}
 pub async fn check_secrets(
     client: &mut Client,
     tenant: &TenantId,
@@ -22,8 +18,6 @@ pub async fn check_secrets(
     let known = client.list_secrets(tenant, false).await?.items;
     Ok(resolved.check_secrets(&known))
 }
-
-/// Validate secrets, upload missing assets and stage a new deployment.
 pub async fn create(
     client: &mut Client,
     tenant: &TenantId,
@@ -35,14 +29,11 @@ pub async fn create(
     if !diagnostics.is_empty() {
         return Err(Error::Config(diagnostics));
     }
-
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
         .create_deployment(tenant, resolved.config.clone(), message)
         .await
 }
-
-/// List every deployment for a tenant, following pagination.
 pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentList, Error> {
     let first = client.list_deployments(tenant, Some(100), None).await?;
     let active = first.active;
@@ -61,16 +52,12 @@ pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentLi
         next_cursor: None,
     })
 }
-
-/// The tenant's active deployment version, if any.
 pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
     Ok(client.list_deployments(tenant, Some(1), None).await?.active)
 }
-
-/// The newest pending deployment version, if any.
 pub async fn latest_pending(
     client: &mut Client,
     tenant: &TenantId,
@@ -79,15 +66,10 @@ pub async fn latest_pending(
         .await?
         .items
         .into_iter()
-        .filter(|deployment| deployment.status == mttx_domain::DeploymentStatus::Pending)
-        .map(|deployment| deployment.version)
+        .filter(|d| d.status == mttx_domain::DeploymentStatus::Pending)
+        .map(|d| d.version)
         .max())
 }
-
-/// Download a deployment's configuration and assets to a directory.
-///
-/// Asset references are rewritten to point at the downloaded files and the
-/// configuration is written to `mattrax.json`. Returns the config path.
 pub async fn export(
     client: &mut Client,
     tenant: &TenantId,
@@ -96,29 +78,23 @@ pub async fn export(
 ) -> Result<PathBuf, Error> {
     let config = client.get_deployment_config(tenant, version).await?;
     let value = serde_json::to_value(&config)
-        .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
+        .map_err(|e| other(format!("could not encode config: {e}")))?;
     let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
     collect_assets(&value, &mut assets);
-
-    fs::create_dir_all(directory).map_err(|error| {
-        Error::Other(format!(
-            "could not create '{}': {error}",
-            directory.display()
-        ))
-    })?;
-
+    fs::create_dir_all(directory)
+        .map_err(|e| other(format!("could not create '{}': {e}", directory.display())))?;
     let hashes: Vec<Sha256> = assets.keys().cloned().collect();
     let downloads = if hashes.is_empty() {
         BTreeMap::new()
     } else {
-        let response = client.create_file_downloads(tenant, hashes).await?;
-        response
+        client
+            .create_file_downloads(tenant, hashes)
+            .await?
             .downloads
             .into_iter()
-            .map(|download| (download.sha256, download.url))
+            .map(|d| (d.sha256, d.url))
             .collect::<BTreeMap<_, _>>()
     };
-
     let http = client.http().clone();
     let mut relative_paths: BTreeMap<Sha256, String> = BTreeMap::new();
     for (sha, file) in &assets {
@@ -131,36 +107,28 @@ pub async fn export(
             None => sha.to_string(),
         };
         let relative = format!("files/{filename}");
-        let destination = directory.join(&relative);
-        let url = downloads.get(sha).ok_or_else(|| {
-            Error::Other(format!("server did not return a download URL for {sha}"))
-        })?;
-        transfer::download_file(&http, url, &destination, sha).await?;
+        let url = downloads
+            .get(sha)
+            .ok_or_else(|| other(format!("server did not return a download URL for {sha}")))?;
+        transfer::download_file(&http, url, &directory.join(&relative), sha).await?;
         relative_paths.insert(sha.clone(), relative);
     }
-
     let rewritten = rewrite_asset_refs(value, &relative_paths);
     let config_path = directory.join("mattrax.json");
     let text = serde_json::to_string_pretty(&rewritten)
-        .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
-    fs::write(&config_path, format!("{text}\n")).map_err(|error| {
-        Error::Other(format!(
-            "could not write '{}': {error}",
-            config_path.display()
-        ))
-    })?;
+        .map_err(|e| other(format!("could not encode config: {e}")))?;
+    fs::write(&config_path, format!("{text}\n"))
+        .map_err(|e| other(format!("could not write '{}': {e}", config_path.display())))?;
     Ok(config_path)
 }
-
 fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, AssetFile>) {
     match value {
         serde_json::Value::Object(map) => {
             if let Some(serde_json::Value::Object(file)) = map.get("$file")
                 && let Ok(asset) =
                     serde_json::from_value::<AssetFile>(serde_json::Value::Object(file.clone()))
-                && !assets.contains_key(&asset.sha256)
             {
-                assets.insert(asset.sha256.clone(), asset);
+                assets.entry(asset.sha256.clone()).or_insert(asset);
             }
             for child in map.values() {
                 collect_assets(child, assets);
@@ -174,7 +142,6 @@ fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, Asset
         _ => {}
     }
 }
-
 fn rewrite_asset_refs(
     value: serde_json::Value,
     paths: &BTreeMap<Sha256, String>,
@@ -187,12 +154,7 @@ fn rewrite_asset_refs(
                 && let Ok(sha) = Sha256::from_hex(sha)
                 && let Some(relative) = paths.get(&sha)
             {
-                let mut rewritten = serde_json::Map::new();
-                rewritten.insert(
-                    "$file".to_owned(),
-                    serde_json::Value::String(relative.clone()),
-                );
-                return serde_json::Value::Object(rewritten);
+                return serde_json::json!({"$file": relative});
             }
             serde_json::Value::Object(
                 map.into_iter()
@@ -203,7 +165,7 @@ fn rewrite_asset_refs(
         serde_json::Value::Array(items) => serde_json::Value::Array(
             items
                 .into_iter()
-                .map(|item| rewrite_asset_refs(item, paths))
+                .map(|i| rewrite_asset_refs(i, paths))
                 .collect(),
         ),
         other => other,

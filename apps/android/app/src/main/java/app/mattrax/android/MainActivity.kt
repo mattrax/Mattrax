@@ -1,25 +1,16 @@
 package app.mattrax.android
-
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModelProvider
-
 class MainActivity : ComponentActivity() {
     private lateinit var model: MdmViewModel
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT,
-            ),
-        )
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         AppContext.init(applicationContext)
         NotificationAdapter.ensureChannels(this)
         model = ViewModelProvider(this)[MdmViewModel::class.java]
@@ -27,31 +18,19 @@ class MainActivity : ComponentActivity() {
         processIntent(intent)
         setContent { MattraxTheme { MdmApp(model) } }
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        processIntent(intent)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::model.isInitialized) model.refresh()
-    }
-
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); processIntent(intent) }
+    override fun onResume() { super.onResume(); if (::model.isInitialized) model.refresh() }
     private fun processIntent(intent: Intent?) {
         if (intent == null) return
         val extras = ProvisioningIntentExtractor.extract(intent)
         if (extras.isNotEmpty()) model.submitProvisioning(extras)
-        val data: Uri = intent.data ?: return
+        val data = intent.data ?: return
         if (!data.scheme.equals("mattrax", ignoreCase = true)) return
-        val raw = data.toString()
-        val summary = EnrollUriInspector.inspect(raw)
+        val raw = data.toString(); val summary = EnrollUriInspector.inspect(raw)
         when (summary.kind) {
             EnrollUriSummary.Kind.CALLBACK -> model.submitEnrollCallback(raw)
             EnrollUriSummary.Kind.TOKEN, EnrollUriSummary.Kind.EMAIL -> model.proposeLink(raw, summary)
             EnrollUriSummary.Kind.BARE, EnrollUriSummary.Kind.INVALID -> model.submitEnrollUri(raw)
         }
     }
-
 }

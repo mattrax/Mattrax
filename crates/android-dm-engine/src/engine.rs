@@ -1,16 +1,19 @@
-//! The Android device management runtime.
-//!
-//! `Engine` owns all management state: enrollment, keys (as aliases in Android
-//! Keystore), certificates, sync, manifest/declaration cache, policy
-//! evaluation, setting reconciliation, fact monitoring, certificate renewal
-//! and persistence. Kotlin only supplies OS capabilities through [`Platform`].
-
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+use crate::crypto::{
+    b64_encode, build_csr, certs_from_pem, pkce_pair, random_token, retry_backoff_seconds,
+    spki_pin, verify_cert_spki_pin,
+};
+use crate::error::EngineError;
+use crate::http::{self, HttpRequest, RootTrust};
+use crate::model::{
+    DeclarationSnapshot, DeclarationStatusSnapshot, DiscoverySnapshot, EnrollmentProgress, Intent,
+    OsEvent, ProvisioningExtras, Snapshot,
+};
+use crate::platform::{
+    DpmCommand, DpmReleaseCommand, DpmScope, GoogleAdapterRequest, GoogleAdapterResult, KeyBacking,
+    ManagementRole, NetworkState, Notification, PackageInstallRequest, PackageInstallResult,
+    PackageProvider, Platform, ScheduledWork,
+};
+use crate::store::Store;
 use android_dm_declarations::{
     Declaration, DeclarationState, DeclarationStatus, Manifest, StatusReport, evaluate_declarations,
 };
@@ -31,43 +34,29 @@ use android_dm_protocol::{
 use mttx_domain::{Email, Sha256, TenantId, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-use crate::crypto::{
-    b64_encode, build_csr, certs_from_pem, pkce_pair, random_token, retry_backoff_seconds,
-    spki_pin, verify_cert_spki_pin,
-};
-use crate::error::EngineError;
-use crate::http::{self, HttpRequest, RootTrust};
-use crate::model::{
-    DeclarationSnapshot, DeclarationStatusSnapshot, DiscoverySnapshot, EnrollmentProgress, Intent,
-    OsEvent, ProvisioningExtras, Snapshot,
-};
-use crate::platform::{
-    DpmCommand, DpmReleaseCommand, DpmScope, GoogleAdapterRequest, GoogleAdapterResult, KeyBacking,
-    ManagementRole, NetworkState, Notification, PackageInstallRequest, PackageInstallResult,
-    PackageProvider, Platform, ProvisioningRequest, ProvisioningResult, ScheduledWork,
-};
-use crate::store::Store;
-
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 60;
 const RENEWAL_NUMERATOR: i64 = 2;
 const RENEWAL_DENOMINATOR: i64 = 3;
 const USER_UNENROLL_DISABLED_SETTING: &str = "management.userUnenrollDisabled";
-
+fn err(code: impl Into<String>, message: impl Into<String>) -> EngineError {
+    EngineError::new(code, message)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeviceActionCommand {
     Restart,
     Lock,
 }
-
 fn user_unenroll_allowed(management_values: &BTreeMap<String, SettingValue>) -> bool {
     !matches!(
         management_values.get(USER_UNENROLL_DISABLED_SETTING),
         Some(SettingValue::Bool(true))
     )
 }
-
-/// The persisted device identity and active certificate.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct EnrollmentState {
     pub device_id: DeviceId,
@@ -84,8 +73,6 @@ pub(crate) struct EnrollmentState {
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
 }
-
-/// A pending renewed certificate awaiting confirmation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PendingCertificate {
     pub certificate_id: CertificateId,
@@ -95,8 +82,6 @@ pub(crate) struct PendingCertificate {
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
 }
-
-/// The ledger entry for a setting the engine applied through DPM.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct LedgerEntry {
     pub value: SettingValue,
@@ -105,9 +90,6 @@ pub(crate) struct LedgerEntry {
     pub declaration_token: Option<String>,
     pub applied: bool,
 }
-
-/// In-flight enrollment state. Sensitive values stay in app-private SQLite
-/// and are never exposed in the UI snapshot or logged.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PendingEnrollment {
     pub flow: String,
@@ -126,8 +108,6 @@ pub(crate) struct PendingEnrollment {
     pub expires_at: Option<Timestamp>,
     pub discovery: Option<DiscoveryDocument>,
 }
-
-/// All state persisted in SQLite.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct PersistedState {
     pub enrollment: Option<EnrollmentState>,
@@ -155,7 +135,66 @@ pub(crate) struct PersistedState {
     pub certificate_retry_attempts: u32,
     pub next_renewal_attempt_at: Option<Timestamp>,
 }
-
+impl PersistedState {
+    fn clear_runtime(&mut self) {
+        self.manifest = None;
+        self.declarations.clear();
+        self.status_report = None;
+        self.reported_status_token = None;
+        self.desired.clear();
+        self.ledger.clear();
+        self.management_values.clear();
+        self.management_max_sync_interval = None;
+        self.last_error = None;
+        self.last_error_detail = None;
+        self.pending_command_acks.clear();
+        self.pending_command = None;
+        self.certificate_retry_attempts = 0;
+        self.next_renewal_attempt_at = None;
+    }
+    fn status_payload(&self) -> Option<Vec<DeclarationStatus>> {
+        let report = self.status_report.as_ref()?;
+        (self.force_status_report || self.reported_status_token.as_ref() != Some(&report.token))
+            .then(|| report.statuses.clone())
+    }
+    fn sync_request(
+        &self,
+        statuses: Option<Vec<DeclarationStatus>>,
+        command_acks: Vec<CommandAck>,
+    ) -> SyncRequest {
+        SyncRequest {
+            manifest_token: self.manifest.as_ref().map(|m| m.token.clone()),
+            status_token: self.status_report.as_ref().map(|r| r.token.clone()),
+            statuses,
+            facts: self.facts.clone(),
+            command_acks,
+        }
+    }
+    fn activate(&mut self, enrollment: EnrollmentState) {
+        self.enrollment = Some(enrollment);
+        self.pending_enrollment = None;
+        self.pending_certificate = None;
+        self.clear_runtime();
+        self.force_status_report = true;
+    }
+    fn clear_local(&mut self) -> Vec<String> {
+        let mut aliases = Vec::new();
+        if let Some(enrollment) = self.enrollment.take() {
+            aliases.push(enrollment.key_alias);
+        }
+        if let Some(pending) = self.pending_certificate.take() {
+            aliases.push(pending.key_alias);
+        }
+        if let Some(pending) = self.pending_enrollment.take() {
+            aliases.push(pending.key_alias);
+        }
+        self.clear_runtime();
+        self.force_status_report = false;
+        self.discovery = None;
+        self.last_sync_at = None;
+        aliases
+    }
+}
 struct Inner {
     platform: Arc<dyn Platform>,
     runtime: tokio::runtime::Runtime,
@@ -169,28 +208,23 @@ struct Inner {
     sse_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     sse_running: AtomicBool,
 }
-
-/// The public engine handle. Cloning is cheap; all clones share one owner of
-/// state.
 #[derive(Clone)]
 pub struct Engine {
     inner: Arc<Inner>,
 }
-
 impl Engine {
-    /// Open the engine with app-private storage under `data_dir`.
     pub fn new(data_dir: PathBuf, platform: Arc<dyn Platform>) -> Result<Self, EngineError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .thread_name("android-dm-engine")
             .build()
-            .map_err(|error| EngineError::new("runtime", error.to_string()))?;
+            .map_err(|error| err("runtime", error.to_string()))?;
         let store = Store::open(&data_dir.join("android-dm.sqlite"))?;
         let state = match store.load_state()? {
             Some(json) => {
                 let mut parsed: PersistedState = serde_json::from_str(&json).map_err(|error| {
-                    EngineError::new(
+                    err(
                         "storage_corrupt",
                         format!("could not decode state: {error}"),
                     )
@@ -224,8 +258,12 @@ impl Engine {
             }),
         })
     }
-
-    /// Start background work and reconcile cached state offline.
+    fn record_result<T>(&self, result: Result<T, EngineError>) -> Result<T, EngineError> {
+        if let Err(error) = &result {
+            let _ = self.inner.set_last_error(Some(error));
+        }
+        result
+    }
     pub fn start(&self) -> Result<(), EngineError> {
         if self.inner.started.swap(true, Ordering::SeqCst) {
             return Ok(());
@@ -237,46 +275,29 @@ impl Engine {
             self.inner.schedule_current().await;
             Ok::<(), EngineError>(())
         });
-        if let Err(error) = &result {
-            let _ = self.inner.set_last_error(Some(error));
-        }
+        let result = self.record_result(result);
         self.ensure_sse();
         result
     }
-
-    /// Stop background work. Persisted state remains intact.
     pub fn stop(&self) -> Result<(), EngineError> {
         self.inner.started.store(false, Ordering::SeqCst);
         self.inner.stop_requested.store(true, Ordering::SeqCst);
         self.inner.stop_notify.notify_waiters();
-        if let Ok(mut task) = self.inner.sse_task.lock()
-            && let Some(handle) = task.take()
-        {
-            handle.abort();
-        }
-        self.inner.sse_running.store(false, Ordering::SeqCst);
+        self.stop_sse();
         Ok(())
     }
-
-    /// Build a fresh snapshot of all UI-visible state.
     pub fn snapshot(&self) -> Snapshot {
         self.inner.snapshot()
     }
-
-    /// Submit a UI or enrollment intent and return the updated snapshot.
     pub fn submit_intent(&self, intent: Intent) -> Snapshot {
         let result = self
             .inner
             .runtime
             .block_on(self.inner.handle_intent(intent));
-        if let Err(error) = result {
-            let _ = self.inner.set_last_error(Some(&error));
-        }
+        let _ = self.record_result(result);
         self.ensure_sse();
         self.snapshot()
     }
-
-    /// Handle an OS event and return the updated snapshot.
     pub fn on_event(&self, event: OsEvent) -> Snapshot {
         let trigger_sync = matches!(
             &event,
@@ -286,32 +307,23 @@ impl Engine {
             .inner
             .runtime
             .block_on(self.inner.handle_os_event(event));
-        if let Err(error) = result {
-            let _ = self.inner.set_last_error(Some(&error));
-        }
+        let _ = self.record_result(result);
         if trigger_sync {
             self.spawn_background_sync();
         }
         self.ensure_sse();
         self.snapshot()
     }
-
-    /// Check whether the device has Play Services and that the optional Google
-    /// adapter is usable. Explicit failure codes are returned rather than
-    /// silently falling back to another provider.
     pub fn google_adapter(&self, request: GoogleAdapterRequest) -> GoogleAdapterResult {
         self.inner
             .runtime
             .block_on(self.inner.call_google_adapter(request))
     }
-
-    /// Install a package through its explicit provider with capability gating.
     pub fn install_package(&self, request: PackageInstallRequest) -> PackageInstallResult {
         self.inner
             .runtime
             .block_on(self.inner.call_install_package(request))
     }
-
     fn ensure_sse(&self) {
         if !self.inner.started.load(Ordering::SeqCst)
             || self.inner.stop_requested.load(Ordering::SeqCst)
@@ -341,7 +353,6 @@ impl Engine {
             old.abort();
         }
     }
-
     fn stop_sse(&self) {
         if let Ok(mut task) = self.inner.sse_task.lock()
             && let Some(handle) = task.take()
@@ -350,7 +361,6 @@ impl Engine {
         }
         self.inner.sse_running.store(false, Ordering::SeqCst);
     }
-
     fn spawn_background_sync(&self) {
         if !self.inner.started.load(Ordering::SeqCst)
             || self.inner.stop_requested.load(Ordering::SeqCst)
@@ -371,24 +381,83 @@ impl Engine {
         });
     }
 }
-
 impl Inner {
+    fn fail<T>(&self, error: EngineError) -> Result<T, EngineError> {
+        self.set_last_error(Some(&error))?;
+        Err(error)
+    }
+    async fn post_enrollment<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        enrollment: &EnrollmentState,
+        origin: &str,
+        path: &str,
+        body: &Req,
+    ) -> Result<Resp, EngineError> {
+        http_post_json(
+            self,
+            &join_mdm(origin, path),
+            enrollment_root(enrollment)?,
+            enrollment_identity(enrollment),
+            body,
+        )
+        .await
+    }
+    fn set_ledger(&self, key: &str, entry: Option<LedgerEntry>) -> Result<(), EngineError> {
+        self.update_state(|state| match entry {
+            Some(entry) => {
+                state.ledger.insert(key.to_owned(), entry);
+            }
+            None => {
+                state.ledger.remove(key);
+            }
+        })
+    }
+    async fn schedule_periodic(&self, interval_minutes: u32) {
+        let _ = self
+            .platform
+            .schedule(&ScheduledWork::PeriodicSync { interval_minutes })
+            .await;
+    }
+    async fn schedule_renewal(&self, enrollment: &EnrollmentState) {
+        let _ = self
+            .platform
+            .schedule(&ScheduledWork::CertificateRenewal {
+                at: renewal_time(enrollment.issued_at, enrollment.expires_at),
+            })
+            .await;
+    }
+    async fn notify_text(&self, text: String, ongoing: bool) {
+        let _ = self
+            .platform
+            .notify(&Notification {
+                id: "mattrax".to_owned(),
+                title: "Mattrax".to_owned(),
+                text,
+                ongoing,
+            })
+            .await;
+    }
+    fn renewal_fail<T>(&self, error: EngineError) -> Result<T, EngineError> {
+        self.record_renewal_failure(&error)?;
+        Err(error)
+    }
+    async fn abandon_pending(&self, alias: &str) {
+        let _ = self.platform.keystore_delete(alias).await;
+        let _ = self.update_state(|state| state.pending_enrollment = None);
+    }
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, PersistedState>, EngineError> {
         self.state
             .lock()
-            .map_err(|_| EngineError::new("state_poisoned", "engine state lock poisoned"))
+            .map_err(|_| err("state_poisoned", "engine state lock poisoned"))
     }
-
     fn lock_store(&self) -> Result<std::sync::MutexGuard<'_, Store>, EngineError> {
         self.store
             .lock()
-            .map_err(|_| EngineError::new("storage_poisoned", "engine store lock poisoned"))
+            .map_err(|_| err("storage_poisoned", "engine store lock poisoned"))
     }
-
     fn state_clone(&self) -> Result<PersistedState, EngineError> {
         self.lock_state().map(|state| state.clone())
     }
-
     fn persist(&self, state: &PersistedState) -> Result<(), EngineError> {
         let json = serde_json::to_string(state)?;
         let mut rows = Vec::with_capacity(state.declarations.len());
@@ -401,32 +470,25 @@ impl Inner {
         }
         self.lock_store()?.save_manifest_state(&json, &rows)
     }
-
     fn update_state<R>(&self, f: impl FnOnce(&mut PersistedState) -> R) -> Result<R, EngineError> {
         let mut state = self.lock_state()?;
         let result = f(&mut state);
         self.persist(&state)?;
         Ok(result)
     }
-
     fn set_last_error(&self, error: Option<&EngineError>) -> Result<(), EngineError> {
         let code = error.map(|error| error.code.clone());
         let detail = error
             .map(|error| error.message.trim().to_owned())
             .filter(|message| !message.is_empty());
-        self.update_state(|state| {
-            state.last_error = code;
-            state.last_error_detail = detail;
-        })
+        self.update_state(|state| (state.last_error, state.last_error_detail) = (code, detail))
     }
-
     fn next_command_id(&self) -> Result<String, EngineError> {
         self.update_state(|state| {
             state.next_command_id += 1;
             format!("cmd-{}", state.next_command_id)
         })
     }
-
     fn snapshot(&self) -> Snapshot {
         let Ok(state) = self.lock_state() else {
             return Snapshot::default();
@@ -440,14 +502,13 @@ impl Inner {
         let declarations = state
             .status_report
             .as_ref()
-            .map(|report| {
+            .map_or_else(Vec::new, |report| {
                 report
                     .statuses
                     .iter()
                     .map(DeclarationStatusSnapshot::from)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+                    .collect()
+            });
         let enrollment_in_progress =
             state
                 .pending_enrollment
@@ -488,7 +549,6 @@ impl Inner {
             enrollment_in_progress,
         }
     }
-
     async fn refresh_facts(&self) -> Result<(), EngineError> {
         let info = self.platform.device_info().await?;
         let role = self.platform.management_role().await?;
@@ -502,13 +562,12 @@ impl Inner {
         self.update_state(|state| state.facts = facts)?;
         Ok(())
     }
-
     async fn handle_intent(&self, intent: Intent) -> Result<(), EngineError> {
         match intent {
             Intent::SyncNow => {
                 let enrolled = self.state_clone()?.enrollment.is_some();
                 if !enrolled {
-                    return Err(EngineError::new("not_enrolled", "device is not enrolled"));
+                    return Err(err("not_enrolled", "device is not enrolled"));
                 }
                 self.sync_now().await
             }
@@ -520,57 +579,29 @@ impl Inner {
             Intent::ScreenOpened => Ok(()),
         }
     }
-
     async fn handle_os_event(&self, event: OsEvent) -> Result<(), EngineError> {
-        match event {
-            OsEvent::BootCompleted => {
-                self.refresh_facts().await?;
-                self.reconcile(true).await
-            }
-            OsEvent::NetworkChanged => {
-                self.refresh_facts().await?;
-                self.reconcile(false).await
-            }
-            OsEvent::PackageChanged { .. } | OsEvent::ProfileChanged => {
-                self.refresh_facts().await?;
-                self.reconcile(false).await
-            }
-            OsEvent::PeriodicTick => {
-                self.refresh_facts().await?;
-                self.reconcile(false).await
-            }
-            OsEvent::CertificateTick => {
-                self.refresh_facts().await?;
-                self.reconcile(false).await?;
-                self.maybe_renew_certificate().await
-            }
+        let force = matches!(event, OsEvent::BootCompleted);
+        let renew = matches!(event, OsEvent::CertificateTick);
+        self.refresh_facts().await?;
+        self.reconcile(force).await?;
+        if renew {
+            self.maybe_renew_certificate().await
+        } else {
+            Ok(())
         }
     }
-
     async fn schedule_current(&self) {
-        let state = match self.state_clone() {
-            Ok(state) => state,
-            Err(_) => return,
+        let Ok(state) = self.state_clone() else {
+            return;
         };
         let interval = state
             .management_max_sync_interval
             .unwrap_or(DEFAULT_SYNC_INTERVAL_MINUTES);
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::PeriodicSync {
-                interval_minutes: interval,
-            })
-            .await;
+        self.schedule_periodic(interval).await;
         if let Some(enrollment) = &state.enrollment {
-            let _ = self
-                .platform
-                .schedule(&ScheduledWork::CertificateRenewal {
-                    at: renewal_time(enrollment.issued_at, enrollment.expires_at),
-                })
-                .await;
+            self.schedule_renewal(enrollment).await;
         }
     }
-
     async fn sse_loop(self: Arc<Self>) {
         let mut backoff_attempt = 0u32;
         loop {
@@ -597,7 +628,6 @@ impl Inner {
                 }
                 continue;
             }
-            // On connect or reconnect always sync immediately.
             let _ = self.sync_now().await;
             if !self
                 .lock_state()
@@ -606,14 +636,10 @@ impl Inner {
             {
                 break;
             }
-            let root = match enrollment_root(&enrollment) {
-                Ok(root) => root,
-                Err(_) => break,
+            let Ok(root) = enrollment_root(&enrollment) else {
+                break;
             };
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
+            let identity = enrollment_identity(&enrollment);
             let url = join_mdm(&enrollment.server_url, "/events");
             if let Ok(mut connection) =
                 http::open_sse(Arc::clone(&self.platform), root, identity, url).await
@@ -634,7 +660,6 @@ impl Inner {
                         }
                         Ok(Ok(None)) | Ok(Err(_)) => break,
                         Err(_) => {
-                            // No heartbeat/event in time; reconnect to be safe.
                             break;
                         }
                     }
@@ -651,18 +676,48 @@ impl Inner {
         }
         self.sse_running.store(false, Ordering::SeqCst);
     }
-
     async fn wait_or_stop(&self, duration: Duration) -> bool {
         tokio::select! {
             _ = tokio::time::sleep(duration) => self.stop_requested.load(Ordering::SeqCst),
             _ = self.stop_notify.notified() => true,
         }
     }
-
-    // -------------------------------------------------------------------
-    // Sync and reconciliation
-    // -------------------------------------------------------------------
-
+    async fn send_sync(
+        &self,
+        request: SyncRequest,
+        sent_ids: Vec<CommandId>,
+        sent_status: Option<Sha256>,
+        full: bool,
+    ) -> Result<SyncResponse, EngineError> {
+        let state = self.state_clone()?;
+        let enrollment = state
+            .enrollment
+            .clone()
+            .ok_or_else(|| err("not_enrolled", "This device is not enrolled."))?;
+        let response: SyncResponse = self
+            .post_enrollment(&enrollment, &enrollment.server_url, "/sync", &request)
+            .await?;
+        self.update_state(|state| {
+            state
+                .pending_command_acks
+                .retain(|ack| !sent_ids.contains(&ack.id));
+            if let Some(token) = &sent_status
+                && response.status_ack == *token
+            {
+                state.reported_status_token = Some(token.clone());
+                if !full {
+                    state.force_status_report = response.request_status;
+                }
+            }
+            if full {
+                state.force_status_report = response.request_status;
+                state.last_sync_at = Some(Timestamp::now());
+                state.last_error = None;
+                state.last_error_detail = None;
+            }
+        })?;
+        Ok(response)
+    }
     async fn sync_now(&self) -> Result<(), EngineError> {
         let _sync_guard = self.sync_lock.lock().await;
         struct Progress<'a>(&'a AtomicBool);
@@ -673,45 +728,17 @@ impl Inner {
         }
         self.sync_in_progress.store(true, Ordering::SeqCst);
         let _progress = Progress(&self.sync_in_progress);
-
-        let enrollment = match self.state_clone()?.enrollment {
-            Some(enrollment) => enrollment,
-            None => {
-                let error = EngineError::new("not_enrolled", "This device is not enrolled.");
-                self.set_last_error(Some(&error))?;
-                return Err(error);
-            }
-        };
-        let network = self.platform.network_state().await?;
-        if !network.online {
-            let error = EngineError::new("offline", "The device has no network connection.");
-            self.set_last_error(Some(&error))?;
-            return Err(error);
+        if self.state_clone()?.enrollment.is_none() {
+            return self.fail(err("not_enrolled", "This device is not enrolled."));
+        }
+        if !self.platform.network_state().await?.online {
+            return self.fail(err("offline", "The device has no network connection."));
         }
         self.refresh_facts().await?;
-
-        let (request, sent_ack_ids, sent_status_token) = {
+        let (request, sent_ids, sent_status) = {
             let state = self.lock_state()?;
-            let status = state.status_report.as_ref();
-            let need_status = status.is_some_and(|report| {
-                state.force_status_report
-                    || state.reported_status_token.as_ref() != Some(&report.token)
-            });
-            let statuses = if need_status {
-                status.map(|report| report.statuses.clone())
-            } else {
-                None
-            };
-            let request = SyncRequest {
-                manifest_token: state
-                    .manifest
-                    .as_ref()
-                    .map(|manifest| manifest.token.clone()),
-                status_token: status.map(|report| report.token.clone()),
-                statuses,
-                facts: state.facts.clone(),
-                command_acks: state.pending_command_acks.clone(),
-            };
+            let request =
+                state.sync_request(state.status_payload(), state.pending_command_acks.clone());
             (
                 request,
                 state
@@ -719,113 +746,62 @@ impl Inner {
                     .iter()
                     .map(|ack| ack.id.clone())
                     .collect::<Vec<_>>(),
-                status.map(|report| report.token.clone()),
+                state
+                    .status_report
+                    .as_ref()
+                    .map(|report| report.token.clone()),
             )
         };
-
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
-        let url = join_mdm(&enrollment.server_url, "/sync");
-        let response: SyncResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    self.set_last_error(Some(&error))?;
-                    return Err(error);
-                }
-            };
-
-        // Acknowledgements.
-        self.update_state(|state| {
-            state
-                .pending_command_acks
-                .retain(|ack| !sent_ack_ids.contains(&ack.id));
-            if let Some(token) = &sent_status_token
-                && response.status_ack == *token
-            {
-                state.reported_status_token = Some(token.clone());
+        let response = match self.send_sync(request, sent_ids, sent_status, true).await {
+            Ok(response) => response,
+            Err(error) => return self.fail(error),
+        };
+        if let WireManifestChange::Changed {
+            manifest,
+            declarations,
+        } = &response.manifest
+        {
+            let state = self.state_clone()?;
+            let incoming: BTreeMap<(String, String), Declaration> = declarations
+                .iter()
+                .map(|d| {
+                    (
+                        (d.id().to_string(), d.token().as_hex().to_owned()),
+                        d.clone(),
+                    )
+                })
+                .collect();
+            let mut new_cache = BTreeMap::new();
+            for reference in &manifest.declarations {
+                let key = (
+                    reference.id.to_string(),
+                    reference.token.as_hex().to_owned(),
+                );
+                let declaration = incoming.get(&key).cloned().or_else(|| {
+                    state
+                        .declarations
+                        .get(reference.id.as_str())
+                        .filter(|existing| existing.token() == &reference.token)
+                        .cloned()
+                });
+                let Some(declaration) = declaration else {
+                    return self.fail(err(
+                        "missing_declaration",
+                        format!("manifest referenced missing declaration {}", reference.id),
+                    ));
+                };
+                new_cache.insert(reference.id.to_string(), declaration);
             }
-            state.force_status_report = response.request_status;
-            state.last_sync_at = Some(Timestamp::now());
-            state.last_error = None;
-            state.last_error_detail = None;
-        })?;
-
-        let mut manifest_changed = false;
-        match &response.manifest {
-            WireManifestChange::Unchanged { token } => {
-                let state = self.state_clone()?;
-                if state
-                    .manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.token != *token)
-                {
-                    // The server says unchanged for the token we reported; keep
-                    // the cached manifest.
-                }
-            }
-            WireManifestChange::Changed {
-                manifest,
-                declarations,
-            } => {
-                let state = self.state_clone()?;
-                let mut new_cache = BTreeMap::new();
-                let incoming: BTreeMap<(String, String), Declaration> = declarations
-                    .iter()
-                    .map(|declaration| {
-                        (
-                            (
-                                declaration.id().to_string(),
-                                declaration.token().as_hex().to_owned(),
-                            ),
-                            declaration.clone(),
-                        )
-                    })
-                    .collect();
-                for reference in &manifest.declarations {
-                    let key = (
-                        reference.id.to_string(),
-                        reference.token.as_hex().to_owned(),
-                    );
-                    let declaration = incoming.get(&key).cloned().or_else(|| {
-                        state
-                            .declarations
-                            .get(reference.id.as_str())
-                            .filter(|existing| existing.token() == &reference.token)
-                            .cloned()
-                    });
-                    let Some(declaration) = declaration else {
-                        let error = EngineError::new(
-                            "missing_declaration",
-                            format!("manifest referenced missing declaration {}", reference.id),
-                        );
-                        self.set_last_error(Some(&error))?;
-                        return Err(error);
-                    };
-                    new_cache.insert(reference.id.to_string(), declaration);
-                }
-                // Commit manifest and declarations atomically before evaluating.
-                self.update_state(|current| {
-                    current.manifest = Some(manifest.clone());
-                    current.declarations = new_cache;
-                })?;
-                manifest_changed = true;
-            }
+            self.update_state(|current| {
+                current.manifest = Some(manifest.clone());
+                current.declarations = new_cache;
+            })?;
         }
-        let _ = manifest_changed;
-
         let (sync_commands, device_commands): (Vec<&Command>, Vec<&Command>) = response
             .commands
             .iter()
             .partition(|command| matches!(command, Command::Sync { .. }));
-
-        // Server-initiated commands take priority over applying new policy.
         if let Some(command) = device_commands.first() {
-            // This check-in already answers any sync request, and the device
-            // action may remove the identity needed to acknowledge it later.
             if !sync_commands.is_empty() {
                 self.finish_sync_commands(&sync_commands, None).await;
             }
@@ -851,9 +827,6 @@ impl Inner {
                 }
             }
         }
-
-        // An administrator sync re-applies every setting to repair drift and
-        // reports full statuses before the action completes.
         let result = self.reconcile(!sync_commands.is_empty()).await;
         if !sync_commands.is_empty() {
             self.finish_sync_commands(&sync_commands, result.as_ref().err())
@@ -863,20 +836,18 @@ impl Inner {
             self.set_last_error(Some(error))?;
             return result;
         }
-
         if let Err(error) = self.maybe_renew_certificate().await {
-            // Renewal failure is remembered for the UI and retried with backoff.
             let _ = self.set_last_error(Some(&error));
         }
         Ok(())
     }
-
     async fn reconcile(&self, force_reapply: bool) -> Result<(), EngineError> {
         if force_reapply {
             self.update_state(|state| {
-                for entry in state.ledger.values_mut() {
-                    entry.applied = false;
-                }
+                state
+                    .ledger
+                    .values_mut()
+                    .for_each(|entry| entry.applied = false);
             })?;
         }
         let state = self.state_clone()?;
@@ -888,10 +859,6 @@ impl Inner {
         let sdk = facts.sdk_int.unwrap_or(0);
         let declarations_list: Vec<Declaration> = state.declarations.values().cloned().collect();
         let mut outcome = evaluate_manifest(&declarations_list, &facts, mode, sdk);
-
-        // Preserve previous state for a declaration that is now unsupported
-        // (unknown setting or unsupported predicate): never partially apply it,
-        // and do not release what the same logical declaration previously set.
         for (setting_key, entry) in &state.ledger {
             let Some(declaration_id) = &entry.declaration_id else {
                 continue;
@@ -910,23 +877,16 @@ impl Inner {
                 ));
             }
         }
-
-        // Desired pre-apply statuses for the snapshot.
         let desired_statuses = outcome.desired.clone();
         self.update_state(|state| state.desired = desired_statuses)?;
-
         let mut failed = BTreeMap::new();
         self.reconcile_settings(&outcome, mode, sdk, &mut failed)
             .await?;
-
         let final_statuses = finalize_statuses(&outcome, &state.declarations, &failed);
         let report = StatusReport::new(final_statuses);
-        self.update_state(|state| {
-            state.status_report = Some(report);
-        })?;
+        self.update_state(|state| state.status_report = Some(report))?;
         Ok(())
     }
-
     async fn reconcile_settings(
         &self,
         outcome: &EvaluationOutcome,
@@ -936,44 +896,22 @@ impl Inner {
     ) -> Result<(), EngineError> {
         let state = self.state_clone()?;
         let previous_ledger = state.ledger.clone();
-
-        // Release settings that are no longer desired.
         for (key, entry) in &previous_ledger {
-            if outcome.merged.contains_key(key) && !key.starts_with("management.") {
+            if key.starts_with("management.") || outcome.merged.contains_key(key) {
                 continue;
             }
-            if key.starts_with("management.") {
+            if !setting(key).is_some_and(|spec| spec.releasable) {
+                self.set_ledger(key, None)?;
                 continue;
             }
-            let Some(spec) = setting(key) else {
-                // Unknown cached setting cannot be released meaningfully;
-                // drop it from the ledger.
-                self.update_state(|state| {
-                    state.ledger.remove(key);
-                })?;
-                continue;
-            };
-            if !spec.releasable {
-                // Android cannot restore this value to a previous default.
-                // Stop managing it without pretending it was released.
-                self.update_state(|state| {
-                    state.ledger.remove(key);
-                })?;
-                continue;
-            }
-            let command_id = self.next_command_id()?;
             let command = DpmReleaseCommand {
-                command_id,
+                command_id: self.next_command_id()?,
                 scope: entry.scope,
                 setting: key.clone(),
                 restore: None,
             };
             match self.platform.dpm_release(&command).await {
-                Ok(result) if result.ok => {
-                    self.update_state(|state| {
-                        state.ledger.remove(key);
-                    })?;
-                }
+                Ok(result) if result.ok => self.set_ledger(key, None)?,
                 Ok(result) => {
                     failed.insert(
                         key.clone(),
@@ -985,22 +923,15 @@ impl Inner {
                 }
             }
         }
-
-        // Release management settings that are no longer desired.
-        let removed_management: Vec<String> = state
+        let removed: Vec<String> = state
             .management_values
             .keys()
             .filter(|key| !outcome.merged.contains_key(*key))
             .cloned()
             .collect();
-        for key in removed_management {
+        for key in removed {
             if key == "management.maximumSyncIntervalMinutes" {
-                let _ = self
-                    .platform
-                    .schedule(&ScheduledWork::PeriodicSync {
-                        interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
-                    })
-                    .await;
+                self.schedule_periodic(DEFAULT_SYNC_INTERVAL_MINUTES).await;
                 self.update_state(|state| {
                     state.management_values.remove(&key);
                     state.management_max_sync_interval = None;
@@ -1011,7 +942,6 @@ impl Inner {
                 })?;
             }
         }
-
         for (key, value) in &outcome.merged {
             let (declaration_id, declaration_token) = outcome
                 .source_map
@@ -1056,37 +986,23 @@ impl Inner {
                 continue;
             };
             let scope = command_scope(spec, mode);
-            let existing = previous_ledger.get(key);
-            if let Some(existing) = existing
-                && existing.applied
-                && existing.value == *value
-                && existing.scope == scope
-                && existing
-                    .declaration_id
-                    .as_deref()
-                    .is_none_or(|id| declaration_id.as_deref() == Some(id))
-            {
-                continue;
-            }
-            if existing
+            if previous_ledger
+                .get(key)
                 .is_some_and(|entry| entry.applied && entry.value == *value && entry.scope == scope)
             {
                 continue;
             }
             let command_id = self.next_command_id()?;
-            // Write the planned ledger entry before the external DPM effect.
-            self.update_state(|state| {
-                state.ledger.insert(
-                    key.clone(),
-                    LedgerEntry {
-                        value: value.clone(),
-                        scope,
-                        declaration_id: declaration_id.clone(),
-                        declaration_token: declaration_token.clone(),
-                        applied: false,
-                    },
-                );
-            })?;
+            self.set_ledger(
+                key,
+                Some(LedgerEntry {
+                    value: value.clone(),
+                    scope,
+                    declaration_id: declaration_id.clone(),
+                    declaration_token: declaration_token.clone(),
+                    applied: false,
+                }),
+            )?;
             let command = DpmCommand {
                 command_id,
                 scope,
@@ -1103,31 +1019,20 @@ impl Inner {
                     })?;
                 }
                 Ok(result) => {
-                    let code = result.code.unwrap_or_else(|| "apply_failed".to_owned());
-                    failed.insert(key.clone(), code);
-                    self.update_state(|state| {
-                        if let Some(previous) = previous_ledger.get(key) {
-                            state.ledger.insert(key.clone(), previous.clone());
-                        } else {
-                            state.ledger.remove(key);
-                        }
-                    })?;
+                    failed.insert(
+                        key.clone(),
+                        result.code.unwrap_or_else(|| "apply_failed".to_owned()),
+                    );
+                    self.set_ledger(key, previous_ledger.get(key).cloned())?;
                 }
                 Err(error) => {
                     failed.insert(key.clone(), error.code);
-                    self.update_state(|state| {
-                        if let Some(previous) = previous_ledger.get(key) {
-                            state.ledger.insert(key.clone(), previous.clone());
-                        } else {
-                            state.ledger.remove(key);
-                        }
-                    })?;
+                    self.set_ledger(key, previous_ledger.get(key).cloned())?;
                 }
             }
         }
         Ok(())
     }
-
     async fn apply_management_setting(
         &self,
         key: &str,
@@ -1137,16 +1042,12 @@ impl Inner {
         match (key, value) {
             ("management.maximumSyncIntervalMinutes", SettingValue::UInt(minutes)) => {
                 let interval = (*minutes).clamp(1, 10_080) as u32;
-                match self
-                    .platform
+                self.platform
                     .schedule(&ScheduledWork::PeriodicSync {
                         interval_minutes: interval,
                     })
                     .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(error) => Err(error.code),
-                }
+                    .map_err(|error| error.code)
             }
             ("management.requireStrongBox", SettingValue::Bool(required)) => {
                 if *required
@@ -1164,14 +1065,9 @@ impl Inner {
             _ => Err("unsupported_management_setting".to_owned()),
         }
     }
-
-    // -------------------------------------------------------------------
-    // Enrollment
-    // -------------------------------------------------------------------
-
     async fn handle_enroll_uri(&self, raw: &str) -> Result<(), EngineError> {
-        let link = parse_enroll_uri(raw)
-            .map_err(|error| EngineError::new("invalid_enroll_uri", error.to_string()))?;
+        let link =
+            parse_enroll_uri(raw).map_err(|error| err("invalid_enroll_uri", error.to_string()))?;
         match link {
             EnrollLink::Setup => Ok(()),
             EnrollLink::Token {
@@ -1185,23 +1081,22 @@ impl Inner {
             }
         }
     }
-
     async fn handle_provisioning(&self, extras: ProvisioningExtras) -> Result<(), EngineError> {
         if let Some(uri) = extras.uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
             return self.handle_enroll_uri(uri).await;
         }
         let server = extras
             .server
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing server"))?;
+            .ok_or_else(|| err("invalid_provisioning_extras", "missing server"))?;
         let token = extras
             .token
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing token"))?;
+            .ok_or_else(|| err("invalid_provisioning_extras", "missing token"))?;
         let ca = extras
             .ca
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing ca pin"))?;
+            .ok_or_else(|| err("invalid_provisioning_extras", "missing ca pin"))?;
         let mode = extras
             .mode
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing mode"))?;
+            .ok_or_else(|| err("invalid_provisioning_extras", "missing mode"))?;
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer
             .append_pair("v", "1")
@@ -1218,7 +1113,6 @@ impl Inner {
         let uri = format!("mattrax://enroll?{}", serializer.finish());
         self.handle_enroll_uri(&uri).await
     }
-
     async fn enroll_token(
         &self,
         server: String,
@@ -1232,7 +1126,6 @@ impl Inner {
         }
         result
     }
-
     async fn enroll_token_inner(
         &self,
         server: String,
@@ -1263,13 +1156,23 @@ impl Inner {
             )
             .await?;
         let code = pending.code.clone().ok_or_else(|| {
-            EngineError::new(
+            err(
                 "enrollment_failed",
                 "server did not return a token-flow authorization code",
             )
         })?;
+        self.complete_enrollment(&pending, &server, root, code)
+            .await
+    }
+    async fn complete_enrollment(
+        &self,
+        pending: &PendingEnrollment,
+        server_url: &str,
+        root: RootTrust,
+        code: String,
+    ) -> Result<(), EngineError> {
         let complete_url = join_mdm(
-            &server,
+            server_url,
             &format!("/enroll/sessions/{}/complete", pending.session_id),
         );
         let request = EnrollmentCompleteRequest {
@@ -1278,9 +1181,8 @@ impl Inner {
         };
         let response: EnrollmentCompleteResponse =
             http_post_json(self, &complete_url, root, None, &request).await?;
-        self.finish_enrollment(&pending, response).await
+        self.finish_enrollment(pending, response).await
     }
-
     async fn start_email_enrollment(
         &self,
         email_text: &str,
@@ -1294,81 +1196,55 @@ impl Inner {
         }
         result
     }
-
     async fn start_email_enrollment_inner(
         &self,
         email_text: &str,
         requested_mode: Option<ManagementMode>,
     ) -> Result<(), EngineError> {
-        let email = Email::parse(email_text)
-            .map_err(|error| EngineError::new("invalid_email", error.to_string()))?;
+        let email =
+            Email::parse(email_text).map_err(|error| err("invalid_email", error.to_string()))?;
         let domain = email
             .as_str()
             .split_once('@')
             .map(|(_, domain)| domain.to_ascii_lowercase())
-            .ok_or_else(|| {
-                EngineError::new("invalid_email", "The email address has no domain part.")
-            })?;
+            .ok_or_else(|| err("invalid_email", "The email address has no domain part."))?;
         self.ensure_online().await?;
         let discovery = self.fetch_discovery(&domain).await?;
         self.update_state(|state| state.discovery = Some(discovery.clone()))?;
-
         let role = self.platform.management_role().await?;
         let mode = match requested_mode {
+            Some(mode) if discovery.supported_modes.contains(&mode) => mode,
             Some(mode) => {
-                if !discovery.supported_modes.contains(&mode) {
-                    return Err(EngineError::new(
-                        "mode_not_supported",
-                        format!(
-                            "The organisation does not support the {} management mode (supported: {}).",
-                            mode.as_str(),
-                            discovery
-                                .supported_modes
-                                .iter()
-                                .map(|mode| mode.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    ));
-                }
-                mode
+                return Err(err(
+                    "mode_not_supported",
+                    format!(
+                        "The organisation does not support the {} management mode (supported: {}).",
+                        mode.as_str(),
+                        supported_modes(&discovery.supported_modes)
+                    ),
+                ));
             }
-            None => {
-                if let Some(role_mode) = role.mode()
-                    && discovery.supported_modes.contains(&role_mode)
-                {
-                    role_mode
-                } else if discovery.supported_modes.len() == 1 {
-                    discovery.supported_modes[0]
-                } else {
-                    return Err(EngineError::new(
+            None => role
+                .mode()
+                .filter(|mode| discovery.supported_modes.contains(mode))
+                .or_else(|| {
+                    (discovery.supported_modes.len() == 1).then(|| discovery.supported_modes[0])
+                })
+                .ok_or_else(|| {
+                    err(
                         "mode_required",
                         format!(
                             "A management mode must be selected (supported: {}).",
-                            discovery
-                                .supported_modes
-                                .iter()
-                                .map(|mode| mode.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
+                            supported_modes(&discovery.supported_modes)
                         ),
-                    ));
-                }
-            }
+                    )
+                })?,
         };
         self.check_role(mode).await?;
-
-        let root_der = certs_from_pem(&discovery.root_ca_pem)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                EngineError::new(
-                    "invalid_root_ca",
-                    format!(
-                        "The discovery document for {domain} did not contain a root CA certificate."
-                    ),
-                )
-            })?;
+        let root_der = first_cert_der(
+            &discovery.root_ca_pem,
+            format!("The discovery document for {domain} did not contain a root CA certificate."),
+        )?;
         let root = RootTrust::Pinned(root_der);
         let pending = self
             .begin_session(
@@ -1385,28 +1261,27 @@ impl Inner {
             )
             .await?;
         if pending.authorization_url.is_none() {
-            return Err(EngineError::new(
+            return Err(err(
                 "enrollment_failed",
                 "server did not return an authorization URL",
             ));
         }
-        self.update_state(|state| {
-            state.last_error = None;
-            state.last_error_detail = None;
-        })?;
+        self.update_state(|state| (state.last_error, state.last_error_detail) = (None, None))?;
         Ok(())
     }
-
     async fn fetch_discovery(&self, domain: &str) -> Result<DiscoveryDocument, EngineError> {
         let lookup = format!("androidenrollment.{domain}");
+        let no_record = || {
+            err(
+                "discovery_not_found",
+                format!("No DNS record was found for {lookup}."),
+            )
+        };
         let records = self.platform.dns_lookup(&lookup).await.map_err(|error| {
             if error.code == "dns_not_found" {
-                EngineError::new(
-                    "discovery_not_found",
-                    format!("No DNS record was found for {lookup}."),
-                )
+                no_record()
             } else {
-                EngineError::new(
+                err(
                     error.code,
                     format!("DNS lookup for {lookup} failed: {}", error.message),
                 )
@@ -1416,18 +1291,13 @@ impl Inner {
             .iter()
             .map(|record| record.trim().trim_end_matches('.').to_owned())
             .find(|record| !record.is_empty())
-            .ok_or_else(|| {
-                EngineError::new(
-                    "discovery_not_found",
-                    format!("No DNS record was found for {lookup}."),
-                )
-            })?;
+            .ok_or_else(no_record)?;
         if target.contains('/')
             || target.contains('?')
             || target.contains('#')
             || target.chars().any(char::is_whitespace)
         {
-            return Err(EngineError::new(
+            return Err(err(
                 "discovery_not_found",
                 format!("The DNS record for {lookup} is not a valid host name: {target}."),
             ));
@@ -1442,7 +1312,7 @@ impl Inner {
         )
         .await
         .map_err(|error| {
-            EngineError::new(
+            err(
                 error.code,
                 format!(
                     "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} failed: {}",
@@ -1450,27 +1320,28 @@ impl Inner {
                 ),
             )
         })?;
+        let endpoint = format!("https://{target}{WELL_KNOWN_ENROLLMENT}");
         if !response.is_success() {
-            return Err(EngineError::new(
+            return Err(err(
                 response.error_code(),
                 format!(
-                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} returned HTTP {}.",
+                    "The discovery request to {endpoint} returned HTTP {}.",
                     response.status
                 ),
             ));
         }
         let mut document: DiscoveryDocument = response.json().map_err(|error| {
-            EngineError::new(
+            err(
                 error.code,
                 format!(
-                    "The discovery response from https://{target}{WELL_KNOWN_ENROLLMENT} was invalid: {}",
+                    "The discovery response from {endpoint} was invalid: {}",
                     error.message
                 ),
             )
         })?;
         document.domain = document.domain.to_ascii_lowercase();
         if document.domain != domain {
-            return Err(EngineError::new(
+            return Err(err(
                 "discovery_domain_mismatch",
                 format!(
                     "The discovery response described domain '{}' instead of '{domain}'.",
@@ -1482,7 +1353,7 @@ impl Inner {
         validate_https_origin(&document.server_url)?;
         validate_https_origin(&document.renewal_url)?;
         let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
-            EngineError::new(
+            err(
                 "invalid_discovery",
                 format!(
                     "The discovery response contained an invalid enrollment session URL: {error}"
@@ -1490,7 +1361,7 @@ impl Inner {
             )
         })?;
         if session.scheme() != "https" {
-            return Err(EngineError::new(
+            return Err(err(
                 "invalid_discovery",
                 format!(
                     "The discovery response contained a non-HTTPS enrollment session URL: {}",
@@ -1500,28 +1371,28 @@ impl Inner {
         }
         Ok(document)
     }
-
     async fn handle_enroll_callback(&self, raw: &str) -> Result<(), EngineError> {
         let callback = parse_enroll_callback(raw)
-            .map_err(|error| EngineError::new("invalid_enroll_callback", error.to_string()))?;
-        let pending = self.state_clone()?.pending_enrollment.ok_or_else(|| {
-            EngineError::new("no_enrollment_in_progress", "no enrollment is in progress")
-        })?;
+            .map_err(|error| err("invalid_enroll_callback", error.to_string()))?;
+        let pending = self
+            .state_clone()?
+            .pending_enrollment
+            .ok_or_else(|| err("no_enrollment_in_progress", "no enrollment is in progress"))?;
         if pending.flow != "email" {
-            return Err(EngineError::new(
+            return Err(err(
                 "no_enrollment_in_progress",
                 "no browser enrollment is in progress",
             ));
         }
         if callback.session != pending.session_id.as_str() {
-            return Err(EngineError::new(
+            return Err(err(
                 "enrollment_session_mismatch",
                 "callback does not match the enrollment session",
             ));
         }
         if callback.state != pending.state {
             self.cleanup_pending_enrollment().await;
-            return Err(EngineError::new(
+            return Err(err(
                 "enrollment_state_mismatch",
                 "callback state does not match the enrollment session",
             ));
@@ -1531,16 +1402,13 @@ impl Inner {
             .is_some_and(|expires_at| expires_at <= Timestamp::now())
         {
             self.cleanup_pending_enrollment().await;
-            return Err(EngineError::new(
-                "enrollment_expired",
-                "enrollment session has expired",
-            ));
+            return Err(err("enrollment_expired", "enrollment session has expired"));
         }
         let code = match callback.outcome {
             Ok(code) => code,
             Err(_) => {
                 self.cleanup_pending_enrollment().await;
-                return Err(EngineError::new(
+                return Err(err(
                     "enrollment_denied",
                     "enrollment authorization was denied",
                 ));
@@ -1552,7 +1420,6 @@ impl Inner {
         }
         result
     }
-
     async fn complete_email_enrollment(
         &self,
         pending: &PendingEnrollment,
@@ -1561,25 +1428,11 @@ impl Inner {
         let root_pem = pending
             .root_ca_pem
             .as_deref()
-            .ok_or_else(|| EngineError::new("invalid_enrollment", "missing root CA"))?;
-        let root_der = certs_from_pem(root_pem)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| EngineError::new("invalid_root_ca", "missing root CA"))?;
-        let root = RootTrust::Pinned(root_der);
-        let complete_url = join_mdm(
-            &pending.server_url,
-            &format!("/enroll/sessions/{}/complete", pending.session_id),
-        );
-        let request = EnrollmentCompleteRequest {
-            code,
-            pkce_verifier: pending.pkce_verifier.clone(),
-        };
-        let response: EnrollmentCompleteResponse =
-            http_post_json(self, &complete_url, root, None, &request).await?;
-        self.finish_enrollment(pending, response).await
+            .ok_or_else(|| err("invalid_enrollment", "missing root CA"))?;
+        let root = RootTrust::Pinned(first_cert_der(root_pem, "missing root CA")?);
+        self.complete_enrollment(pending, &pending.server_url, root, code)
+            .await
     }
-
     #[allow(clippy::too_many_arguments)]
     async fn begin_session(
         &self,
@@ -1637,15 +1490,13 @@ impl Inner {
             match http_post_json(self, &enrollment_session_url, root, None, &request).await {
                 Ok(response) => response,
                 Err(error) => {
-                    let _ = self.platform.keystore_delete(&alias).await;
-                    let _ = self.update_state(|state| state.pending_enrollment = None);
+                    self.abandon_pending(&alias).await;
                     return Err(error);
                 }
             };
         if response.state != state_value {
-            let _ = self.platform.keystore_delete(&alias).await;
-            let _ = self.update_state(|state| state.pending_enrollment = None);
-            return Err(EngineError::new(
+            self.abandon_pending(&alias).await;
+            return Err(err(
                 "enrollment_state_mismatch",
                 "server returned a different enrollment state",
             ));
@@ -1654,14 +1505,9 @@ impl Inner {
         pending.code = response.code;
         pending.authorization_url = response.authorization_url;
         pending.expires_at = Some(response.expires_at);
-        self.update_state(|state| {
-            if let Some(current) = state.pending_enrollment.as_mut() {
-                *current = pending.clone();
-            }
-        })?;
+        self.update_state(|state| state.pending_enrollment = Some(pending.clone()))?;
         Ok(pending)
     }
-
     async fn finish_enrollment(
         &self,
         pending: &PendingEnrollment,
@@ -1678,7 +1524,7 @@ impl Inner {
         }
         if let Some(discovery) = &pending.discovery {
             if discovery.tenant_id != response.tenant_id {
-                return Err(EngineError::new(
+                return Err(err(
                     "tenant_mismatch",
                     "server returned a different tenant than discovery",
                 ));
@@ -1686,7 +1532,7 @@ impl Inner {
             verify_cert_spki_pin(&response.root_ca_pem, &discovery.root_ca_spki_sha256)?;
         }
         if response.mode != pending.mode {
-            return Err(EngineError::new(
+            return Err(err(
                 "mode_mismatch",
                 "server returned a different management mode",
             ));
@@ -1710,60 +1556,23 @@ impl Inner {
             issued_at: response.issued_at,
             expires_at: response.expires_at,
         };
-        self.update_state(|state| {
-            state.enrollment = Some(enrollment.clone());
-            state.pending_enrollment = None;
-            state.manifest = None;
-            state.declarations.clear();
-            state.status_report = None;
-            state.reported_status_token = None;
-            state.force_status_report = true;
-            state.desired.clear();
-            state.ledger.clear();
-            state.management_values.clear();
-            state.management_max_sync_interval = None;
-            state.pending_certificate = None;
-            state.certificate_retry_attempts = 0;
-            state.next_renewal_attempt_at = None;
-            state.pending_command_acks.clear();
-            state.pending_command = None;
-            state.last_error = None;
-            state.last_error_detail = None;
-        })?;
-        let interval = DEFAULT_SYNC_INTERVAL_MINUTES;
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::PeriodicSync {
-                interval_minutes: interval,
-            })
-            .await;
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::CertificateRenewal {
-                at: renewal_time(enrollment.issued_at, enrollment.expires_at),
-            })
-            .await;
-        let _ = self
-            .platform
-            .notify(&Notification {
-                id: "mattrax".to_owned(),
-                title: "Mattrax".to_owned(),
-                text: format!(
-                    "Managed by {}",
-                    enrollment
-                        .tenant_name
-                        .clone()
-                        .unwrap_or_else(|| "Mattrax".to_owned())
-                ),
-                ongoing: true,
-            })
-            .await;
-        // Perform the first sync. Failure is recorded by sync_now but does not
-        // undo a successful enrollment.
+        self.update_state(|state| state.activate(enrollment.clone()))?;
+        self.schedule_periodic(DEFAULT_SYNC_INTERVAL_MINUTES).await;
+        self.schedule_renewal(&enrollment).await;
+        self.notify_text(
+            format!(
+                "Managed by {}",
+                enrollment
+                    .tenant_name
+                    .clone()
+                    .unwrap_or_else(|| "Mattrax".to_owned())
+            ),
+            true,
+        )
+        .await;
         let _ = self.sync_now().await;
         Ok(())
     }
-
     async fn cleanup_pending_enrollment(&self) {
         let pending = self
             .update_state(|state| state.pending_enrollment.take())
@@ -1773,12 +1582,11 @@ impl Inner {
             let _ = self.platform.keystore_delete(&pending.key_alias).await;
         }
     }
-
     async fn check_role(&self, mode: ManagementMode) -> Result<(), EngineError> {
         let role = self.platform.management_role().await?;
         match role.mode() {
             Some(actual) if actual == mode => Ok(()),
-            Some(actual) => Err(EngineError::new(
+            Some(actual) => Err(err(
                 "management_role_mismatch",
                 format!(
                     "Android granted the {} management role, but {} was requested.",
@@ -1786,7 +1594,7 @@ impl Inner {
                     mode.as_str()
                 ),
             )),
-            None => Err(EngineError::new(
+            None => Err(err(
                 "management_role_required",
                 format!(
                     "The app is not a device owner or profile owner (requested mode: {}).",
@@ -1795,25 +1603,18 @@ impl Inner {
             )),
         }
     }
-
     async fn ensure_online(&self) -> Result<(), EngineError> {
         let network = self.platform.network_state().await?;
         if network.online {
             Ok(())
         } else {
-            Err(EngineError::new(
-                "offline",
-                "The device has no network connection.",
-            ))
+            Err(err("offline", "The device has no network connection."))
         }
     }
-
     async fn generate_key(
         &self,
         prefer_strongbox: bool,
     ) -> Result<(String, crate::platform::GeneratedKey), EngineError> {
-        // Persist the counter before generating the key so an alias is never
-        // reused after a crash.
         let counter = self.update_state(|state| {
             state.key_counter += 1;
             state.key_counter
@@ -1825,11 +1626,6 @@ impl Inner {
             .await?;
         Ok((alias, generated))
     }
-
-    // -------------------------------------------------------------------
-    // Unenroll
-    // -------------------------------------------------------------------
-
     async fn acknowledge_command(
         &self,
         command: &Command,
@@ -1848,25 +1644,19 @@ impl Inner {
             }
             state.pending_command_acks.push(ack.clone());
         });
-        let _ = self.send_sync_acks(vec![ack]).await;
+        let _ = self.send_acks(vec![ack], false).await;
     }
-
     async fn execute_server_unenroll(&self, command: &Command) {
-        // 1. Acknowledge receipt before destructive cleanup.
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
-
-        // 2. Release managed settings.
+        self.decommission("server_command").await;
+    }
+    async fn decommission(&self, reason: &str) {
         let _ = self.release_all_settings().await;
-
-        // 3. Report completion while the certificate is still usable.
-        self.report_unenroll("server_command").await;
-
-        // 4. Clear local state before deleting the key.
+        self.report_unenroll(reason).await;
         self.clear_local_and_delete_keys().await;
         self.notify_unmanaged().await;
     }
-
     async fn execute_server_wipe(&self, command: &Command) {
         let role = match self.platform.management_role().await {
             Ok(role) => role,
@@ -1885,26 +1675,11 @@ impl Inner {
             .await;
             return;
         }
-
-        // 1. Acknowledge receipt before the destructive wipe.
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
-
-        // 2. Release managed settings.
-        let _ = self.release_all_settings().await;
-
-        // 3. Report completion while the certificate is still usable.
-        self.report_unenroll("server_command_factory_reset").await;
-
-        // 4. Clear local state before deleting the key.
-        self.clear_local_and_delete_keys().await;
-        self.notify_unmanaged().await;
-
-        // 5. Wipe only after the server has been informed. In work-profile
-        // mode this removes the profile, which is effectively an unenroll.
+        self.decommission("server_command_factory_reset").await;
         let _ = self.platform.device_wipe().await;
     }
-
     async fn execute_device_action(&self, command: &Command, action: DeviceActionCommand) {
         let role = match self.platform.management_role().await {
             Ok(role) => role,
@@ -1931,8 +1706,6 @@ impl Inner {
             .await;
             return;
         }
-
-        // Acknowledge receipt before the device action is executed.
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
         let result = match action {
@@ -1950,86 +1723,59 @@ impl Inner {
             }
         }
     }
-
     async fn report_unenroll(&self, reason: &str) {
-        let enrollment = self.state_clone().ok().and_then(|state| state.enrollment);
-        if let Some(enrollment) = &enrollment
-            && let Ok(root) = enrollment_root(enrollment)
+        if let Ok(state) = self.state_clone()
+            && let Some(enrollment) = &state.enrollment
         {
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
-            let url = join_mdm(&enrollment.server_url, "/unenroll/report");
             let report = UnenrollReportRequest {
                 reason: Some(reason.to_owned()),
             };
-            let _: Result<UnenrollResponse, EngineError> =
-                http_post_json(self, &url, root, identity, &report).await;
+            let _: Result<UnenrollResponse, EngineError> = self
+                .post_enrollment(
+                    enrollment,
+                    &enrollment.server_url,
+                    "/unenroll/report",
+                    &report,
+                )
+                .await;
         }
     }
-
     async fn clear_local_and_delete_keys(&self) {
         let key_aliases = self.clear_local_enrollment().await;
         for alias in key_aliases {
             let _ = self.platform.keystore_delete(&alias).await;
         }
     }
-
     async fn notify_unmanaged(&self) {
-        let _ = self
-            .platform
-            .notify(&Notification {
-                id: "mattrax".to_owned(),
-                title: "Mattrax".to_owned(),
-                text: "No longer managed".to_owned(),
-                ongoing: false,
-            })
+        self.notify_text("No longer managed".to_owned(), false)
             .await;
     }
-
     async fn user_unenroll(&self) -> Result<(), EngineError> {
         let state = self.state_clone()?;
         if !user_unenroll_allowed(&state.management_values) {
-            return Err(EngineError::new(
+            return Err(err(
                 "user_unenroll_disabled",
                 "your administrator has disabled user-initiated unenroll",
             ));
         }
-        // Notify the server best-effort before deleting the certificate.
-        if let Some(enrollment) = &state.enrollment
-            && let Ok(root) = enrollment_root(enrollment)
-        {
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
-            let url = join_mdm(&enrollment.server_url, "/unenroll/request");
+        if let Some(enrollment) = &state.enrollment {
             let request = UserUnenrollRequest {
                 reason: Some("user".to_owned()),
             };
-            let _: Result<UnenrollResponse, EngineError> =
-                http_post_json(self, &url, root, identity, &request).await;
+            let _: Result<UnenrollResponse, EngineError> = self
+                .post_enrollment(
+                    enrollment,
+                    &enrollment.server_url,
+                    "/unenroll/request",
+                    &request,
+                )
+                .await;
         }
         let _ = self.release_all_settings().await;
-        let key_aliases = self.clear_local_enrollment().await;
-        for alias in key_aliases {
-            let _ = self.platform.keystore_delete(&alias).await;
-        }
-        let _ = self
-            .platform
-            .notify(&Notification {
-                id: "mattrax".to_owned(),
-                title: "Mattrax".to_owned(),
-                text: "No longer managed".to_owned(),
-                ongoing: false,
-            })
-            .await;
+        self.clear_local_and_delete_keys().await;
+        self.notify_unmanaged().await;
         Ok(())
     }
-
-    /// Acknowledge server sync requests as completed, or failed with the
-    /// reconcile error, sending the full status report with the result.
     async fn finish_sync_commands(&self, commands: &[&Command], error: Option<&EngineError>) {
         let acks: Vec<CommandAck> = commands
             .iter()
@@ -2049,63 +1795,24 @@ impl Inner {
         });
         let _ = self.send_acks(acks, true).await;
     }
-
-    async fn send_sync_acks(&self, acks: Vec<CommandAck>) -> Result<(), EngineError> {
-        self.send_acks(acks, false).await
-    }
-
     async fn send_acks(
         &self,
         acks: Vec<CommandAck>,
         include_statuses: bool,
     ) -> Result<(), EngineError> {
         let state = self.state_clone()?;
-        let Some(enrollment) = state.enrollment.clone() else {
+        if state.enrollment.is_none() {
             return Ok(());
-        };
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
-        let request = SyncRequest {
-            manifest_token: state
-                .manifest
-                .as_ref()
-                .map(|manifest| manifest.token.clone()),
-            status_token: state
-                .status_report
-                .as_ref()
-                .map(|report| report.token.clone()),
-            statuses: include_statuses
-                .then(|| {
-                    state
-                        .status_report
-                        .as_ref()
-                        .map(|report| report.statuses.clone())
-                })
-                .flatten(),
-            facts: state.facts.clone(),
-            command_acks: acks.clone(),
-        };
-        let sent_status_token = request.statuses.as_ref().and(request.status_token.clone());
-        let url = join_mdm(&enrollment.server_url, "/sync");
-        let response: SyncResponse = http_post_json(self, &url, root, identity, &request).await?;
-        let ids: Vec<CommandId> = acks.iter().map(|ack| ack.id.clone()).collect();
-        self.update_state(|state| {
-            state
-                .pending_command_acks
-                .retain(|pending| !ids.contains(&pending.id));
-            if let Some(token) = &sent_status_token
-                && response.status_ack == *token
-            {
-                state.reported_status_token = Some(token.clone());
-                state.force_status_report = response.request_status;
-            }
-        })?;
+        }
+        let request = state.sync_request(
+            include_statuses.then(|| state.status_payload()).flatten(),
+            acks.clone(),
+        );
+        let sent_status = request.statuses.as_ref().and(request.status_token.clone());
+        let ids = acks.into_iter().map(|ack| ack.id).collect();
+        self.send_sync(request, ids, sent_status, false).await?;
         Ok(())
     }
-
     async fn release_all_settings(&self) -> Result<(), EngineError> {
         let ledger = self.state_clone()?.ledger;
         for (setting_key, entry) in ledger {
@@ -2117,51 +1824,14 @@ impl Inner {
                 restore: None,
             };
             let _ = self.platform.dpm_release(&command).await;
-            let _ = self.update_state(|state| {
-                state.ledger.remove(&setting_key);
-            });
+            let _ = self.set_ledger(&setting_key, None);
         }
         Ok(())
     }
-
     async fn clear_local_enrollment(&self) -> Vec<String> {
-        let state_result = self.update_state(|state| {
-            let mut aliases = Vec::new();
-            if let Some(enrollment) = state.enrollment.take() {
-                aliases.push(enrollment.key_alias);
-            }
-            if let Some(pending) = state.pending_certificate.take() {
-                aliases.push(pending.key_alias);
-            }
-            if let Some(pending_enrollment) = state.pending_enrollment.take() {
-                aliases.push(pending_enrollment.key_alias);
-            }
-            state.manifest = None;
-            state.declarations.clear();
-            state.status_report = None;
-            state.reported_status_token = None;
-            state.force_status_report = false;
-            state.desired.clear();
-            state.ledger.clear();
-            state.management_values.clear();
-            state.management_max_sync_interval = None;
-            state.discovery = None;
-            state.last_sync_at = None;
-            state.last_error = None;
-            state.last_error_detail = None;
-            state.pending_command_acks.clear();
-            state.pending_command = None;
-            state.next_renewal_attempt_at = None;
-            state.certificate_retry_attempts = 0;
-            aliases
-        });
-        state_result.unwrap_or_default()
+        self.update_state(|state| state.clear_local())
+            .unwrap_or_default()
     }
-
-    // -------------------------------------------------------------------
-    // Certificate renewal
-    // -------------------------------------------------------------------
-
     async fn maybe_renew_certificate(&self) -> Result<(), EngineError> {
         let state = self.state_clone()?;
         let Some(enrollment) = state.enrollment.clone() else {
@@ -2183,21 +1853,11 @@ impl Inner {
         }
         let online = self.platform.network_state().await?.online;
         if !online {
-            return Err(EngineError::new("offline", "network is offline"));
+            return Err(err("offline", "network is offline"));
         }
-        // Generate the new key only after deciding renewal is due.
-        let counters = self.update_state(|state| {
-            state.key_counter += 1;
-            state.key_counter
-        })?;
-        let new_alias = format!("dev-key-{counters}");
-        let generated = match self.platform.keystore_generate(&new_alias, true).await {
-            Ok(generated) => generated,
-            Err(error) => {
-                let error = EngineError::from(error);
-                self.record_renewal_failure(&error)?;
-                return Err(error);
-            }
+        let (new_alias, generated) = match self.generate_key(true).await {
+            Ok(value) => value,
+            Err(error) => return self.renewal_fail(error),
         };
         let csr_der = match build_csr(
             self.platform.as_ref(),
@@ -2209,8 +1869,7 @@ impl Inner {
             Ok(csr) => csr,
             Err(error) => {
                 let _ = self.platform.keystore_delete(&new_alias).await;
-                self.record_renewal_failure(&error)?;
-                return Err(error);
+                return self.renewal_fail(error);
             }
         };
         let request = RenewCertificateRequest {
@@ -2218,21 +1877,21 @@ impl Inner {
             csr_public_key_sha256: spki_pin(&generated.public_key_spki),
             current_certificate_id: Some(enrollment.certificate_id.clone()),
         };
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
-        let url = join_mdm(&enrollment.renewal_url, "/certificates/renew");
-        let response: RenewCertificateResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    let _ = self.platform.keystore_delete(&new_alias).await;
-                    self.record_renewal_failure(&error)?;
-                    return Err(error);
-                }
-            };
+        let response: RenewCertificateResponse = match self
+            .post_enrollment(
+                &enrollment,
+                &enrollment.renewal_url,
+                "/certificates/renew",
+                &request,
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = self.platform.keystore_delete(&new_alias).await;
+                return self.renewal_fail(error);
+            }
+        };
         let pending = PendingCertificate {
             certificate_id: response.certificate_id,
             key_alias: new_alias.clone(),
@@ -2241,14 +1900,12 @@ impl Inner {
             issued_at: response.issued_at,
             expires_at: response.expires_at,
         };
-        // Persist the pending certificate before confirming it.
         self.update_state(|state| {
             state.pending_certificate = Some(pending.clone());
             state.next_renewal_attempt_at = None;
         })?;
         self.confirm_pending_certificate(&enrollment, pending).await
     }
-
     async fn confirm_pending_certificate(
         &self,
         enrollment: &EnrollmentState,
@@ -2266,10 +1923,7 @@ impl Inner {
         let response: ConfirmCertificateResponse =
             match http_post_json(self, &url, root, identity, &request).await {
                 Ok(response) => response,
-                Err(error) => {
-                    self.record_renewal_failure(&error)?;
-                    return Err(error);
-                }
+                Err(error) => return self.renewal_fail(error),
             };
         let old_alias = enrollment.key_alias.clone();
         let new_enrollment = EnrollmentState {
@@ -2281,24 +1935,17 @@ impl Inner {
             expires_at: pending.expires_at,
             ..enrollment.clone()
         };
-        // Persist the new active certificate before deleting the old key.
         self.update_state(|state| {
-            state.enrollment = Some(new_enrollment.clone());
-            state.pending_certificate = None;
-            state.certificate_retry_attempts = 0;
-            state.next_renewal_attempt_at = None;
+            (state.enrollment, state.pending_certificate) = (Some(new_enrollment.clone()), None);
+            (
+                state.certificate_retry_attempts,
+                state.next_renewal_attempt_at,
+            ) = (0, None);
         })?;
-        // Delete the old key only after confirmation.
         let _ = self.platform.keystore_delete(&old_alias).await;
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::CertificateRenewal {
-                at: renewal_time(new_enrollment.issued_at, new_enrollment.expires_at),
-            })
-            .await;
+        self.schedule_renewal(&new_enrollment).await;
         Ok(())
     }
-
     fn record_renewal_failure(&self, error: &EngineError) -> Result<(), EngineError> {
         self.update_state(|state| {
             state.certificate_retry_attempts = state.certificate_retry_attempts.saturating_add(1);
@@ -2309,11 +1956,6 @@ impl Inner {
                 Some(error.message.clone()).filter(|message| !message.is_empty());
         })
     }
-
-    // -------------------------------------------------------------------
-    // Capability-gated optional adapters
-    // -------------------------------------------------------------------
-
     async fn call_google_adapter(&self, request: GoogleAdapterRequest) -> GoogleAdapterResult {
         let Ok(info) = self.platform.device_info().await else {
             return GoogleAdapterResult::failure(
@@ -2337,7 +1979,6 @@ impl Inner {
             Err(error) => GoogleAdapterResult::failure(error.code, error.message),
         }
     }
-
     async fn call_install_package(&self, request: PackageInstallRequest) -> PackageInstallResult {
         let Ok(info) = self.platform.device_info().await else {
             return PackageInstallResult::failure(
@@ -2369,47 +2010,25 @@ impl Inner {
                 }
             }
         }
-        let platform_request = PackageInstallRequest {
-            package: request.package,
-            provider: request.provider,
-            version: request.version,
-            url: request.url,
-            checksum: request.checksum,
-        };
-        match self.platform.install_package(&platform_request).await {
+        match self.platform.install_package(&request).await {
             Ok(result) => result,
             Err(error) => PackageInstallResult::failure(error.code, error.message),
         }
     }
-
-    /// Provisioning hand-off wrapper used by tests and the shell.
-    #[allow(dead_code)]
-    async fn start_provisioning(
-        &self,
-        request: ProvisioningRequest,
-    ) -> Result<ProvisioningResult, EngineError> {
-        Ok(self.platform.start_provisioning(&request).await?)
-    }
 }
-
-// ---------------------------------------------------------------------------
-// Evaluation
-// ---------------------------------------------------------------------------
-
 struct EvaluationOutcome {
     statuses: BTreeMap<String, DeclarationStatus>,
     desired: Vec<DeclarationStatus>,
     merged: BTreeMap<String, SettingValue>,
     source_map: BTreeMap<String, (String, String)>,
 }
-
 fn evaluate_manifest(
     declarations: &[Declaration],
     facts: &DeviceFacts,
     mode: ManagementMode,
     sdk_int: u32,
 ) -> EvaluationOutcome {
-    let mut unsupported_reasons: BTreeMap<String, String> = BTreeMap::new();
+    let mut unsupported_reasons = BTreeMap::new();
     let mut filtered = Vec::new();
     for declaration in declarations {
         match validate_declaration(declaration) {
@@ -2419,7 +2038,6 @@ fn evaluate_manifest(
             }
         }
     }
-
     let mut evaluation = evaluate_declarations(&filtered, facts);
     loop {
         let status_by_id: BTreeMap<String, &DeclarationStatus> = evaluation
@@ -2427,87 +2045,69 @@ fn evaluate_manifest(
             .iter()
             .map(|status| (status.id.to_string(), status))
             .collect();
-        let mut rejected_id: Option<String> = None;
-        for declaration in &filtered {
-            let (Declaration::Configuration { .. } | Declaration::Management { .. }) = declaration
-            else {
-                continue;
-            };
+        let rejected = filtered.iter().find_map(|declaration| {
+            if !matches!(
+                declaration,
+                Declaration::Configuration { .. } | Declaration::Management { .. }
+            ) {
+                return None;
+            }
             let active = status_by_id
                 .get(declaration.id().as_str())
                 .is_some_and(|status| matches!(status.state, DeclarationState::Active));
             if !active {
-                continue;
+                return None;
             }
-            if let Err(reason) = device_support(declaration, facts, mode, sdk_int) {
-                unsupported_reasons.insert(declaration.id().to_string(), reason);
-                rejected_id = Some(declaration.id().to_string());
-                break;
-            }
-        }
-        let Some(rejected_id) = rejected_id else {
+            device_support(declaration, facts, mode, sdk_int)
+                .err()
+                .map(|reason| (declaration.id().to_string(), reason))
+        });
+        let Some((id, reason)) = rejected else {
             break;
         };
-        filtered.retain(|candidate| candidate.id().as_str() != rejected_id);
+        unsupported_reasons.insert(id.clone(), reason);
+        filtered.retain(|declaration| declaration.id().as_str() != id);
         evaluation = evaluate_declarations(&filtered, facts);
     }
-
     let eval_statuses: BTreeMap<String, DeclarationStatus> = evaluation
         .statuses
         .iter()
         .cloned()
         .map(|status| (status.id.to_string(), status))
         .collect();
-
     let mut statuses: BTreeMap<String, DeclarationStatus> = BTreeMap::new();
     for declaration in declarations {
         let id = declaration.id().to_string();
         let token = declaration.token().clone();
-        if let Some(reason) = unsupported_reasons.get(&id) {
-            statuses.insert(
-                id.clone(),
-                DeclarationStatus {
-                    id: declaration.id().clone(),
-                    token,
-                    state: DeclarationState::Unsupported {
-                        reason: reason.clone(),
-                    },
-                },
-            );
-            continue;
-        }
-        if let Some(status) = eval_statuses.get(&id) {
+        let state = if let Some(reason) = unsupported_reasons.get(&id) {
+            DeclarationState::Unsupported {
+                reason: reason.clone(),
+            }
+        } else if let Some(status) = eval_statuses.get(&id) {
             statuses.insert(id, status.clone());
             continue;
-        }
-        // A configuration declaration has no status from evaluate_declarations
-        // when no active activation points at it. Report it as inactive, or as
-        // unsupported if its activation was unsupported.
-        let state = match declaration {
-            Declaration::Configuration { .. } => {
-                let mut unsupported_reason = None;
-                for other in declarations {
-                    if let Declaration::Activation { targets, .. } = other
-                        && targets.contains(declaration.id())
-                    {
-                        if let Some(status) = eval_statuses.get(other.id().as_str())
-                            && let DeclarationState::Unsupported { reason } = &status.state
-                        {
-                            unsupported_reason = Some(reason.clone());
-                            break;
-                        }
-                        if let Some(reason) = unsupported_reasons.get(other.id().as_str()) {
-                            unsupported_reason = Some(reason.clone());
-                            break;
-                        }
-                    }
+        } else if matches!(declaration, Declaration::Configuration { .. }) {
+            let reason = declarations.iter().find_map(|other| {
+                let Declaration::Activation { targets, .. } = other else {
+                    return None;
+                };
+                if !targets.contains(declaration.id()) {
+                    return None;
                 }
-                match unsupported_reason {
-                    Some(reason) => DeclarationState::Unsupported { reason },
-                    None => DeclarationState::Inactive,
+                match eval_statuses
+                    .get(other.id().as_str())
+                    .map(|status| &status.state)
+                {
+                    Some(DeclarationState::Unsupported { reason }) => Some(reason.clone()),
+                    _ => unsupported_reasons.get(other.id().as_str()).cloned(),
                 }
+            });
+            match reason {
+                Some(reason) => DeclarationState::Unsupported { reason },
+                None => DeclarationState::Inactive,
             }
-            _ => DeclarationState::Inactive,
+        } else {
+            DeclarationState::Inactive
         };
         statuses.insert(
             id,
@@ -2518,7 +2118,6 @@ fn evaluate_manifest(
             },
         );
     }
-
     let conflicts = evaluation.conflicts.clone();
     let mut merged = evaluation.settings.clone();
     for conflict in &conflicts {
@@ -2536,13 +2135,10 @@ fn evaluate_manifest(
             }
         }
     }
-
     let mut source_map = BTreeMap::new();
     for declaration in declarations {
-        let settings = match declaration {
-            Declaration::Configuration { settings, .. }
-            | Declaration::Management { settings, .. } => settings,
-            Declaration::Activation { .. } => continue,
+        let Some(settings) = declaration_settings(declaration) else {
+            continue;
         };
         let is_active = statuses
             .get(declaration.id().as_str())
@@ -2561,8 +2157,7 @@ fn evaluate_manifest(
             }
         }
     }
-
-    let desired: Vec<DeclarationStatus> = statuses.values().cloned().collect();
+    let desired = statuses.values().cloned().collect();
     EvaluationOutcome {
         statuses,
         desired,
@@ -2570,7 +2165,14 @@ fn evaluate_manifest(
         source_map,
     }
 }
-
+fn declaration_settings(declaration: &Declaration) -> Option<&BTreeMap<String, SettingValue>> {
+    match declaration {
+        Declaration::Configuration { settings, .. } | Declaration::Management { settings, .. } => {
+            Some(settings)
+        }
+        Declaration::Activation { .. } => None,
+    }
+}
 fn finalize_statuses(
     outcome: &EvaluationOutcome,
     declarations: &BTreeMap<String, Declaration>,
@@ -2578,28 +2180,23 @@ fn finalize_statuses(
 ) -> Vec<DeclarationStatus> {
     let mut statuses = outcome.statuses.clone();
     for declaration in declarations.values() {
-        let id = declaration.id().to_string();
-        let Some(status) = statuses.get_mut(&id) else {
+        let Some(status) = statuses.get_mut(declaration.id().as_str()) else {
             continue;
         };
-        if let DeclarationState::Active = status.state {
-            let keys: Vec<&String> = match declaration {
-                Declaration::Configuration { settings, .. }
-                | Declaration::Management { settings, .. } => settings.keys().collect(),
-                Declaration::Activation { .. } => Vec::new(),
-            };
-            if let Some(code) = keys.iter().find_map(|key| failed.get(*key)) {
+        if let DeclarationState::Active = status.state
+            && let Some(settings) = declaration_settings(declaration)
+        {
+            if let Some(code) = settings.keys().find_map(|key| failed.get(key)) {
                 status.state = DeclarationState::Failed { code: code.clone() };
-            } else if !keys.is_empty() {
+            } else if !settings.is_empty() {
                 status.state = DeclarationState::Applied;
             }
         }
     }
     statuses.into_values().collect()
 }
-
 fn validate_declaration(declaration: &Declaration) -> Result<(), String> {
-    let conditions: Option<&Conditions> = match declaration {
+    let conditions = match declaration {
         Declaration::Activation { conditions, .. } => conditions.as_ref(),
         Declaration::Management { conditions, .. } => conditions.as_ref(),
         Declaration::Configuration { .. } => None,
@@ -2609,11 +2206,8 @@ fn validate_declaration(declaration: &Declaration) -> Result<(), String> {
     {
         return Err(reason);
     }
-    let settings = match declaration {
-        Declaration::Configuration { settings, .. } | Declaration::Management { settings, .. } => {
-            settings
-        }
-        Declaration::Activation { .. } => return Ok(()),
+    let Some(settings) = declaration_settings(declaration) else {
+        return Ok(());
     };
     for (key, value) in settings {
         let Some(spec) = setting(key) else {
@@ -2625,7 +2219,6 @@ fn validate_declaration(declaration: &Declaration) -> Result<(), String> {
     }
     Ok(())
 }
-
 fn unsupported_condition(conditions: &Conditions) -> Option<String> {
     let predicate: Predicate = conditions.compile_predicate();
     for constraint in predicate.constraints {
@@ -2635,7 +2228,6 @@ fn unsupported_condition(conditions: &Conditions) -> Option<String> {
     }
     None
 }
-
 fn value_matches_kind(kind: SettingKind, value: &SettingValue) -> bool {
     matches!(
         (kind, value),
@@ -2649,30 +2241,23 @@ fn value_matches_kind(kind: SettingKind, value: &SettingValue) -> bool {
             | (SettingKind::Json, SettingValue::Json(_))
     )
 }
-
 fn device_support(
     declaration: &Declaration,
     facts: &DeviceFacts,
     mode: ManagementMode,
     sdk_int: u32,
 ) -> Result<(), String> {
-    let settings = match declaration {
-        Declaration::Configuration { settings, .. } | Declaration::Management { settings, .. } => {
-            settings
-        }
-        Declaration::Activation { .. } => return Ok(()),
+    let Some(settings) = declaration_settings(declaration) else {
+        return Ok(());
     };
     for key in settings.keys() {
-        let Some(spec) = setting(key) else {
-            return Err(format!("unknown_setting:{key}"));
-        };
+        let spec = setting(key).ok_or_else(|| format!("unknown_setting:{key}"))?;
         if let Some(reason) = device_setting_support(spec, facts, mode, sdk_int) {
             return Err(reason);
         }
     }
     Ok(())
 }
-
 fn device_setting_support(
     spec: &SettingSpec,
     facts: &DeviceFacts,
@@ -2702,7 +2287,6 @@ fn device_setting_support(
     }
     None
 }
-
 fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
     if mode == ManagementMode::WorkProfile {
         DpmScope::Profile
@@ -2713,7 +2297,13 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
         }
     }
 }
-
+fn supported_modes(modes: &[ManagementMode]) -> String {
+    modes
+        .iter()
+        .map(|mode| mode.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 fn renewal_time(issued_at: Timestamp, expires_at: Timestamp) -> Timestamp {
     let lifetime = expires_at
         .unix_timestamp()
@@ -2724,15 +2314,18 @@ fn renewal_time(issued_at: Timestamp, expires_at: Timestamp) -> Timestamp {
     let offset = lifetime * RENEWAL_NUMERATOR / RENEWAL_DENOMINATOR;
     issued_at.add_seconds(offset)
 }
-
-fn enrollment_root(enrollment: &EnrollmentState) -> Result<RootTrust, EngineError> {
-    let der = certs_from_pem(&enrollment.root_ca_pem)?
+fn first_cert_der(pem: &str, missing: impl Into<String>) -> Result<Vec<u8>, EngineError> {
+    certs_from_pem(pem)?
         .into_iter()
         .next()
-        .ok_or_else(|| EngineError::new("invalid_root_ca", "enrollment has no root CA"))?;
-    Ok(RootTrust::Pinned(der))
+        .ok_or_else(|| err("invalid_root_ca", missing.into()))
 }
-
+fn enrollment_root(enrollment: &EnrollmentState) -> Result<RootTrust, EngineError> {
+    Ok(RootTrust::Pinned(first_cert_der(
+        &enrollment.root_ca_pem,
+        "enrollment has no root CA",
+    )?))
+}
 fn join_mdm(origin: &str, path: &str) -> String {
     let base = origin.trim_end_matches('/');
     let path = path.trim_start_matches('/');
@@ -2742,23 +2335,24 @@ fn join_mdm(origin: &str, path: &str) -> String {
         format!("{base}{MDM_PREFIX}/{path}")
     }
 }
-
 fn validate_https_origin(value: &str) -> Result<(), EngineError> {
-    let url = url::Url::parse(value)
-        .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
+    let url = url::Url::parse(value).map_err(|error| err("invalid_url", error.to_string()))?;
     if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(EngineError::new(
-            "invalid_url",
-            "server origin must be an https origin",
-        ));
+        return Err(err("invalid_url", "server origin must be an https origin"));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(EngineError::new(
+        return Err(err(
             "invalid_url",
             "server origin must not contain credentials",
         ));
     }
     Ok(())
+}
+fn enrollment_identity(enrollment: &EnrollmentState) -> Option<(String, String)> {
+    Some((
+        enrollment.key_alias.clone(),
+        enrollment.certificate_chain_pem.clone(),
+    ))
 }
 
 async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
@@ -2777,13 +2371,13 @@ async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
     )
     .await
     .map_err(|error| {
-        EngineError::new(
+        err(
             error.code,
             format!("Request to {url} failed: {}", error.message),
         )
     })?;
     if !response.is_success() {
-        return Err(EngineError::new(
+        return Err(err(
             response.error_code(),
             format!("Request to {url} returned HTTP {}.", response.status),
         ));

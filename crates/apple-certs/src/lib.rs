@@ -1,8 +1,5 @@
-//! Apple certificate, CSR, APNs and CMS helpers.
-
 #![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "cms"), allow(dead_code))]
-
 pub use apple::{
     APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY, APPLE_ROOT_CA,
     APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY, ApnsCertificateInfo,
@@ -21,9 +18,7 @@ pub use csr::{
     validate_rsa_csr,
 };
 pub use key::PrivateKey;
-
 use std::fmt;
-
 mod apple;
 mod ber;
 mod cert;
@@ -35,7 +30,6 @@ mod key;
 mod pem;
 #[cfg(test)]
 mod tests;
-
 #[derive(Debug)]
 pub enum Error {
     Der(String),
@@ -47,7 +41,6 @@ pub enum Error {
     Cms(String),
     Apple(String),
 }
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -62,7 +55,15 @@ impl fmt::Display for Error {
         }
     }
 }
-
 impl std::error::Error for Error {}
-
+impl From<der::Error> for Error {
+    fn from(error: der::Error) -> Self {
+        Self::Der(error.to_string())
+    }
+}
+impl From<spki::Error> for Error {
+    fn from(error: spki::Error) -> Self {
+        Self::Key(error.to_string())
+    }
+}
 pub type Result<T> = std::result::Result<T, Error>;

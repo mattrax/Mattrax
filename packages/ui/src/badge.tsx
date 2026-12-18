@@ -3,7 +3,6 @@ import { splitProps } from "./lib/solid";
 import { cva } from "class-variance-authority";
 import type { VariantProps } from "class-variance-authority";
 import { cn } from "./lib/cn";
-
 const badgeVariants = cva(
   "inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border px-1.5 text-xs font-medium tracking-normal whitespace-nowrap [&_svg:not([class*='size-'])]:size-3",
   {
@@ -23,39 +22,18 @@ const badgeVariants = cva(
     defaultVariants: { variant: "outline" },
   },
 );
-
 export type BadgeProps = ComponentProps<"span"> &
-  VariantProps<typeof badgeVariants> & {
-    /** Draws a coloured dot before the label. */
-    dot?: "success" | "warning" | "destructive" | "info" | "neutral";
-  };
-
+  VariantProps<typeof badgeVariants> & { dot?: "success" | "warning" | "destructive" | "info" | "neutral" };
 const dotColour: Record<NonNullable<BadgeProps["dot"]>, string> = {
-  success: "bg-success",
-  warning: "bg-warning",
-  destructive: "bg-destructive",
-  info: "bg-info",
-  neutral: "bg-muted-foreground",
+  success: "bg-success", warning: "bg-warning", destructive: "bg-destructive", info: "bg-info", neutral: "bg-muted-foreground",
 };
-
 function Badge(props: BadgeProps) {
   const [local, others] = splitProps(props, ["class", "variant", "dot", "children"]);
-
   return (
-    <span
-      data-slot="badge"
-      class={cn(badgeVariants({ variant: local.variant }), local.class)}
-      {...others}
-    >
-      {local.dot ? (
-        <span
-          aria-hidden="true"
-          class={cn("size-1.5 shrink-0 rounded-full", dotColour[local.dot])}
-        />
-      ) : null}
+    <span data-slot="badge" class={cn(badgeVariants({ variant: local.variant }), local.class)} {...others}>
+      {local.dot ? <span aria-hidden="true" class={cn("size-1.5 shrink-0 rounded-full", dotColour[local.dot])} /> : null}
       {local.children}
     </span>
   );
 }
-
 export { Badge, badgeVariants };

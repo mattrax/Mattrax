@@ -1,23 +1,13 @@
-//! High-level authentication and credential management.
-
-use std::time::Duration;
-
 use crate::client::{Client, normalise_server};
 use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
-
-/// A stored credential for one server.
+use std::time::Duration;
 #[derive(Debug)]
 pub struct SignOut {
-    /// The normalised server URL.
     pub server: String,
-    /// Whether a credential was stored and has been removed.
     pub was_signed_in: bool,
-    /// An error from revoking the session on the server, if any.
     pub logout_error: Option<Error>,
 }
-
-/// Store a credential for the normalised server URL.
 pub fn save_credential(server: &str, credential: StoredCredential) -> Result<String, Error> {
     let key = normalise_server(server);
     let mut credentials = Credentials::load().map_err(Error::Credentials)?;
@@ -25,9 +15,6 @@ pub fn save_credential(server: &str, credential: StoredCredential) -> Result<Str
     credentials.save().map_err(Error::Credentials)?;
     Ok(key)
 }
-
-/// Remove the stored credential for a server and revoke its session if it is
-/// a session credential.
 pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
     let server = normalise_server(server);
     let mut credentials = Credentials::load().map_err(Error::Credentials)?;
@@ -38,7 +25,6 @@ pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
             logout_error: None,
         });
     };
-
     let mut logout_error = None;
     let StoredCredential::Session { refresh_token, .. } = &credential;
     let mut client = Client::new(&server)?;
@@ -52,8 +38,6 @@ pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
         logout_error,
     })
 }
-
-/// Parse a human-readable duration such as `7d`, `12h` or `30m`.
 pub fn parse_duration(value: &str) -> Result<Duration, String> {
     let value = value.trim();
     if value.is_empty() {

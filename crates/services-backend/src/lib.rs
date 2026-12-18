@@ -1,13 +1,7 @@
-//! Backend logic for the hosted APNs CSR signing service.
-//!
-//! The service is generic over persistence, time, email, Turnstile and vendor signing
-//! traits so it can run in the Cloudflare Worker and in tests without either dependency.
-
 pub mod service;
 pub mod store;
 pub mod traits;
 mod util;
-
 pub use service::{
     ApnsService, CODE_TTL_SECONDS, CREATE_LIMIT_PER_HOUR, EMAIL_LIMIT_PER_ADDRESS_PER_HOUR,
     EMAIL_LIMIT_PER_IP_PER_HOUR, EMAIL_LIMIT_PER_LINK_PER_HOUR, LINK_TTL_SECONDS,

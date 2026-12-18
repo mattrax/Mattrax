@@ -1,103 +1,65 @@
-//! Certificate signing requests, SPKI pins and encoding helpers.
-//!
-//! Device private keys never leave Android Keystore. Rust builds the PKCS#10
-//! CertificationRequestInfo and asks the [`Platform`] signing callback to
-//! sign it, using the same alias for TLS handshakes.
-
-use std::io::Cursor;
-
+use crate::error::EngineError;
+use crate::platform::{Platform, SigningAlgorithm};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rand::Rng as _;
 use rustls::pki_types::CertificateDer;
 use sha2::{Digest, Sha256};
+use std::io::Cursor;
 use x509_parser::prelude::FromDer;
-
-use crate::error::EngineError;
-use crate::platform::{Platform, SigningAlgorithm};
-
-/// Encode bytes as unpadded base64url.
 pub fn b64url_encode(bytes: &[u8]) -> String {
     android_dm_protocol::b64url::encode(bytes)
 }
-
-/// Encode bytes as standard base64.
 pub fn b64_encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
-
-/// Random bytes encoded as unpadded base64url.
 pub fn random_token(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut buffer);
     b64url_encode(&buffer)
 }
-
-/// Generate a PKCE verifier and S256 challenge.
 pub fn pkce_pair() -> (String, String) {
     let verifier = random_token(32);
     let digest = Sha256::digest(verifier.as_bytes());
     (verifier, b64url_encode(&digest))
 }
-
-/// SHA-256 of a public key, encoded as the protocol's CA/CSR pin.
 pub fn spki_pin(spki_der: &[u8]) -> String {
     let digest = Sha256::digest(spki_der);
     b64url_encode(&digest)
 }
-
-/// Parse a PEM certificate chain into DER blocks.
+fn pem_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>, EngineError> {
+    let mut reader = Cursor::new(pem.as_bytes());
+    let certs = rustls_pemfile::certs(&mut reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| EngineError::new("invalid_certificate_pem", error.to_string()))?;
+    if certs.is_empty() {
+        return Err(EngineError::new(
+            "invalid_certificate_pem",
+            "PEM contained no certificates",
+        ));
+    }
+    Ok(certs)
+}
 pub fn certs_from_pem(pem: &str) -> Result<Vec<Vec<u8>>, EngineError> {
-    let mut reader = Cursor::new(pem.as_bytes());
-    let mut certs = Vec::new();
-    for cert in rustls_pemfile::certs(&mut reader) {
-        let cert =
-            cert.map_err(|error| EngineError::new("invalid_certificate_pem", error.to_string()))?;
-        certs.push(cert.to_vec());
-    }
-    if certs.is_empty() {
-        return Err(EngineError::new(
-            "invalid_certificate_pem",
-            "PEM contained no certificates",
-        ));
-    }
-    Ok(certs)
+    Ok(pem_certs(pem)?
+        .into_iter()
+        .map(|cert| cert.to_vec())
+        .collect())
 }
-
-/// Parse a PEM certificate chain into rustls certificate DER values.
 pub fn rustls_certs_from_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>, EngineError> {
-    let mut reader = Cursor::new(pem.as_bytes());
-    let mut certs = Vec::new();
-    for cert in rustls_pemfile::certs(&mut reader) {
-        let cert =
-            cert.map_err(|error| EngineError::new("invalid_certificate_pem", error.to_string()))?;
-        certs.push(cert);
-    }
-    if certs.is_empty() {
-        return Err(EngineError::new(
-            "invalid_certificate_pem",
-            "PEM contained no certificates",
-        ));
-    }
-    Ok(certs)
+    pem_certs(pem)
 }
-
-/// SPKI SHA-256 pin of a single DER certificate.
 pub fn cert_der_spki_pin(der: &[u8]) -> Result<String, EngineError> {
     let (_, cert) = x509_parser::certificate::X509Certificate::from_der(der)
         .map_err(|error| EngineError::new("invalid_certificate", error.to_string()))?;
     Ok(spki_pin(cert.tbs_certificate.subject_pki.raw))
 }
-
-/// SPKI SHA-256 pin of the first certificate in a PEM bundle.
 pub fn cert_pem_spki_pin(pem: &str) -> Result<String, EngineError> {
     let certs = certs_from_pem(pem)?;
     let (_, cert) = x509_parser::certificate::X509Certificate::from_der(&certs[0])
         .map_err(|error| EngineError::new("invalid_certificate", error.to_string()))?;
     Ok(spki_pin(cert.tbs_certificate.subject_pki.raw))
 }
-
-/// Check that a certificate PEM matches an SPKI pin.
 pub fn verify_cert_spki_pin(pem: &str, pin: &str) -> Result<(), EngineError> {
     let actual = cert_pem_spki_pin(pem)?;
     if actual != pin {
@@ -108,9 +70,6 @@ pub fn verify_cert_spki_pin(pem: &str, pin: &str) -> Result<(), EngineError> {
     }
     Ok(())
 }
-
-/// Check a single DER certificate is self-signed (issuer equals subject and
-/// signature verifies under its own public key).
 pub fn verify_self_signed(der: &[u8]) -> Result<(), EngineError> {
     let (_, cert) = x509_parser::certificate::X509Certificate::from_der(der)
         .map_err(|error| EngineError::new("invalid_certificate", error.to_string()))?;
@@ -127,19 +86,11 @@ pub fn verify_self_signed(der: &[u8]) -> Result<(), EngineError> {
         )
     })
 }
-
-/// Build a PKCS#10 DER Certificate Signing Request using the platform signer.
 pub async fn build_csr(
     platform: &dyn Platform,
     alias: &str,
     public_key_spki: &[u8],
 ) -> Result<Vec<u8>, EngineError> {
-    // CertificationRequestInfo ::= SEQUENCE {
-    //   version INTEGER 0,
-    //   subject Name (empty SEQUENCE),
-    //   subjectPKInfo SubjectPublicKeyInfo,
-    //   attributes [0] IMPLICIT Attributes (empty)
-    // }
     let version = der_tlv(0x02, &[0x00]);
     let subject = der_tlv(0x30, &[]);
     let attributes = der_tlv(0xa0, &[]);
@@ -150,7 +101,6 @@ pub async fn build_csr(
     let signature = platform
         .keystore_sign(alias, &info, SigningAlgorithm::Sha256WithEcdsa)
         .await?;
-    // OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256)
     let oid = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]);
     let algorithm = der_tlv(0x30, &oid);
     let mut bit_string = Vec::with_capacity(signature.len() + 1);
@@ -159,7 +109,6 @@ pub async fn build_csr(
     let signature_bits = der_tlv(0x03, &bit_string);
     Ok(der_tlv(0x30, &concat(&[info, algorithm, signature_bits])))
 }
-
 fn concat(parts: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     for part in parts {
@@ -167,7 +116,6 @@ fn concat(parts: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
-
 fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(tag);
@@ -187,8 +135,6 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out.extend_from_slice(content);
     out
 }
-
-/// Jittered exponential backoff for certificate renewal retries.
 pub fn retry_backoff_seconds(attempt: u32) -> i64 {
     let exponent = attempt.min(6);
     let base = 60i64.saturating_mul(1i64 << exponent).min(3600);

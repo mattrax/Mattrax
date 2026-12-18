@@ -1,24 +1,18 @@
-//! OAuth authorization server records.
-
+use crate::{Email, SessionId, Timestamp};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-use crate::{Email, SessionId, Timestamp};
-
 macro_rules! string_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
         pub enum $name {
             $($variant),+
         }
-
         impl $name {
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $text),+
                 }
             }
-
             pub fn parse(value: &str) -> Option<Self> {
                 match value {
                     $($text => Some(Self::$variant),)+
@@ -28,7 +22,6 @@ macro_rules! string_enum {
         }
     };
 }
-
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
     #[serde(rename_all = "kebab-case")]
@@ -38,7 +31,6 @@ string_enum! {
         Dcr => "dcr",
     }
 }
-
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
     #[serde(rename_all = "snake_case")]
@@ -50,7 +42,6 @@ string_enum! {
         Consumed => "consumed",
     }
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthRequestRecord {
     pub id: String,
@@ -73,13 +64,11 @@ pub struct OAuthRequestRecord {
     pub issued_session_id: Option<SessionId>,
     pub expires_at: Timestamp,
 }
-
 impl OAuthRequestRecord {
     pub fn scope_list(&self) -> Vec<String> {
         self.scopes.split_whitespace().map(str::to_owned).collect()
     }
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewOAuthRequest {
     pub id: String,
@@ -96,14 +85,12 @@ pub struct NewOAuthRequest {
     pub expires_at: Timestamp,
     pub created_at: Timestamp,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthClientRecord {
     pub client_id: String,
     pub metadata: String,
     pub redirect_uris: String,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewOAuthClient {
     pub client_id: String,
@@ -112,7 +99,6 @@ pub struct NewOAuthClient {
     pub registered_ip: Option<String>,
     pub created_at: Timestamp,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasskeyRecord {
     pub credential_id: String,
@@ -121,7 +107,6 @@ pub struct PasskeyRecord {
     pub sign_count: u64,
     pub transports: Option<String>,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewPasskey {
     pub credential_id: String,
@@ -133,7 +118,6 @@ pub struct NewPasskey {
     pub name: String,
     pub created_at: Timestamp,
 }
-
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
     #[serde(rename_all = "snake_case")]
@@ -142,7 +126,6 @@ string_enum! {
         OAuth => "oauth",
     }
 }
-
 string_enum! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
     #[serde(rename_all = "snake_case")]

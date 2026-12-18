@@ -1,25 +1,19 @@
-use base64::Engine;
-
 use crate::{Error, Result};
-
+use base64::Engine;
 #[derive(Clone, Debug)]
 pub(crate) struct PemBlock {
     pub label: String,
     pub der: Vec<u8>,
 }
-
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>> {
-    let mut cleaned = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if !ch.is_ascii_whitespace() {
-            cleaned.push(ch);
-        }
-    }
+    let cleaned: String = input
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
     base64::engine::general_purpose::STANDARD
         .decode(cleaned.as_bytes())
         .map_err(|err| Error::Pem(format!("invalid base64: {err}")))
 }
-
 pub(crate) fn parse_blocks(input: &str) -> Result<Vec<PemBlock>> {
     let mut blocks = Vec::new();
     let mut cursor = 0usize;
@@ -58,23 +52,16 @@ pub(crate) fn parse_blocks(input: &str) -> Result<Vec<PemBlock>> {
     }
     Ok(blocks)
 }
-
 pub(crate) fn encode_block(label: &str, der: &[u8]) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(der);
-    let mut out = String::new();
-    out.push_str("-----BEGIN ");
-    out.push_str(label);
-    out.push_str("-----\n");
-    let bytes = encoded.as_bytes();
+    let mut out = format!("-----BEGIN {label}-----\n");
     let mut pos = 0usize;
-    while pos < bytes.len() {
-        let end = (pos + 64).min(bytes.len());
+    while pos < encoded.len() {
+        let end = (pos + 64).min(encoded.len());
         out.push_str(&encoded[pos..end]);
         out.push('\n');
         pos = end;
     }
-    out.push_str("-----END ");
-    out.push_str(label);
-    out.push_str("-----\n");
+    out.push_str(&format!("-----END {label}-----\n"));
     out
 }

@@ -61,6 +61,41 @@ impl<'a> TestRequest<'a> {
         self
     }
 
+    /// Send the request and assert it returned `status`.
+    pub async fn status(self, status: StatusCode) -> TestResponse {
+        self.send().await.assert_status(status)
+    }
+
+    /// Send the request and assert it succeeded with `200 OK`.
+    pub async fn ok(self) -> TestResponse {
+        self.status(StatusCode::OK).await
+    }
+
+    /// Send the request and assert it succeeded with `201 Created`.
+    pub async fn created(self) -> TestResponse {
+        self.status(StatusCode::CREATED).await
+    }
+
+    /// Send the request and assert it succeeded with `204 No Content`.
+    pub async fn no_content(self) -> TestResponse {
+        self.status(StatusCode::NO_CONTENT).await
+    }
+
+    /// Send the request, assert `status` and parse a JSON body.
+    pub async fn json_status<T: DeserializeOwned>(self, status: StatusCode) -> T {
+        self.status(status).await.json()
+    }
+
+    /// Send the request, assert `status` and return the JSON value.
+    pub async fn value_status(self, status: StatusCode) -> serde_json::Value {
+        self.status(status).await.json_value()
+    }
+
+    /// Send the request, assert it failed with `status` and `code`.
+    pub async fn error(self, status: StatusCode, code: &str) -> TestResponse {
+        self.send().await.assert_error(status, code)
+    }
+
     pub async fn send(self) -> TestResponse {
         let mut builder = http::Request::builder()
             .method(self.method.clone())
@@ -109,6 +144,24 @@ pub struct TestResponse {
 }
 
 impl TestResponse {
+    /// Fail unless the response is `200 OK`.
+    #[track_caller]
+    pub fn ok(self) -> Self {
+        self.assert_status(StatusCode::OK)
+    }
+
+    /// Fail unless the response is `201 Created`.
+    #[track_caller]
+    pub fn created(self) -> Self {
+        self.assert_status(StatusCode::CREATED)
+    }
+
+    /// Fail unless the response is `204 No Content`.
+    #[track_caller]
+    pub fn no_content(self) -> Self {
+        self.assert_status(StatusCode::NO_CONTENT)
+    }
+
     /// Fail unless the response has `status`.
     #[track_caller]
     pub fn assert_status(self, status: StatusCode) -> Self {

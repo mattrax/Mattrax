@@ -11,5 +11,7 @@ workspace = true
 [dependencies]
 apple-certs = { path = "../apple-certs" }
 base64 = "0.23"
+der = { version = "0.8", features = ["alloc"] }
+mttx-domain = { workspace = true }
 rand = "0.10"
 x509-parser = "0.18"

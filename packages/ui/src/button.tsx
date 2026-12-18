@@ -5,14 +5,6 @@ import { cva } from "class-variance-authority";
 import type { VariantProps } from "class-variance-authority";
 import { cn } from "./lib/cn";
 import Spinner from "./spinner";
-
-/**
- * The one action component.
- *
- * Near-black is the primary action; grey hovers and hairlines do the rest.
- * `as="a"` keeps links looking and behaving like buttons without nesting a
- * button inside an anchor.
- */
 const buttonVariants = cva(
   [
     "group/button group relative inline-flex shrink-0 select-none items-center justify-center gap-1.5",
@@ -25,10 +17,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default:
-          "bg-primary text-primary-foreground shadow-card hover:bg-primary/90",
-        outline:
-          "border-border bg-card text-foreground shadow-card hover:border-border-strong hover:bg-hover",
+        default: "bg-primary text-primary-foreground shadow-card hover:bg-primary/90",
+        outline: "border-border bg-card text-foreground shadow-card hover:border-border-strong hover:bg-hover",
         secondary: "bg-secondary text-secondary-foreground hover:bg-active",
         ghost: "text-muted-foreground hover:bg-hover hover:text-foreground",
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
@@ -48,49 +38,22 @@ const buttonVariants = cva(
     defaultVariants: { variant: "default", size: "default" },
   },
 );
-
 type ButtonOwnProps = VariantProps<typeof buttonVariants> & {
-  /** Render as an anchor. Any other value renders a button. */
-  as?: "button" | "a";
-  /** Shows a spinner and marks the button busy. */
-  pending?: boolean;
-  class?: string;
-  children?: JSX.Element;
+  as?: "button" | "a"; pending?: boolean; class?: string; children?: JSX.Element;
 };
-
 export type ButtonProps = ButtonOwnProps &
-  Omit<ComponentProps<"button">, "class" | "children"> &
-  Omit<ComponentProps<"a">, "class" | "children">;
-
+  Omit<ComponentProps<"button">, "class" | "children"> & Omit<ComponentProps<"a">, "class" | "children">;
 function Button(props: ButtonProps) {
-  const [local, others] = splitProps(props, [
-    "variant",
-    "size",
-    "as",
-    "pending",
-    "class",
-    "children",
-    "disabled",
-    "aria-busy",
-  ]);
-
+  const [local, others] = splitProps(props, ["variant", "size", "as", "pending", "class", "children", "disabled", "aria-busy"]);
   const busy = () => local.pending === true;
-
   return (
-    <Dynamic
-      component={local.as === "a" ? "a" : "button"}
-      data-slot="button"
-      data-size={local.size ?? "default"}
-      data-pending={busy() ? "" : undefined}
-      class={cn(buttonVariants({ variant: local.variant, size: local.size }), local.class)}
+    <Dynamic component={local.as === "a" ? "a" : "button"} data-slot="button" data-size={local.size ?? "default"}
+      data-pending={busy() ? "" : undefined} class={cn(buttonVariants({ variant: local.variant, size: local.size }), local.class)}
       disabled={local.as === "a" ? undefined : local.disabled || busy()}
-      aria-busy={busy() ? "true" : local["aria-busy"]}
-      {...others}
-    >
+      aria-busy={busy() ? "true" : local["aria-busy"]} {...others}>
       {busy() ? <Spinner class="size-3.5" /> : null}
       {local.children}
     </Dynamic>
   );
 }
-
 export { Button, buttonVariants };

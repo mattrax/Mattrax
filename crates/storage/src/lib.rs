@@ -1,334 +1,240 @@
-//! The file storage abstraction.
-//!
-//! Storage keeps opaque binary files under a slash-separated key. The trait is
-//! deliberately small so a backend only has to implement the storage semantics
-//! Mattrax needs; filesystem and S3 implementations live in mttx-storage-fs and
-//! mttx-storage-s3.
-
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_core::stream::BoxStream;
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::time::Duration;
-
-use async_trait::async_trait;
-use bytes::Bytes;
-use futures_core::stream::BoxStream;
-
-/// Maximum key length in bytes, shared by every backend.
-///
-/// Matches S3's 1024-byte object key limit.
 pub const MAX_KEY_BYTES: usize = 1024;
-
-/// Maximum number of parts in a multipart upload.
 pub const MAX_PART_NUMBER: u32 = 10_000;
-
-/// Maximum lifetime S3 accepts for a presigned URL (7 days).
 pub const MAX_PRESIGN_SECONDS: u64 = 604_800;
-
-/// A file storage backend for Mattrax assets.
-///
-/// The trait is object-safe, so a backend can be shared as an Arc<dyn Storage>.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub presigned_requests: bool,
+    pub multipart: bool,
+}
+impl Capabilities {
+    pub const FILESYSTEM: Self = Self {
+        presigned_requests: false,
+        multipart: false,
+    };
+    pub const S3: Self = Self {
+        presigned_requests: true,
+        multipart: true,
+    };
+}
 #[async_trait]
 pub trait Storage: Send + Sync {
-    /// The backend name, e.g. "fs" or "s3".
     fn kind(&self) -> &'static str;
-
-    /// Check that the backend is reachable and usable.
+    fn capabilities(&self) -> Capabilities;
     async fn health(&self) -> Result<(), Error>;
-
-    /// Read a file, returning None when the key does not exist.
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error>;
-
-    /// Store a small file, replacing any existing file at the same key.
-    ///
-    /// This is intended for server-written metadata blobs such as resolved
-    /// configuration JSON. Use [`Storage::put_verified`] for uploaded content.
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error>;
-
-    /// Delete a file, returning whether a file existed.
     async fn delete(&self, key: &str) -> Result<bool, Error>;
-
-    /// List files whose keys start with prefix, sorted by key.
     async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error>;
-
-    /// Size of a stored file, or None when it doesn't exist.
     async fn head(&self, key: &str) -> Result<Option<u64>, Error>;
-
-    /// Stream a body into key, verifying its size and sha256.
-    ///
-    /// The body is hashed while it is written. On a mismatch the operation
-    /// fails and nothing is left at key. Atomic on filesystem storage (write to
-    /// a temporary file in the destination directory, then rename).
     async fn put_verified(
         &self,
         key: &str,
         body: BoxStream<'_, std::io::Result<Bytes>>,
         expect: Expected,
     ) -> Result<(), Error>;
-
-    /// Presign a request, or None when the backend signs its own URLs
-    /// (filesystem storage).
     fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
-
-    /// Start a multipart upload. Unsupported on filesystem storage.
     async fn multipart_create(&self, key: &str, expect: Expected)
     -> Result<MultipartUpload, Error>;
-
-    /// Presign one part of a multipart upload.
     fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
     ) -> Result<PresignedRequest, Error>;
-
-    /// Complete a multipart upload, verify the full object's size and sha256,
-    /// and delete it on mismatch.
     async fn multipart_complete(
         &self,
         upload: &MultipartUpload,
         parts: &[UploadedPart],
     ) -> Result<(), Error>;
-
-    /// Abort a multipart upload. Idempotent.
     async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error>;
-
-    /// Delete every object under prefix, including aborting incomplete
-    /// multipart uploads. Idempotent.
     async fn delete_prefix(&self, prefix: &str) -> Result<(), Error>;
 }
-
-/// Metadata for one stored file returned by Storage::list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
-    /// The file's key.
     pub key: String,
-    /// The file's size in bytes.
     pub size: u64,
 }
-
-/// The expected size and content hash of an upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expected {
-    /// Exact size of the file in bytes.
     pub size: u64,
-    /// Lowercase hex SHA-256 digest of the file (64 characters).
     pub sha256: String,
 }
-
-/// A request to presign for a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Presign {
-    /// A single PutObject request.
     Put {
-        /// Destination key.
         key: String,
-        /// Exact body size in bytes; signed as Content-Length.
         size: u64,
-        /// Lowercase hex SHA-256; sent base64-encoded as x-amz-checksum-sha256.
         sha256: String,
-        /// How long the URL stays valid.
         expires_in: Duration,
     },
-    /// A GetObject request.
     Get {
-        /// Source key.
         key: String,
-        /// How long the URL stays valid.
         expires_in: Duration,
     },
-    /// One UploadPart request for a multipart upload.
     UploadPart {
-        /// The upload this part belongs to.
         upload: MultipartUpload,
-        /// Part number, 1-based.
         part_number: u32,
-        /// Exact part size in bytes; signed as Content-Length.
         size: u64,
-        /// Lowercase hex SHA-256 of the part; sent base64-encoded.
         sha256: String,
-        /// How long the URL stays valid.
         expires_in: Duration,
     },
 }
-
-/// A signed HTTP request the client must send exactly as described.
+impl Presign {
+    pub fn validate(
+        &self,
+        allow_empty_part_sha256: bool,
+        require_upload_id: bool,
+    ) -> Result<(), Error> {
+        let (key, sha256, part, expires_in) = match self {
+            Self::Put {
+                key,
+                sha256,
+                expires_in,
+                ..
+            } => (key, Some(sha256.as_str()), None, expires_in),
+            Self::Get { key, expires_in } => (key, None, None, expires_in),
+            Self::UploadPart {
+                upload,
+                part_number,
+                sha256,
+                expires_in,
+                ..
+            } => (
+                &upload.key,
+                (!allow_empty_part_sha256 || !sha256.is_empty()).then_some(sha256.as_str()),
+                Some((&upload.upload_id, *part_number)),
+                expires_in,
+            ),
+        };
+        validate_key(key)?;
+        if let Some((upload_id, part_number)) = part {
+            if require_upload_id && upload_id.is_empty() {
+                return Err(invalid_argument("upload_id", "must not be empty"));
+            }
+            validate_part_number(part_number)?;
+        }
+        if let Some(sha256) = sha256 {
+            validate_sha256(sha256)?;
+        }
+        validate_expires_in(*expires_in)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresignedRequest {
-    /// Absolute URL to send the request to.
     pub url: String,
-    /// HTTP method, uppercase (for example "PUT" or "GET").
     pub method: &'static str,
-    /// Headers covered by the signature that must be sent unchanged.
     pub headers: BTreeMap<String, String>,
 }
-
-/// An in-progress multipart upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultipartUpload {
-    /// Destination key.
     pub key: String,
-    /// Backend upload identifier.
     pub upload_id: String,
-    /// Expected final object size and hash, retained for verification on
-    /// completion.
     pub expected: Expected,
 }
-
-/// Description of one part to presign.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartSpec {
-    /// Part number, 1-based.
     pub part_number: u32,
-    /// Exact size of the part in bytes.
     pub size: u64,
-    /// Lowercase hex SHA-256 of the part.
     pub sha256: String,
 }
-
-/// A part that was uploaded, with the ETag the backend returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadedPart {
-    /// Part number, 1-based.
     pub part_number: u32,
-    /// ETag returned by the storage backend for this part.
     pub etag: String,
 }
-
-/// Check that a file key is a safe, relative slash-separated path within bounds.
-pub fn validate_key(key: &str) -> Result<(), Error> {
-    check_length("key", key)?;
-
-    if key.starts_with('/') || key.ends_with('/') {
-        return Err(Error::InvalidKey {
-            field: "key",
-            reason: "must be a relative path without leading or trailing slashes",
-        });
+fn invalid_key(field: &'static str, reason: &'static str) -> Error {
+    Error::InvalidKey { field, reason }
+}
+fn invalid_argument(field: &'static str, reason: &'static str) -> Error {
+    Error::InvalidArgument { field, reason }
+}
+fn validate_segments(field: &'static str, value: &str) -> Result<(), Error> {
+    if value.contains('\\') || value.contains('\0') {
+        return Err(invalid_key(
+            field,
+            "must not contain backslashes or NUL bytes",
+        ));
     }
-
-    if key.contains('\\') || key.contains('\0') {
-        return Err(Error::InvalidKey {
-            field: "key",
-            reason: "must not contain backslashes or NUL bytes",
-        });
-    }
-
-    for segment in key.split('/') {
+    for segment in value.split('/') {
         if segment.is_empty() {
-            return Err(Error::InvalidKey {
-                field: "key",
-                reason: "must not contain empty path segments",
-            });
+            return Err(invalid_key(field, "must not contain empty path segments"));
         }
-
         if segment == "." || segment == ".." {
-            return Err(Error::InvalidKey {
-                field: "key",
-                reason: "must not contain '.' or '..' path segments",
-            });
+            return Err(invalid_key(
+                field,
+                "must not contain '.' or '..' path segments",
+            ));
         }
     }
-
     Ok(())
 }
-
-/// Check that a prefix is within bounds and is a safe relative path.
-///
-/// The empty prefix is allowed (it matches every key). A single trailing slash
-/// and normal slash-separated segments are allowed; leading slashes, backslashes,
-/// NUL bytes, empty segments, and `.` or `..` segments are rejected.
+pub fn validate_key(key: &str) -> Result<(), Error> {
+    check_length("key", key)?;
+    if key.starts_with('/') || key.ends_with('/') {
+        return Err(invalid_key(
+            "key",
+            "must be a relative path without leading or trailing slashes",
+        ));
+    }
+    validate_segments("key", key)
+}
 pub fn validate_prefix(prefix: &str) -> Result<(), Error> {
     check_length("prefix", prefix)?;
-
     if prefix.is_empty() {
         return Ok(());
     }
-
     if prefix.starts_with('/') {
-        return Err(Error::InvalidKey {
-            field: "prefix",
-            reason: "must be a relative path without a leading slash",
-        });
+        return Err(invalid_key(
+            "prefix",
+            "must be a relative path without a leading slash",
+        ));
     }
-
-    if prefix.contains('\\') || prefix.contains('\0') {
-        return Err(Error::InvalidKey {
-            field: "prefix",
-            reason: "must not contain backslashes or NUL bytes",
-        });
-    }
-
-    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
-    for segment in trimmed.split('/') {
-        if segment.is_empty() {
-            return Err(Error::InvalidKey {
-                field: "prefix",
-                reason: "must not contain empty path segments",
-            });
-        }
-
-        if segment == "." || segment == ".." {
-            return Err(Error::InvalidKey {
-                field: "prefix",
-                reason: "must not contain '.' or '..' path segments",
-            });
-        }
-    }
-
-    Ok(())
+    validate_segments("prefix", prefix.strip_suffix('/').unwrap_or(prefix))
 }
-
-/// Check that a sha256 string is 64 lowercase hex characters.
 pub fn validate_sha256(sha256: &str) -> Result<(), Error> {
     if sha256.len() != 64
         || !sha256
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(Error::InvalidArgument {
-            field: "sha256",
-            reason: "must be 64 lowercase hexadecimal characters",
-        });
+        return Err(invalid_argument(
+            "sha256",
+            "must be 64 lowercase hexadecimal characters",
+        ));
     }
-
     Ok(())
 }
-
-/// Check an upload's expected size and hash shape.
 pub fn validate_expected(expect: &Expected) -> Result<(), Error> {
     validate_sha256(&expect.sha256)
 }
-
-/// Check that a multipart part number is in the valid S3 range.
 pub fn validate_part_number(part_number: u32) -> Result<(), Error> {
     if !(1..=MAX_PART_NUMBER).contains(&part_number) {
-        return Err(Error::InvalidArgument {
-            field: "part_number",
-            reason: "must be between 1 and 10000",
-        });
+        return Err(invalid_argument(
+            "part_number",
+            "must be between 1 and 10000",
+        ));
     }
-
     Ok(())
 }
-
-/// Check that a signed URL lifetime is acceptable to S3.
 pub fn validate_expires_in(expires_in: Duration) -> Result<(), Error> {
     let seconds = expires_in.as_secs();
     if seconds == 0 {
-        return Err(Error::InvalidArgument {
-            field: "expires_in",
-            reason: "must be at least one second",
-        });
+        return Err(invalid_argument(
+            "expires_in",
+            "must be at least one second",
+        ));
     }
     if seconds > MAX_PRESIGN_SECONDS {
-        return Err(Error::InvalidArgument {
-            field: "expires_in",
-            reason: "must be at most 7 days",
-        });
+        return Err(invalid_argument("expires_in", "must be at most 7 days"));
     }
-
     Ok(())
 }
-
 fn check_length(field: &'static str, value: &str) -> Result<(), Error> {
     if value.len() > MAX_KEY_BYTES {
         return Err(Error::KeyTooLong {
@@ -337,76 +243,46 @@ fn check_length(field: &'static str, value: &str) -> Result<(), Error> {
             max: MAX_KEY_BYTES,
         });
     }
-
     Ok(())
 }
-
-/// Anything that can go wrong talking to storage.
 #[derive(Debug)]
 pub enum Error {
-    /// A required key was empty.
     EmptyKey {
-        /// The field that was empty.
         field: &'static str,
     },
-    /// A key or prefix exceeded the shared byte limit.
     KeyTooLong {
-        /// The field that was too long.
         field: &'static str,
-        /// Its length in bytes.
         bytes: usize,
-        /// The maximum allowed length.
         max: usize,
     },
-    /// A key was not a safe relative path.
     InvalidKey {
-        /// The field that was invalid.
         field: &'static str,
-        /// Why it was rejected.
         reason: &'static str,
     },
-    /// An argument was malformed.
     InvalidArgument {
-        /// The field that was invalid.
         field: &'static str,
-        /// Why it was rejected.
         reason: &'static str,
     },
-    /// The uploaded bytes had a different size than expected.
     SizeMismatch {
-        /// The expected number of bytes.
         expected: u64,
-        /// The number of bytes actually received.
         actual: u64,
     },
-    /// The uploaded bytes had a different SHA-256 than expected.
     HashMismatch {
-        /// The expected lowercase hex digest.
         expected: String,
-        /// The actual lowercase hex digest.
         actual: String,
     },
-    /// The backend cannot perform this operation.
     Unsupported {
-        /// What was attempted, e.g. "multipart upload".
         operation: &'static str,
     },
-    /// The requested object or resource does not exist.
     NotFound {
-        /// The key that was missing.
         key: String,
     },
-    /// The backend failed to configure or execute an operation.
     Backend {
-        /// What was being attempted, e.g. "check S3 storage".
         operation: &'static str,
-        /// The underlying storage error.
         source: Box<dyn StdError + Send + Sync>,
     },
 }
-
 impl Error {
-    /// Wrap a backend error with the operation that failed.
     pub fn backend(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Self {
         Self::Backend {
             operation,
@@ -414,7 +290,6 @@ impl Error {
         }
     }
 }
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -422,8 +297,9 @@ impl fmt::Display for Error {
             Self::KeyTooLong { field, bytes, max } => {
                 write!(f, "{field} is {bytes} bytes; the maximum is {max}")
             }
-            Self::InvalidKey { field, reason } => write!(f, "{field} {reason}"),
-            Self::InvalidArgument { field, reason } => write!(f, "{field} {reason}"),
+            Self::InvalidKey { field, reason } | Self::InvalidArgument { field, reason } => {
+                write!(f, "{field} {reason}")
+            }
             Self::SizeMismatch { expected, actual } => {
                 write!(f, "size mismatch: expected {expected} bytes, got {actual}")
             }
@@ -438,27 +314,17 @@ impl fmt::Display for Error {
         }
     }
 }
-
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Backend { source, .. } => Some(source.as_ref()),
-            Self::EmptyKey { .. }
-            | Self::KeyTooLong { .. }
-            | Self::InvalidKey { .. }
-            | Self::InvalidArgument { .. }
-            | Self::SizeMismatch { .. }
-            | Self::HashMismatch { .. }
-            | Self::Unsupported { .. }
-            | Self::NotFound { .. } => None,
+            _ => None,
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::{Error, MAX_KEY_BYTES, validate_key, validate_prefix};
-
     #[test]
     fn keys_must_stay_inside_the_storage_root() {
         for key in [
@@ -483,7 +349,6 @@ mod tests {
             assert!(validate_key(key).is_ok(), "{key:?} should be accepted");
         }
     }
-
     #[test]
     fn keys_are_limited_to_1024_bytes() {
         let longest = "a".repeat(MAX_KEY_BYTES);
@@ -492,13 +357,11 @@ mod tests {
             validate_key(&format!("{longest}a")),
             Err(Error::KeyTooLong { bytes: 1025, .. })
         ));
-        // The limit is in bytes: 342 three-byte characters is 1026 bytes.
         assert!(matches!(
             validate_key(&"€".repeat(342)),
             Err(Error::KeyTooLong { .. })
         ));
     }
-
     #[test]
     fn prefixes_may_be_empty_or_end_with_a_slash() {
         for prefix in ["", "tenants/", "tenants/a/", "tenants/a"] {

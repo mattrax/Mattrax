@@ -16,44 +16,42 @@ fn body(bytes: &'static [u8]) -> FakeResponse {
     response
 }
 
+async fn download(
+    response: FakeResponse,
+    destination: &std::path::Path,
+) -> (FakeHttp, Result<(), mttx_client::Error>) {
+    let upstream = FakeHttp::start().await;
+    upstream.enqueue(response);
+    let result = download_file(&http(), upstream.url(), destination, &Sha256::from_bytes(b"icon bytes")).await;
+    (upstream, result)
+}
+
 #[tokio::test]
 async fn download_writes_content_that_matches_the_hash() {
-    let upstream = FakeHttp::start().await;
-    upstream.enqueue(body(b"icon bytes"));
     let dir = TestDir::new("download");
     let destination = dir.join("files/icon.png");
-
-    let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&http(), upstream.url(), &destination, &sha)
-        .await
-        .unwrap();
+    let (_, result) = download(body(b"icon bytes"), &destination).await;
+    result.unwrap();
     assert_eq!(std::fs::read(&destination).unwrap(), b"icon bytes");
 }
 
 #[tokio::test]
 async fn download_rejects_content_that_does_not_match_the_hash() {
-    // A corrupted or tampered download would otherwise be written to disk and
-    // silently become a different asset on the next deployment.
-    let upstream = FakeHttp::start().await;
-    upstream.enqueue(body(b"tampered"));
+    // A corrupted or tampered download must not silently become a different asset.
     let dir = TestDir::new("download");
     let destination = dir.join("icon.png");
-
-    let sha = Sha256::from_bytes(b"icon bytes");
-    let result = download_file(&http(), upstream.url(), &destination, &sha).await;
+    let (_, result) = download(body(b"tampered"), &destination).await;
     assert!(result.is_err());
     assert!(!destination.exists());
 }
 
 #[tokio::test]
 async fn download_skips_files_that_are_already_up_to_date() {
-    let upstream = FakeHttp::start().await;
     let dir = TestDir::new("download");
     let destination = dir.join("icon.png");
     std::fs::write(&destination, b"icon bytes").unwrap();
-
-    let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&http(), upstream.url(), &destination, &sha)
+    let upstream = FakeHttp::start().await;
+    download_file(&http(), upstream.url(), &destination, &Sha256::from_bytes(b"icon bytes"))
         .await
         .unwrap();
     assert!(upstream.requests().is_empty());
@@ -61,13 +59,9 @@ async fn download_skips_files_that_are_already_up_to_date() {
 
 #[tokio::test]
 async fn download_reports_upstream_errors_without_writing() {
-    let upstream = FakeHttp::start().await;
-    upstream.enqueue(FakeResponse::status(StatusCode::FORBIDDEN));
     let dir = TestDir::new("download");
     let destination = dir.join("icon.png");
-
-    let sha = Sha256::from_bytes(b"icon bytes");
-    let result = download_file(&http(), upstream.url(), &destination, &sha).await;
+    let (_, result) = download(FakeResponse::status(StatusCode::FORBIDDEN), &destination).await;
     assert!(result.unwrap_err().to_string().contains("403"));
     assert!(!destination.exists());
 }

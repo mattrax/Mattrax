@@ -1,16 +1,8 @@
-//! Finding and reading top-level metadata from a Mattrax configuration file.
-
+use crate::client::CLOUD_URL;
+use mttx_domain::TenantId;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-use mttx_domain::TenantId;
-
-use crate::client::CLOUD_URL;
-
-/// The entry file names searched for in a directory.
 pub const CONFIG_NAMES: &[&str] = &["mattrax.yaml", "mattrax.yml", "mattrax.json"];
-
-/// Key facts read from a config file's `tenant:` block.
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
     pub path: PathBuf,
@@ -18,14 +10,10 @@ pub struct Metadata {
     pub tenant_id: Option<TenantId>,
     pub tenant_name: Option<String>,
 }
-
 impl Metadata {
-    /// The server URL, defaulting to Mattrax Cloud when omitted.
     pub fn server_url(&self) -> String {
         self.server.clone().unwrap_or_else(|| CLOUD_URL.to_owned())
     }
-
-    /// The tenant id, if configured.
     pub fn tenant_id(&self) -> Result<TenantId, String> {
         self.tenant_id.clone().ok_or_else(|| {
             format!(
@@ -35,9 +23,6 @@ impl Metadata {
         })
     }
 }
-
-/// Find `mattrax.yaml`, `mattrax.yml` or `mattrax.json` in the current
-/// directory or its ancestors.
 pub fn find() -> Option<PathBuf> {
     let mut directory = std::env::current_dir().ok()?;
     loop {
@@ -52,17 +37,12 @@ pub fn find() -> Option<PathBuf> {
         }
     }
 }
-
-/// Read the entry file in the current directory or an ancestor.
 pub fn load_metadata() -> Result<Metadata, String> {
     let path = find().ok_or(
         "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)",
     )?;
     read_metadata(&path)
 }
-
-/// Read metadata from one config file, following `extends` for missing
-/// `tenant` fields.
 pub fn read_metadata(path: &Path) -> Result<Metadata, String> {
     let mut metadata = Metadata {
         path: path.to_path_buf(),
@@ -71,7 +51,6 @@ pub fn read_metadata(path: &Path) -> Result<Metadata, String> {
     read_into(path, &mut metadata, 0)?;
     Ok(metadata)
 }
-
 fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), String> {
     if depth > 32 {
         return Err("configuration extends chain is too deep".to_owned());
@@ -79,7 +58,6 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
     let text = fs::read_to_string(path)
         .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let value: serde_json::Value = parse_config_value(path, &text)?;
-
     if let Some(tenant) = value.get("tenant") {
         if metadata.server.is_none()
             && let Some(server) = tenant.get("server").and_then(serde_json::Value::as_str)
@@ -100,7 +78,6 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
             metadata.tenant_name = Some(name.to_owned());
         }
     }
-
     if let Some(extends) = value.get("extends") {
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         let paths: Vec<&str> = match extends {
@@ -116,7 +93,6 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
     }
     Ok(())
 }
-
 fn parse_config_value(path: &Path, text: &str) -> Result<serde_json::Value, String> {
     if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
         return serde_json::from_str(text)
@@ -126,34 +102,9 @@ fn parse_config_value(path: &Path, text: &str) -> Result<serde_json::Value, Stri
         .map_err(|error| format!("could not parse '{}': {error}", path.display()))?;
     Ok(yaml_to_json(value))
 }
-
 fn yaml_to_json(value: serde_norway::Value) -> serde_json::Value {
-    match value {
-        serde_norway::Value::Null => serde_json::Value::Null,
-        serde_norway::Value::Bool(value) => serde_json::Value::Bool(value),
-        serde_norway::Value::Number(value) => {
-            serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
-        }
-        serde_norway::Value::String(value) => serde_json::Value::String(value),
-        serde_norway::Value::Sequence(items) => {
-            serde_json::Value::Array(items.into_iter().map(yaml_to_json).collect())
-        }
-        serde_norway::Value::Mapping(map) => {
-            let mut object = serde_json::Map::new();
-            for (key, value) in map {
-                let key = match key {
-                    serde_norway::Value::String(key) => key,
-                    other => serde_json::to_string(&yaml_to_json(other)).unwrap_or_default(),
-                };
-                object.insert(key, yaml_to_json(value));
-            }
-            serde_json::Value::Object(object)
-        }
-        serde_norway::Value::Tagged(tagged) => yaml_to_json(tagged.value),
-    }
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
 }
-
-/// Path used when the user didn't pass a config path to `mttx validate`.
 pub fn load_path() -> Result<PathBuf, String> {
     find().ok_or_else(|| {
         "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)"

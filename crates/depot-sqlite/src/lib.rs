@@ -1,7 +1,6 @@
 //! SQLite backend for the shared SQL depot.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use mttx_depot_sql::query::Param;
 use sqlx::sqlite::{
     Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
 };
-use sqlx::{Arguments as _, Database, Pool};
+use sqlx::{Database, Pool};
 
 const MIGRATIONS: &[(i64, &'static str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
@@ -34,19 +33,7 @@ impl SqlDatabase for SqliteBackend {
     const AFTER_MIGRATE_SQL: Option<&'static str> = Some("PRAGMA optimize");
 
     fn arguments(params: &[Param]) -> Result<<Sqlite as Database>::Arguments, sqlx::Error> {
-        let mut args = <Sqlite as Database>::Arguments::default();
-        for param in params {
-            let result = match param {
-                Param::Text(value) => args.add(value.as_str()),
-                Param::OptText(value) => args.add(value.as_deref()),
-                Param::Int(value) => args.add(*value),
-                Param::OptInt(value) => args.add(*value),
-                Param::Bytes(value) => args.add(value.as_slice()),
-                Param::OptBytes(value) => args.add(value.as_deref()),
-            };
-            result.map_err(sqlx::Error::Encode)?;
-        }
-        Ok(args)
+        mttx_depot_sql::encode_arguments!(<Sqlite as Database>::Arguments, params)
     }
 
     fn lock_clause() -> &'static str {
@@ -74,10 +61,8 @@ impl SqlDatabase for SqliteBackend {
         format!("ON CONFLICT ({conflict_cols}) DO NOTHING")
     }
 
-    fn connect(
-        url: &str,
-    ) -> Pin<Box<dyn Future<Output = Result<Pool<Sqlite>, Error>> + Send + '_>> {
-        Box::pin(async move {
+    fn connect(url: &str) -> impl Future<Output = Result<Pool<Sqlite>, Error>> + Send {
+        async move {
             const OP: &str = "connect to SQLite depot";
             let is_memory =
                 url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
@@ -119,7 +104,7 @@ impl SqlDatabase for SqliteBackend {
                 .connect_with(options)
                 .await
                 .map_err(|error| Error::backend(OP, error))
-        })
+        }
     }
 }
 

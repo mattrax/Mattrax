@@ -1,0 +1,41 @@
+cameraDisabled|0|2|0|14|true|false|-|0|-|-|Disable the device cameras.
+statusBarDisabled|0|0|1|23|true|true|-|0|-|-|Disable the status bar.
+usbFileTransferDisabled|0|2|0|12|true|false|-|0|-|-|Disable USB file transfer.
+bluetoothDisabled|0|0|1|18|true|false|-|0|-|-|Disable Bluetooth.
+wifiDisabled|0|0|1|18|true|false|-|0|-|-|Disable Wi-Fi.
+tetheringDisabled|0|0|1|28|true|false|-|0|-|-|Disable tethering and hotspot.
+keyguardDisabledFeatures|3|2|0|21|true|false|-|5|-|-|Keyguard features to disable.
+passwords.minimumLength|2|2|0|14|true|false|-|2|-|4-64|Minimum password length.
+passwords.quality|1|2|0|14|true|false|-|3|UNSPECIFIED,SOMETHING,NUMERIC,ALPHABETIC,ALPHANUMERIC,COMPLEX|-|Required password quality.
+passwords.expirationTimeout|2|2|0|14|true|false|-|1|-|60-31536000|Password expiry in seconds; shorter is stricter.
+passwords.historyLength|2|2|0|14|true|false|-|2|-|0-100|Number of previous passwords remembered.
+passwords.maxFailedAttempts|2|2|0|14|true|false|-|1|-|1-100|Failed attempts before lockout.
+biometrics.disabled|0|2|0|16|true|false|-|0|-|-|Disable biometric authentication.
+encryptionPolicy|1|2|0|21|false|true|-|3|ENABLED,REQUIRED|-|Storage encryption requirement.
+storage.failedPasswordWipe|2|2|0|14|true|false|-|1|-|1-100|Failed passwords before wiping data.
+storage.disableDownload|0|2|0|14|true|false|-|0|-|-|Disable downloads in managed context.
+connectivity.usbFileTransferDisabled|0|2|0|12|true|false|-|0|-|-|Disable USB file transfer (connectivity area).
+connectivity.bluetoothDisabled|0|0|1|18|true|false|-|0|-|-|Disable Bluetooth (connectivity area).
+connectivity.wifiDisabled|0|0|1|18|true|false|-|0|-|-|Disable Wi-Fi (connectivity area).
+workProfile.passwordQuality|1|1|2|24|true|false|-|3|UNSPECIFIED,SOMETHING,NUMERIC,ALPHABETIC,ALPHANUMERIC,COMPLEX|-|Work profile password quality.
+workProfile.passwordExpirationTimeout|2|1|2|24|true|false|-|1|-|60-31536000|Work profile password expiry in seconds.
+workProfile.maximumFailedPasswordsForWipe|2|1|2|24|true|false|-|1|-|1-100|Work profile failed passwords before wipe.
+workProfile.crossProfileDataSharingDisabled|0|0|1|28|true|false|-|0|-|-|Disable cross-profile data sharing.
+appRestrictions|6|2|0|21|true|false|-|9|-|-|Managed application configuration keyed by package and key.
+allowedApps|3|2|0|21|true|false|-|8|-|-|Allowlisted packages; intersected across policies.
+blockedApps|3|2|0|21|true|false|-|5|-|-|Blocked packages; unioned across policies.
+permissions.deny|3|2|0|21|true|false|-|5|-|-|Denied permissions keyed by package.permission.
+permissions.grant|3|2|0|21|true|false|-|8|-|-|Explicitly granted permissions; intersected across policies.
+updates.freezePeriods|7|0|1|24|false|true|-|4|-|-|OS update freeze periods; schedules cannot differ.
+updates.installWindow|7|0|1|24|false|true|-|4|-|-|OS update install window; schedules cannot differ.
+kiosk.allowedPackages|3|0|1|21|true|true|-|8|-|-|Kiosk allowlisted packages; intersected across policies.
+kiosk.lockTask|0|0|1|21|true|true|-|0|-|-|Enable lock task kiosk mode.
+wifi.networks|4|2|0|21|false|false|-|6|-|-|Wi-Fi network configurations keyed by SSID and security.
+vpn.alwaysOn|7|0|1|24|false|false|-|4|-|-|Always-on VPN configuration; one per device.
+proxy.global|7|2|0|21|false|false|-|4|-|-|Global HTTP proxy configuration; one per scope.
+certificates.caCertificates|3|2|0|21|true|false|-|5|-|-|Installed CA certificate anchors; unioned across policies.
+delegatedGrants|5|0|1|26|true|false|-|7|-|-|Delegated DPM (package, scope) grants; unioned across policies.
+management.maximumSyncIntervalMinutes|2|2|0|21|true|false|-|1|-|1-10080|Maximum interval between sync attempts.
+management.requireStrongBox|0|2|0|28|true|false|-|0|-|-|Require StrongBox-backed device keys.
+management.playIntegrityEnabled|0|2|0|21|true|false|play_services|0|-|-|Enable Play Integrity checks where Play Services is present.
+management.userUnenrollDisabled|0|2|0|21|true|false|-|0|-|-|Prevent the device user from unenrolling from the Mattrax app; allowed when unset.

@@ -13,345 +13,220 @@ use mttx_domain::{Envelope, LoginId, SecretName, TenantId, TokenId};
 use rand::Rng as _;
 use sha2::{Digest, Sha256};
 
-const KEY_LEN: usize = 32;
-const NONCE_LEN: usize = 24;
+const KEY_LEN: usize = 32; const NONCE_LEN: usize = 24;
 
 /// Everything that can go wrong with encryption or key loading.
 #[derive(Debug)]
-pub enum CryptoError {
-    MissingKey,
-    InvalidKey(String),
-    Io {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    Encrypt,
-    Decrypt,
-    WrongKey {
-        expected: String,
-        found: String,
-    },
-    InvalidEnvelope(String),
-}
+pub enum CryptoError { MissingKey, InvalidKey(String),
+    Io { path: PathBuf, source: std::io::Error }, Encrypt, Decrypt,
+    WrongKey { expected: String, found: String },
+    InvalidEnvelope(String), }
 
 impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingKey => write!(
-                f,
-                "MATTRAX_SECRET_KEY is not set; provide 32 random bytes encoded as base64"
-            ),
+            Self::MissingKey => write!(f, "MATTRAX_SECRET_KEY is not set; provide 32 random bytes encoded as base64"),
             Self::InvalidKey(reason) => write!(f, "invalid MATTRAX_SECRET_KEY: {reason}"),
-            Self::Io { path, source } => {
-                write!(f, "could not access '{}': {source}", path.display())
-            }
+            Self::Io { path, source } => write!(f, "could not access '{}': {source}", path.display()),
             Self::Encrypt => write!(f, "could not encrypt secret"),
             Self::Decrypt => write!(f, "could not decrypt secret"),
-            Self::WrongKey { expected, found } => write!(
-                f,
-                "secret envelope was encrypted with key '{found}', but this server uses key '{expected}'"
-            ),
+            Self::WrongKey { expected, found } => write!(f,
+                "secret envelope was encrypted with key '{found}', but this server uses key '{expected}'"),
             Self::InvalidEnvelope(reason) => write!(f, "invalid secret envelope: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for CryptoError {}
+        } } } impl std::error::Error for CryptoError {}
 
 /// The server's secret-encryption key and derived-purpose keys.
 #[derive(Clone)]
-pub struct SecretCrypto {
-    key: [u8; KEY_LEN],
-    kid: String,
+pub struct SecretCrypto { key: [u8; KEY_LEN], kid: String, }
+
+fn decode_key(text: &str, path: Option<&Path>) -> Result<[u8; KEY_LEN], CryptoError> {
+    let bytes = STANDARD.decode(text.trim()).map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
+    bytes.try_into().map_err(|bytes: Vec<u8>| CryptoError::InvalidKey(match path {
+        Some(path) => format!("expected 32 bytes in '{}', got {}", path.display(), bytes.len()),
+        None => format!("expected 32 bytes, got {}", bytes.len()), }))
 }
 
 impl SecretCrypto {
     /// Wrap a 32-byte key.
     pub fn new(key: [u8; KEY_LEN]) -> Self {
         let digest = Sha256::digest(key);
-        let kid = hex::encode(&digest[..4]);
-        Self { key, kid }
-    }
+        Self { key, kid: hex::encode(&digest[..4]) } }
 
     /// Load the key from `MATTRAX_SECRET_KEY`, or in debug builds generate
     /// `secret.key` in `data_dir`.
     pub fn from_env(data_dir: &Path) -> Result<Self, CryptoError> {
-        if let Ok(value) = std::env::var("MATTRAX_SECRET_KEY") {
-            let value = value.trim();
-            if !value.is_empty() {
-                let bytes = STANDARD
-                    .decode(value)
-                    .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
-                let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                    CryptoError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
-                })?;
-                return Ok(Self::new(key));
-            }
-        }
-
+        if let Ok(value) = std::env::var("MATTRAX_SECRET_KEY") && !value.trim().is_empty() {
+            return Ok(Self::new(decode_key(&value, None)?)); }
         #[cfg(debug_assertions)]
-        {
-            let path = data_dir.join("secret.key");
-            if path.exists() {
-                let text = std::fs::read_to_string(&path).map_err(|source| CryptoError::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                let bytes = STANDARD
-                    .decode(text.trim())
-                    .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
-                let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                    CryptoError::InvalidKey(format!(
-                        "expected 32 bytes in '{}', got {}",
-                        path.display(),
-                        bytes.len()
-                    ))
-                })?;
-                return Ok(Self::new(key));
-            }
-
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|source| CryptoError::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-            }
-            let mut key = [0u8; KEY_LEN];
-            rand::rng().fill_bytes(&mut key);
-            let encoded = STANDARD.encode(key);
-            std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
-                path: path.clone(),
-                source,
-            })?;
+        { let path = data_dir.join("secret.key"); if path.exists() {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|source| CryptoError::Io { path: path.clone(), source })?;
+                return Ok(Self::new(decode_key(&text, Some(&path))?));
+            } if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|source| CryptoError::Io { path: path.clone(), source })?;
+            } let key: [u8; KEY_LEN] = random_bytes();
+            std::fs::write(&path, STANDARD.encode(key))
+                .map_err(|source| CryptoError::Io { path: path.clone(), source })?;
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
+            { use std::os::unix::fs::PermissionsExt as _;
                 let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-            Ok(Self::new(key))
-        }
-
+            } Ok(Self::new(key)) }
         #[cfg(not(debug_assertions))]
-        {
-            Err(CryptoError::MissingKey)
-        }
-    }
+        { Err(CryptoError::MissingKey) } }
 
     /// Key identifier derived from the key.
-    pub fn kid(&self) -> &str {
-        &self.kid
-    }
+    pub fn kid(&self) -> &str { &self.kid }
 
     /// Derive a separate 32-byte key for another purpose with HKDF-SHA256.
     pub fn derive_key(&self, info: &[u8]) -> [u8; KEY_LEN] {
-        let hkdf = Hkdf::<Sha256>::new(None, &self.key);
         let mut out = [0u8; KEY_LEN];
-        let _ = hkdf.expand(info, &mut out);
-        out
-    }
+        let _ = Hkdf::<Sha256>::new(None, &self.key).expand(info, &mut out);
+        out }
 
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new((&self.key).into())
+    fn cipher(&self) -> XChaCha20Poly1305 { XChaCha20Poly1305::new((&self.key).into()) }
+    fn mac(&self, purpose: &[u8]) -> Hmac<Sha256> {
+        let key = self.derive_key(purpose);
+        <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key).expect("HMAC accepts keys of any length")
     }
 
     /// Encrypt a secret for a tenant and name.
-    pub fn encrypt(
-        &self,
-        tenant: &TenantId,
-        name: &SecretName,
-        plaintext: &str,
-    ) -> Result<Envelope, CryptoError> {
+    pub fn encrypt(&self, tenant: &TenantId, name: &SecretName, plaintext: &str) -> Result<Envelope, CryptoError> {
         let nonce = random_nonce();
         let aad = format!("{tenant}\0{name}");
-        let ciphertext = self
-            .cipher()
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: plaintext.as_bytes(),
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| CryptoError::Encrypt)?;
-
-        Ok(Envelope {
-            v: 1,
-            kid: self.kid.clone(),
-            nonce: STANDARD.encode(nonce),
-            ciphertext: STANDARD.encode(ciphertext),
-        })
-    }
+        let ciphertext = self.cipher().encrypt(&nonce, Payload { msg: plaintext.as_bytes(), aad: aad.as_bytes() })
+            .map_err(|_| CryptoError::Encrypt)?; Ok(Envelope {
+            v: 1, kid: self.kid.clone(), nonce: STANDARD.encode(nonce), ciphertext: STANDARD.encode(ciphertext),
+        }) }
 
     /// Decrypt a secret for a tenant and name.
-    pub fn decrypt(
-        &self,
-        tenant: &TenantId,
-        name: &SecretName,
-        envelope: &Envelope,
-    ) -> Result<String, CryptoError> {
+    pub fn decrypt(&self, tenant: &TenantId, name: &SecretName, envelope: &Envelope) -> Result<String, CryptoError> {
         if envelope.v != 1 {
-            return Err(CryptoError::InvalidEnvelope(format!(
-                "unsupported version {}",
-                envelope.v
-            )));
+            return Err(CryptoError::InvalidEnvelope(format!("unsupported version {}", envelope.v)));
+        } if envelope.kid != self.kid {
+            return Err(CryptoError::WrongKey { expected: self.kid.clone(), found: envelope.kid.clone() });
         }
-        if envelope.kid != self.kid {
-            return Err(CryptoError::WrongKey {
-                expected: self.kid.clone(),
-                found: envelope.kid.clone(),
-            });
-        }
-        let nonce = STANDARD
-            .decode(&envelope.nonce)
-            .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
+        let nonce = STANDARD.decode(&envelope.nonce).map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
         let nonce = XNonce::try_from(nonce.as_slice())
             .map_err(|_| CryptoError::InvalidEnvelope("nonce has the wrong length".to_owned()))?;
-        let ciphertext = STANDARD
-            .decode(&envelope.ciphertext)
+        let ciphertext = STANDARD.decode(&envelope.ciphertext)
             .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
         let aad = format!("{tenant}\0{name}");
-        let plaintext = self
-            .cipher()
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &ciphertext,
-                    aad: aad.as_bytes(),
-                },
-            )
+        let plaintext = self.cipher().decrypt(&nonce, Payload { msg: &ciphertext, aad: aad.as_bytes() })
             .map_err(|_| CryptoError::Decrypt)?;
-        String::from_utf8(plaintext)
-            .map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
+        String::from_utf8(plaintext).map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
     }
 
     /// Encrypt arbitrary bytes under a purpose string (used for PKI private keys).
     pub fn encrypt_bytes(&self, purpose: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
         let nonce = random_nonce();
-        let ciphertext = self
-            .cipher()
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: plaintext,
-                    aad: purpose.as_bytes(),
-                },
-            )
+        let ciphertext = self.cipher().encrypt(&nonce, Payload { msg: plaintext, aad: purpose.as_bytes() })
             .map_err(|_| CryptoError::Encrypt)?;
         let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
         out.extend_from_slice(&nonce);
-        out.extend_from_slice(&ciphertext);
-        Ok(STANDARD.encode(out))
-    }
+        out.extend_from_slice(&ciphertext); Ok(STANDARD.encode(out)) }
 
     /// Decrypt bytes produced by [`Self::encrypt_bytes`].
     pub fn decrypt_bytes(&self, purpose: &str, encoded: &str) -> Result<Vec<u8>, CryptoError> {
-        let raw = STANDARD
-            .decode(encoded)
-            .map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
+        let raw = STANDARD.decode(encoded).map_err(|error| CryptoError::InvalidEnvelope(error.to_string()))?;
         if raw.len() <= NONCE_LEN {
-            return Err(CryptoError::InvalidEnvelope(
-                "ciphertext is too short".to_owned(),
-            ));
-        }
-        let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
+            return Err(CryptoError::InvalidEnvelope("ciphertext is too short".to_owned()));
+        } let (nonce, ciphertext) = raw.split_at(NONCE_LEN);
         let nonce = XNonce::try_from(nonce)
             .map_err(|_| CryptoError::InvalidEnvelope("nonce has the wrong length".to_owned()))?;
-        self.cipher()
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: ciphertext,
-                    aad: purpose.as_bytes(),
-                },
-            )
-            .map_err(|_| CryptoError::Decrypt)
-    }
+        self.cipher().decrypt(&nonce, Payload { msg: ciphertext, aad: purpose.as_bytes() })
+            .map_err(|_| CryptoError::Decrypt) }
 
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
-        let key = self.derive_key(b"mattrax login code v1");
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
-        mac.update(login_id.as_str().as_bytes());
-        mac.update(&[0]);
+        let mut mac = self.mac(b"mattrax login code v1");
+        mac.update(login_id.as_str().as_bytes()); mac.update(&[0]);
         mac.update(code.as_bytes());
-        mac.finalize().into_bytes().into()
-    }
+        mac.finalize().into_bytes().into() }
 
     /// Encode bytes as unpadded URL-safe base64.
-    pub fn base64url(bytes: &[u8]) -> String {
-        URL_SAFE_NO_PAD.encode(bytes)
-    }
+    pub fn base64url(bytes: &[u8]) -> String { URL_SAFE_NO_PAD.encode(bytes) }
 
     /// Decode unpadded URL-safe base64.
     pub fn base64url_decode(value: &str) -> Result<Vec<u8>, String> {
-        URL_SAFE_NO_PAD
-            .decode(value)
-            .map_err(|error| error.to_string())
+        URL_SAFE_NO_PAD.decode(value).map_err(|error| error.to_string())
     }
 
     /// Sign arbitrary bytes with an HMAC key derived for `purpose`.
     pub fn hmac(&self, purpose: &[u8], message: &[u8]) -> [u8; 32] {
-        let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
-        mac.update(message);
-        mac.finalize().into_bytes().into()
-    }
+        let mut mac = self.mac(purpose); mac.update(message);
+        mac.finalize().into_bytes().into() }
 
     /// Verify an HMAC using constant-time comparison.
     pub fn hmac_verify(&self, purpose: &[u8], message: &[u8], expected: &[u8]) -> bool {
-        let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
-        mac.update(message);
-        mac.verify_slice(expected).is_ok()
+        let mut mac = self.mac(purpose); mac.update(message);
+        mac.verify_slice(expected).is_ok() }
+
+    /// Sign a JSON payload as a dotted base64url envelope.
+    pub fn sign_envelope<T: serde::Serialize>(&self, purpose: &[u8], value: &T) -> String {
+        let payload = serde_json::to_vec(value).unwrap_or_default();
+        let mac = self.hmac(purpose, &payload);
+        format!("{}.{}", Self::base64url(&payload), Self::base64url(&mac))
     }
+
+    /// Verify and decode a JSON envelope produced by [`Self::sign_envelope`].
+    pub fn verify_envelope<T: serde::de::DeserializeOwned>(&self, purpose: &[u8], token: &str) -> Option<T> {
+        let (payload, mac) = token.split_once('.')?;
+        let payload = Self::base64url_decode(payload).ok()?;
+        let mac = Self::base64url_decode(mac).ok()?;
+        self.hmac_verify(purpose, &payload, &mac).then_some(())?;
+        serde_json::from_slice(&payload).ok() } }
+
+/// Store an encrypted PEM key blob under `storage_key`.
+pub async fn store_encrypted(
+    storage: &dyn mttx_storage::Storage, crypto: &SecretCrypto, storage_key: &str, purpose: &str, pem: &str,
+) -> Result<(), String> {
+    let encrypted = crypto.encrypt_bytes(purpose, pem.as_bytes()).map_err(|error| error.to_string())?;
+    storage.put(storage_key, encrypted.as_bytes()).await.map_err(|error| error.to_string())
+}
+
+/// Load and decrypt a PEM key blob stored by [`store_encrypted`].
+pub async fn load_encrypted(
+    storage: &dyn mttx_storage::Storage, crypto: &SecretCrypto, storage_key: &str, purpose: &str, label: &str,
+) -> Result<String, String> {
+    let Some(bytes) = storage.get(storage_key).await.map_err(|error| error.to_string())? else {
+        return Err(format!("{label} key blob '{storage_key}' is missing"));
+    };
+    let encoded = String::from_utf8(bytes).map_err(|_| format!("{label} key blob is not UTF-8"))?;
+    let pem = crypto.decrypt_bytes(purpose, &encoded).map_err(|error| error.to_string())?;
+    String::from_utf8(pem).map_err(|_| format!("{label} key is not UTF-8"))
 }
 
 /// A generated bearer token split into its id and secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedToken {
-    pub kind: TokenPrefix,
-    pub id: TokenId,
-    pub secret: String,
-}
+    pub kind: TokenPrefix, pub id: TokenId, pub secret: String, }
 
 /// The token prefix carrying a bearer credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenPrefix {
-    Access,
-    Refresh,
-}
+pub enum TokenPrefix { Access, Refresh, }
 
-impl TokenPrefix {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Access => "at",
-            Self::Refresh => "rt",
-        }
-    }
+impl TokenPrefix { fn as_str(self) -> &'static str { match self {
+            Self::Access => "at", Self::Refresh => "rt", } }
+    fn parse(value: &str) -> Option<Self> { match value {
+            "at" => Some(Self::Access), "rt" => Some(Self::Refresh), _ => None,
+        } } }
 
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "at" => Some(Self::Access),
-            "rt" => Some(Self::Refresh),
-            _ => None,
-        }
-    }
-}
+/// Fill a fixed-size buffer with random bytes.
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N]; rand::rng().fill_bytes(&mut bytes);
+    bytes }
+
+/// Generate a random byte vector of the requested length.
+pub fn random_vec(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; len];
+    rand::rng().fill_bytes(&mut bytes); bytes }
 
 /// Generate a random 32-byte secret encoded as lowercase base32.
-pub fn generate_secret() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    base32_encode(&bytes)
-}
+pub fn generate_secret() -> String { base32_encode(&random_bytes::<32>()) }
 
 /// Build a bearer token string.
 pub fn format_token(kind: TokenPrefix, id: &TokenId, secret: &str) -> String {
-    format!("mttx_{}_{}_{}", kind.as_str(), id.as_str(), secret)
-}
+    format!("mttx_{}_{}_{}", kind.as_str(), id.as_str(), secret) }
 
 /// Parse a `mttx_...` bearer token.
 pub fn parse_token(token: &str) -> Option<ParsedToken> {
@@ -360,71 +235,36 @@ pub fn parse_token(token: &str) -> Option<ParsedToken> {
     let kind = TokenPrefix::parse(kind)?;
     let (id, secret) = rest.rsplit_once('_')?;
     let id = TokenId::parse(id).ok()?;
-    if secret.is_empty() {
-        return None;
-    }
-    Some(ParsedToken {
-        kind,
-        id,
-        secret: secret.to_owned(),
-    })
+    (!secret.is_empty()).then(|| ParsedToken { kind, id, secret: secret.to_owned() })
 }
 
 /// Hash a token secret for storage.
-pub fn hash_secret(secret: &str) -> [u8; 32] {
-    Sha256::digest(secret.as_bytes()).into()
-}
+pub fn hash_secret(secret: &str) -> [u8; 32] { Sha256::digest(secret.as_bytes()).into() }
 
 /// Generate a six-digit login code.
-pub fn generate_login_code() -> String {
-    let value = rand::random::<u32>() % 1_000_000;
-    format!("{value:06}")
-}
+pub fn generate_login_code() -> String { format!("{:06}", rand::random::<u32>() % 1_000_000) }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (left, right) in a.iter().zip(b) {
-        diff |= left ^ right;
-    }
-    diff == 0
-}
+    let mut diff = a.len() ^ b.len();
+    for index in 0..a.len().max(b.len()) {
+        diff |= usize::from(a.get(index).copied().unwrap_or(0) ^ b.get(index).copied().unwrap_or(0));
+    } diff == 0 }
 
 /// Standard base64 encoding for API field values that need it.
-pub fn encode_standard(bytes: &[u8]) -> String {
-    STANDARD.encode(bytes)
-}
+pub fn encode_standard(bytes: &[u8]) -> String { STANDARD.encode(bytes) }
 
 /// Generate a random 32-byte key (used in tests and tooling).
-pub fn random_key() -> [u8; KEY_LEN] {
-    let mut key = [0u8; KEY_LEN];
-    rand::rng().fill_bytes(&mut key);
-    key
-}
+pub fn random_key() -> [u8; KEY_LEN] { random_bytes() }
 
-fn random_nonce() -> XNonce {
-    let mut bytes = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut bytes);
-    XNonce::from(bytes)
-}
+fn random_nonce() -> XNonce { XNonce::from(random_bytes::<NONCE_LEN>()) }
 
 fn base32_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for byte in bytes {
-        buffer = (buffer << 8) | u32::from(*byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
+    let (mut buffer, mut bits) = (0u32, 0u32); for byte in bytes {
+        buffer = (buffer << 8) | u32::from(*byte); bits += 8;
+        while bits >= 5 { bits -= 5;
             out.push(ALPHABET[((buffer >> bits) & 31) as usize] as char);
-        }
-    }
-    if bits > 0 {
+        } } if bits > 0 {
         out.push(ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
-    }
-    out
-}
+    } out }

@@ -1,11 +1,9 @@
 package app.mattrax.android
-
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-
 class DpmPureParsersTest {
     @Test
     fun splitsPermissionEntries() {
@@ -15,14 +13,12 @@ class DpmPureParsersTest {
         assertEquals("com.example.app" to "com.example.app.permission.CUSTOM", DpmPureParsers.splitPackagePermission("com.example.app.permission.CUSTOM"))
         assertNull(DpmPureParsers.splitPackagePermission("not valid"))
     }
-
     @Test
     fun splitsPackageKeys() {
         assertEquals("com.example.app" to "feature", DpmPureParsers.splitPackageKey("com.example.app:feature"))
         assertEquals("com.example.app" to "feature", DpmPureParsers.splitPackageKey("com.example.app.feature"))
         assertNull(DpmPureParsers.splitPackageKey("feature"))
     }
-
     @Test
     fun validatesPackagesAndWifiSecurity() {
         assertTrue(DpmPureParsers.validPackageName("com.example.app"))
@@ -33,7 +29,6 @@ class DpmPureParsersTest {
         assertNull(DpmPureParsers.normalizeWifiSecurity("unknown"))
         assertEquals("wep", DpmPureParsers.normalizeWifiSecurity("WEP"))
     }
-
     @Test
     fun parsesTimesAndMonthDays() {
         assertEquals(90, DpmPureParsers.parseTimeOfDay("01:30"))
@@ -42,7 +37,6 @@ class DpmPureParsersTest {
         assertNotNull(DpmPureParsers.parseMonthDay("2026-01-02"))
         assertNull(DpmPureParsers.parseMonthDay("13-40"))
     }
-
     @Test
     fun mapsPasswordQualityAndKeyguardFeatures() {
         assertNotNull(DpmPureParsers.passwordQuality("COMPLEX"))

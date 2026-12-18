@@ -1,18 +1,13 @@
 package app.mattrax.android
-
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-
 class UserErrorsTest {
     @Test
     fun discoveryFailureCombinesGuidanceAndAdminDetail() {
-        val copy = UserErrors.describe(
-            "discovery_not_found",
-            "No DNS record was found for androidenrollment.example.com.",
-        )
+        val copy = UserErrors.describe("discovery_not_found", "No DNS record was found for androidenrollment.example.com.")
         assertNotNull(copy)
         assertEquals("We couldn't find your organisation", copy!!.title)
         assertTrue(copy.message.contains("work email address is correct"))
@@ -21,17 +16,14 @@ class UserErrorsTest {
         assertTrue(copy.message.contains("androidenrollment.example.com"))
         assertFalse(copy.title.contains("_"))
     }
-
     @Test
     fun httpErrorsExplainTheNextStep() {
         val notFound = UserErrors.describe("http_404")
         assertEquals("We couldn't reach your organisation's Mattrax server", notFound!!.title)
         assertTrue(notFound.message.contains("http_404"))
-
         val serverError = UserErrors.describe("http_503")
         assertEquals("Your organisation's Mattrax server had a problem", serverError!!.title)
     }
-
     @Test
     fun simpleFixesStayShort() {
         val copy = UserErrors.describe("invalid_email", "invalid email address")
@@ -39,7 +31,6 @@ class UserErrorsTest {
         assertFalse(copy.message.contains("IT administrator"))
         assertFalse(copy.message.contains("invalid_email"))
     }
-
     @Test
     fun unknownErrorsKeepTheCodeForDebugging() {
         val copy = UserErrors.describe("brand_new_error", "something technical")

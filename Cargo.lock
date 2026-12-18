@@ -171,8 +171,8 @@ dependencies = [
  "sha1",
  "sha2",
  "spki",
+ "time",
  "x509-cert",
- "x509-parser",
 ]
 
 [[package]]
@@ -1725,6 +1725,7 @@ name = "mttx-domain"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha2",
  "specta",
  "time",
  "ulid",
@@ -2686,6 +2687,8 @@ version = "0.1.0"
 dependencies = [
  "apple-certs",
  "base64",
+ "der",
+ "mttx-domain",
  "rand",
  "x509-parser",
 ]

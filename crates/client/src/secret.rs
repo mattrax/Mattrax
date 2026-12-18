@@ -1,13 +1,8 @@
-//! High-level secret operations shared by Mattrax clients.
-
-use mttx_config::ResolvedConfig;
-use mttx_domain::{DeploymentVersion, SecretName, TenantId};
-
 use crate::client::Client;
 use crate::deployment;
 use crate::error::Error;
-
-/// Whether a resolved configuration references a secret.
+use mttx_config::ResolvedConfig;
+use mttx_domain::{DeploymentVersion, SecretName, TenantId};
 pub fn references_secret(config: &ResolvedConfig, name: &SecretName) -> bool {
     fn walk(value: &serde_json::Value, name: &SecretName) -> bool {
         match value {
@@ -25,15 +20,11 @@ pub fn references_secret(config: &ResolvedConfig, name: &SecretName) -> bool {
         .map(|value| walk(&value, name))
         .unwrap_or(false)
 }
-
-/// How the active deployment uses a secret.
 #[derive(Clone, Copy, Debug)]
 pub struct ActiveSecretUsage {
     pub version: DeploymentVersion,
     pub referenced: bool,
 }
-
-/// Describe the active deployment and whether it references a secret.
 pub async fn active_usage(
     client: &mut Client,
     tenant: &TenantId,

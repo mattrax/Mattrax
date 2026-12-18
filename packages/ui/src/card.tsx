@@ -1,10 +1,9 @@
 import type { ComponentProps } from "@solidjs/web";
 import { splitProps } from "./lib/solid";
 import { cn } from "./lib/cn";
-
+import { divSlot } from "./lib/slot";
 function Card(props: ComponentProps<"div"> & { interactive?: boolean }) {
   const [local, others] = splitProps(props, ["class", "interactive"]);
-
   return (
     <div
       data-slot="card"
@@ -18,96 +17,11 @@ function Card(props: ComponentProps<"div"> & { interactive?: boolean }) {
     />
   );
 }
-
-function CardHeader(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-header"
-      class={cn(
-        "grid auto-rows-min items-start gap-0.5 px-4 pt-4 has-data-[slot=card-action]:grid-cols-2",
-        local.class,
-      )}
-      {...others}
-    />
-  );
-}
-
-function CardTitle(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-title"
-      class={cn("text-xs font-semibold leading-5 tracking-normal", local.class)}
-      {...others}
-    />
-  );
-}
-
-function CardDescription(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-description"
-      class={cn("text-xs leading-5 text-muted-foreground", local.class)}
-      {...others}
-    />
-  );
-}
-
-function CardAction(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-action"
-      class={cn("col-start-2 row-span-2 row-start-1 self-start justify-self-end", local.class)}
-      {...others}
-    />
-  );
-}
-
-function CardContent(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return <div data-slot="card-content" class={cn("px-4 py-4", local.class)} {...others} />;
-}
-
-function CardFooter(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-footer"
-      class={cn("flex items-center gap-2 px-4 pb-4", local.class)}
-      {...others}
-    />
-  );
-}
-
-/** The small tracked heading above a group of cards or a card body. */
-function CardLabel(props: ComponentProps<"div">) {
-  const [local, others] = splitProps(props, ["class"]);
-
-  return (
-    <div
-      data-slot="card-label"
-      class={cn("text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5", local.class)}
-      {...others}
-    />
-  );
-}
-
-export {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardLabel,
-  CardTitle,
-};
+const CardHeader = divSlot("card-header", "grid auto-rows-min items-start gap-0.5 px-4 pt-4 has-data-[slot=card-action]:grid-cols-2");
+const CardTitle = divSlot("card-title", "text-xs font-semibold leading-5 tracking-normal");
+const CardDescription = divSlot("card-description", "text-xs leading-5 text-muted-foreground");
+const CardAction = divSlot("card-action", "col-start-2 row-span-2 row-start-1 self-start justify-self-end");
+const CardContent = divSlot("card-content", "px-4 py-4");
+const CardFooter = divSlot("card-footer", "flex items-center gap-2 px-4 pb-4");
+const CardLabel = divSlot("card-label", "text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5");
+export { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardLabel, CardTitle };
