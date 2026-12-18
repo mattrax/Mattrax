@@ -151,6 +151,14 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_v4(v4);
     }
+    // NAT64 (64:ff9b::/96) and the deprecated IPv4-compatible form (::/96)
+    // embed an IPv4 address that may be private.
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || segments[..6] == [0, 0, 0, 0, 0, 0] {
+        let octets = ip.octets();
+        return is_public_v4(Ipv4Addr::new(
+            octets[12], octets[13], octets[14], octets[15],
+        ));
+    }
     true
 }
 
@@ -280,6 +288,11 @@ fn validate_redirect_uri(value: &str) -> Result<(), String> {
             if !matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost") {
                 return Err("http redirect_uri must use loopback".to_owned());
             }
+        }
+        // The consent screen sends the browser to the redirect URI, so these
+        // would run script or load content in the server's origin.
+        "javascript" | "data" | "vbscript" | "file" | "blob" | "about" | "filesystem" => {
+            return Err("redirect_uri uses a forbidden scheme".to_owned());
         }
         scheme => {
             if scheme.len() > 64
@@ -537,8 +550,13 @@ fn form_decode(input: &str) -> Result<String, String> {
                 if index + 2 >= bytes.len() {
                     return Err("invalid percent encoding".to_owned());
                 }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    .map_err(|_| "invalid percent encoding".to_owned())?;
+                let hex = &bytes[index + 1..index + 3];
+                // from_str_radix alone would also accept a sign, as in "%+1".
+                if !hex.iter().all(u8::is_ascii_hexdigit) {
+                    return Err("invalid percent encoding".to_owned());
+                }
+                let hex =
+                    std::str::from_utf8(hex).map_err(|_| "invalid percent encoding".to_owned())?;
                 out.push(
                     u8::from_str_radix(hex, 16)
                         .map_err(|_| "invalid percent encoding".to_owned())?,
@@ -1459,4 +1477,177 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
         "token_endpoint_auth_method": "none",
     });
     json_response(StatusCode::CREATED, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn dcr(redirect_uris: &[&str]) -> ClientInfo {
+        ClientInfo {
+            client_id: "dcr_test".to_owned(),
+            source: OAuthClientSource::Dcr,
+            client_name: "Test".to_owned(),
+            logo_uri: None,
+            redirect_uris: redirect_uris.iter().map(|uri| (*uri).to_owned()).collect(),
+            native_loopback: false,
+        }
+    }
+
+    #[test]
+    fn cimd_fetches_refuse_non_public_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "::7f00:1",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip} must be refused");
+        }
+        for ip in ["93.184.216.34", "2606:2800:220:1::1", "64:ff9b::5db8:d822"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip} is public");
+        }
+    }
+
+    #[test]
+    fn registered_loopback_redirect_matches_any_port_but_same_host_and_path() {
+        let client = dcr(&["http://127.0.0.1:4321/cb", "https://app.example/cb"]);
+        assert!(redirect_uri_matches(&client, "http://127.0.0.1:1/cb"));
+        assert!(redirect_uri_matches(&client, "https://app.example/cb"));
+        for uri in [
+            "http://[::1]:4321/cb",
+            "http://127.0.0.1:4321/cb/",
+            "http://127.0.0.1:4321/cb?x=1",
+            "http://127.0.0.1/cb",
+            "http://user@127.0.0.1:4321/cb",
+            "https://app.example:8443/cb",
+            "https://app.example/cb?x=1",
+            "https://APP.example/cb/../cb2",
+        ] {
+            assert!(!redirect_uri_matches(&client, uri), "{uri}");
+        }
+    }
+
+    #[test]
+    fn native_clients_accept_only_loopback_callback_paths() {
+        let cli = builtin_client(CLIENT_CLI, "http://mattrax.test").unwrap();
+        assert!(redirect_uri_matches(&cli, "http://127.0.0.1:5000/callback"));
+        assert!(redirect_uri_matches(&cli, "http://[::1]:5000/callback"));
+        for uri in [
+            "http://localhost:5000/callback",
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1/callback",
+            "http://127.0.0.1:5000/callback#x",
+            "http://127.0.0.1:5000/callback?next=/",
+            "http://127.0.0.2:5000/callback",
+        ] {
+            assert!(!redirect_uri_matches(&cli, uri), "{uri}");
+        }
+    }
+
+    #[test]
+    fn redirect_uris_allow_https_loopback_and_custom_schemes_only() {
+        for uri in [
+            "https://app.example/cb",
+            "http://localhost:3000/cb",
+            "http://[::1]:3000/cb",
+            "com.example.app:/oauth",
+        ] {
+            assert_eq!(validate_redirect_uri(uri), Ok(()), "{uri}");
+        }
+        for uri in [
+            "http://app.example/cb",
+            "http://127.0.0.1.nip.io/cb",
+            "https://app.example/cb#x",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "not a url",
+            &format!("https://app.example/{}", "a".repeat(2048)),
+        ] {
+            assert!(validate_redirect_uri(uri).is_err(), "{uri}");
+        }
+    }
+
+    #[test]
+    fn cimd_client_ids_must_be_https_urls_with_a_path() {
+        assert!(validate_client_id_cimd("https://app.example/client.json").is_ok());
+        for id in [
+            "http://app.example/client.json",
+            "https://app.example",
+            "https://app.example/",
+            "https://u:p@app.example/client.json",
+            "https://app.example/client.json#x",
+        ] {
+            assert!(validate_client_id_cimd(id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn form_parsing_rejects_malformed_percent_escapes() {
+        let form = parse_form(b"a=1+2&b=%41%42&c&=x&&a=3").unwrap();
+        assert_eq!(form["a"], "3", "the last duplicate wins");
+        assert_eq!(form["b"], "AB");
+        assert_eq!(form["c"], "");
+        for body in [
+            &b"a=%"[..],
+            b"a=%4",
+            b"a=%zz",
+            b"a=%+1",
+            b"a=%-1",
+            b"a=%ff",
+            b"\xff=1",
+        ] {
+            assert!(
+                parse_form(body).is_err(),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn scopes_are_deduplicated_and_unknown_scopes_rejected() {
+        assert_eq!(
+            normalize_scopes("  account:read account:read\toffline_access ").unwrap(),
+            vec!["account:read".to_owned(), "offline_access".to_owned()]
+        );
+        assert!(normalize_scopes("account:read Account:Read").is_err());
+        assert_eq!(normalize_scopes("").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pkce_challenges_must_be_43_to_128_unreserved_characters() {
+        assert!(valid_pkce_challenge(&pkce_challenge("verifier")));
+        assert!(valid_pkce_challenge(&"a".repeat(128)));
+        assert!(!valid_pkce_challenge(&"a".repeat(42)));
+        assert!(!valid_pkce_challenge(&"a".repeat(129)));
+        assert!(!valid_pkce_challenge(&format!("{}+", "a".repeat(43))));
+    }
+
+    #[test]
+    fn user_codes_normalize_to_eight_unambiguous_characters() {
+        for _ in 0..100 {
+            let code = issue_user_code();
+            assert_eq!(code.len(), 8);
+            assert!(!code.contains(['0', '1', 'I', 'O']), "{code}");
+            assert_eq!(normalize_user_code(&display_user_code(&code)), code);
+        }
+        assert_eq!(normalize_user_code(" abcd-efgh "), "ABCDEFGH");
+        assert_eq!(display_user_code("ABCDEFGH"), "ABCD-EFGH");
+    }
 }
