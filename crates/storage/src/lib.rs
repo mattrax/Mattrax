@@ -8,20 +8,27 @@ use std::time::Duration;
 pub const MAX_KEY_BYTES: usize = 1024;
 pub const MAX_PART_NUMBER: u32 = 10_000;
 pub const MAX_PRESIGN_SECONDS: u64 = 604_800;
+const REASON_BACKSLASH: &str = "must not contain backslashes or NUL bytes";
+const REASON_DOT_SEGMENT: &str = "must not contain '.' or '..' path segments";
+const REASON_KEY_SLASHES: &str = "must be a relative path without leading or trailing slashes";
+const REASON_PREFIX_SLASH: &str = "must be a relative path without a leading slash";
+const REASON_SHA256: &str = "must be 64 lowercase hexadecimal characters";
+const REASON_PART_NUMBER: &str = "must be between 1 and 10000";
+const REASON_EXPIRES_MIN: &str = "must be at least one second";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub presigned_requests: bool,
     pub multipart: bool,
 }
 impl Capabilities {
-    pub const FILESYSTEM: Self = Self {
-        presigned_requests: false,
-        multipart: false,
-    };
-    pub const S3: Self = Self {
-        presigned_requests: true,
-        multipart: true,
-    };
+    const fn new(presigned_requests: bool, multipart: bool) -> Self {
+        Self {
+            presigned_requests,
+            multipart,
+        }
+    }
+    pub const FILESYSTEM: Self = Self::new(false, false);
+    pub const S3: Self = Self::new(true, true);
 }
 #[async_trait]
 pub trait Storage: Send + Sync {
@@ -91,26 +98,24 @@ impl Presign {
         allow_empty_part_sha256: bool,
         require_upload_id: bool,
     ) -> Result<(), Error> {
-        let (key, sha256, part, expires_in) = match self {
-            Self::Put {
-                key,
-                sha256,
-                expires_in,
-                ..
-            } => (key, Some(sha256.as_str()), None, expires_in),
-            Self::Get { key, expires_in } => (key, None, None, expires_in),
+        let (key, sha256, part) = match self {
+            Self::Put { key, sha256, .. } => (key, Some(sha256.as_str()), None),
+            Self::Get { key, .. } => (key, None, None),
             Self::UploadPart {
                 upload,
                 part_number,
                 sha256,
-                expires_in,
                 ..
             } => (
                 &upload.key,
                 (!allow_empty_part_sha256 || !sha256.is_empty()).then_some(sha256.as_str()),
                 Some((&upload.upload_id, *part_number)),
-                expires_in,
             ),
+        };
+        let expires_in = match self {
+            Self::Put { expires_in, .. }
+            | Self::Get { expires_in, .. }
+            | Self::UploadPart { expires_in, .. } => expires_in,
         };
         validate_key(key)?;
         if let Some((upload_id, part_number)) = part {
@@ -155,21 +160,15 @@ fn invalid_argument(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidArgument { field, reason }
 }
 fn validate_segments(field: &'static str, value: &str) -> Result<(), Error> {
-    if value.contains('\\') || value.contains('\0') {
-        return Err(invalid_key(
-            field,
-            "must not contain backslashes or NUL bytes",
-        ));
+    if value.contains(['\\', '\0']) {
+        return Err(invalid_key(field, REASON_BACKSLASH));
     }
     for segment in value.split('/') {
         if segment.is_empty() {
             return Err(invalid_key(field, "must not contain empty path segments"));
         }
         if segment == "." || segment == ".." {
-            return Err(invalid_key(
-                field,
-                "must not contain '.' or '..' path segments",
-            ));
+            return Err(invalid_key(field, REASON_DOT_SEGMENT));
         }
     }
     Ok(())
@@ -177,10 +176,7 @@ fn validate_segments(field: &'static str, value: &str) -> Result<(), Error> {
 pub fn validate_key(key: &str) -> Result<(), Error> {
     check_length("key", key)?;
     if key.starts_with('/') || key.ends_with('/') {
-        return Err(invalid_key(
-            "key",
-            "must be a relative path without leading or trailing slashes",
-        ));
+        return Err(invalid_key("key", REASON_KEY_SLASHES));
     }
     validate_segments("key", key)
 }
@@ -190,10 +186,7 @@ pub fn validate_prefix(prefix: &str) -> Result<(), Error> {
         return Ok(());
     }
     if prefix.starts_with('/') {
-        return Err(invalid_key(
-            "prefix",
-            "must be a relative path without a leading slash",
-        ));
+        return Err(invalid_key("prefix", REASON_PREFIX_SLASH));
     }
     validate_segments("prefix", prefix.strip_suffix('/').unwrap_or(prefix))
 }
@@ -201,12 +194,9 @@ pub fn validate_sha256(sha256: &str) -> Result<(), Error> {
     if sha256.len() != 64
         || !sha256
             .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(invalid_argument(
-            "sha256",
-            "must be 64 lowercase hexadecimal characters",
-        ));
+        return Err(invalid_argument("sha256", REASON_SHA256));
     }
     Ok(())
 }
@@ -215,20 +205,14 @@ pub fn validate_expected(expect: &Expected) -> Result<(), Error> {
 }
 pub fn validate_part_number(part_number: u32) -> Result<(), Error> {
     if !(1..=MAX_PART_NUMBER).contains(&part_number) {
-        return Err(invalid_argument(
-            "part_number",
-            "must be between 1 and 10000",
-        ));
+        return Err(invalid_argument("part_number", REASON_PART_NUMBER));
     }
     Ok(())
 }
 pub fn validate_expires_in(expires_in: Duration) -> Result<(), Error> {
     let seconds = expires_in.as_secs();
     if seconds == 0 {
-        return Err(invalid_argument(
-            "expires_in",
-            "must be at least one second",
-        ));
+        return Err(invalid_argument("expires_in", REASON_EXPIRES_MIN));
     }
     if seconds > MAX_PRESIGN_SECONDS {
         return Err(invalid_argument("expires_in", "must be at most 7 days"));

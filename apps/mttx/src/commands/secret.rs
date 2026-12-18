@@ -1,7 +1,4 @@
-use super::{Action, Command, action, command, parse, with_tenant};
-use crate::error::{Error, Usage};
-use crate::prompt;
-use lexopt::prelude::*;
+use super::*;
 use mttx_client::secret;
 use mttx_domain::SecretName;
 pub const COMMAND: Command = command(
@@ -9,53 +6,27 @@ pub const COMMAND: Command = command(
     "Create, list and delete tenant secrets",
     &[LIST, LS, CREATE, DELETE, REMOVE, RM],
 );
-const LIST: Action = action("list", "List secrets", "mttx secret list [--deleted]", list);
-const LS: Action = action("ls", "List secrets", "mttx secret ls [--deleted]", list);
-const CREATE: Action = action(
-    "create",
-    "Add a new version of a secret",
-    "mttx secret create [name]",
-    create,
-);
-const DELETE: Action = action(
-    "delete",
-    "Delete a secret",
-    "mttx secret delete [name]",
-    delete,
-);
-const REMOVE: Action = action(
-    "remove",
-    "Delete a secret",
-    "mttx secret remove [name]",
-    delete,
-);
-const RM: Action = action("rm", "Delete a secret", "mttx secret rm [name]", delete);
-fn ask_name(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-) -> Result<Option<SecretName>, Error> {
+actions! {
+    LIST = ("list", "List secrets", "mttx secret list [--deleted]", list),
+    LS = ("ls", "List secrets", "mttx secret ls [--deleted]", list),
+    CREATE = ("create", "Add a new version of a secret", "mttx secret create [name]", create),
+    DELETE = ("delete", "Delete a secret", "mttx secret delete [name]", delete),
+    REMOVE = ("remove", "Delete a secret", "mttx secret remove [name]", delete),
+    RM = ("rm", "Delete a secret", "mttx secret rm [name]", delete),
+}
+fn ask_name(cli: &mut Cli<'_>) -> Result<Option<SecretName>> {
     #[derive(Default)]
     struct Args {
         name: Option<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Value(value) => {
-            if o.name.is_some() {
-                return Err(Usage::new(format!(
-                    "unexpected argument '{}'",
-                    value.to_string_lossy()
-                ))
-                .into());
-            }
-            o.name =
-                Some(value.into_string().map_err(|v| {
-                    Usage::new(format!("name is not UTF-8: {}", v.to_string_lossy()))
-                })?);
-            Ok(None)
+    let positional = |o: &mut Args, value: String| {
+        if o.name.is_some() {
+            return Err(Usage::new(format!("unexpected argument '{value}'")).into());
         }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+        o.name = Some(value);
+        Ok(())
+    };
+    let Some(args) = cli.args(&[], Some(positional))? else {
         return Ok(None);
     };
     let name_text = match args.name {
@@ -66,19 +37,13 @@ fn ask_name(
         SecretName::parse(&name_text).map_err(|error| error.to_string())?,
     ))
 }
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         deleted: bool,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Long("deleted") => {
-            o.deleted = true;
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[flag(None, "deleted", |o| o.deleted = true)];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {
@@ -107,8 +72,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         Ok(())
     })
 }
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(name) = ask_name(parser, action)? else {
+fn create(mut cli: Cli<'_>) -> Result<()> {
+    let Some(name) = ask_name(&mut cli)? else {
         return Ok(());
     };
     let value = if !prompt::stdin_is_terminal() {
@@ -128,8 +93,8 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         Ok(())
     })
 }
-fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(name) = ask_name(parser, action)? else {
+fn delete(mut cli: Cli<'_>) -> Result<()> {
+    let Some(name) = ask_name(&mut cli)? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {

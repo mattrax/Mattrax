@@ -1,5 +1,6 @@
 //! Shared server state and environment configuration.
 
+use crate::http_util::{MapToString as _, env_trimmed};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,8 +79,8 @@ impl ApiState {
         depot: Arc<dyn Depot>,
         data_dir: &Path,
     ) -> Result<Arc<Self>, String> {
-        let crypto = SecretCrypto::from_env(data_dir).map_err(|error| error.to_string())?;
-        let mailer = mail::from_env().map_err(|error| error.to_string())?;
+        let crypto = SecretCrypto::from_env(data_dir).string()?;
+        let mailer = mail::from_env().string()?;
         let public_url =
             env_trimmed("MATTRAX_PUBLIC_URL").map(|url| url.trim_end_matches('/').to_owned());
         let admin_token = env_trimmed("MATTRAX_ADMIN_TOKEN");
@@ -228,13 +229,6 @@ pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
 }
 
 pub const RATE_WINDOW: Duration = Duration::from_secs(60 * 60);
-
-fn env_trimmed(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
 
 fn env_url(name: &str, default: &str) -> String {
     env_trimmed(name)

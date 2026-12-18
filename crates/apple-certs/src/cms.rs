@@ -36,18 +36,14 @@ fn alg_id(oid: ObjectIdentifier) -> AlgorithmIdentifier {
     }
 }
 fn arcs(oid: ObjectIdentifier) -> Vec<u64> {
-    oid.to_string()
-        .split('.')
+    let text = oid.to_string();
+    text.split('.')
         .filter_map(|part| part.parse().ok())
         .collect()
 }
 fn oid_from_arcs(arcs: &[u64]) -> Result<ObjectIdentifier> {
-    let text = arcs
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(".");
-    ObjectIdentifier::new(&text).map_err(|err| cms(format!("invalid OID: {err}")))
+    let parts: Vec<_> = arcs.iter().map(u64::to_string).collect();
+    ObjectIdentifier::new(&parts.join(".")).map_err(|err| cms(format!("invalid OID: {err}")))
 }
 #[derive(Clone, Debug, Sequence, der::ValueOrd)]
 struct IssuerAndSerialNumber {
@@ -101,6 +97,7 @@ struct EnvelopedDataContentInfo {
     #[asn1(context_specific = "0", tag_mode = "EXPLICIT")]
     content: EnvelopedData,
 }
+
 #[derive(Clone, Debug, Sequence, der::ValueOrd)]
 struct KeyTransRecipientInfo {
     version: u32,
@@ -126,10 +123,18 @@ struct EnvelopedData {
     unprotected_attrs: Option<OctetString>,
 }
 
+fn issuer_and_serial(x509: &X509Certificate) -> Identifier {
+    Identifier::IssuerAndSerial(IssuerAndSerialNumber {
+        issuer: x509.tbs_certificate().issuer().clone(),
+        serial_number: x509.tbs_certificate().serial_number().clone(),
+    })
+}
 fn build_attribute(oid: ObjectIdentifier, value_der: &[u8]) -> Result<Attribute> {
     let value = Any::from_der(value_der).map_err(|_| cms("attribute value is not a DER value"))?;
-    let values = SetOfVec::try_from(vec![value])?;
-    Ok(Attribute { oid, values })
+    Ok(Attribute {
+        oid,
+        values: SetOfVec::try_from(vec![value])?,
+    })
 }
 fn build_signed_data(
     content: &[u8],
@@ -139,44 +144,33 @@ fn build_signed_data(
     inline_content: bool,
 ) -> Result<Vec<u8>> {
     if !cert.matches_private_key(key) {
-        return Err(Error::Key(
-            "private key does not match signer certificate".into(),
-        ));
+        let message = "private key does not match signer certificate";
+        return Err(Error::Key(message.into()));
     }
+    let encapsulated = inline_content
+        .then(|| OctetString::new(content))
+        .transpose()?;
     let encap = EncapsulatedContentInfo {
         content_type: OID_ID_DATA,
-        content: inline_content
-            .then(|| OctetString::new(content))
-            .transpose()?,
+        content: encapsulated,
     };
     let x509 = cert.x509()?;
-    let sid = Identifier::IssuerAndSerial(IssuerAndSerialNumber {
-        issuer: x509.tbs_certificate().issuer().clone(),
-        serial_number: x509.tbs_certificate().serial_number().clone(),
-    });
-    let signed_attrs = match custom_attributes {
-        None => None,
-        Some(attributes) => {
+    let sid = issuer_and_serial(&x509);
+    let signed_attrs = custom_attributes
+        .map(|attributes| -> Result<_> {
+            let digest = OctetString::new(crypto::sha256(content))?.to_der()?;
             let mut attrs = vec![
-                build_attribute(
-                    OID_SIGNED_ATTR_CONTENT_TYPE,
-                    &OID_ID_DATA.to_der().unwrap_or_default(),
-                )?,
-                build_attribute(
-                    OID_SIGNED_ATTR_MESSAGE_DIGEST,
-                    &OctetString::new(crypto::sha256(content))?.to_der()?,
-                )?,
+                build_attribute(OID_SIGNED_ATTR_CONTENT_TYPE, &OID_ID_DATA.to_der()?)?,
+                build_attribute(OID_SIGNED_ATTR_MESSAGE_DIGEST, &digest)?,
             ];
             for (oid, value) in attributes {
                 attrs.push(build_attribute(oid_from_arcs(oid)?, value)?);
             }
-            Some(SetOfVec::try_from(attrs)?)
-        }
-    };
-    let signed_der = match &signed_attrs {
-        Some(attrs) => Some(attrs.to_der()?),
-        None => None,
-    };
+            Ok(SetOfVec::try_from(attrs)?)
+        })
+        .transpose()?;
+    let signed_der = signed_attrs.as_ref().map(|attrs| attrs.to_der());
+    let signed_der = signed_der.transpose()?;
     let signature = key.sign_pkcs1v15_sha256(signed_der.as_deref().unwrap_or(content))?;
     let signer = SignerInfo {
         version: 1,
@@ -224,27 +218,19 @@ fn parse_signed_data_der(der: &[u8]) -> Result<ParsedSignedData> {
     let normalized = ber::normalize_ber(der)?;
     let info = SignedDataContentInfo::from_der(&normalized)?;
     if info.content_type != OID_ID_SIGNED_DATA {
-        return Err(cms(format!(
-            "unexpected CMS contentType {}",
-            info.content_type
-        )));
+        let message = format!("unexpected CMS contentType {}", info.content_type);
+        return Err(cms(message));
     }
     let data = info.content;
-    let certificates = data
-        .certificates
-        .unwrap_or_default()
+    let certificates = data.certificates.unwrap_or_default();
+    let certificates = certificates
         .iter()
-        .map(|cert| {
-            let der = cert.to_der()?;
-            Certificate::from_der(&der)
-        })
+        .map(|cert| Certificate::from_der(&cert.to_der()?))
         .collect::<Result<Vec<_>>>()?;
+    let encap = data.encap_content_info;
     Ok(ParsedSignedData {
-        encap_content_type: data.encap_content_info.content_type,
-        content: data
-            .encap_content_info
-            .content
-            .map(|content| content.as_bytes().to_vec()),
+        encap_content_type: encap.content_type,
+        content: encap.content.map(|content| content.as_bytes().to_vec()),
         certificates,
         signers: data.signer_infos.as_slice().to_vec(),
     })
@@ -256,13 +242,22 @@ fn normalize_int(bytes: &[u8]) -> &[u8] {
     }
     out
 }
+fn find_certificate<'a>(
+    certificates: &'a [Certificate],
+    sid: &Identifier,
+) -> Option<&'a Certificate> {
+    certificates.iter().find(|cert| cert_matches_sid(cert, sid))
+}
+fn matches_issuer_serial(x509: &X509Certificate, id: &IssuerAndSerialNumber) -> bool {
+    x509.tbs_certificate().issuer() == &id.issuer
+        && normalize_int(x509.tbs_certificate().serial_number().as_bytes())
+            == normalize_int(id.serial_number.as_bytes())
+}
 fn cert_matches_sid(cert: &Certificate, sid: &Identifier) -> bool {
     match sid {
-        Identifier::IssuerAndSerial(id) => cert.x509().is_ok_and(|x509| {
-            x509.tbs_certificate().issuer() == &id.issuer
-                && normalize_int(x509.tbs_certificate().serial_number().as_bytes())
-                    == normalize_int(id.serial_number.as_bytes())
-        }),
+        Identifier::IssuerAndSerial(id) => cert
+            .x509()
+            .is_ok_and(|x509| matches_issuer_serial(&x509, id)),
         Identifier::SubjectKeyIdentifier(keyid) => cert.x509().ok().is_some_and(|x509| {
             x509.tbs_certificate()
                 .extensions()
@@ -276,11 +271,10 @@ fn cert_matches_sid(cert: &Certificate, sid: &Identifier) -> bool {
     }
 }
 fn check_signature_algorithm(alg: &AlgorithmIdentifier, digest: DigestAlg) -> Result<()> {
-    let oids = arcs(alg.oid);
     if alg.oid == OID_RSA_ENCRYPTION {
         return Ok(());
     }
-    match DigestAlg::from_signature_oid(&oids) {
+    match DigestAlg::from_signature_oid(alg.oid) {
         Some(implied) if implied == digest => Ok(()),
         Some(_) => Err(cms(
             "CMS signature algorithm digest does not match digestAlgorithm",
@@ -288,13 +282,31 @@ fn check_signature_algorithm(alg: &AlgorithmIdentifier, digest: DigestAlg) -> Re
         None => Err(cms("unsupported CMS signature algorithm")),
     }
 }
+fn one_attr<'a>(
+    attrs: &'a [Attribute],
+    oid: ObjectIdentifier,
+    duplicate: &str,
+    invalid: &str,
+) -> Result<Option<&'a Any>> {
+    let mut found = attrs.iter().filter(|attr| attr.oid == oid);
+    let Some(attr) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        return Err(cms(duplicate));
+    }
+    if attr.values.len() != 1 {
+        return Err(cms(invalid));
+    }
+    Ok(Some(&attr.values.as_slice()[0]))
+}
 fn verify_signer(
     signer: &SignerInfo,
     cert: &Certificate,
     encap_content_type: ObjectIdentifier,
     content: &[u8],
 ) -> Result<()> {
-    let digest = DigestAlg::from_digest_oid(&arcs(signer.digest_algorithm.oid))
+    let digest = DigestAlg::from_digest_oid(signer.digest_algorithm.oid)
         .ok_or_else(|| cms("unsupported CMS digestAlgorithm"))?;
     check_signature_algorithm(&signer.signature_algorithm, digest)?;
     let public = cert.rsa_public_key()?;
@@ -302,33 +314,21 @@ fn verify_signer(
         return digest.verify_rsa(&public, content, signer.signature.as_bytes());
     };
     let attrs = signed_attrs.as_slice();
-    let digest_attrs: Vec<_> = attrs
-        .iter()
-        .filter(|attr| attr.oid == OID_SIGNED_ATTR_MESSAGE_DIGEST)
-        .collect();
-    if digest_attrs.len() != 1 || digest_attrs[0].values.len() != 1 {
-        return Err(cms(
-            "signed attributes must contain exactly one messageDigest",
-        ));
-    }
-    let md = OctetString::from_der(&digest_attrs[0].values.as_slice()[0].to_der()?)?;
+    let message = "signed attributes must contain exactly one messageDigest";
+    let md = one_attr(attrs, OID_SIGNED_ATTR_MESSAGE_DIGEST, message, message)?
+        .ok_or_else(|| cms(message))?;
+    let md = OctetString::from_der(&md.to_der()?)?;
     if md.as_bytes() != digest.digest(content) {
         return Err(cms("messageDigest does not match content"));
     }
-    let content_type_attrs: Vec<_> = attrs
-        .iter()
-        .filter(|attr| attr.oid == OID_SIGNED_ATTR_CONTENT_TYPE)
-        .collect();
-    if content_type_attrs.len() > 1 {
-        return Err(cms("duplicate content-type signed attribute"));
-    }
-    if let Some(attr) = content_type_attrs.first() {
-        if attr.values.len() != 1 {
-            return Err(cms("invalid content-type signed attribute"));
-        }
-        let value = &attr.values.as_slice()[0];
-        let value_der = value.to_der()?;
-        let ct_oid = ObjectIdentifier::from_der(&value_der)?;
+    let content_type = one_attr(
+        attrs,
+        OID_SIGNED_ATTR_CONTENT_TYPE,
+        "duplicate content-type signed attribute",
+        "invalid content-type signed attribute",
+    )?;
+    if let Some(value) = content_type {
+        let ct_oid = ObjectIdentifier::from_der(&value.to_der()?)?;
         if ct_oid != encap_content_type {
             return Err(cms(
                 "content-type signed attribute does not match eContentType",
@@ -345,11 +345,7 @@ pub fn cms_verify_detached(signature_der: &[u8], content: &[u8]) -> Result<Certi
     }
     let mut last_error = None;
     for signer in &signed.signers {
-        let Some(cert) = signed
-            .certificates
-            .iter()
-            .find(|cert| cert_matches_sid(cert, &signer.sid))
-        else {
+        let Some(cert) = find_certificate(&signed.certificates, &signer.sid) else {
             last_error = Some(cms("signer certificate not found in CMS data"));
             continue;
         };
@@ -378,16 +374,11 @@ pub fn cms_parse_signed_data(der: &[u8]) -> Result<CmsSignedData> {
         if let Some(signed_attrs) = &signer.signed_attrs {
             for attr in signed_attrs.as_slice() {
                 for value in attr.values.as_slice() {
-                    let der = value.to_der()?;
-                    attributes.push((arcs(attr.oid), der));
+                    attributes.push((arcs(attr.oid), value.to_der()?));
                 }
             }
         }
-        signer_certificate = signed
-            .certificates
-            .iter()
-            .find(|cert| cert_matches_sid(cert, &signer.sid))
-            .cloned();
+        signer_certificate = find_certificate(&signed.certificates, &signer.sid).cloned();
     }
     Ok(CmsSignedData {
         content: signed.content,
@@ -401,11 +392,7 @@ pub fn cms_degenerate_certificates(certs: &[Certificate]) -> Result<Vec<u8>> {
         .iter()
         .map(|cert| cert.x509())
         .collect::<Result<Vec<_>>>()?;
-    certs_sorted.sort_by(|a, b| {
-        a.to_der()
-            .unwrap_or_default()
-            .cmp(&b.to_der().unwrap_or_default())
-    });
+    certs_sorted.sort_by_cached_key(|cert| cert.to_der().unwrap_or_default());
     let signed_data = SignedData {
         version: 1,
         digest_algorithms: SetOfVec::new(),
@@ -436,16 +423,12 @@ pub fn cms_enveloped_encrypt_with_key(
 ) -> Result<Vec<u8>> {
     let ciphertext = aes128_encrypt(aes_key, iv, content);
     let public = recipient_cert.rsa_public_key()?;
-    let encrypted_key = public
-        .pkcs1v15_encrypt_with_rng(&mut getrandom::SysRng, aes_key)
-        .map_err(|err| Error::Crypto(format!("RSA key encryption failed: {err}")))?;
-    let x509 = recipient_cert.x509()?;
+    let encrypted_key = public.pkcs1v15_encrypt_with_rng(&mut getrandom::SysRng, aes_key);
+    let encrypted_key =
+        encrypted_key.map_err(|err| Error::Crypto(format!("RSA key encryption failed: {err}")))?;
     let ktri = KeyTransRecipientInfo {
         version: 0,
-        rid: Identifier::IssuerAndSerial(IssuerAndSerialNumber {
-            issuer: x509.tbs_certificate().issuer().clone(),
-            serial_number: x509.tbs_certificate().serial_number().clone(),
-        }),
+        rid: issuer_and_serial(&recipient_cert.x509()?),
         key_encryption_algorithm: alg_id(OID_RSA_ENCRYPTION),
         encrypted_key: OctetString::new(encrypted_key)?,
     };
@@ -470,15 +453,12 @@ pub fn cms_enveloped_encrypt_with_key(
     }
     .to_der()?)
 }
-fn decrypt_cbc<C: cbc::cipher::BlockCipherDecrypt>(
+fn decrypt_cbc<C: cbc::cipher::BlockCipherDecrypt + cbc::cipher::KeyInit>(
     key: &[u8],
     iv: &[u8; 16],
     data: &[u8],
     name: &str,
-) -> Result<Vec<u8>>
-where
-    cbc::Decryptor<C>: KeyIvInit + BlockModeDecrypt,
-{
+) -> Result<Vec<u8>> {
     let decryptor = cbc::Decryptor::<C>::new_from_slices(key, iv)
         .map_err(|_| Error::Crypto(format!("invalid {name} key or IV length")))?;
     decryptor
@@ -487,17 +467,14 @@ where
 }
 pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -> Result<Vec<u8>> {
     if !cert.matches_private_key(key) {
-        return Err(Error::Key(
-            "private key does not match recipient certificate".into(),
-        ));
+        let message = "private key does not match recipient certificate";
+        return Err(Error::Key(message.into()));
     }
     let normalized = ber::normalize_ber(der)?;
     let info = EnvelopedDataContentInfo::from_der(&normalized)?;
     if info.content_type != OID_ID_ENVELOPED_DATA {
-        return Err(cms(format!(
-            "unexpected CMS contentType {}",
-            info.content_type
-        )));
+        let message = format!("unexpected CMS contentType {}", info.content_type);
+        return Err(cms(message));
     }
     let enveloped = info.content;
     let x509 = cert.x509()?;
@@ -505,53 +482,38 @@ pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -
     let mut first = None;
     for recipient in enveloped.recipient_infos.as_slice() {
         let is_match = match &recipient.rid {
-            Identifier::IssuerAndSerial(id) => {
-                x509.tbs_certificate().issuer() == &id.issuer
-                    && normalize_int(x509.tbs_certificate().serial_number().as_bytes())
-                        == normalize_int(id.serial_number.as_bytes())
-            }
+            Identifier::IssuerAndSerial(id) => matches_issuer_serial(&x509, id),
             Identifier::SubjectKeyIdentifier(_) => false,
         };
-        let item = (
-            recipient.key_encryption_algorithm.clone(),
-            recipient.encrypted_key.as_bytes().to_vec(),
-        );
+        let algorithm = recipient.key_encryption_algorithm.clone();
+        let item = (algorithm, recipient.encrypted_key.as_bytes().to_vec());
         if is_match {
             matched = Some(item);
             break;
         }
-        if first.is_none() {
-            first = Some(item);
-        }
+        first.get_or_insert(item);
     }
-    let (key_alg, encrypted_key) = matched
-        .or(first)
-        .ok_or_else(|| cms("no KeyTransRecipientInfo found"))?;
+    let matched = matched.or(first);
+    let (key_alg, encrypted_key) = matched.ok_or_else(|| cms("no KeyTransRecipientInfo found"))?;
     if key_alg.oid != OID_RSA_ENCRYPTION {
         return Err(cms("unsupported keyEncryptionAlgorithm"));
     }
-    let key_bytes = key
-        .rsa_private_key()
-        .pkcs1v15_decrypt(&encrypted_key)
-        .map_err(|err| Error::Crypto(format!("RSA key decryption failed: {err}")))?;
+    let decrypted = key.rsa_private_key().pkcs1v15_decrypt(&encrypted_key);
+    let key_bytes =
+        decrypted.map_err(|err| Error::Crypto(format!("RSA key decryption failed: {err}")))?;
     let eci = enveloped.encrypted_content_info;
     if eci.content_type != OID_ID_DATA {
         return Err(cms("unsupported encrypted content type"));
     }
-    let params = eci
-        .content_encryption_algorithm
-        .parameters
-        .ok_or_else(|| cms("missing AES IV parameter"))?;
+    let params = eci.content_encryption_algorithm.parameters;
+    let params = params.ok_or_else(|| cms("missing AES IV parameter"))?;
     let iv_value = OctetString::from_der(&params.to_der()?)?;
-    let iv: [u8; 16] = iv_value
-        .as_bytes()
-        .try_into()
-        .map_err(|_| cms("invalid AES IV length"))?;
-    let ciphertext = eci
-        .encrypted_content
-        .ok_or_else(|| cms("missing encryptedContent"))?
-        .as_bytes()
-        .to_vec();
+    let iv_bytes = iv_value.as_bytes();
+    let iv = iv_bytes.try_into();
+    let iv: [u8; 16] = iv.map_err(|_| cms("invalid AES IV length"))?;
+    let encrypted_content = eci.encrypted_content;
+    let encrypted_content = encrypted_content.ok_or_else(|| cms("missing encryptedContent"))?;
+    let ciphertext = encrypted_content.as_bytes();
     let (expected_len, name) = match eci.content_encryption_algorithm.oid {
         oid if oid == OID_AES128_CBC => (16, "AES-128"),
         oid if oid == OID_AES192_CBC => (24, "AES-192"),
@@ -562,9 +524,9 @@ pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -
         return Err(cms("decrypted content encryption key has wrong length"));
     }
     match expected_len {
-        16 => decrypt_cbc::<aes::Aes128>(&key_bytes, &iv, &ciphertext, name),
-        24 => decrypt_cbc::<aes::Aes192>(&key_bytes, &iv, &ciphertext, name),
-        _ => decrypt_cbc::<aes::Aes256>(&key_bytes, &iv, &ciphertext, name),
+        16 => decrypt_cbc::<aes::Aes128>(&key_bytes, &iv, ciphertext, name),
+        24 => decrypt_cbc::<aes::Aes192>(&key_bytes, &iv, ciphertext, name),
+        _ => decrypt_cbc::<aes::Aes256>(&key_bytes, &iv, ciphertext, name),
     }
 }
 fn aes128_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {

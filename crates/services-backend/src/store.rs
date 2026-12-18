@@ -18,69 +18,22 @@ impl fmt::Display for StoreError {
     }
 }
 impl std::error::Error for StoreError {}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewLink {
-    pub id: String,
-    pub csr_der: Vec<u8>,
-    pub csr_sha256: String,
-    pub tenant_name: String,
-    pub server_origin: String,
-    pub poll_token_hash: String,
-    pub state: String,
-    pub created_at: i64,
-    pub expires_at: i64,
+macro_rules! store_records {
+    ($($name:ident; $($field:ident: $ty:ty),*;)*) => {
+        $(
+            #[derive(Clone, Debug, PartialEq, Eq)]
+            pub struct $name { $(pub $field: $ty),* }
+        )*
+    };
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkRecord {
-    pub id: String,
-    pub csr_der: Vec<u8>,
-    pub csr_sha256: String,
-    pub tenant_name: String,
-    pub server_origin: String,
-    pub poll_token_hash: String,
-    pub state: String,
-    pub plist: Option<Vec<u8>>,
-    pub verified_email: Option<String>,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub signed_at: Option<i64>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewCode {
-    pub id: String,
-    pub link_id: String,
-    pub email: String,
-    pub code_hash: String,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CodeRecord {
-    pub id: String,
-    pub link_id: String,
-    pub email: String,
-    pub code_hash: String,
-    pub attempts: u32,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub consumed_at: Option<i64>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewSession {
-    pub token_hash: String,
-    pub link_id: String,
-    pub email: String,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionRecord {
-    pub token_hash: String,
-    pub link_id: String,
-    pub email: String,
-    pub created_at: i64,
-    pub expires_at: i64,
-}
+store_records!(
+    NewLink; id: String, csr_der: Vec<u8>, csr_sha256: String, tenant_name: String, server_origin: String, poll_token_hash: String, state: String, created_at: i64, expires_at: i64;
+    LinkRecord; id: String, csr_der: Vec<u8>, csr_sha256: String, tenant_name: String, server_origin: String, poll_token_hash: String, state: String, plist: Option<Vec<u8>>, verified_email: Option<String>, created_at: i64, expires_at: i64, signed_at: Option<i64>;
+    NewCode; id: String, link_id: String, email: String, code_hash: String, created_at: i64, expires_at: i64;
+    CodeRecord; id: String, link_id: String, email: String, code_hash: String, attempts: u32, created_at: i64, expires_at: i64, consumed_at: Option<i64>;
+    NewSession; token_hash: String, link_id: String, email: String, created_at: i64, expires_at: i64;
+    SessionRecord; token_hash: String, link_id: String, email: String, created_at: i64, expires_at: i64;
+);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifyOutcome {
     Ok,

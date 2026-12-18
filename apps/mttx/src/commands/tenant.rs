@@ -1,40 +1,22 @@
-use super::{Action, Command, action, command, parse, parse_tenant, with_metadata};
-use crate::error::{Error, Usage};
-use crate::prompt;
-use lexopt::prelude::*;
-use mttx_domain::TenantId;
+use super::*;
 pub const COMMAND: Command = command(
     "tenant",
     "List, delete and restore tenants",
     &[LIST, LS, DELETE, RESTORE],
 );
-const LIST: Action = action("list", "List tenants", "mttx tenant list [--deleted]", list);
-const LS: Action = action("ls", "List tenants", "mttx tenant ls [--deleted]", list);
-const DELETE: Action = action(
-    "delete",
-    "Delete a tenant (recoverable for 30 days)",
-    "mttx tenant delete [--tenant <id>] [--yes]",
-    delete,
-);
-const RESTORE: Action = action(
-    "restore",
-    "Restore a deleted tenant",
-    "mttx tenant restore <id>",
-    restore,
-);
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+actions! {
+    LIST = ("list", "List tenants", "mttx tenant list [--deleted]", list),
+    LS = ("ls", "List tenants", "mttx tenant ls [--deleted]", list),
+    DELETE = ("delete", "Delete a tenant (recoverable for 30 days)", "mttx tenant delete [--tenant <id>] [--yes]", delete),
+    RESTORE = ("restore", "Restore a deleted tenant", "mttx tenant restore <id>", restore),
+}
+fn list(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         deleted: bool,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Long("deleted") => {
-            o.deleted = true;
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[flag(None, "deleted", |o| o.deleted = true)];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     with_metadata(async |client, _| {
@@ -67,24 +49,21 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         Ok(())
     })
 }
-fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn delete(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         tenant: Option<TenantId>,
         yes: bool,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Long("tenant") => Ok(Some(|o: &mut Args, v: String| {
-            o.tenant = Some(parse_tenant(&v)?);
-            Ok(())
-        })),
-        Short('y') | Long("yes") => {
-            o.yes = true;
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[
+        option(
+            None,
+            "tenant",
+            |o, v| Ok(o.tenant = Some(parse_tenant(&v)?)),
+        ),
+        flag(Some('y'), "yes", |o| o.yes = true),
+    ];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     with_metadata(async |client, metadata| {
@@ -115,26 +94,18 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         Ok(())
     })
 }
-fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn restore(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
-        tenant: Option<String>,
+        tenant: Option<TenantId>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Value(value) => {
-            o.tenant = Some(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let positional = |o: &mut Args, v: String| Ok(o.tenant = Some(parse_tenant(&v)?));
+    let Some(args) = cli.args(&[], Some(positional))? else {
         return Ok(());
     };
-    let tenant = parse_tenant(
-        &args
-            .tenant
-            .ok_or_else(|| Usage::new("a tenant id is required"))?,
-    )?;
+    let tenant = args
+        .tenant
+        .ok_or_else(|| Usage::new("a tenant id is required"))?;
     with_metadata(async |client, _| {
         let restored = client.restore_tenant(&tenant).await?;
         println!("Restored tenant {} ({})", restored.id, restored.name);

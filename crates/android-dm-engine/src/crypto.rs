@@ -55,10 +55,8 @@ pub fn cert_der_spki_pin(der: &[u8]) -> Result<String, EngineError> {
     Ok(spki_pin(cert.tbs_certificate.subject_pki.raw))
 }
 pub fn cert_pem_spki_pin(pem: &str) -> Result<String, EngineError> {
-    let certs = certs_from_pem(pem)?;
-    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(&certs[0])
-        .map_err(|error| EngineError::new("invalid_certificate", error.to_string()))?;
-    Ok(spki_pin(cert.tbs_certificate.subject_pki.raw))
+    let cert = certs_from_pem(pem)?.remove(0);
+    cert_der_spki_pin(&cert)
 }
 pub fn verify_cert_spki_pin(pem: &str, pin: &str) -> Result<(), EngineError> {
     let actual = cert_pem_spki_pin(pem)?;
@@ -96,7 +94,7 @@ pub async fn build_csr(
     let attributes = der_tlv(0xa0, &[]);
     let info = der_tlv(
         0x30,
-        &concat(&[version, subject, public_key_spki.to_vec(), attributes]),
+        &[version, subject, public_key_spki.to_vec(), attributes].concat(),
     );
     let signature = platform
         .keystore_sign(alias, &info, SigningAlgorithm::Sha256WithEcdsa)
@@ -107,14 +105,7 @@ pub async fn build_csr(
     bit_string.push(0);
     bit_string.extend_from_slice(&signature);
     let signature_bits = der_tlv(0x03, &bit_string);
-    Ok(der_tlv(0x30, &concat(&[info, algorithm, signature_bits])))
-}
-fn concat(parts: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for part in parts {
-        out.extend_from_slice(part);
-    }
-    out
+    Ok(der_tlv(0x30, &[info, algorithm, signature_bits].concat()))
 }
 fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -122,15 +113,13 @@ fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     if content.len() < 128 {
         out.push(content.len() as u8);
     } else {
-        let mut length = content.len();
-        let mut bytes = Vec::new();
-        while length > 0 {
-            bytes.push((length & 0xff) as u8);
-            length >>= 8;
-        }
-        bytes.reverse();
-        out.push(0x80 | bytes.len() as u8);
-        out.extend_from_slice(&bytes);
+        let bytes = content.len().to_be_bytes();
+        let first = bytes
+            .iter()
+            .position(|byte| *byte != 0)
+            .unwrap_or(bytes.len() - 1);
+        out.push(0x80 | (bytes.len() - first) as u8);
+        out.extend_from_slice(&bytes[first..]);
     }
     out.extend_from_slice(content);
     out

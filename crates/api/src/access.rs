@@ -182,10 +182,6 @@ impl<S: Scope> TenantCaller<S> {
         }
     }
 
-    pub fn is_account(&self) -> bool {
-        matches!(self.inner, TenantCallerKind::Account { .. })
-    }
-
     pub fn token(&self) -> Option<&TokenInfo> {
         match &self.inner {
             TenantCallerKind::Account { token, .. } => Some(token),

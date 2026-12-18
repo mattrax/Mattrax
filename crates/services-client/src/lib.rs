@@ -48,6 +48,13 @@ impl From<reqwest::Error> for Error {
         Self::Http(error)
     }
 }
+macro_rules! post_endpoint {
+    ($name:ident($($arg:ident: $ty:ty),*); $req:ty => $ret:ty, $segments:expr) => {
+        pub async fn $name(&self $(, $arg: $ty)*, request: &$req) -> Result<$ret, Error> {
+            self.post_json($segments, request).await
+        }
+    };
+}
 #[derive(Clone, Debug)]
 pub struct ServicesClient {
     base_url: String,
@@ -81,41 +88,26 @@ impl ServicesClient {
         segments: &[&str],
         request: &Req,
     ) -> Result<Resp, Error> {
-        let bytes = self
-            .send(self.http.post(self.endpoint(segments)?).json(request))
-            .await?;
+        let url = self.endpoint(segments)?;
+        let bytes = self.send(self.http.post(url).json(request)).await?;
         decode_json(&bytes)
     }
-    pub async fn create_link(
-        &self,
-        request: &CreateLinkRequest,
-    ) -> Result<CreateLinkResponse, Error> {
-        self.post_json(&["v1", "apns", "links"], request).await
-    }
-    pub async fn send_email(
-        &self,
-        link_id: &str,
-        request: &SendEmailRequest,
-    ) -> Result<SendEmailResponse, Error> {
-        self.post_json(&["v1", "apns", "links", link_id, "email"], request)
-            .await
-    }
-    pub async fn verify_code(
-        &self,
-        link_id: &str,
-        request: &VerifyCodeRequest,
-    ) -> Result<VerifyCodeResponse, Error> {
-        self.post_json(&["v1", "apns", "links", link_id, "verify"], request)
-            .await
-    }
-    pub async fn approve(
-        &self,
-        link_id: &str,
-        request: &ApproveRequest,
-    ) -> Result<ApproveResponse, Error> {
-        self.post_json(&["v1", "apns", "links", link_id, "approve"], request)
-            .await
-    }
+    post_endpoint!(
+        create_link(); CreateLinkRequest => CreateLinkResponse,
+        &["v1", "apns", "links"]
+    );
+    post_endpoint!(
+        send_email(link_id: &str); SendEmailRequest => SendEmailResponse,
+        &["v1", "apns", "links", link_id, "email"]
+    );
+    post_endpoint!(
+        verify_code(link_id: &str); VerifyCodeRequest => VerifyCodeResponse,
+        &["v1", "apns", "links", link_id, "verify"]
+    );
+    post_endpoint!(
+        approve(link_id: &str); ApproveRequest => ApproveResponse,
+        &["v1", "apns", "links", link_id, "approve"]
+    );
     pub async fn get_link(
         &self,
         link_id: &str,
@@ -128,8 +120,8 @@ impl ServicesClient {
     }
     pub async fn health(&self) -> Result<(), Error> {
         self.send(self.http.get(self.endpoint(&["health"])?))
-            .await?;
-        Ok(())
+            .await
+            .map(|_| ())
     }
     fn endpoint(&self, segments: &[&str]) -> Result<Url, Error> {
         let mut url = Url::parse(&self.base_url).map_err(|err| Error::Url(err.to_string()))?;
@@ -138,26 +130,23 @@ impl ServicesClient {
         let mut path = url
             .path_segments_mut()
             .map_err(|_| Error::Url("base URL cannot be a base".into()))?;
-        path.pop_if_empty();
-        for segment in segments {
-            path.push(segment);
-        }
+        path.pop_if_empty().extend(segments.iter().copied());
         drop(path);
         Ok(url)
     }
 }
 fn api_error(status: u16, bytes: &[u8]) -> Error {
-    match serde_json::from_slice::<ErrorResponse>(bytes) {
-        Ok(error) => Error::Api {
-            status,
-            code: error.code,
-            message: error.message,
-        },
-        Err(_) => Error::Api {
-            status,
-            code: "http_error".to_string(),
-            message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
-        },
+    let (code, message) = match serde_json::from_slice::<ErrorResponse>(bytes) {
+        Ok(error) => (error.code, error.message),
+        Err(_) => (
+            "http_error".to_string(),
+            String::from_utf8_lossy(bytes).chars().take(200).collect(),
+        ),
+    };
+    Error::Api {
+        status,
+        code,
+        message,
     }
 }
 fn decode_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {

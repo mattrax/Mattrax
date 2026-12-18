@@ -25,12 +25,9 @@ pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
             logout_error: None,
         });
     };
-    let mut logout_error = None;
     let StoredCredential::Session { refresh_token, .. } = &credential;
     let mut client = Client::new(&server)?;
-    if let Err(error) = client.oauth_revoke("mttx-cli", refresh_token).await {
-        logout_error = Some(error);
-    }
+    let logout_error = client.oauth_revoke("mttx-cli", refresh_token).await.err();
     credentials.save().map_err(Error::Credentials)?;
     Ok(SignOut {
         server,

@@ -10,13 +10,13 @@ use apple_dm_protocol::{
 };
 use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
-use mttx_api::{DeviceActionType, Problem};
+use mttx_api::DeviceActionType;
 use mttx_config_schema::{ResolvedConfig, Text};
 use mttx_depot::{
     AppleAuthenticateInput, AppleCommandRecord, AppleDeviceRecord, AppleDeviceState,
     AppleTokenUpdateInput, NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
 };
-use mttx_domain::{DeploymentVersion, SecretRef, Sha256, TenantId, Timestamp};
+use mttx_domain::{DeploymentVersion, Sha256, TenantId, Timestamp};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +29,11 @@ use crate::crypto;
 use crate::device_actions::{
     AppleCommandKind, action_from_record, apple_reenroll_state, parse_action_kind, pin_purpose,
 };
+use crate::http_util::MapToString as _;
+use crate::http_util::MapWireError as _;
 use crate::http_util::{
-    finish, json_response, ok_empty, percent_decode, percent_encode, text_response, with_state,
+    bad_request, conflict, finish, forbidden, gone, internal, internal_code, json_response,
+    not_found, ok_empty, ok_text, percent_decode, percent_encode, text_response, with_state,
 };
 use crate::state::ApiState;
 
@@ -45,33 +48,6 @@ struct AssetPath {
 }
 
 type ApiResult = Result<Response<Body>, Response<Body>>;
-
-fn problem(status: StatusCode, code: &str, detail: impl Into<String>) -> Response<Body> {
-    json_response(status, &Problem::new(status, code, detail))
-}
-
-fn bad_request(code: &str, detail: impl Into<String>) -> Response<Body> {
-    problem(StatusCode::BAD_REQUEST, code, detail)
-}
-fn forbidden(code: &str, detail: impl Into<String>) -> Response<Body> {
-    problem(StatusCode::FORBIDDEN, code, detail)
-}
-fn conflict(code: &str, detail: impl Into<String>) -> Response<Body> {
-    problem(StatusCode::CONFLICT, code, detail)
-}
-fn gone(code: &str, detail: impl Into<String>) -> Response<Body> {
-    problem(StatusCode::GONE, code, detail)
-}
-fn not_found(code: &str, detail: impl Into<String>) -> Response<Body> {
-    problem(StatusCode::NOT_FOUND, code, detail)
-}
-fn internal(error: impl std::fmt::Display) -> Response<Body> {
-    problem(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal-error",
-        error.to_string(),
-    )
-}
 
 fn unknown_device() -> Response<Body> {
     bad_request("unknown-device", "device is not enrolled")
@@ -102,7 +78,7 @@ pub(crate) async fn ensure_device_information_queued(
         .depot
         .apple_command_list(tenant, device_id)
         .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
     if commands.iter().any(|command| {
         AppleCommandKind::parse(&command.command_type) == Some(AppleCommandKind::DeviceInformation)
             && command.acknowledged_at.is_none()
@@ -121,7 +97,7 @@ pub(crate) async fn ensure_device_information_queued(
             created_at: now,
         })
         .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
     Ok(true)
 }
 
@@ -163,7 +139,7 @@ async fn verify_mdm(
         .depot
         .apple_certificate_find_by_serial(&certificate.serial())
         .await
-        .map_err(internal)?
+        .rdb()?
         .ok_or_else(|| bad_request("unknown-certificate", "certificate has no issuance record"))?;
     state
         .apple_pki
@@ -174,7 +150,7 @@ async fn verify_mdm(
         .depot
         .apple_device_get_by_certificate(&issuance.id)
         .await
-        .map_err(internal)?;
+        .rdb()?;
     Ok(VerifiedMdm {
         tenant: issuance.tenant_id.clone(),
         issuance_id: issuance.id,
@@ -182,124 +158,81 @@ async fn verify_mdm(
     })
 }
 
+macro_rules! raw_endpoint {
+    ($state:ident, $method:ident => $name:literal, $path:literal, $input:ty, |$st:ident, $req:ident| $body:block) => {
+        Endpoint::<$input, Raw>::$method($name, $path)
+            .handle(with_state!(Arc::clone(&$state), |$st, $req| {
+                Ok::<_, ruse::Errors<()>>(Responses::raw(finish($body)))
+            }))
+    };
+}
+
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     type Raw = ruse::Response<status::Code<200>, Body>;
-    let enroll_page =
-        Endpoint::<Input<EnrollTokenPath>, Raw>::get("appleEnrollPage", "/enroll/apple/:token")
-            .handle(with_state!(Arc::clone(&state), |state, req| {
-                Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                    enroll_page_response(&state, &req.path.token, req.raw().uri.query()).await,
-                )))
-            }));
-    let enroll_profile = Endpoint::<Input<EnrollTokenPath>, Raw>::get(
-        "appleEnrollProfile",
-        "/enroll/apple/:token/profile",
-    )
-    .handle(with_state!(Arc::clone(&state), |state, req| {
-        Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-            enroll_profile_response(
-                &state,
-                &req.path.token,
-                req.raw().uri.query(),
-                &req.raw().headers,
-            )
-            .await,
-        )))
-    }));
-    let scep_get =
-        Endpoint::<Input<EnrollTokenPath>, Raw>::get("appleScepGet", "/mdm/apple/scep/:token")
-            .handle(with_state!(Arc::clone(&state), |state, req| {
-                let query = req.raw().uri.query().unwrap_or("");
-                Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                    scep_response(&state, &req.path.token, query, &[]).await,
-                )))
-            }));
-    let scep_post = Endpoint::<Input<EnrollTokenPath, (), (), Body>, Raw>::post(
-        "appleScepPost",
-        "/mdm/apple/scep/:token",
-    )
-    .handle(with_state!(Arc::clone(&state), |state, req| {
-        let query = req.raw().uri.query().unwrap_or("").to_owned();
-        let body = req.payload.collect().await.unwrap_or_default();
-        Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-            scep_response(&state, &req.path.token, &query, &body).await,
-        )))
-    }));
-    let mdm_get = Endpoint::<Input, Raw>::get("appleMdmGet", "/mdm/apple/mdm").handle(with_state!(
-        Arc::clone(&state),
-        |state, req| {
-            let headers = req.raw().headers.clone();
-            Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                mdm_response(state, &headers, &[]).await,
-            )))
-        }
-    ));
-    let mdm_post = Endpoint::<Input<(), (), (), Body>, Raw>::post("appleMdmPost", "/mdm/apple/mdm")
-        .handle(with_state!(Arc::clone(&state), |state, req| {
-            let headers = req.raw().headers.clone();
-            let body = req.payload.collect().await.unwrap_or_default();
-            Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                mdm_response(state, &headers, &body).await,
-            )))
-        }));
-    let mdm_put = Endpoint::<Input<(), (), (), Body>, Raw>::put("appleMdmPut", "/mdm/apple/mdm")
-        .handle(with_state!(Arc::clone(&state), |state, req| {
-            let headers = req.raw().headers.clone();
-            let body = req.payload.collect().await.unwrap_or_default();
-            Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                mdm_response(state, &headers, &body).await,
-            )))
-        }));
-    let asset = Endpoint::<Input<AssetPath>, Raw>::get("appleAsset", "/mdm/apple/assets/:policy")
-        .handle(with_state!(state, |state, req| {
-            let headers = req.raw().headers.clone();
-            Ok::<_, ruse::Errors<()>>(Responses::raw(finish(
-                asset_response(&state, &headers, &req.path.policy).await,
-            )))
-        }));
+    type EnrollInput = Input<EnrollTokenPath>;
+    type MdmBodyInput = Input<(), (), (), Body>;
     vec![
-        enroll_page,
-        enroll_profile,
-        scep_get,
-        scep_post,
-        mdm_get,
-        mdm_post,
-        mdm_put,
-        asset,
+        raw_endpoint!(state, get => "appleEnrollPage", "/enroll/apple/:token", EnrollInput, |state, req| {
+            enroll_page_response(&state, &req.path.token, req.raw().uri.query()).await
+        }),
+        raw_endpoint!(state, get => "appleEnrollProfile", "/enroll/apple/:token/profile", EnrollInput, |state, req| {
+            enroll_profile_response(&state, &req.path.token, req.raw().uri.query(), &req.raw().headers).await
+        }),
+        raw_endpoint!(state, get => "appleScepGet", "/mdm/apple/scep/:token", EnrollInput, |state, req| {
+            scep_response(&state, &req.path.token, req.raw().uri.query().unwrap_or(""), &[]).await
+        }),
+        raw_endpoint!(state, post => "appleScepPost", "/mdm/apple/scep/:token", Input::<EnrollTokenPath, (), (), Body>, |state, req| {
+            let query = req.raw().uri.query().unwrap_or("").to_owned();
+            let body = req.payload.collect().await.unwrap_or_default();
+            scep_response(&state, &req.path.token, &query, &body).await
+        }),
+        raw_endpoint!(state, get => "appleMdmGet", "/mdm/apple/mdm", Input, |state, req| {
+            let headers = req.raw().headers.clone();
+            mdm_response(state, &headers, &[]).await
+        }),
+        raw_endpoint!(state, post => "appleMdmPost", "/mdm/apple/mdm", MdmBodyInput, |state, req| {
+            let headers = req.raw().headers.clone();
+            let body = req.payload.collect().await.unwrap_or_default();
+            mdm_response(state, &headers, &body).await
+        }),
+        raw_endpoint!(state, put => "appleMdmPut", "/mdm/apple/mdm", MdmBodyInput, |state, req| {
+            let headers = req.raw().headers.clone();
+            let body = req.payload.collect().await.unwrap_or_default();
+            mdm_response(state, &headers, &body).await
+        }),
+        raw_endpoint!(state, get => "appleAsset", "/mdm/apple/assets/:policy", Input::<AssetPath>, |state, req| {
+            let headers = req.raw().headers.clone();
+            asset_response(&state, &headers, &req.path.policy).await
+        }),
     ]
 }
 
 async fn enrollment_for_token(
     state: &ApiState,
     token: &str,
+    scep: bool,
 ) -> Result<mttx_depot::AppleEnrollmentRecord, Response<Body>> {
     let Some(enrollment) = state
         .depot
         .apple_enrollment_get_by_token(&crypto::hash_secret(token))
         .await
-        .map_err(internal)?
+        .rdb()?
     else {
-        return Err(not_found(
-            "enrollment-not-found",
-            "enrollment link not found",
-        ));
+        let message = if scep {
+            "SCEP enrollment link not found"
+        } else {
+            "enrollment link not found"
+        };
+        return Err(not_found("enrollment-not-found", message));
     };
-    if enrollment.expires_at <= Timestamp::now() {
+    if !scep && enrollment.expires_at <= Timestamp::now() {
         return Err(gone("enrollment-expired", "enrollment link has expired"));
     }
     Ok(enrollment)
 }
 
-async fn enrollment_for_scep_token(
-    state: &ApiState,
-    token: &str,
-) -> Result<mttx_depot::AppleEnrollmentRecord, Response<Body>> {
-    state
-        .depot
-        .apple_enrollment_get_by_token(&crypto::hash_secret(token))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("enrollment-not-found", "SCEP enrollment link not found"))
+fn invalid_scep(error: impl std::fmt::Display) -> Response<Body> {
+    bad_request("invalid-scep", error.to_string())
 }
 
 fn query_param(query: Option<&str>, name: &str) -> Option<String> {
@@ -316,12 +249,12 @@ fn query_param(query: Option<&str>, name: &str) -> Option<String> {
 async fn enrollment_config(
     state: &ApiState,
     tenant: &TenantId,
-) -> Result<(ResolvedConfig, DeploymentVersion), Response<Body>> {
+) -> Result<(ResolvedConfig, DeploymentVersion, String), Response<Body>> {
     let record = state
         .depot
         .tenant_get(tenant)
         .await
-        .map_err(internal)?
+        .rdb()?
         .ok_or_else(|| not_found("tenant-not-found", "tenant not found"))?;
     let Some(version) = record.active_deployment else {
         return Err(not_found(
@@ -329,14 +262,10 @@ async fn enrollment_config(
             "tenant has no active deployment",
         ));
     };
-    let Some(config) = state
-        .active_config(tenant, version)
-        .await
-        .map_err(internal)?
-    else {
+    let Some(config) = state.active_config(tenant, version).await.rdb()? else {
         return Err(not_found("no-deployment", "tenant configuration not found"));
     };
-    Ok((config, version))
+    Ok((config, version, record.name))
 }
 
 fn apple_enrollment(config: &ResolvedConfig) -> Option<&mttx_config_schema::AppleEnrollment> {
@@ -368,24 +297,12 @@ async fn verify_enrollment_code(
     };
     let expected_value = match expected {
         Text::Plain(value) => value.clone(),
-        Text::Secret {
-            name,
-            version: secret_version,
-        } => {
-            let reference = SecretRef {
-                name: name.clone(),
-                version: *secret_version,
-            };
+        Text::Secret { .. } => {
             let secrets = crate::deployment_secrets::load_secret_map(state, tenant, version)
                 .await
-                .map_err(internal)?;
-            secrets.get(&reference).cloned().ok_or_else(|| {
-                problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "missing-secret",
-                    "enrollment code secret is missing",
-                )
-            })?
+                .rdb()?;
+            crate::deployment_secrets::resolve_text(expected, &secrets, "enrollment code secret")
+                .map_err(|_| internal_code("missing-secret", "enrollment code secret is missing"))?
         }
     };
     Ok(crypto::constant_time_eq(
@@ -395,8 +312,8 @@ async fn verify_enrollment_code(
 }
 
 async fn enroll_page_response(state: &ApiState, token: &str, query: Option<&str>) -> ApiResult {
-    let enrollment = enrollment_for_token(state, token).await?;
-    let (config, version) = enrollment_config(state, &enrollment.tenant_id).await?;
+    let enrollment = enrollment_for_token(state, token, false).await?;
+    let (config, version, _) = enrollment_config(state, &enrollment.tenant_id).await?;
     let provided_code = query_param(query, "code");
     let code_ok = verify_enrollment_code(
         state,
@@ -440,8 +357,8 @@ async fn enroll_profile_response(
     query: Option<&str>,
     headers: &HeaderMap,
 ) -> ApiResult {
-    let enrollment = enrollment_for_token(state, token).await?;
-    let (config, version) = enrollment_config(state, &enrollment.tenant_id).await?;
+    let enrollment = enrollment_for_token(state, token, false).await?;
+    let (config, version, tenant_name) = enrollment_config(state, &enrollment.tenant_id).await?;
     let provided_code = query_param(query, "code");
     if !verify_enrollment_code(
         state,
@@ -465,7 +382,7 @@ async fn enroll_profile_response(
             .depot
             .apple_device_count(&enrollment.tenant_id)
             .await
-            .map_err(internal)?;
+            .rdb()?;
         if count >= max {
             return Err(forbidden(
                 "device-limit-reached",
@@ -482,15 +399,6 @@ async fn enroll_profile_response(
             "Apple management requires an APNs certificate; run `mttx apple apns setup`",
         ));
     };
-    let Some(tenant_record) = state
-        .depot
-        .tenant_get(&enrollment.tenant_id)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return Err(not_found("tenant-not-found", "tenant not found"));
-    };
     let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>());
     let now = Timestamp::now();
     state
@@ -503,22 +411,22 @@ async fn enroll_profile_response(
             created_at: now,
         })
         .await
-        .map_err(internal)?;
+        .rdb()?;
     let base = state.base_url(headers).trim_end_matches('/').to_owned();
     let params = EnrollmentProfileParams {
-        organization: tenant_record.name,
+        organization: tenant_name,
         server_url: format!("{base}/mdm/apple/mdm"),
         topic: credentials.topic,
         scep_url: format!("{base}/mdm/apple/scep/{token}"),
         scep_challenge: challenge,
     };
-    let plist = enrollment_profile_plist(&params).map_err(internal)?;
+    let plist = enrollment_profile_plist(&params).rdb()?;
     let (_, ca_cert, ca_key) = state
         .apple_pki
         .current_ca(&enrollment.tenant_id)
         .await
-        .map_err(internal)?;
-    let signed = apple_certs::cms_sign_inline(&plist, &ca_cert, &ca_key).map_err(internal)?;
+        .rdb()?;
+    let signed = apple_certs::cms_sign_inline(&plist, &ca_cert, &ca_key).rdb()?;
     let mut response = text_response(StatusCode::OK, "application/x-apple-aspen-config", signed);
     let _ = response.headers_mut().insert(
         http::header::CONTENT_DISPOSITION,
@@ -528,50 +436,40 @@ async fn enroll_profile_response(
 }
 
 async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) -> ApiResult {
-    let enrollment = enrollment_for_scep_token(state, token).await?;
-    let operation = scep::parse_operation(query, body)
-        .map_err(|error| bad_request("invalid-scep", error.to_string()))?;
+    let enrollment = enrollment_for_token(state, token, true).await?;
+    let operation = scep::parse_operation(query, body).map_err(invalid_scep)?;
     let (_, ca_cert, ca_key) = state
         .apple_pki
         .current_ca(&enrollment.tenant_id)
         .await
-        .map_err(internal)?;
+        .rdb()?;
     match operation {
         scep::Operation::GetCACert => {
             let (content_type, bytes) = scep::cacert_response(&ca_cert);
-            Ok(text_response(StatusCode::OK, content_type, bytes))
+            Ok(ok_text(content_type, bytes))
         }
-        scep::Operation::GetCACaps => Ok(text_response(
-            StatusCode::OK,
-            "text/plain",
-            scep::cacaps().to_vec(),
-        )),
+        scep::Operation::GetCACaps => Ok(ok_text("text/plain", scep::cacaps().to_vec())),
         scep::Operation::GetNextCACert => {
             let (content_type, bytes) = scep::next_cacert_response(&ca_cert);
-            Ok(text_response(StatusCode::OK, content_type, bytes))
+            Ok(ok_text(content_type, bytes))
         }
         scep::Operation::PkiOperation { body } => {
-            let request = scep::parse_request(&body)
-                .map_err(|error| bad_request("invalid-scep", error.to_string()))?;
-            let csr = scep::decrypt_csr(&request, &ca_cert, &ca_key)
-                .map_err(|error| bad_request("invalid-scep", error.to_string()))?;
+            let request = scep::parse_request(&body).map_err(invalid_scep)?;
+            let csr = scep::decrypt_csr(&request, &ca_cert, &ca_key).map_err(invalid_scep)?;
             let now = Timestamp::now();
             let authorized = match request.message_type {
                 scep::MessageType::PKCSReq => match scep::csr_challenge_password(&csr) {
-                    Some(challenge) if !challenge.is_empty() => {
-                        match state
-                            .depot
-                            .apple_scep_challenge_consume(&crypto::hash_secret(&challenge), now)
-                            .await
-                        {
-                            Ok(Some(record)) => {
-                                record.tenant_id == enrollment.tenant_id
-                                    && record.enrollment_id == enrollment.id
-                                    && record.consumed_at.is_some()
-                            }
-                            _ => false,
-                        }
-                    }
+                    Some(challenge) if !challenge.is_empty() => state
+                        .depot
+                        .apple_scep_challenge_consume(&crypto::hash_secret(&challenge), now)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|record| {
+                            record.tenant_id == enrollment.tenant_id
+                                && record.enrollment_id == enrollment.id
+                                && record.consumed_at.is_some()
+                        }),
                     _ => false,
                 },
                 scep::MessageType::RenewalReq => state
@@ -595,25 +493,20 @@ async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) 
                     "2",
                 );
                 return match failure {
-                    Ok(bytes) => Ok(text_response(
-                        StatusCode::OK,
-                        "application/x-pki-message",
-                        bytes,
-                    )),
-                    Err(error) => Err(bad_request("invalid-scep", error.to_string())),
+                    Ok(bytes) => Ok(ok_text("application/x-pki-message", bytes)),
+                    Err(error) => Err(invalid_scep(error)),
                 };
             }
             let issued = state
                 .apple_pki
                 .issue_certificate(&enrollment.tenant_id, &csr)
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             let chain =
                 match apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem) {
                     Ok(chain) if !chain.is_empty() => chain,
                     _ => {
-                        return Err(problem(
-                            StatusCode::INTERNAL_SERVER_ERROR,
+                        return Err(internal_code(
                             "internal-error",
                             "issued certificate chain is empty",
                         ));
@@ -627,7 +520,7 @@ async fn scep_response(state: &ApiState, token: &str, query: &str, body: &[u8]) 
                 &request.transaction_id,
                 &request.sender_nonce,
             )
-            .map(|bytes| text_response(StatusCode::OK, "application/x-pki-message", bytes))
+            .map(|bytes| ok_text("application/x-pki-message", bytes))
             .map_err(internal)
         }
     }
@@ -704,12 +597,12 @@ async fn handle_checkin(
                     now,
                 })
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             state
                 .depot
                 .apple_certificate_bind_device(&tenant, &verified.issuance_id, &device.id)
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             let facts = device_facts_from_auth(
                 message.product_name.as_deref(),
                 message.os_version.as_deref(),
@@ -732,8 +625,7 @@ async fn handle_checkin(
         CheckinRequest::UserAuthenticate(message) => {
             require_device(verified.device)?;
             if message.digest_response.is_empty() {
-                Ok(text_response(
-                    StatusCode::OK,
+                Ok(ok_text(
                     "application/xml",
                     EMPTY_DIGEST_CHALLENGE.as_bytes().to_vec(),
                 ))
@@ -747,7 +639,7 @@ async fn handle_checkin(
                 .depot
                 .apple_device_checkout(&tenant, &device.id, now)
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             let _ = state
                 .depot
                 .apple_certificate_revoke_for_device(&tenant, &device.id, now)
@@ -784,7 +676,7 @@ async fn handle_checkin(
                         now,
                     })
                     .await
-                    .map_err(internal)?;
+                    .rdb()?;
                 let state = Arc::clone(&state);
                 let tenant = tenant.clone();
                 tokio::spawn(async move {
@@ -818,7 +710,7 @@ async fn handle_checkin(
                     },
                 )
                 .await
-                .map_err(internal)?
+                .rdb()?
             {
                 Some(updated) => {
                     if let Err(error) =
@@ -847,9 +739,11 @@ async fn handle_checkin(
                     let token = BootstrapToken {
                         bootstrap_token: plist::Data::new(bytes),
                     };
-                    let mut out = Vec::new();
-                    plist::to_writer_xml(&mut out, &token).map_err(internal)?;
-                    Ok(text_response(StatusCode::OK, "application/xml", out))
+                    Ok(text_response(
+                        StatusCode::OK,
+                        "application/xml",
+                        plist_bytes(&token)?,
+                    ))
                 }
                 None => Ok(ok_empty()),
             }
@@ -864,7 +758,7 @@ async fn handle_checkin(
                 .depot
                 .apple_device_set_bootstrap_token(&tenant, &device.id, token, now)
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             Ok(ok_empty())
         }
         CheckinRequest::Unknown(_) => Err(bad_request(
@@ -896,6 +790,33 @@ async fn fallback_manifest(
     )
 }
 
+fn tokens_response(token: &str, now: Timestamp) -> Response<Body> {
+    json_response(
+        StatusCode::OK,
+        &TokensResponse {
+            sync_tokens: SynchronizationTokens {
+                declarations_token: token.to_owned(),
+                timestamp: now.to_string(),
+            },
+        },
+    )
+}
+
+async fn record_manifest_token(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
+    token: &str,
+    now: Timestamp,
+) {
+    if let Ok(token) = Sha256::from_hex(token) {
+        let _ = state
+            .depot
+            .apple_device_set_manifest(tenant, &device.id, &token, now)
+            .await;
+    }
+}
+
 async fn declarative_management(
     state: &ApiState,
     tenant: &TenantId,
@@ -907,15 +828,7 @@ async fn declarative_management(
     if message.user_id.is_some() {
         return match endpoint {
             "status" => Ok(ok_empty()),
-            "tokens" => Ok(json_response(
-                StatusCode::OK,
-                &TokensResponse {
-                    sync_tokens: SynchronizationTokens {
-                        declarations_token: "unmanageduser".to_owned(),
-                        timestamp: now.to_string(),
-                    },
-                },
-            )),
+            "tokens" => Ok(tokens_response("unmanageduser", now)),
             "declaration-items" => Ok(json_response(
                 StatusCode::OK,
                 &DeclarationItemsResponse {
@@ -941,29 +854,11 @@ async fn declarative_management(
     };
     match endpoint {
         "tokens" => {
-            if let Ok(token) = Sha256::from_hex(&manifest.token) {
-                let _ = state
-                    .depot
-                    .apple_device_set_manifest(tenant, &device.id, &token, now)
-                    .await;
-            }
-            Ok(json_response(
-                StatusCode::OK,
-                &TokensResponse {
-                    sync_tokens: SynchronizationTokens {
-                        declarations_token: manifest.token.clone(),
-                        timestamp: now.to_string(),
-                    },
-                },
-            ))
+            record_manifest_token(state, tenant, device, &manifest.token, now).await;
+            Ok(tokens_response(&manifest.token, now))
         }
         "declaration-items" => {
-            if let Ok(token) = Sha256::from_hex(&manifest.token) {
-                let _ = state
-                    .depot
-                    .apple_device_set_manifest(tenant, &device.id, &token, now)
-                    .await;
-            }
+            record_manifest_token(state, tenant, device, &manifest.token, now).await;
             Ok(json_response(StatusCode::OK, &manifest.declaration_items()))
         }
         "status" => {
@@ -988,7 +883,7 @@ async fn declarative_management(
                     now,
                 )
                 .await
-                .map_err(internal)?;
+                .rdb()?;
             if let Some(supervised) = supervised_from_status_items(&report.status_items) {
                 let _ = state
                     .depot
@@ -1159,9 +1054,8 @@ async fn apple_command_action(
         let pin = action.encrypted_secret.as_ref().and_then(|secret| {
             state
                 .crypto
-                .decrypt_bytes(&pin_purpose(&action.id), secret)
+                .decrypt_string(&pin_purpose(&action.id), secret)
                 .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
         });
         return (action_type, pin);
     }
@@ -1279,11 +1173,16 @@ async fn build_apple_command(
     }
 }
 
-fn plist_response<T: Serialize>(value: &T) -> Response<Body> {
+fn plist_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, Response<Body>> {
     let mut out = Vec::new();
-    match plist::to_writer_xml(&mut out, value) {
-        Ok(()) => text_response(StatusCode::OK, "application/xml", out),
-        Err(error) => internal(error),
+    plist::to_writer_xml(&mut out, value).map_err(internal)?;
+    Ok(out)
+}
+
+fn plist_response<T: Serialize>(value: &T) -> Response<Body> {
+    match plist_bytes(value) {
+        Ok(out) => text_response(StatusCode::OK, "application/xml", out),
+        Err(response) => response,
     }
 }
 

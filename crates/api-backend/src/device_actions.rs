@@ -1,5 +1,7 @@
 //! Device action capabilities, parameter encoding and Apple command mapping.
 
+use crate::http_util::MapToString as _;
+use crate::http_util::{impl_string_enum, match_map};
 use apple_dm_policy::Os;
 use mttx_api::{
     DeviceAction, DeviceActionKind, DeviceActionType, DeviceMode, DevicePlatform, DeviceStatus,
@@ -17,25 +19,8 @@ pub struct ActionCapabilities {
     pub supervised: Option<bool>,
 }
 
-pub fn android_status(state: mttx_depot::DeviceState) -> DeviceStatus {
-    match state {
-        mttx_depot::DeviceState::Enrolled => DeviceStatus::Enrolled,
-        mttx_depot::DeviceState::Unenrolling => DeviceStatus::Unenrolling,
-        mttx_depot::DeviceState::Unenrolled => DeviceStatus::Unenrolled,
-        mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceStatus::UnenrollUnconfirmed,
-        mttx_depot::DeviceState::Revoked => DeviceStatus::Revoked,
-    }
-}
-
-pub fn apple_status(state: mttx_depot::AppleDeviceState) -> DeviceStatus {
-    match state {
-        mttx_depot::AppleDeviceState::Enrolling => DeviceStatus::Enrolling,
-        mttx_depot::AppleDeviceState::Enrolled => DeviceStatus::Enrolled,
-        mttx_depot::AppleDeviceState::Unenrolling => DeviceStatus::Unenrolling,
-        mttx_depot::AppleDeviceState::Unenrolled => DeviceStatus::Unenrolled,
-        mttx_depot::AppleDeviceState::Revoked => DeviceStatus::Revoked,
-    }
-}
+match_map!(pub fn android_status(state: mttx_depot::DeviceState) -> DeviceStatus { mttx_depot::DeviceState::Enrolled => DeviceStatus::Enrolled, mttx_depot::DeviceState::Unenrolling => DeviceStatus::Unenrolling, mttx_depot::DeviceState::Unenrolled => DeviceStatus::Unenrolled, mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceStatus::UnenrollUnconfirmed, mttx_depot::DeviceState::Revoked => DeviceStatus::Revoked });
+match_map!(pub fn apple_status(state: mttx_depot::AppleDeviceState) -> DeviceStatus { mttx_depot::AppleDeviceState::Enrolling => DeviceStatus::Enrolling, mttx_depot::AppleDeviceState::Enrolled => DeviceStatus::Enrolled, mttx_depot::AppleDeviceState::Unenrolling => DeviceStatus::Unenrolling, mttx_depot::AppleDeviceState::Unenrolled => DeviceStatus::Unenrolled, mttx_depot::AppleDeviceState::Revoked => DeviceStatus::Revoked });
 
 pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
     ActionCapabilities {
@@ -62,26 +47,16 @@ pub fn apple_capabilities(device: &AppleDeviceRecord) -> ActionCapabilities {
     }
 }
 
-/// Recovery state for an unenroll that was cancelled or did not complete.
-pub fn apple_reenroll_state(
-    enrolled_at: Option<mttx_domain::Timestamp>,
-) -> mttx_depot::AppleDeviceState {
-    if enrolled_at.is_some() {
-        mttx_depot::AppleDeviceState::Enrolled
-    } else {
-        mttx_depot::AppleDeviceState::Enrolling
-    }
-}
+match_map!(#[doc = "Recovery state for an unenroll that was cancelled or did not complete."] pub fn apple_reenroll_state(enrolled_at: Option<mttx_domain::Timestamp>) -> mttx_depot::AppleDeviceState { Some(_) => mttx_depot::AppleDeviceState::Enrolled, None => mttx_depot::AppleDeviceState::Enrolling });
 
 pub fn apple_os(device: &AppleDeviceRecord) -> Option<Os> {
     let facts = crate::apple_deploy::facts_from_record(device);
-    if let Some(value) = facts.os.as_deref() {
-        if let Ok(os) = Os::parse(value) {
-            return Some(os);
-        }
-        if let Some(os) = Os::from_product_name(value) {
-            return Some(os);
-        }
+    if let Some(value) = facts.os.as_deref()
+        && let Some(os) = Os::parse(value)
+            .ok()
+            .or_else(|| Os::from_product_name(value))
+    {
+        return Some(os);
     }
     let name = facts
         .product_name
@@ -89,19 +64,20 @@ pub fn apple_os(device: &AppleDeviceRecord) -> Option<Os> {
         .or(device.product_name.as_deref())
         .or(device.model.as_deref())?;
     let lower = name.to_ascii_lowercase();
-    if lower.contains("ipad") {
-        Some(Os::Ipados)
+    let os = if lower.contains("ipad") {
+        Os::Ipados
     } else if lower.contains("iphone") || lower.contains("ipod") {
-        Some(Os::Ios)
+        Os::Ios
     } else if lower.contains("mac") {
-        Some(Os::Macos)
+        Os::Macos
     } else if lower.contains("apple tv") || lower.contains("appletv") {
-        Some(Os::Tvos)
+        Os::Tvos
     } else if lower.contains("vision") {
-        Some(Os::Visionos)
+        Os::Visionos
     } else {
-        Os::from_product_name(name)
-    }
+        return Os::from_product_name(name);
+    };
+    Some(os)
 }
 
 /// The single capability function for a platform, OS, mode and state.
@@ -165,7 +141,7 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     if !state_ok {
         return format!(
             "device is in state '{}' and cannot accept actions",
-            status_str(caps.state)
+            caps.state.as_str()
         );
     }
     let default = || format!("{} is not supported on this device", kind.as_str());
@@ -255,17 +231,6 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     }
 }
 
-fn status_str(state: DeviceStatus) -> &'static str {
-    match state {
-        DeviceStatus::Enrolling => "enrolling",
-        DeviceStatus::Enrolled => "enrolled",
-        DeviceStatus::Unenrolling => "unenrolling",
-        DeviceStatus::Unenrolled => "unenrolled",
-        DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceStatus::Revoked => "revoked",
-    }
-}
-
 pub fn parse_action_kind(value: &str) -> Option<DeviceActionKind> {
     DeviceActionKind::parse(value)
 }
@@ -290,7 +255,7 @@ pub fn action_from_record(record: &DeviceActionRecord) -> Result<DeviceActionTyp
         "type".to_owned(),
         serde_json::Value::String(record.action_type.clone()),
     );
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    serde_json::from_value(value).string()
 }
 
 pub fn record_to_api(
@@ -332,50 +297,13 @@ pub enum AppleCommandKind {
     DeviceInformation,
 }
 
-const APPLE_COMMANDS: &[(&str, AppleCommandKind)] = &[
-    ("unenroll", AppleCommandKind::Unenroll),
-    ("wipe", AppleCommandKind::Wipe),
-    ("restart", AppleCommandKind::Restart),
-    ("shutdown", AppleCommandKind::Shutdown),
-    ("lock", AppleCommandKind::Lock),
-    ("clear_passcode", AppleCommandKind::ClearPasscode),
-    ("enable_lost_mode", AppleCommandKind::EnableLostMode),
-    ("disable_lost_mode", AppleCommandKind::DisableLostMode),
-    ("play_lost_mode_sound", AppleCommandKind::PlayLostModeSound),
-    ("refresh", AppleCommandKind::Refresh),
-    ("device_information", AppleCommandKind::DeviceInformation),
-];
+impl_string_enum!(AppleCommandKind { Unenroll => "unenroll", Wipe => "wipe", Restart => "restart", Shutdown => "shutdown", Lock => "lock", ClearPasscode => "clear_passcode", EnableLostMode => "enable_lost_mode", DisableLostMode => "disable_lost_mode", PlayLostModeSound => "play_lost_mode_sound", Refresh => "refresh", DeviceInformation => "device_information" | "DeviceInformation" });
 
 impl AppleCommandKind {
-    pub fn parse(value: &str) -> Option<Self> {
-        if value == "DeviceInformation" {
-            return Some(Self::DeviceInformation);
-        }
-        APPLE_COMMANDS
-            .iter()
-            .find_map(|(name, kind)| (*name == value).then_some(*kind))
-    }
-
-    pub fn as_str(self) -> &'static str {
-        APPLE_COMMANDS
-            .iter()
-            .find_map(|(name, kind)| (*kind == self).then_some(*name))
-            .unwrap_or("device_information")
-    }
-
     pub fn from_action_kind(kind: DeviceActionKind) -> Option<Self> {
-        Some(match kind {
-            DeviceActionKind::Sync => return None,
-            DeviceActionKind::Restart => Self::Restart,
-            DeviceActionKind::Shutdown => Self::Shutdown,
-            DeviceActionKind::Lock => Self::Lock,
-            DeviceActionKind::Wipe => Self::Wipe,
-            DeviceActionKind::Unenroll => Self::Unenroll,
-            DeviceActionKind::ClearPasscode => Self::ClearPasscode,
-            DeviceActionKind::EnableLostMode => Self::EnableLostMode,
-            DeviceActionKind::DisableLostMode => Self::DisableLostMode,
-            DeviceActionKind::PlayLostModeSound => Self::PlayLostModeSound,
-        })
+        (kind != DeviceActionKind::Sync)
+            .then(|| Self::parse(kind.as_str()))
+            .flatten()
     }
 }
 

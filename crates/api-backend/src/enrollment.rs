@@ -13,17 +13,18 @@ use mttx_api::{
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{EnrollmentSessionRecord, NewAppleEnrollment, NewEnrollmentToken, SessionRecord};
 use mttx_domain::{Account, Timestamp};
-use ruse::{Errors, Group, Handled, Responses};
+use ruse::{Errors, Group, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::android_admin::mode_to_wire;
 use crate::auth::{
-    TenantScopeLayer, bad_request, conflict, gone, internal, not_found, percent_encode,
-    tenant_not_found, unauthorized_code,
+    TenantScopeLayer, bad_request, conflict, gone, not_found, percent_encode, tenant_not_found,
+    unauthorized_code,
 };
-use crate::auth_ui::{browser_session_any, verify_csrf};
+use crate::auth_ui::{browser_session as load_browser_session, verify_csrf};
 use crate::crypto;
-use crate::http_util::with_state;
+use crate::http_util::MapDbError as _;
+use crate::http_util::{bare_route, scoped_route};
 use crate::state::ApiState;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
@@ -41,145 +42,128 @@ pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
         .with(create_enrollment(state))
 }
 
-fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
-    let layer = TenantScopeLayer::<EnrollmentsCreate>::new(&state);
-    CREATE_ENROLLMENT.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let tenant = req.path.tenant.clone();
-            if state
-                .depot
-                .tenant_get(&tenant)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(tenant_not_found());
-            }
-            let Some((config, _)) = state
-                .active_config_and_version(&tenant)
-                .await
-                .map_err(internal)?
+scoped_route!(create_enrollment => CREATE_ENROLLMENT, Enrollment, TenantScopeLayer, EnrollmentsCreate, |state, req| {
+    let tenant = req.path.tenant.clone();
+    if state.depot.tenant_get(&tenant).await.db()?.is_none() {
+        return Err(tenant_not_found());
+    }
+    let Some((config, _)) = state.active_config_and_version(&tenant).await.db()? else {
+        return Err(conflict(
+            "enrollment-disabled",
+            "enrollment needs an active deployment with enrollment configured",
+        ));
+    };
+    let expires_in = req.payload.expires_in_seconds;
+    let created = match req.payload.platform {
+        DevicePlatform::Android => {
+            let Some(enrollment) = config
+                .tenant
+                .android
+                .as_ref()
+                .and_then(|a| a.enrollment.as_ref())
             else {
                 return Err(conflict(
-                    "enrollment-disabled",
-                    "enrollment needs an active deployment with enrollment configured",
+                    "android-enrollment-disabled",
+                    "Android enrollment is not enabled in the active deployment",
                 ));
             };
-            let expires_in = req.payload.expires_in_seconds;
-            let created = match req.payload.platform {
-                DevicePlatform::Android => {
-                    let Some(enrollment) = config
-                        .tenant
-                        .android
-                        .as_ref()
-                        .and_then(|a| a.enrollment.as_ref())
-                    else {
-                        return Err(conflict(
-                            "android-enrollment-disabled",
-                            "Android enrollment is not enabled in the active deployment",
-                        ));
-                    };
-                    let mode = match enrollment.mode {
-                        AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
-                        AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
-                    };
-                    let ttl = enrollment
-                        .token_ttl_minutes
-                        .map(i64::from)
-                        .unwrap_or(state.mdm.enrollment_ttl_minutes);
-                    let now = Timestamp::now();
-                    let expires_at = now.add_minutes(ttl_minutes(expires_in, ttl));
-                    let token = format!("mtenr_{}", crypto::generate_secret());
-                    state
-                        .depot
-                        .enrollment_token_create(NewEnrollmentToken {
-                            token_sha256: crypto::hash_secret(&token),
-                            tenant_id: tenant.clone(),
-                            mode: Some(mode),
-                            expires_at,
-                            created_at: now,
-                        })
-                        .await
-                        .map_err(internal)?;
-                    let root = state.pki.ensure_root().await.map_err(internal)?;
-                    let server_url = state.mdm.server_url.clone();
-                    let mode_text = mode.as_str();
-                    let enroll_uri = format!(
-                        "mattrax://enroll?v=1&server={}&ca={}&token={}&mode={}",
-                        percent_encode(&server_url),
-                        percent_encode(&root.spki_pin),
-                        percent_encode(&token),
-                        mode_text
-                    );
-                    let provisioning_extras = BTreeMap::from([
-                        ("server".to_owned(), server_url.clone()),
-                        ("ca".to_owned(), root.spki_pin.clone()),
-                        ("token".to_owned(), token.clone()),
-                        ("mode".to_owned(), mode_text.to_owned()),
-                    ]);
-                    EnrollmentCreated {
-                        platform: DevicePlatform::Android,
-                        token,
-                        expires_at,
-                        url: enroll_uri,
-                        android: Some(AndroidEnrollmentDetails {
-                            mode: mode_to_wire(mode),
-                            server_url,
-                            ca_pin: root.spki_pin,
-                            provisioning_extras,
-                        }),
-                        apple: None,
-                    }
-                }
-                DevicePlatform::Apple => {
-                    let Some(enrollment) = config
-                        .tenant
-                        .apple
-                        .as_ref()
-                        .and_then(|a| a.enrollment.as_ref())
-                    else {
-                        return Err(conflict(
-                            "apple-enrollment-disabled",
-                            "Apple enrollment is not enabled in the active deployment",
-                        ));
-                    };
-                    let now = Timestamp::now();
-                    let expires_at = now.add_minutes(ttl_minutes(expires_in, 60));
-                    let token = format!("aple_{}", crypto::generate_secret());
-                    let id = format!("aen_{}", ulid::Ulid::generate());
-                    state
-                        .depot
-                        .apple_enrollment_create(NewAppleEnrollment {
-                            id,
-                            tenant_id: tenant.clone(),
-                            token_sha256: crypto::hash_secret(&token),
-                            expires_at,
-                            max_devices: enrollment.max_devices,
-                            created_at: now,
-                        })
-                        .await
-                        .map_err(internal)?;
-                    let base = state.base_url(&req.raw().headers);
-                    EnrollmentCreated {
-                        platform: DevicePlatform::Apple,
-                        token: token.clone(),
-                        expires_at,
-                        url: format!("{base}/enroll/apple/{token}"),
-                        android: None,
-                        apple: Some(AppleEnrollmentDetails {
-                            profile_url: format!("{base}/enroll/apple/{token}/profile"),
-                            code_required: enrollment.code.is_some(),
-                            max_devices: enrollment.max_devices,
-                        }),
-                    }
-                }
+            let mode = match enrollment.mode {
+                AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
+                AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
             };
-            Ok(Responses::new(created))
-        }),
-    )
-}
-
+            let ttl = enrollment
+                .token_ttl_minutes
+                .map(i64::from)
+                .unwrap_or(state.mdm.enrollment_ttl_minutes);
+            let now = Timestamp::now();
+            let expires_at = now.add_minutes(ttl_minutes(expires_in, ttl));
+            let token = format!("mtenr_{}", crypto::generate_secret());
+            state
+                .depot
+                .enrollment_token_create(NewEnrollmentToken {
+                    token_sha256: crypto::hash_secret(&token),
+                    tenant_id: tenant.clone(),
+                    mode: Some(mode),
+                    expires_at,
+                    created_at: now,
+                })
+                .await
+                .db()?;
+            let root = state.pki.ensure_root().await.db()?;
+            let server_url = state.mdm.server_url.clone();
+            let mode_text = mode.as_str();
+            let enroll_uri = format!(
+                "mattrax://enroll?v=1&server={}&ca={}&token={}&mode={}",
+                percent_encode(&server_url),
+                percent_encode(&root.spki_pin),
+                percent_encode(&token),
+                mode_text
+            );
+            let provisioning_extras = BTreeMap::from([
+                ("server".to_owned(), server_url.clone()),
+                ("ca".to_owned(), root.spki_pin.clone()),
+                ("token".to_owned(), token.clone()),
+                ("mode".to_owned(), mode_text.to_owned()),
+            ]);
+            EnrollmentCreated {
+                platform: DevicePlatform::Android,
+                token,
+                expires_at,
+                url: enroll_uri,
+                android: Some(AndroidEnrollmentDetails {
+                    mode: mode_to_wire(mode),
+                    server_url,
+                    ca_pin: root.spki_pin,
+                    provisioning_extras,
+                }),
+                apple: None,
+            }
+        }
+        DevicePlatform::Apple => {
+            let Some(enrollment) = config
+                .tenant
+                .apple
+                .as_ref()
+                .and_then(|a| a.enrollment.as_ref())
+            else {
+                return Err(conflict(
+                    "apple-enrollment-disabled",
+                    "Apple enrollment is not enabled in the active deployment",
+                ));
+            };
+            let now = Timestamp::now();
+            let expires_at = now.add_minutes(ttl_minutes(expires_in, 60));
+            let token = format!("aple_{}", crypto::generate_secret());
+            let id = format!("aen_{}", ulid::Ulid::generate());
+            state
+                .depot
+                .apple_enrollment_create(NewAppleEnrollment {
+                    id,
+                    tenant_id: tenant.clone(),
+                    token_sha256: crypto::hash_secret(&token),
+                    expires_at,
+                    max_devices: enrollment.max_devices,
+                    created_at: now,
+                })
+                .await
+                .db()?;
+            let base = state.base_url(&req.raw().headers);
+            EnrollmentCreated {
+                platform: DevicePlatform::Apple,
+                token: token.clone(),
+                expires_at,
+                url: format!("{base}/enroll/apple/{token}"),
+                android: None,
+                apple: Some(AppleEnrollmentDetails {
+                    profile_url: format!("{base}/enroll/apple/{token}/profile"),
+                    code_required: enrollment.code.is_some(),
+                    max_devices: enrollment.max_devices,
+                }),
+            }
+        }
+    };
+    Ok(Responses::new(created))
+});
 fn ttl_minutes(expires_in_seconds: Option<u32>, default_minutes: i64) -> i64 {
     expires_in_seconds
         .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
@@ -241,12 +225,7 @@ async fn load_session(
     let id: EnrollmentSessionId = raw_id
         .parse()
         .map_err(|error: String| bad_request("invalid-session", error))?;
-    let Some(session) = state
-        .depot
-        .enrollment_session_get(&id)
-        .await
-        .map_err(internal)?
-    else {
+    let Some(session) = state.depot.enrollment_session_get(&id).await.db()? else {
         return Err(not_found(
             "session-not-found",
             "enrollment session not found",
@@ -277,70 +256,65 @@ async fn browser_session(
     state: &ApiState,
     headers: &http::HeaderMap,
 ) -> Result<SessionRecord, Errors<()>> {
-    browser_session_any(state, headers)
+    load_browser_session(state, headers, false)
         .await
-        .map_err(internal)?
+        .db()?
         .ok_or_else(|| unauthorized_code("not-signed-in", "sign in to approve this enrollment"))
 }
 
-fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
-    GET_ENROLL_CONTEXT.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        let session = browser_session(&state, &headers).await?;
-        let enrollment = load_session(&state, &req.path.session).await?;
-        let tenant = state
-            .depot
-            .tenant_get(&enrollment.tenant_id)
-            .await
-            .map_err(internal)?
-            .ok_or_else(tenant_not_found)?;
-        Ok(Responses::new(EnrollmentContext {
-            tenant_id: enrollment.tenant_id.clone(),
-            tenant_name: tenant.name,
-            platform: DevicePlatform::Android,
-            mode: mode_to_wire(enrollment.mode),
-            key_fingerprint: enrollment.csr_public_key_sha256.clone(),
-            expires_at: enrollment.expires_at,
-            signed_in: Account {
-                email: session.email.clone(),
-            },
-            assigned_user_email: enrollment.email.clone().or_else(|| {
-                (session.principal == mttx_domain::SessionPrincipal::User)
-                    .then(|| session.email.clone())
-            }),
-        }))
+bare_route!(get_context => GET_ENROLL_CONTEXT, Enroll, |state, req| {
+    let headers = req.raw().headers.clone();
+    let session = browser_session(&state, &headers).await?;
+    let enrollment = load_session(&state, &req.path.session).await?;
+    let tenant = state
+        .depot
+        .tenant_get(&enrollment.tenant_id)
+        .await
+        .db()?
+        .ok_or_else(tenant_not_found)?;
+    Ok(Responses::new(EnrollmentContext {
+        tenant_id: enrollment.tenant_id.clone(),
+        tenant_name: tenant.name,
+        platform: DevicePlatform::Android,
+        mode: mode_to_wire(enrollment.mode),
+        key_fingerprint: enrollment.csr_public_key_sha256.clone(),
+        expires_at: enrollment.expires_at,
+        signed_in: Account {
+            email: session.email.clone(),
+        },
+        assigned_user_email: enrollment.email.clone().or_else(|| {
+            (session.principal == mttx_domain::SessionPrincipal::User)
+                .then(|| session.email.clone())
+        }),
     }))
-}
-
-fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
-    DECIDE_ENROLL.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        let browser = browser_session(&state, &headers).await?;
-        let enrollment = load_session(&state, &req.path.session).await?;
-        if req.payload.decision == AuthDecision::Deny {
-            return Ok(Responses::new(EnrollmentDecisionResponse {
-                redirect_to: callback_url(&enrollment, None, true),
-                status: DecisionStatus::Denied,
-            }));
-        }
-        let code = enrollment_code(&state, &enrollment.id);
-        let hash = enrollment_code_hash(&code);
-        if state
-            .depot
-            .enrollment_session_authorize(&enrollment.id, hash, &browser.email, Timestamp::now())
-            .await
-            .map_err(internal)?
-            .is_none()
-        {
-            return Err(conflict(
-                "session-handled",
-                "this enrollment session can no longer be approved",
-            ));
-        }
-        Ok(Responses::new(EnrollmentDecisionResponse {
-            redirect_to: callback_url(&enrollment, Some(&code), false),
-            status: DecisionStatus::Approved,
-        }))
+});
+bare_route!(decide => DECIDE_ENROLL, Enroll, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    let browser = browser_session(&state, &headers).await?;
+    let enrollment = load_session(&state, &req.path.session).await?;
+    if req.payload.decision == AuthDecision::Deny {
+        return Ok(Responses::new(EnrollmentDecisionResponse {
+            redirect_to: callback_url(&enrollment, None, true),
+            status: DecisionStatus::Denied,
+        }));
+    }
+    let code = enrollment_code(&state, &enrollment.id);
+    let hash = enrollment_code_hash(&code);
+    if state
+        .depot
+        .enrollment_session_authorize(&enrollment.id, hash, &browser.email, Timestamp::now())
+        .await
+        .db()?
+        .is_none()
+    {
+        return Err(conflict(
+            "session-handled",
+            "this enrollment session can no longer be approved",
+        ));
+    }
+    Ok(Responses::new(EnrollmentDecisionResponse {
+        redirect_to: callback_url(&enrollment, Some(&code), false),
+        status: DecisionStatus::Approved,
     }))
-}
+});

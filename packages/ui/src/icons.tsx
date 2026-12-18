@@ -3,8 +3,7 @@ import { cn } from "./lib/cn";
 type SvgProps = JSX.SvgSVGAttributes<SVGSVGElement>;
 function Icon(props: SvgProps & { children: JSX.Element }) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
-      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class={cn("size-4", props.class)} {...props} />
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class={cn("size-4", props.class)} {...props} />
   );
 }
 export function X(props: SvgProps) { return <Icon {...props}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>; }

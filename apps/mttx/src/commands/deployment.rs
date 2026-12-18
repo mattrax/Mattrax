@@ -1,11 +1,6 @@
-use super::{Action, Command, action, block_on, command, no_args, parse, with_tenant};
-use crate::error::{Error, Reported, Usage};
-use crate::prompt;
-use lexopt::prelude::*;
-use mttx_client::config as config_file;
+use super::*;
 use mttx_client::deployment;
-use mttx_client::{CLOUD_URL, Client};
-use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion, TenantId};
+use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion};
 use std::env;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -14,38 +9,15 @@ pub const COMMAND: Command = command(
     "Stage, inspect, approve and export deployments",
     &[CREATE, LIST, LS, GET, APPROVE, PROMOTE, EXPORT],
 );
-const CREATE: Action = action(
-    "create",
-    "Resolve, validate and stage a new deployment",
-    "mttx deployment create [-m <message>] [--jobs <n>]",
-    create,
-);
-const LIST: Action = action("list", "List deployments", "mttx deployment list", list);
-const LS: Action = action("ls", "List deployments", "mttx deployment ls", list);
-const GET: Action = action(
-    "get",
-    "Show one deployment",
-    "mttx deployment get <version>",
-    get,
-);
-const APPROVE: Action = action(
-    "approve",
-    "Approve a pending deployment and make it active",
-    "mttx deployment approve [version] [--force] [--yes]",
-    approve,
-);
-const PROMOTE: Action = action(
-    "promote",
-    "Promote an approved deployment to active",
-    "mttx deployment promote <version>",
-    promote,
-);
-const EXPORT: Action = action(
-    "export",
-    "Download a deployment's configuration to a directory",
-    "mttx deployment export [--tenant <id>] <version> <dir>",
-    export,
-);
+actions! {
+    CREATE = ("create", "Resolve, validate and stage a new deployment", "mttx deployment create [-m <message>] [--jobs <n>]", create),
+    LIST = ("list", "List deployments", "mttx deployment list", list),
+    LS = ("ls", "List deployments", "mttx deployment ls", list),
+    GET = ("get", "Show one deployment", "mttx deployment get <version>", get),
+    APPROVE = ("approve", "Approve a pending deployment and make it active", "mttx deployment approve [version] [--force] [--yes]", approve),
+    PROMOTE = ("promote", "Promote an approved deployment to active", "mttx deployment promote <version>", promote),
+    EXPORT = ("export", "Download a deployment's configuration to a directory", "mttx deployment export [--tenant <id>] <version> <dir>", export),
+}
 fn default_jobs(value: Option<usize>) -> usize {
     value
         .or_else(|| {
@@ -56,65 +28,49 @@ fn default_jobs(value: Option<usize>) -> usize {
         .unwrap_or(8)
         .clamp(1, 64)
 }
-fn parse_jobs(value: &str) -> Result<usize, Error> {
+fn parse_jobs(value: &str) -> Result<usize> {
     value
         .parse::<usize>()
         .map_err(|error| Usage::new(format!("invalid --jobs value: {error}")).into())
+}
+fn client_error(error: mttx_client::Error) -> Error {
+    match error {
+        mttx_client::Error::Config(diagnostics) => Reported(diagnostics.render()).into(),
+        other => other.into(),
+    }
 }
 fn print_warnings(warnings: &[mttx_domain::Issue]) {
     for warning in warnings {
         eprintln!("warning: [{}] {}", warning.code, warning.message);
     }
 }
-fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn create(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         message: Option<String>,
         jobs: Option<usize>,
     }
-    let Some(args) = parse::<Args>(parser, action, |_o: &mut Args, arg| match arg {
-        Short('m') | Long("message") => Ok(Some(|o: &mut Args, v: String| {
-            o.message = Some(v);
-            Ok(())
-        })),
-        Long("jobs") => Ok(Some(|o: &mut Args, v: String| {
-            o.jobs = Some(parse_jobs(&v)?);
-            Ok(())
-        })),
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[
+        option(Some('m'), "message", |o, v| Ok(o.message = Some(v))),
+        option(None, "jobs", |o, v| Ok(o.jobs = Some(parse_jobs(&v)?))),
+    ];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     let jobs = default_jobs(args.jobs);
     let path = config_file::load_path().map_err(crate::error::msg)?;
-    let resolved =
-        mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
-    if !resolved.warnings.is_empty() {
-        eprintln!(
-            "{}",
-            mttx_config::Diagnostics::from_parts(
-                resolved.warnings.clone(),
-                resolved.sources.clone()
-            )
-            .render()
-        );
-    }
+    let resolved = resolve_config(&path)?;
+    print_config_warnings(&resolved);
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
         format!(
             "{} does not set `tenant.id`; run `mttx init` or add it",
             path.display()
         )
     })?;
-    let server = resolved
-        .config
-        .tenant
-        .server
-        .clone()
-        .unwrap_or_else(|| CLOUD_URL.to_owned());
+    let server = server_url(&resolved);
     block_on(async {
         let mut client = Client::new(&server)?;
-        if super::apple::uses_apple(&resolved.config)
+        if apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
             for warning in status.warnings {
@@ -123,23 +79,23 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
         let deployment = deployment::create(&mut client, &tenant, &resolved, args.message, jobs)
             .await
-            .map_err(crate::error::client)?;
+            .map_err(client_error)?;
         println!(
             "Created deployment v{} (pending approval)",
             deployment.version
         );
         if !deployment.warnings.is_empty() {
             print_warnings(&deployment.warnings);
+            let version = deployment.version;
             println!(
-                "This deployment has warnings. Approve it with `mttx deployment approve {} --force` to acknowledge them.",
-                deployment.version
+                "This deployment has warnings. Approve it with `mttx deployment approve {version} --force` to acknowledge them."
             );
         }
         Ok(())
     })
 }
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    if !no_args(parser, action)? {
+fn list(mut cli: Cli<'_>) -> Result<()> {
+    if !cli.no_args()? {
         return Ok(());
     }
     with_tenant(async |client, tenant| {
@@ -159,36 +115,27 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 DeploymentStatus::Pending => "pending",
                 DeploymentStatus::Approved => "approved",
             };
+            let flagged = if at.active { "*" } else { "" };
+            let message = at.message.unwrap_or_default();
             println!(
-                "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
-                at.version,
-                status,
-                if at.active { "*" } else { "" },
-                at.created_at,
-                at.created_by,
-                at.message.unwrap_or_default()
+                "{:<8} {status:<10} {flagged:<8} {:<20} {:<24} {message}",
+                at.version, at.created_at, at.created_by
             );
         }
         Ok(())
     })
 }
-fn parse_version_version(arg: Option<String>, missing: &str) -> Result<DeploymentVersion, Error> {
+fn parse_version_version(arg: Option<String>, missing: &str) -> Result<DeploymentVersion> {
     let text = arg.ok_or_else(|| Usage::new(missing))?;
     DeploymentVersion::from_str(&text).map_err(|error| error.to_string().into())
 }
-fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn get(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         version: Option<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Value(value) => {
-            o.version = Some(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let positional = |o: &mut Args, v: String| Ok(o.version = Some(v));
+    let Some(args) = cli.args(&[], Some(positional))? else {
         return Ok(());
     };
     let version = parse_version_version(args.version, "a deployment version is required")?;
@@ -199,39 +146,30 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
 }
 fn print_detail(detail: &DeploymentDetail) {
     let deployment = &detail.deployment;
+    let status = match deployment.status {
+        DeploymentStatus::Pending => "pending",
+        DeploymentStatus::Approved => "approved",
+    };
+    let active = if deployment.active { "yes" } else { "no" };
+    let base = deployment
+        .base
+        .map(|version| version.to_string())
+        .unwrap_or_else(|| "none".to_owned());
     println!("Version:    {}", deployment.version);
-    println!(
-        "Status:     {}",
-        match deployment.status {
-            DeploymentStatus::Pending => "pending",
-            DeploymentStatus::Approved => "approved",
-        }
-    );
-    println!(
-        "Active:     {}",
-        if deployment.active { "yes" } else { "no" }
-    );
-    println!(
-        "Base:       {}",
-        deployment
-            .base
-            .map(|version| version.to_string())
-            .unwrap_or_else(|| "none".to_owned())
-    );
+    println!("Status:     {status}");
+    println!("Active:     {active}");
+    println!("Base:       {base}");
     println!(
         "Created:    {} by {}",
         deployment.created_at, deployment.created_by
     );
     if let Some(approved_at) = deployment.approved_at {
-        println!(
-            "Approved:   {} by {}",
-            approved_at,
-            deployment
-                .approved_by
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "unknown".to_owned())
-        );
+        let by = deployment
+            .approved_by
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".to_owned());
+        println!("Approved:   {approved_at} by {by}");
     }
     if let Some(message) = &deployment.message {
         println!("Message:    {message}");
@@ -251,29 +189,19 @@ fn print_detail(detail: &DeploymentDetail) {
         println!("  {}  {} bytes", file.sha256, file.size);
     }
 }
-fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn approve(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         version: Option<String>,
         force: bool,
         yes: bool,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Long("force") => {
-            o.force = true;
-            Ok(None)
-        }
-        Short('y') | Long("yes") => {
-            o.yes = true;
-            Ok(None)
-        }
-        Value(value) => {
-            o.version = Some(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[
+        flag(None, "force", |o| o.force = true),
+        flag(Some('y'), "yes", |o| o.yes = true),
+    ];
+    let positional = |o: &mut Args, value: String| Ok(o.version = Some(value));
+    let Some(args) = cli.args(options, Some(positional))? else {
         return Ok(());
     };
     let version = args
@@ -308,7 +236,7 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                     "deployment v{version} has warnings; approve with `--force` to acknowledge them"
                 )));
             }
-            Err(error) => return Err(crate::error::client(error)),
+            Err(error) => return Err(client_error(error)),
         };
         println!("Approved deployment v{}", deployment.version);
         if !deployment.warnings.is_empty() {
@@ -317,19 +245,13 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
         Ok(())
     })
 }
-fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn promote(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         version: Option<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Value(value) => {
-            o.version = Some(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let positional = |o: &mut Args, v: String| Ok(o.version = Some(v));
+    let Some(args) = cli.args(&[], Some(positional))? else {
         return Ok(());
     };
     let version = parse_version_version(args.version, "a deployment version is required")?;
@@ -339,29 +261,23 @@ fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
         Ok(())
     })
 }
-fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn export(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         tenant: Option<TenantId>,
         jobs: Option<usize>,
         positionals: Vec<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Long("tenant") => Ok(Some(|o: &mut Args, v: String| {
-            o.tenant = Some(super::parse_tenant(&v)?);
-            Ok(())
-        })),
-        Long("jobs") => Ok(Some(|o: &mut Args, v: String| {
-            o.jobs = Some(parse_jobs(&v)?);
-            Ok(())
-        })),
-        Value(value) => {
-            o.positionals.push(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[
+        option(
+            None,
+            "tenant",
+            |o, v| Ok(o.tenant = Some(parse_tenant(&v)?)),
+        ),
+        option(None, "jobs", |o, v| Ok(o.jobs = Some(parse_jobs(&v)?))),
+    ];
+    let positional = |o: &mut Args, v: String| Ok(o.positionals.push(v));
+    let Some(args) = cli.args(options, Some(positional))? else {
         return Ok(());
     };
     if args.positionals.len() != 2 {

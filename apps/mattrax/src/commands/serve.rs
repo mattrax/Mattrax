@@ -1,4 +1,4 @@
-use super::{Command, env_value, print_command_help};
+use super::{Command, env_value, option_value, print_command_help};
 use crate::error::{Error, Usage};
 use lexopt::prelude::*;
 use mttx_api_backend::{
@@ -50,15 +50,14 @@ impl ServerLayer for SecurityHeaders {
             headers.entry(http::header::CONTENT_SECURITY_POLICY).or_insert_with(|| {
                 http::HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
             });
-            let auth_path = path.starts_with("/auth")
-                || path.starts_with("/oauth")
-                || path == "/enroll"
-                || path.starts_with("/enroll/");
-            if auth_path && !headers.contains_key(http::header::CACHE_CONTROL) {
-                headers.insert(
-                    http::header::CACHE_CONTROL,
-                    http::HeaderValue::from_static("no-store"),
-                );
+            let auth_path = path == "/enroll"
+                || ["/auth", "/oauth", "/enroll/"]
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix));
+            if auth_path {
+                headers
+                    .entry(http::header::CACHE_CONTROL)
+                    .or_insert_with(|| http::HeaderValue::from_static("no-store"));
             }
             response
         })
@@ -71,12 +70,11 @@ fn static_assets() -> StaticAssets {
         .exclude_prefix("/mdm")
 }
 fn root() -> ErasedEndpoint {
+    let response = Response::<status::Code<302>, ()>::new()
+        .header("location", "/login")
+        .no_content();
     Endpoint::<Input, Response<status::Code<302>, ()>>::get("getRoot", "/")
-        .responses(
-            Response::<status::Code<302>, ()>::new()
-                .header("location", "/login")
-                .no_content(),
-        )
+        .responses(response)
         .handle(|_request| async { Ok(Responses::new(())) })
 }
 fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
@@ -86,11 +84,10 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
             let state = Arc::clone(&state);
             async move {
                 let query = request.raw().uri.query().unwrap_or("");
-                let mut domain = None;
-                for pair in query.split('&') {
+                let domain = query.split('&').find_map(|pair| {
                     let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                    if key == "domain" { domain = Some(value.replace("%40", "@")); }
-                }
+                    (key == "domain").then(|| value.replace("%40", "@"))
+                });
                 let raw_response = |status: StatusCode, content_type: &str, body: String| {
                     let response = http::Response::builder().status(status).header(http::header::CONTENT_TYPE, content_type)
                         .body(Body::from(body)).unwrap_or_else(|_| http::Response::new(Body::empty()));
@@ -102,7 +99,7 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
                 };
                 match android_admin::discovery_document_for(&state, &domain).await {
                     Ok(document) => raw_response(StatusCode::OK, "application/json",
-                        String::from_utf8_lossy(&serde_json::to_vec(&document).unwrap_or_default()).into_owned()),
+                        serde_json::to_string(&document).unwrap_or_default()),
                     Err(_) => raw_response(StatusCode::NOT_FOUND, "application/problem+json",
                         serde_json::json!({"code":"tenant-not-found","detail":"no tenant is configured for this domain"}).to_string()),
                 }
@@ -133,21 +130,14 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 return Ok(());
             }
             Long("data-dir") => {
-                let value = parser.value()?.string()?;
-                if value.trim().is_empty() {
-                    return Err(Usage::new("--data-dir needs a path, e.g. './data'").into());
-                }
+                let value = option_value(parser, "--data-dir needs a path, e.g. './data'")?;
                 data_dir_arg = Some(PathBuf::from(value));
             }
             Long("listen") => {
-                let value = parser.value()?.string()?;
-                if value.trim().is_empty() {
-                    return Err(Usage::new(
-                        "--listen needs an address and port, e.g. '0.0.0.0:9005'",
-                    )
-                    .into());
-                }
-                listen = Some(value);
+                listen = Some(option_value(
+                    parser,
+                    "--listen needs an address and port, e.g. '0.0.0.0:9005'",
+                )?);
             }
             Value(value) => {
                 let value = value.into_string().map_err(|value| {
@@ -182,17 +172,17 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .build()
         .map_err(|error| format!("could not start the async runtime: {error}"))?
         .block_on(async {
-            let storage: Arc<dyn Storage> = match storage_backend(&storage_url)? {
-                StorageBackend::S3 => Arc::new(mttx_storage_s3::S3Storage::from_url(&storage_url)?),
-                StorageBackend::Fs => Arc::new(mttx_storage_fs::FsStorage::from_url(&storage_url)?),
+            let scheme = storage_url.split_once(':').map(|(s, _)| s).unwrap_or("");
+            let storage: Arc<dyn Storage> = match scheme {
+                "s3" | "http" | "https" => Arc::new(mttx_storage_s3::S3Storage::from_url(&storage_url)?),
+                "fs" | "file" => Arc::new(mttx_storage_fs::FsStorage::from_url(&storage_url)?),
+                _ => return Err(format!("MATTRAX_STORAGE_URL must start with s3:, http:, https:, fs: or file:, found scheme '{scheme}'").into()),
             };
-            let depot: Arc<dyn Depot> = match depot_backend(&database_url)? {
-                DepotBackend::Sqlite => {
-                    Arc::new(mttx_depot_sqlite::SqliteDepot::connect(&database_url).await?)
-                }
-                DepotBackend::Mysql => {
-                    Arc::new(mttx_depot_mysql::MysqlDepot::connect(&database_url).await?)
-                }
+            let scheme = database_url.split_once(':').map(|(s, _)| s).unwrap_or("");
+            let depot: Arc<dyn Depot> = match scheme {
+                "sqlite" => Arc::new(mttx_depot_sqlite::SqliteDepot::connect(&database_url).await?),
+                "mysql" => Arc::new(mttx_depot_mysql::MysqlDepot::connect(&database_url).await?),
+                _ => return Err(format!("MATTRAX_DATABASE_URL must start with sqlite: or mysql:, found scheme '{scheme}'").into()),
             };
             let state = ApiState::from_env(storage, depot, &data_dir)
                 .map_err(|error| format!("server configuration error: {error}"))?;
@@ -212,33 +202,6 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         })?;
     drop(telemetry);
     Ok(())
-}
-enum StorageBackend {
-    S3,
-    Fs,
-}
-fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
-    match scheme {
-        "s3" | "http" | "https" => Ok(StorageBackend::S3),
-        "fs" | "file" => Ok(StorageBackend::Fs),
-        _ => Err(format!("MATTRAX_STORAGE_URL must start with s3:, http:, https:, fs: or file:, found scheme '{scheme}'").into()),
-    }
-}
-enum DepotBackend {
-    Sqlite,
-    Mysql,
-}
-fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
-    match scheme {
-        "sqlite" => Ok(DepotBackend::Sqlite),
-        "mysql" => Ok(DepotBackend::Mysql),
-        _ => Err(format!(
-            "MATTRAX_DATABASE_URL must start with sqlite: or mysql:, found scheme '{scheme}'"
-        )
-        .into()),
-    }
 }
 async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     state

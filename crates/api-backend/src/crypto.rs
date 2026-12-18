@@ -1,5 +1,7 @@
 //! Secret encryption, key derivation and bearer token helpers.
 
+use crate::http_util::MapToString as _;
+use crate::http_util::impl_string_enum;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -265,6 +267,17 @@ impl SecretCrypto {
             .map_err(|_| CryptoError::Decrypt)
     }
 
+    /// Encrypt a UTF-8 string under a purpose string.
+    pub fn encrypt_string(&self, purpose: &str, plaintext: &str) -> Result<String, CryptoError> {
+        self.encrypt_bytes(purpose, plaintext.as_bytes())
+    }
+
+    /// Decrypt a UTF-8 string produced by [`Self::encrypt_string`].
+    pub fn decrypt_string(&self, purpose: &str, encoded: &str) -> Result<String, CryptoError> {
+        String::from_utf8(self.decrypt_bytes(purpose, encoded)?)
+            .map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
+    }
+
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
         let mut mac = self.mac(b"mattrax login code v1");
@@ -281,9 +294,7 @@ impl SecretCrypto {
 
     /// Decode unpadded URL-safe base64.
     pub fn base64url_decode(value: &str) -> Result<Vec<u8>, String> {
-        URL_SAFE_NO_PAD
-            .decode(value)
-            .map_err(|error| error.to_string())
+        URL_SAFE_NO_PAD.decode(value).string()
     }
 
     /// Sign arbitrary bytes with an HMAC key derived for `purpose`.
@@ -329,13 +340,11 @@ pub async fn store_encrypted(
     purpose: &str,
     pem: &str,
 ) -> Result<(), String> {
-    let encrypted = crypto
-        .encrypt_bytes(purpose, pem.as_bytes())
-        .map_err(|error| error.to_string())?;
+    let encrypted = crypto.encrypt_string(purpose, pem).string()?;
     storage
         .put(storage_key, encrypted.as_bytes())
         .await
-        .map_err(|error| error.to_string())
+        .string()
 }
 
 /// Load and decrypt a PEM key blob stored by [`store_encrypted`].
@@ -346,17 +355,11 @@ pub async fn load_encrypted(
     purpose: &str,
     label: &str,
 ) -> Result<String, String> {
-    let Some(bytes) = storage
-        .get(storage_key)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let Some(bytes) = storage.get(storage_key).await.string()? else {
         return Err(format!("{label} key blob '{storage_key}' is missing"));
     };
     let encoded = String::from_utf8(bytes).map_err(|_| format!("{label} key blob is not UTF-8"))?;
-    let pem = crypto
-        .decrypt_bytes(purpose, &encoded)
-        .map_err(|error| error.to_string())?;
+    let pem = crypto.decrypt_bytes(purpose, &encoded).string()?;
     String::from_utf8(pem).map_err(|_| format!("{label} key is not UTF-8"))
 }
 
@@ -375,32 +378,11 @@ pub enum TokenPrefix {
     Refresh,
 }
 
-impl TokenPrefix {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Access => "at",
-            Self::Refresh => "rt",
-        }
-    }
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "at" => Some(Self::Access),
-            "rt" => Some(Self::Refresh),
-            _ => None,
-        }
-    }
-}
+impl_string_enum!(TokenPrefix { Access => "at", Refresh => "rt" });
 
 /// Fill a fixed-size buffer with random bytes.
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
-}
-
-/// Generate a random byte vector of the requested length.
-pub fn random_vec(len: usize) -> Vec<u8> {
-    let mut bytes = vec![0u8; len];
     rand::rng().fill_bytes(&mut bytes);
     bytes
 }
@@ -446,16 +428,6 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
             usize::from(a.get(index).copied().unwrap_or(0) ^ b.get(index).copied().unwrap_or(0));
     }
     diff == 0
-}
-
-/// Standard base64 encoding for API field values that need it.
-pub fn encode_standard(bytes: &[u8]) -> String {
-    STANDARD.encode(bytes)
-}
-
-/// Generate a random 32-byte key (used in tests and tooling).
-pub fn random_key() -> [u8; KEY_LEN] {
-    random_bytes()
 }
 
 fn random_nonce() -> XNonce {

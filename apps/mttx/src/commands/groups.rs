@@ -1,24 +1,12 @@
-use super::{Action, Command, action, command, stub};
+use super::*;
 pub const COMMAND: Command = command(
     "groups",
     "Group metadata and membership",
     &[LIST, GET, CREATE, APPLY],
 );
-const LIST: Action = action("list", "List groups", "mttx groups list", |p, a| {
-    stub(p, a, "groups list")
-});
-const GET: Action = action("get", "Show one group", "mttx groups get <id>", |p, a| {
-    stub(p, a, "groups get")
-});
-const CREATE: Action = action(
-    "create",
-    "Create a group",
-    "mttx groups create <name>",
-    |p, a| stub(p, a, "groups create"),
-);
-const APPLY: Action = action(
-    "apply",
-    "Apply group metadata and membership",
-    "mttx groups apply [--dry-run] <file>",
-    |p, a| stub(p, a, "groups apply"),
-);
+actions! {
+    LIST = ("list", "List groups", "mttx groups list", |cli| cli.stub("groups list")),
+    GET = ("get", "Show one group", "mttx groups get <id>", |cli| cli.stub("groups get")),
+    CREATE = ("create", "Create a group", "mttx groups create <name>", |cli| cli.stub("groups create")),
+    APPLY = ("apply", "Apply group metadata and membership", "mttx groups apply [--dry-run] <file>", |cli| cli.stub("groups apply")),
+}

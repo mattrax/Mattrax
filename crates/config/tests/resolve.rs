@@ -4,8 +4,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, Diagnostics, Resolved, Text, resolve};
+use apple_dm_policy::{ApplePolicyKind, Os};
+use mttx_config::{
+    AndroidEnrollmentMode, Asset, AssetFile, Diagnostics, PolicyEntry, Resolved, Text, resolve,
+};
 use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
+use serde_json::{Value, to_value};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -57,15 +61,12 @@ fn fail(dir: &TempDir, name: &str, contents: &str) -> Diagnostics {
     resolve(&dir.write(name, contents)).expect_err("config should fail")
 }
 
-fn codes(diagnostics: &Diagnostics) -> Vec<&'static str> {
-    diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.code)
-        .collect()
+fn codes(diag: &Diagnostics) -> Vec<&'static str> {
+    diag.iter().map(|diagnostic| diagnostic.code).collect()
 }
 
-fn has(diagnostics: &Diagnostics, code: &str) -> bool {
-    diagnostics.iter().any(|diagnostic| diagnostic.code == code)
+fn has(diag: &Diagnostics, code: &str) -> bool {
+    diag.iter().any(|diagnostic| diagnostic.code == code)
 }
 
 fn secret_info(name: &str, latest_version: u32, deleted: bool) -> SecretInfo {
@@ -87,7 +88,7 @@ fn yaml_tags_and_files_resolve() {
     let dir = TempDir::new();
     dir.write("logo.bin", [0u8, 1, 2, 255]);
     dir.write("support-name.txt", "Acme Support\n");
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         r#"tenant:
@@ -107,67 +108,49 @@ accounts:
     name: Admin
 "#,
     );
-    assert_eq!(resolved.config.tenant.name, "Acme");
-    let icon = resolved
+    assert_eq!(res.config.tenant.name, "Acme");
+    let ic = res
         .config
         .tenant
         .icon
         .as_ref()
         .expect("icon should resolve");
+    assert_eq!(ic.file.sha256.clone(), Sha256::from_bytes(&[0, 1, 2, 255]));
+    assert_eq!(ic.file.size, 4);
+    assert_eq!(ic.file.name.as_str(), "logo.bin");
+    assert_eq!(res.assets, vec![ic.file.clone()]);
     assert_eq!(
-        (
-            icon.file.sha256.clone(),
-            icon.file.size,
-            icon.file.name.as_str()
-        ),
-        (Sha256::from_bytes(&[0, 1, 2, 255]), 4, "logo.bin")
-    );
-    assert_eq!(resolved.assets, vec![icon.file.clone()]);
-    assert_eq!(
-        resolved
-            .config
+        res.config
             .tenant
             .domain
             .as_ref()
             .and_then(Text::secret_name),
         Some(&secret("acme-domain"))
     );
-    let support = resolved
+    let sup = res
         .config
         .tenant
         .support
         .as_ref()
         .expect("support should resolve");
-    assert_eq!(support.name.as_plain(), Some("Acme Support\n"));
-    assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
-    let ci = resolved
-        .config
-        .tenant
-        .ci
-        .as_ref()
-        .expect("ci should resolve");
-    assert_eq!(
-        (
-            ci.github[0].repository.as_str(),
-            ci.github[0].git_ref.as_deref(),
-            ci.github[0].environment.as_deref()
-        ),
-        ("acme/mdm", Some("refs/heads/main"), Some("production"))
-    );
+    assert_eq!(sup.name.as_plain(), Some("Acme Support\n"));
+    assert_eq!(sup.email.secret_name(), Some(&secret("support-email")));
+    let ci = res.config.tenant.ci.as_ref().expect("ci should resolve");
+    assert_eq!(ci.github[0].repository.as_str(), "acme/mdm");
+    assert_eq!(ci.github[0].git_ref.as_deref(), Some("refs/heads/main"));
+    assert_eq!(ci.github[0].environment.as_deref(), Some("production"));
     assert_eq!(ci.github.len(), 1);
-    assert_eq!(resolved.config.accounts.len(), 1);
+    assert_eq!(res.config.accounts.len(), 1);
+    let r0 = res.config.accounts[0].email.secret_name();
+    assert_eq!(r0, Some(&secret("admin-email")));
     assert_eq!(
-        resolved.config.accounts[0].email.secret_name(),
-        Some(&secret("admin-email"))
-    );
-    assert_eq!(
-        resolved.config.accounts[0]
+        res.config.accounts[0]
             .name
             .as_ref()
             .and_then(Text::as_plain),
         Some("Admin")
     );
-    let names: Vec<_> = resolved
+    let names: Vec<_> = res
         .secret_refs
         .iter()
         .map(|site| site.name().clone())
@@ -180,10 +163,10 @@ accounts:
             secret("admin-email")
         ]
     );
-    assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
-    assert_eq!(resolved.sources.len(), 1);
+    assert!(res.secret_refs.iter().all(|site| site.version() == 1));
+    assert_eq!(res.sources.len(), 1);
 
-    let missing = resolved.check_secrets(&[secret_info("support-email", 1, false)]);
+    let missing = res.check_secrets(&[secret_info("support-email", 1, false)]);
     assert_eq!(missing.len(), 2);
     assert!(missing.iter().all(|d| d.code == "missing-secret"));
     let rendered = missing.render();
@@ -196,7 +179,7 @@ fn json_tags_resolve() {
     let dir = TempDir::new();
     dir.write("logo.bin", [9u8, 8, 7]);
     dir.write("support.txt", "Support team");
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.json",
         r#"{
@@ -214,41 +197,35 @@ fn json_tags_resolve() {
   ]
 }"#,
     );
-    let icon = resolved.config.tenant.icon.as_ref().expect("icon");
+    let ic = res.config.tenant.icon.as_ref().expect("icon");
+    assert_eq!(ic.file.sha256.clone(), Sha256::from_bytes(&[9, 8, 7]));
+    assert_eq!(ic.file.size, 3);
+    assert_eq!(ic.file.name.as_str(), "logo.bin");
     assert_eq!(
-        (
-            icon.file.sha256.clone(),
-            icon.file.size,
-            icon.file.name.as_str()
-        ),
-        (Sha256::from_bytes(&[9, 8, 7]), 3, "logo.bin")
-    );
-    assert_eq!(
-        resolved
-            .config
+        res.config
             .tenant
             .domain
             .as_ref()
             .and_then(Text::secret_name),
         Some(&secret("acme-domain"))
     );
-    let support = resolved.config.tenant.support.as_ref().expect("support");
-    assert_eq!(support.name.as_plain(), Some("Support team"));
-    assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
-    assert_eq!(resolved.secret_refs.len(), 3);
+    let sup = res.config.tenant.support.as_ref().expect("support");
+    assert_eq!(sup.name.as_plain(), Some("Support team"));
+    assert_eq!(sup.email.secret_name(), Some(&secret("support-email")));
+    assert_eq!(res.secret_refs.len(), 3);
 
-    let value = serde_json::to_value(&resolved.config).expect("serialize config");
-    assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
-    assert_eq!(value["tenant"]["domain"]["$secret"], "acme-domain");
-    assert_eq!(value["tenant"]["domain"]["version"], 1);
+    let val = to_value(&res.config).expect("serialize config");
+    assert_eq!(val["tenant"]["icon"]["$file"]["name"], "logo.bin");
+    assert_eq!(val["tenant"]["domain"]["$secret"], "acme-domain");
+    assert_eq!(val["tenant"]["domain"]["version"], 1);
     let asset: Asset =
-        serde_json::from_value(value["tenant"]["icon"].clone()).expect("asset roundtrip");
+        serde_json::from_value(val["tenant"]["icon"].clone()).expect("asset roundtrip");
     assert_eq!(
         asset.file,
         AssetFile {
             sha256: Sha256::from_bytes(&[9, 8, 7]),
             size: 3,
-            name: "logo.bin".to_owned()
+            name: "logo.bin".into()
         }
     );
 }
@@ -267,7 +244,7 @@ accounts:
   - email: admin@example.com
 "#,
     );
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         r#"extends: ./base.yaml
@@ -276,26 +253,19 @@ tenant:
   domain: example.com
 "#,
     );
-    assert_eq!(resolved.config.tenant.name, "Acme");
+    assert_eq!(res.config.tenant.name, "Acme");
     assert_eq!(
-        resolved.config.tenant.id,
+        res.config.tenant.id,
         Some(TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("valid id"))
     );
     assert_eq!(
-        resolved
-            .config
-            .tenant
-            .domain
-            .as_ref()
-            .and_then(Text::as_plain),
+        res.config.tenant.domain.as_ref().and_then(Text::as_plain),
         Some("example.com")
     );
-    assert_eq!(
-        (resolved.config.accounts.len(), resolved.sources.len()),
-        (1, 2)
-    );
+    assert_eq!(res.config.accounts.len(), 1);
+    assert_eq!(res.sources.len(), 2);
 
-    let diagnostics = fail(
+    let diag = fail(
         &dir,
         "conflict.yaml",
         r#"extends:
@@ -304,19 +274,19 @@ tenant:
   name: Other
 "#,
     );
-    let conflict = diagnostics
+    let conflict = diag
         .iter()
         .find(|d| d.code == "extends-conflict")
         .expect("extends-conflict diagnostic");
     assert_eq!(conflict.secondary.len(), 1);
     assert_eq!(conflict.secondary[0].label, "previously defined here");
-    let rendered = diagnostics.render();
+    let rendered = diag.render();
     assert!(
         rendered.contains("extends-conflict")
             && rendered.contains("base.yaml")
             && rendered.contains("conflict.yaml")
     );
-    let diagnostics = fail(
+    let diag = fail(
         &dir,
         "array-conflict.yaml",
         r#"extends: ./base.yaml
@@ -324,7 +294,7 @@ accounts:
   - email: other@example.com
 "#,
     );
-    assert!(has(&diagnostics, "extends-conflict"));
+    assert!(has(&diag, "extends-conflict"));
 }
 
 #[test]
@@ -336,22 +306,17 @@ fn extends_diamond_loads_shared_file_once() {
         "extends: ./shared.yaml\ntenant:\n  domain: example.com\n",
     );
     dir.write("right.yaml", "extends: ./shared.yaml\ntenant:\n  support:\n    name: Support\n    email: support@example.com\n");
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         "extends:\n  - ./left.yaml\n  - ./right.yaml\n",
     );
-    assert_eq!(resolved.config.tenant.name, "Acme");
+    assert_eq!(res.config.tenant.name, "Acme");
     assert_eq!(
-        resolved
-            .config
-            .tenant
-            .domain
-            .as_ref()
-            .and_then(Text::as_plain),
+        res.config.tenant.domain.as_ref().and_then(Text::as_plain),
         Some("example.com")
     );
-    assert_eq!(resolved.sources.len(), 4);
+    assert_eq!(res.sources.len(), 4);
 }
 
 #[test]
@@ -364,7 +329,7 @@ fn tags_schema_and_document_shape_are_validated() {
     let reserved = fail(
         &dir,
         "reserved.json",
-        r#"{"tenant": {"name": "Acme", "domain": {"$mystery": "value"}}}"#,
+        r#"{"tenant": {"name": "Acme", "domain": {"$mystery": "val"}}}"#,
     );
     assert!(has(&reserved, "reserved-key"));
     let rendered = reserved.render();
@@ -440,7 +405,7 @@ fn tags_schema_and_document_shape_are_validated() {
 #[test]
 fn file_diagnostics_report_code_file_and_line() {
     let dir = TempDir::new();
-    let diagnostics = fail(
+    let diag = fail(
         &dir,
         "missing.yaml",
         r#"tenant:
@@ -448,12 +413,12 @@ fn file_diagnostics_report_code_file_and_line() {
   icon: !File ./missing.png
 "#,
     );
-    let missing = diagnostics
+    let missing = diag
         .iter()
         .find(|d| d.code == "missing-file")
         .expect("missing-file diagnostic");
     assert_eq!(missing.primary.start.line, 3);
-    let rendered = diagnostics.render();
+    let rendered = diag.render();
     assert!(
         rendered.contains("missing-file")
             && rendered.contains("missing.yaml")
@@ -495,9 +460,9 @@ fn extends_problems_point_at_the_extends_entry() {
     let dir = TempDir::new();
     dir.write("a.yaml", "extends: ./b.yaml\n");
     dir.write("b.yaml", "extends: ./a.yaml\n");
-    let diagnostics = resolve(&dir.path("b.yaml")).expect_err("cycle must fail");
-    assert!(has(&diagnostics, "extends-cycle"));
-    let rendered = diagnostics.render();
+    let diag = resolve(&dir.path("b.yaml")).expect_err("cycle must fail");
+    assert!(has(&diag, "extends-cycle"));
+    let rendered = diag.render();
     assert!(
         rendered.contains("extends-cycle")
             && rendered.contains("a.yaml")
@@ -511,10 +476,8 @@ fn extends_problems_point_at_the_extends_entry() {
     );
     assert_eq!(codes(&missing), ["io"]);
     let span = &missing.diagnostics()[0].primary;
-    assert_eq!(
-        (span.file.clone(), span.start.line),
-        (dir.path("missing.yaml"), 2)
-    );
+    assert_eq!(span.file.clone(), dir.path("missing.yaml"));
+    assert_eq!(span.start.line, 2);
     assert_eq!(
         codes(&fail(
             &dir,
@@ -550,7 +513,7 @@ fn apple_policies_conditions_and_warnings() {
         r#"{"Type":"com.apple.configuration.custom","Payload":{"Enabled":true}}"#,
     );
     dir.write("policies/apple/root.pem", ROOT_PEM);
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         r#"tenant:
@@ -569,14 +532,14 @@ policies:
     kind: certificate
 "#,
     );
-    assert_eq!(resolved.config.policies.len(), 5);
-    match &resolved.config.policies[0] {
-        mttx_config::PolicyEntry::Android(policy) => {
+    assert_eq!(res.config.policies.len(), 5);
+    match &res.config.policies[0] {
+        PolicyEntry::Android(policy) => {
             assert_eq!(policy.source, "policies/hello_android.yaml")
         }
         other => panic!("expected Android policy, got {other:?}"),
     }
-    let apple: Vec<_> = resolved
+    let ap: Vec<_> = res
         .config
         .policies
         .iter()
@@ -585,28 +548,24 @@ policies:
             _ => None,
         })
         .collect();
-    assert_eq!(apple.len(), 4);
-    assert_eq!(apple[0].source, "policies/apple/wifi.mobileconfig");
-    assert_eq!(apple[0].kind, apple_dm_policy::ApplePolicyKind::Profile);
-    assert!(!apple[0].raw);
-    let conditions = apple[0].conditions.as_ref().expect("conditions");
-    assert_eq!(
-        (conditions.os, conditions.os_version.as_deref()),
-        (Some(apple_dm_policy::Os::Ios), Some(">= 17"))
-    );
-    assert!(apple[0].content.bytes.starts_with(b"<?xml"));
-    assert_eq!(
-        apple[0].content.sha256,
-        Sha256::from_bytes(&apple[0].content.bytes)
-    );
-    assert!(apple[1].raw);
-    assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
-    assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
+    assert_eq!(ap.len(), 4);
+    assert_eq!(ap[0].source, "policies/apple/wifi.mobileconfig");
+    assert_eq!(ap[0].kind, ApplePolicyKind::Profile);
+    assert!(!ap[0].raw);
+    let cond = ap[0].conditions.as_ref().expect("conditions");
+    assert_eq!(cond.os, Some(Os::Ios));
+    assert_eq!(cond.os_version.as_deref(), Some(">= 17"));
+    assert!(ap[0].content.bytes.starts_with(b"<?xml"));
+    let r2 = ap[0].content.sha256.clone();
+    assert_eq!(r2, Sha256::from_bytes(&ap[0].content.bytes));
+    assert!(ap[1].raw);
+    assert_eq!(ap[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
+    assert_eq!(ap[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
     // The unsigned non-raw profile produces a non-blocking warning.
-    assert_eq!(resolved.warnings.len(), 1);
-    assert_eq!(resolved.warnings[0].code, "unverified-profile");
+    assert_eq!(res.warnings.len(), 1);
+    assert_eq!(res.warnings[0].code, "unverified-profile");
 
-    let diagnostics = fail(
+    let diag = fail(
         &dir,
         "bad-condition.yaml",
         r#"tenant:
@@ -618,66 +577,61 @@ policies:
       version: "1"
 "#,
     );
-    assert!(has(&diagnostics, "policy-invalid-condition"));
+    assert!(has(&diag, "policy-invalid-condition"));
     assert_eq!(
-        diagnostics
-            .iter()
+        diag.iter()
             .filter(|d| d.code == "policy-invalid-condition")
             .count(),
         2
     );
 
     dir.write("policies/apple/mdm.mobileconfig", r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>PayloadType</key><string>Configuration</string><key>PayloadIdentifier</key><string>com.acme.mdm</string><key>PayloadUUID</key><string>12345678-1234-1234-1234-123456789ABE</string><key>PayloadVersion</key><integer>1</integer><key>PayloadContent</key><array><dict><key>PayloadType</key><string>com.apple.mdm</string></dict></array></dict></plist>"#);
-    let diagnostics = fail(
+    let diag = fail(
         &dir,
         "mdm.yaml",
         "tenant:\n  name: Acme\npolicies:\n  - path: policies/apple/mdm.mobileconfig\n    raw: true\n",
     );
-    assert!(has(&diagnostics, "profile-mdm-payload"));
-    let diagnostics = fail(
+    assert!(has(&diag, "profile-mdm-payload"));
+    let diag = fail(
         &dir,
         "unclassified.yaml",
         "tenant:\n  name: Acme\npolicies:\n  - policies/apple/thing.bin\n",
     );
-    assert!(has(&diagnostics, "policy-unclassified"));
+    assert!(has(&diag, "policy-unclassified"));
 }
 
 #[test]
 fn android_enrollment_config_defaults_and_overrides() {
     let dir = TempDir::new();
-    let resolved = ok(
+    let res = ok(
         &dir,
         "defaults.yaml",
         "tenant:\n  name: Acme\n  android:\n    enrollment: {}\n",
     );
-    let enrollment = resolved
+    let enrollment = res
         .config
         .tenant
         .android
         .as_ref()
         .and_then(|a| a.enrollment.as_ref())
         .expect("android enrollment");
-    assert_eq!(
-        enrollment.mode,
-        mttx_config::AndroidEnrollmentMode::DeviceOwner
-    );
+    let r3 = enrollment.mode;
+    assert_eq!(r3, AndroidEnrollmentMode::DeviceOwner);
     assert_eq!(enrollment.token_ttl_minutes, None);
-    let resolved = ok(
+    let res = ok(
         &dir,
         "explicit.yaml",
         "tenant:\n  name: Acme\n  android:\n    enrollment:\n      mode: work_profile\n      token_ttl_minutes: 30\n",
     );
-    let enrollment = resolved
+    let enrollment = res
         .config
         .tenant
         .android
         .as_ref()
         .and_then(|a| a.enrollment.as_ref())
         .expect("android enrollment");
-    assert_eq!(
-        enrollment.mode,
-        mttx_config::AndroidEnrollmentMode::WorkProfile
-    );
+    let r4 = enrollment.mode;
+    assert_eq!(r4, mttx_config::AndroidEnrollmentMode::WorkProfile);
     assert_eq!(enrollment.token_ttl_minutes, Some(30));
 }
 
@@ -690,32 +644,29 @@ fn extended_file_paths_stay_relative_and_policy_sources_are_normalised() {
         "android.yaml",
         "type: android\npayload:\n  cameraDisabled: false\n",
     );
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         "extends: shared/base.yaml\ntenant:\n  name: Acme\n",
     );
-    let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
-        panic!(
-            "expected one Android policy: {:?}",
-            resolved.config.policies
-        );
+    let [mttx_config::PolicyEntry::Android(policy)] = res.config.policies.as_slice() else {
+        panic!("expected one Android policy: {:?}", res.config.policies);
     };
     // The source stays relative to the configuration root so it is a stable identity.
     assert_eq!(policy.source, "shared/android.yaml");
     assert_eq!(
         serde_json::to_value(&policy.document).expect("policy json")["payload"]["cameraDisabled"],
-        serde_json::Value::Bool(true)
+        Value::Bool(true)
     );
 
     let dir = TempDir::new();
     dir.write("policies/android.yaml", ANDROID_POLICY);
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         "tenant:\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml\n",
     );
-    let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
+    let [mttx_config::PolicyEntry::Android(policy)] = res.config.policies.as_slice() else {
         panic!("expected one Android policy");
     };
     assert_eq!(policy.source, "policies/android.yaml");
@@ -723,15 +674,15 @@ fn extended_file_paths_stay_relative_and_policy_sources_are_normalised() {
     let dir = TempDir::new();
     dir.write("brand/logo.png", [1u8, 2, 3]);
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         "extends: brand/brand.yaml\ntenant:\n  name: Acme\n",
     );
-    let icon = resolved.config.tenant.icon.expect("icon");
-    assert_eq!(icon.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
-    assert_eq!(resolved.asset_paths.len(), 1);
-    assert!(resolved.asset_paths[0].path.ends_with("brand/logo.png"));
+    let ic = res.config.tenant.icon.expect("icon");
+    assert_eq!(ic.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
+    assert_eq!(res.asset_paths.len(), 1);
+    assert!(res.asset_paths[0].path.ends_with("brand/logo.png"));
 }
 
 #[test]
@@ -750,21 +701,21 @@ fn secret_references_must_name_a_valid_positive_version() {
         (r#"{"$secret": "domain", "version": "1"}"#, "invalid-tag"),
         (r#"{"$secret": "domain", "version": 1.5}"#, "invalid-tag"),
         (
-            r#"{"$secret": "domain", "version": 1, "value": "leak"}"#,
+            r#"{"$secret": "domain", "version": 1, "val": "leak"}"#,
             "invalid-tag",
         ),
         (r#"{"$secret": 7, "version": 1}"#, "invalid-tag"),
     ];
-    for (index, (value, code)) in cases.into_iter().enumerate() {
-        let diagnostics = fail(
+    for (index, (val, code)) in cases.into_iter().enumerate() {
+        let diag = fail(
             &dir,
             &format!("case-{index}.yaml"),
-            &format!("tenant:\n  name: Acme\n  domain: {value}\n"),
+            &format!("tenant:\n  name: Acme\n  domain: {val}\n"),
         );
         assert!(
-            codes(&diagnostics).contains(&code),
-            "{value}: expected {code}, got {:?}",
-            codes(&diagnostics)
+            codes(&diag).contains(&code),
+            "{val}: expected {code}, got {:?}",
+            codes(&diag)
         );
     }
 }
@@ -776,7 +727,7 @@ fn secret_references_are_collected_in_source_order_and_checked() {
         "base.yaml",
         "tenant:\n  support:\n    name: Help\n    email: !Secret support@3\n",
     );
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         r#"extends: ./base.yaml
@@ -793,18 +744,18 @@ tenant:
           client_secret: {"$secret": "okta-secret", "version": 1}
 "#,
     );
-    let refs: Vec<String> = resolved
+    let refs: Vec<String> = res
         .secret_refs
         .iter()
         .map(|site| format!("{}@{}", site.name(), site.version()))
         .collect();
     assert_eq!(refs, ["domain@2", "okta-secret@1", "support@3"]);
-    let support = resolved.secret_refs.last().expect("support ref");
-    assert!(support.span.file.ends_with("base.yaml"));
-    assert_eq!(support.span.start.line, 4);
+    let sup = res.secret_refs.last().expect("support ref");
+    assert!(sup.span.file.ends_with("base.yaml"));
+    assert_eq!(sup.span.start.line, 4);
 
     let dir = TempDir::new();
-    let resolved = ok(
+    let res = ok(
         &dir,
         "mattrax.yaml",
         r#"tenant:
@@ -818,16 +769,14 @@ accounts:
     name: !Secret missing@1
 "#,
     );
-    let diagnostics = resolved.check_secrets(&[
+    let diag = res.check_secrets(&[
         secret_info("current", 2, false),
         secret_info("stale", 2, false),
         secret_info("deleted", 1, true),
     ]);
-    assert_eq!(
-        codes(&diagnostics),
-        ["stale-secret", "missing-secret", "missing-secret"]
-    );
-    assert!(diagnostics.render().contains("!Secret stale@2"));
+    let r6 = codes(&diag);
+    assert_eq!(r6, ["stale-secret", "missing-secret", "missing-secret"]);
+    assert!(diag.render().contains("!Secret stale@2"));
 }
 
 #[test]
@@ -851,15 +800,15 @@ fn malformed_policy_entries_and_apns_are_reported() {
         ),
     ];
     for (index, (entry, code)) in cases.into_iter().enumerate() {
-        let diagnostics = fail(
+        let diag = fail(
             &dir,
             &format!("case-{index}.yaml"),
             &format!("tenant:\n  name: Acme\npolicies:\n  {entry}\n"),
         );
         assert!(
-            codes(&diagnostics).contains(&code),
+            codes(&diag).contains(&code),
             "{entry}: expected {code}, got {:?}",
-            codes(&diagnostics)
+            codes(&diag)
         );
     }
     resolve(&dir.write(

@@ -12,7 +12,6 @@ use mttx_api::{
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenId, TokenInfo};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
-use serde::Serialize;
 
 use crate::crypto::{self, TokenPrefix};
 use crate::oidc;
@@ -29,6 +28,7 @@ pub(crate) fn client_ip(headers: &http::HeaderMap) -> String {
         .to_owned()
 }
 
+use crate::http_util::MapToString as _;
 pub(crate) use crate::http_util::percent_encode;
 
 pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
@@ -46,27 +46,21 @@ pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
     out
 }
 
-pub fn bad_request<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::BAD_REQUEST, code, detail)
+macro_rules! problem_helpers {
+    ($($name:ident => $status:ident),+ $(,)?) => {
+        $(
+            pub fn $name<L: ruse::ResponseSet>(
+                code: &str,
+                detail: impl Into<String>,
+            ) -> Errors<L> {
+                problem(StatusCode::$status, code, detail)
+            }
+        )+
+    };
 }
-pub fn unauthorized_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::UNAUTHORIZED, code, detail)
-}
-pub fn internal_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::INTERNAL_SERVER_ERROR, code, detail)
-}
-pub fn forbidden<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::FORBIDDEN, code, detail)
-}
-pub fn not_found<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::NOT_FOUND, code, detail)
-}
-pub fn conflict<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::CONFLICT, code, detail)
-}
-pub fn gone<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
-    problem(StatusCode::GONE, code, detail)
-}
+problem_helpers!(bad_request => BAD_REQUEST, unauthorized_code => UNAUTHORIZED, internal_code => INTERNAL_SERVER_ERROR,
+    forbidden => FORBIDDEN, not_found => NOT_FOUND, conflict => CONFLICT, gone => GONE,
+    unprocessable_entity => UNPROCESSABLE_ENTITY, payload_too_large => PAYLOAD_TOO_LARGE, bad_gateway => BAD_GATEWAY);
 
 pub fn rate_limited<L: ruse::ResponseSet>(detail: &str, retry: &str) -> Errors<L> {
     problem_with(
@@ -116,6 +110,15 @@ pub fn issues_problem<L: ruse::ResponseSet>(
     issues: Vec<Issue>,
 ) -> Errors<L> {
     problem_with(Problem::new(status, code, detail).with_issues(issues), &[])
+}
+
+/// Build a 422 problem error response carrying field issues.
+pub fn unprocessable_issues<L: ruse::ResponseSet>(
+    code: &str,
+    detail: impl Into<String>,
+    issues: Vec<Issue>,
+) -> Errors<L> {
+    issues_problem(StatusCode::UNPROCESSABLE_ENTITY, code, detail, issues)
 }
 
 /// A 401 problem with the WWW-Authenticate Bearer header.
@@ -180,15 +183,6 @@ pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
     )
 }
 
-/// Build a raw JSON response with any status.
-pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
-    crate::http_util::build(
-        status,
-        &[("content-type", "application/json")],
-        crate::http_util::json_bytes(value),
-    )
-}
-
 /// Extract a bearer token from Authorization headers.
 pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     let value = headers
@@ -218,6 +212,14 @@ fn token_allows(scopes: &[String], scope: &str) -> bool {
     scopes.iter().any(|candidate| candidate == scope)
 }
 
+type BearerAccount = (
+    Email,
+    TokenInfo,
+    Option<SessionId>,
+    Vec<String>,
+    Option<String>,
+);
+
 impl ApiState {
     async fn token_info(&self, id: &TokenId) -> TokenInfo {
         self.depot
@@ -232,19 +234,7 @@ impl ApiState {
             })
     }
 
-    async fn bearer_account(
-        &self,
-        headers: &http::HeaderMap,
-    ) -> Result<
-        (
-            Email,
-            TokenInfo,
-            Option<SessionId>,
-            Vec<String>,
-            Option<String>,
-        ),
-        Errors<()>,
-    > {
+    async fn bearer_account(&self, headers: &http::HeaderMap) -> Result<BearerAccount, Errors<()>> {
         let token = bearer(headers)
             .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
         let Some(parsed) = crypto::parse_token(&token) else {
@@ -386,16 +376,11 @@ impl ApiState {
             .depot
             .deployment_config(tenant, version)
             .await
-            .map_err(|error| error.to_string())?
+            .string()?
         else {
             return Ok(None);
         };
-        let Some(bytes) = self
-            .storage
-            .get(&config_key(tenant, &sha))
-            .await
-            .map_err(|error| error.to_string())?
-        else {
+        let Some(bytes) = self.storage.get(&config_key(tenant, &sha)).await.string()? else {
             return Ok(None);
         };
         serde_json::from_slice(&bytes)
@@ -408,12 +393,7 @@ impl ApiState {
         &self,
         tenant: &TenantId,
     ) -> Result<Option<(ResolvedConfig, mttx_domain::DeploymentVersion)>, String> {
-        let Some(record) = self
-            .depot
-            .tenant_get(tenant)
-            .await
-            .map_err(|error| error.to_string())?
-        else {
+        let Some(record) = self.depot.tenant_get(tenant).await.string()? else {
             return Ok(None);
         };
         let Some(version) = record.active_deployment else {
@@ -544,13 +524,5 @@ impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
 
 /// Helper to turn a list of config issues into a 422 problem.
 pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<Issue>) -> Errors<L> {
-    problem_with(
-        Problem::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid-config",
-            "the configuration is invalid",
-        )
-        .with_issues(issues),
-        &[],
-    )
+    unprocessable_issues("invalid-config", "the configuration is invalid", issues)
 }

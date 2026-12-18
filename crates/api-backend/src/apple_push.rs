@@ -5,6 +5,7 @@
 //! `mttx apple apns`, not configuration, so renewing one takes effect
 //! immediately.
 
+use crate::http_util::MapToString as _;
 use std::fmt;
 use std::time::Duration;
 
@@ -38,11 +39,7 @@ pub async fn active_credentials(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Option<ApnsCredentials>, String> {
-    let records = state
-        .depot
-        .apple_apns_request_list(tenant)
-        .await
-        .map_err(|error| error.to_string())?;
+    let records = state.depot.apple_apns_request_list(tenant).await.string()?;
     let Some(record) = active_record(&records) else {
         return Ok(None);
     };
@@ -216,6 +213,22 @@ pub async fn push_device(
     }
 }
 
+async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str) {
+    if let Ok(channels) = state.depot.apple_user_channel_list(tenant, device_id).await {
+        for channel in channels {
+            push_user_channel(
+                state,
+                tenant,
+                device_id,
+                &channel.user_id,
+                channel.push_token.as_deref(),
+                channel.push_magic.as_deref(),
+            )
+            .await;
+        }
+    }
+}
+
 /// Wake a device for an administrator sync: push the device channel and its
 /// user channels, then record whether the device-channel push was accepted.
 pub async fn push_sync(
@@ -252,23 +265,7 @@ pub async fn push_sync(
     if result.is_err() {
         return;
     }
-    if let Ok(channels) = state
-        .depot
-        .apple_user_channel_list(tenant, &device.id)
-        .await
-    {
-        for channel in channels {
-            push_user_channel(
-                state,
-                tenant,
-                &device.id,
-                &channel.user_id,
-                channel.push_token.as_deref(),
-                channel.push_magic.as_deref(),
-            )
-            .await;
-        }
-    }
+    push_user_channels(state, tenant, &device.id).await;
 }
 
 /// Send a push to one user channel.
@@ -326,23 +323,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
                 continue;
             }
             let _ = push_device(&state, &tenant, device).await;
-            if let Ok(channels) = state
-                .depot
-                .apple_user_channel_list(&tenant, &device.id)
-                .await
-            {
-                for channel in channels {
-                    push_user_channel(
-                        &state,
-                        &tenant,
-                        &device.id,
-                        &channel.user_id,
-                        channel.push_token.as_deref(),
-                        channel.push_magic.as_deref(),
-                    )
-                    .await;
-                }
-            }
+            push_user_channels(&state, &tenant, &device.id).await;
         }
         cursor = page.next_cursor;
         if cursor.is_none() {

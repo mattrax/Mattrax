@@ -164,6 +164,11 @@ pub struct TestTenant {
 }
 
 impl TestTenant {
+    /// The API path under this tenant, such as `tenant.path("/devices")`.
+    pub fn path(&self, suffix: impl std::fmt::Display) -> String {
+        format!("/api/v1/tenants/{}{suffix}", self.id)
+    }
+
     /// A GET to `server` authorised as this tenant's owner.
     pub fn get<'a>(&self, server: &'a TestServer, path: impl Into<String>) -> TestRequest<'a> {
         server.get(path).bearer(&self.token)
@@ -260,26 +265,37 @@ impl TestServer {
         let token_id = TokenId::generate();
         let secret = format!("test-secret-{}", ulid::Ulid::generate());
         let now = Timestamp::now();
+        let session = NewSession {
+            scopes: scopes.to_owned(),
+            access_id: Some(token_id.clone()),
+            access_secret_sha256: Some(hash_secret(&secret)),
+            ..basic_session(email, now)
+        };
         self.depot()
-            .session_create(NewSession {
-                email: email.clone(),
-                session_id: SessionId::generate(),
-                kind: SessionKind::OAuth,
-                principal: SessionPrincipal::Account,
-                client_id: "mttx-cli".to_owned(),
-                scopes: scopes.to_owned(),
-                idp: None,
-                refresh_id: None,
-                refresh_secret_sha256: None,
-                access_id: Some(token_id.clone()),
-                access_secret_sha256: Some(hash_secret(&secret)),
-                created_at: now,
-                session_expires_at: now.add_days(1),
-                access_expires_at: Some(now.add_minutes(60)),
-            })
+            .session_create(session)
             .await
             .expect("create session");
         format_token(TokenPrefix::Access, &token_id, &secret)
+    }
+}
+
+/// An OAuth account session with default client and lifetime fields.
+pub fn basic_session(email: &Email, now: Timestamp) -> NewSession {
+    NewSession {
+        email: email.clone(),
+        session_id: SessionId::generate(),
+        kind: SessionKind::OAuth,
+        principal: SessionPrincipal::Account,
+        client_id: "mttx-cli".to_owned(),
+        scopes: String::new(),
+        idp: None,
+        refresh_id: None,
+        refresh_secret_sha256: None,
+        access_id: None,
+        access_secret_sha256: None,
+        created_at: now,
+        session_expires_at: now.add_days(1),
+        access_expires_at: Some(now.add_minutes(60)),
     }
 }
 

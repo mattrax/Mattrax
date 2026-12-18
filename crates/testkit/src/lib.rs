@@ -33,7 +33,8 @@ pub use auth::{
 };
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 pub use request::{TestRequest, TestResponse};
-pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant};
+pub use server::unique_email;
+pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant, basic_session};
 pub use util::{TestDir, all_scopes, eventually, minimal_config};
 
 pub use http::{Method, StatusCode};

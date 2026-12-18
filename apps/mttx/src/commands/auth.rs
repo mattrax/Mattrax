@@ -1,75 +1,44 @@
-use super::{Action, Command, action, block_on, command, parse};
-use crate::error::{Error, Usage};
-use crate::signin;
-use lexopt::prelude::*;
-use mttx_client::config as config_file;
-use mttx_client::{Client, auth};
+use super::*;
+use mttx_client::auth;
 pub const COMMAND: Command = command(
     "auth",
     "Store, remove or inspect the token and server",
     &[LOGIN, LOGOUT, STATUS],
 );
-const LOGIN: Action = action(
-    "login",
-    "Sign in to a Mattrax server",
-    "mttx auth login [--server <url>] [--device]",
-    login,
-);
-const LOGOUT: Action = action(
-    "logout",
-    "Remove stored credentials for a server",
-    "mttx auth logout [--server <url>]",
-    logout,
-);
-const STATUS: Action = action(
-    "status",
-    "Show the signed-in account and accessible tenants",
-    "mttx auth status [--server <url>]",
-    status,
-);
-fn server_from(args: Option<String>) -> Result<String, Error> {
+actions! {
+    LOGIN = ("login", "Sign in to a Mattrax server", "mttx auth login [--server <url>] [--device]", login),
+    LOGOUT = ("logout", "Remove stored credentials for a server", "mttx auth logout [--server <url>]", logout),
+    STATUS = ("status", "Show the signed-in account and accessible tenants", "mttx auth status [--server <url>]", status),
+}
+fn server_from(args: Option<String>) -> Result<String> {
     Ok(match args {
         Some(server) => server,
         None => config_file::load_metadata()?.server_url(),
     })
 }
-#[derive(Default)]
-struct ServerArg {
-    server: Option<String>,
+fn parse_server_option(cli: &mut Cli<'_>) -> Result<Option<Option<String>>> {
+    #[derive(Default)]
+    struct Args {
+        server: Option<String>,
+    }
+    let options: &[OptionSpec<Args>] = &[
+        option(None, "server", |o, v| Ok(o.server = Some(v))),
+        option(None, "url", |o, v| Ok(o.server = Some(v))),
+    ];
+    Ok(cli.args(options, None)?.map(|args| args.server))
 }
-fn parse_server_option(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-) -> Result<Option<Option<String>>, Error> {
-    Ok(
-        parse::<ServerArg>(parser, action, |_o: &mut ServerArg, arg| match arg {
-            Long("server") | Long("url") => Ok(Some(|o: &mut ServerArg, v: String| {
-                o.server = Some(v);
-                Ok(())
-            })),
-            arg => Err(Usage::unexpected(arg).into()),
-        })?
-        .map(|args| args.server),
-    )
-}
-fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn login(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct LoginArgs {
         server: Option<String>,
         device: bool,
     }
-    let Some(args) = parse::<LoginArgs>(parser, action, |o: &mut LoginArgs, arg| match arg {
-        Long("server") | Long("url") => Ok(Some(|o: &mut LoginArgs, v: String| {
-            o.server = Some(v);
-            Ok(())
-        })),
-        Long("device") => {
-            o.device = true;
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<LoginArgs>] = &[
+        option(None, "server", |o, v| Ok(o.server = Some(v))),
+        option(None, "url", |o, v| Ok(o.server = Some(v))),
+        flag(None, "device", |o| o.device = true),
+    ];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     let server = server_from(args.server)?;
@@ -90,11 +59,11 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
                 Err(error) => eprintln!("warning: could not check accessible tenants: {error}"),
             }
         }
-        Ok::<(), Error>(())
+        Ok(())
     })
 }
-fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(server_arg) = parse_server_option(parser, action)? else {
+fn logout(mut cli: Cli<'_>) -> Result<()> {
+    let Some(server_arg) = parse_server_option(&mut cli)? else {
         return Ok(());
     };
     let server = server_from(server_arg)?;
@@ -111,8 +80,8 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         Ok(())
     })
 }
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(server_arg) = parse_server_option(parser, action)? else {
+fn status(mut cli: Cli<'_>) -> Result<()> {
+    let Some(server_arg) = parse_server_option(&mut cli)? else {
         return Ok(());
     };
     let server = server_from(server_arg)?;

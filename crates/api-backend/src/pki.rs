@@ -29,24 +29,22 @@ use x509_parser::prelude::FromDer;
 
 use crate::crypto::{self, SecretCrypto};
 
-/// A PKI operation failed.
-#[derive(Debug)]
-pub struct PkiError(String);
-
-impl PkiError {
-    fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl fmt::Display for PkiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for PkiError {}
+crate::http_util::string_error!(
+    /// A PKI operation failed.
+    PkiError
+);
 
 type PkiResult<T> = Result<T, PkiError>;
+
+trait PkiContext<T> {
+    fn ctx(self, context: &str) -> PkiResult<T>;
+}
+
+impl<T, E: fmt::Display> PkiContext<T> for Result<T, E> {
+    fn ctx(self, context: &str) -> PkiResult<T> {
+        self.map_err(|error| PkiError::new(format!("{context}: {error}")))
+    }
+}
 
 fn to_dt(ts: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(ts.unix_timestamp()).unwrap_or(OffsetDateTime::UNIX_EPOCH)
@@ -56,6 +54,12 @@ fn from_dt(dt: OffsetDateTime) -> Timestamp {
 }
 fn now_dt() -> OffsetDateTime {
     to_dt(Timestamp::now())
+}
+
+fn set_validity(params: &mut CertificateParams, lifetime_days: i64, now: OffsetDateTime) {
+    params.serial_number = Some(SerialNumber::from_slice(&crypto::random_bytes::<16>()));
+    params.not_before = now - time::Duration::minutes(5);
+    params.not_after = now + time::Duration::days(lifetime_days);
 }
 
 fn cert_params(
@@ -71,9 +75,7 @@ fn cert_params(
     params.distinguished_name = dn;
     params.is_ca = is_ca;
     params.key_usages = key_usages;
-    params.serial_number = Some(SerialNumber::from_slice(&crypto::random_bytes::<16>()));
-    params.not_before = now - time::Duration::minutes(5);
-    params.not_after = now + time::Duration::days(lifetime_days);
+    set_validity(&mut params, lifetime_days, now);
     params
 }
 
@@ -92,26 +94,26 @@ fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
         .join("");
     base64::engine::general_purpose::STANDARD
         .decode(body.trim())
-        .map_err(|error| PkiError::new(format!("invalid PEM: {error}")))
+        .ctx("invalid PEM")
 }
 
 fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }
 
+fn spki_pin(spki: &[u8]) -> String {
+    SecretCrypto::base64url(&Sha256Digest::digest(spki))
+}
+
 /// Compute the unpadded base64url SHA-256 of a certificate's SPKI.
 pub fn certificate_spki_pin(der: &[u8]) -> PkiResult<String> {
-    let (_, cert) = x509_parser::parse_x509_certificate(der)
-        .map_err(|error| PkiError::new(format!("invalid certificate: {error}")))?;
-    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
-        cert.public_key().raw,
-    )))
+    let (_, cert) = x509_parser::parse_x509_certificate(der).ctx("invalid certificate")?;
+    Ok(spki_pin(cert.public_key().raw))
 }
 
 /// Extract the issuer common name and serial from a DER certificate.
 pub fn certificate_identity(der: &[u8]) -> PkiResult<CertificateIdentity> {
-    let (_, cert) = x509_parser::parse_x509_certificate(der)
-        .map_err(|error| PkiError::new(format!("invalid certificate: {error}")))?;
+    let (_, cert) = x509_parser::parse_x509_certificate(der).ctx("invalid certificate")?;
     let issuer = cert
         .issuer()
         .iter_common_name()
@@ -139,10 +141,8 @@ pub struct CertificateIdentity {
 /// Compute the SPKI pin for a DER-encoded PKCS#10 CSR.
 pub fn csr_spki_pin(csr_der: &[u8]) -> PkiResult<String> {
     let (_, csr) = x509_parser::certification_request::X509CertificationRequest::from_der(csr_der)
-        .map_err(|error| PkiError::new(format!("invalid CSR: {error}")))?;
-    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
-        csr.certification_request_info.subject_pki.raw,
-    )))
+        .ctx("invalid CSR")?;
+    Ok(spki_pin(csr.certification_request_info.subject_pki.raw))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -191,7 +191,6 @@ const ISSUER_RENEW_FRACTION_DAYS: i64 = 243; // two thirds of a year
 const SERVER_LIFETIME_DAYS: i64 = 90;
 const SERVER_RENEW_AFTER_DAYS: i64 = 60;
 pub const DEVICE_LIFETIME_DAYS: i64 = 90;
-pub const DEVICE_RENEW_AFTER_DAYS: i64 = 60;
 pub const EXPIRED_GRACE_DAYS: i64 = 90;
 
 fn issuer_state_key(tenant: &TenantId) -> String {
@@ -234,12 +233,10 @@ impl Pki {
         crypto: SecretCrypto,
     ) -> Self {
         let mut hostnames = Vec::new();
-        if let Ok(host) = std::env::var("MATTRAX_MDM_HOSTNAME")
-            && !host.trim().is_empty()
-        {
-            hostnames.push(host.trim().to_owned());
+        if let Some(host) = crate::http_util::env_trimmed("MATTRAX_MDM_HOSTNAME") {
+            hostnames.push(host);
         }
-        if let Ok(list) = std::env::var("MATTRAX_MDM_SANS") {
+        if let Some(list) = crate::http_util::env_trimmed("MATTRAX_MDM_SANS") {
             for entry in list
                 .split(',')
                 .map(str::trim)
@@ -249,9 +246,6 @@ impl Pki {
                     hostnames.push(entry.to_owned());
                 }
             }
-        }
-        if hostnames.is_empty() {
-            hostnames.push("localhost".to_owned());
         }
         Self::new(storage, depot, crypto, hostnames)
     }
@@ -280,7 +274,7 @@ impl Pki {
         match self.state_get(key).await? {
             Some(text) => serde_json::from_str(&text)
                 .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid {label} PKI state: {error}"))),
+                .ctx(&format!("invalid {label} PKI state")),
             None => Ok(None),
         }
     }
@@ -315,7 +309,7 @@ impl Pki {
         let pem = crypto::load_encrypted(self.storage.as_ref(), &self.crypto, key, purpose, "PKI")
             .await
             .map_err(PkiError::new)?;
-        KeyPair::from_pem(&pem).map_err(|error| PkiError::new(format!("invalid PKI key: {error}")))
+        KeyPair::from_pem(&pem).ctx("invalid PKI key")
     }
 
     /// Ensure the root CA exists, generating it once under a depot lease.
@@ -333,8 +327,7 @@ impl Pki {
             return Ok(state);
         }
         let key_id = format!("root-{}", ulid::Ulid::generate());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|error| PkiError::new(format!("generate root key: {error}")))?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).ctx("generate root key")?;
         let now = now_dt();
         let params = cert_params(
             "Mattrax Root CA 1",
@@ -347,9 +340,7 @@ impl Pki {
             ROOT_LIFETIME_DAYS,
             now,
         );
-        let cert = params
-            .self_signed(&key)
-            .map_err(|error| PkiError::new(format!("self-sign root: {error}")))?;
+        let cert = params.self_signed(&key).ctx("self-sign root")?;
         let cert_pem = cert.pem();
         let spki_pin = certificate_spki_pin(cert.der())?;
         self.store_key(
@@ -382,8 +373,7 @@ impl Pki {
                 &format!("mattrax pki root {}", root.key_id),
             )
             .await?;
-        let issuer = Issuer::from_ca_cert_pem(&root.cert_pem, key)
-            .map_err(|error| PkiError::new(format!("load root issuer: {error}")))?;
+        let issuer = Issuer::from_ca_cert_pem(&root.cert_pem, key).ctx("load root issuer")?;
         Ok((root, issuer))
     }
 
@@ -411,8 +401,7 @@ impl Pki {
             .map(|state| state.current.generation + 1)
             .unwrap_or(1);
         let issuer_id = format!("iss_{}", ulid::Ulid::generate());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|error| PkiError::new(format!("generate issuer key: {error}")))?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).ctx("generate issuer key")?;
         let now = now_dt();
         let params = cert_params(
             &issuer_id,
@@ -427,7 +416,7 @@ impl Pki {
         );
         let cert = params
             .signed_by(&key, &root_issuer)
-            .map_err(|error| PkiError::new(format!("sign issuer cert: {error}")))?;
+            .ctx("sign issuer cert")?;
         let key_id = format!("{issuer_id}-key");
         let storage_key = format!("tenants/{tenant}/pki/issuers/{key_id}.key.enc");
         self.store_key(
@@ -482,8 +471,8 @@ impl Pki {
                 &format!("mattrax pki issuer {tenant} {}", issuer.key_id),
             )
             .await?;
-        let signing = Issuer::from_ca_cert_pem(&issuer.cert_pem, key)
-            .map_err(|error| PkiError::new(format!("load issuer signing key: {error}")))?;
+        let signing =
+            Issuer::from_ca_cert_pem(&issuer.cert_pem, key).ctx("load issuer signing key")?;
         Ok((issuer, signing))
     }
 
@@ -510,8 +499,7 @@ impl Pki {
             return Ok(state);
         }
         let (_, root_issuer) = self.root_issuer().await?;
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|error| PkiError::new(format!("generate server key: {error}")))?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).ctx("generate server key")?;
         let now = now_dt();
         let mut params = cert_params(
             self.hostnames
@@ -537,7 +525,7 @@ impl Pki {
         params.subject_alt_names = sans;
         let cert = params
             .signed_by(&key, &root_issuer)
-            .map_err(|error| PkiError::new(format!("sign server cert: {error}")))?;
+            .ctx("sign server cert")?;
         let key_id = format!("server-{}", ulid::Ulid::generate());
         self.store_key(
             &format!("pki/server/{key_id}.key.enc"),
@@ -587,12 +575,10 @@ impl Pki {
         params.is_ca = IsCa::NoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.serial_number = Some(SerialNumber::from_slice(&crypto::random_bytes::<16>()));
-        params.not_before = now - time::Duration::minutes(5);
-        params.not_after = now + time::Duration::days(DEVICE_LIFETIME_DAYS);
+        set_validity(&mut params, DEVICE_LIFETIME_DAYS, now);
         let cert = params
             .signed_by(&csr.public_key, &issuer)
-            .map_err(|error| PkiError::new(format!("sign device certificate: {error}")))?;
+            .ctx("sign device certificate")?;
         let identity = certificate_identity(cert.der())?;
         let mut chain_pem = cert.pem();
         if !chain_pem.ends_with('\n') {
@@ -645,28 +631,28 @@ impl Pki {
         let mut roots = RootCertStore::empty();
         roots
             .add(cert_der_from_pem(&root.cert_pem)?)
-            .map_err(|error| PkiError::new(format!("load root trust anchor: {error}")))?;
+            .ctx("load root trust anchor")?;
         let roots = Arc::new(roots);
         let normal_verifier =
             WebPkiClientVerifier::builder_with_provider(Arc::clone(&roots), Arc::clone(&provider))
                 .allow_unauthenticated()
                 .build()
-                .map_err(|error| PkiError::new(format!("build client verifier: {error}")))?;
+                .ctx("build client verifier")?;
         let normal = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
-            .map_err(|error| PkiError::new(format!("protocol versions: {error}")))?
+            .ctx("protocol versions")?
             .with_client_cert_verifier(normal_verifier)
             .with_single_cert(cert_chain.clone(), key_der.clone_key())
-            .map_err(|error| PkiError::new(format!("server TLS config: {error}")))?;
+            .ctx("server TLS config")?;
         let renewal_verifier = Arc::new(ExpiredClientVerifier {
             provider: Arc::clone(&provider),
         });
         let renewal = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .map_err(|error| PkiError::new(format!("protocol versions: {error}")))?
+            .ctx("protocol versions")?
             .with_client_cert_verifier(renewal_verifier)
             .with_single_cert(cert_chain, key_der)
-            .map_err(|error| PkiError::new(format!("renewal TLS config: {error}")))?;
+            .ctx("renewal TLS config")?;
         Ok((Arc::new(normal), Arc::new(renewal)))
     }
 }

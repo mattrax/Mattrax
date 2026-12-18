@@ -17,12 +17,17 @@ use mttx_domain::{
     SingleUpload, Timestamp, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
-use ruse::{Group, Handled, Responses, StatusCode};
+use ruse::{Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{PublicLayer, TenantScopeLayer, internal, problem, tenant_not_found};
+use crate::auth::{
+    TenantScopeLayer, forbidden, internal, not_found, payload_too_large, tenant_not_found,
+    unprocessable_entity,
+};
 use crate::blob_token::{self, BlobOp, BlobPayload, TokenError, UploadPayload};
-use crate::http_util::{build, no_content, with_state};
+use crate::http_util::MapDbError as _;
+use crate::http_util::{build, no_content};
+use crate::http_util::{public_route, scoped_route};
 use crate::state::{ApiState, file_key};
 
 const MAX_FILES_PER_REQUEST: usize = 1000;
@@ -45,20 +50,8 @@ pub fn files(state: Arc<ApiState>) -> Group<Files> {
         .with(download_blob(state))
 }
 
-fn upload_signature<L: ruse::ResponseSet>(token_error: TokenError) -> ruse::Errors<L> {
-    problem(
-        StatusCode::FORBIDDEN,
-        "invalid-upload-token",
-        token_error.detail(),
-    )
-}
-
-fn blob_signature<L: ruse::ResponseSet>(token_error: TokenError) -> ruse::Errors<L> {
-    problem(
-        StatusCode::FORBIDDEN,
-        "invalid-blob-token",
-        token_error.detail(),
-    )
+fn token_error<L: ruse::ResponseSet>(code: &'static str) -> impl Fn(TokenError) -> ruse::Errors<L> {
+    move |error| forbidden(code, error.detail())
 }
 
 fn verified_upload<L: ruse::ResponseSet>(
@@ -66,11 +59,32 @@ fn verified_upload<L: ruse::ResponseSet>(
     tenant: &mttx_domain::TenantId,
     token: &str,
 ) -> Result<UploadPayload, ruse::Errors<L>> {
-    let payload = blob_token::verify_upload(&state.crypto, token).map_err(upload_signature)?;
+    let error = token_error("invalid-upload-token");
+    let payload = blob_token::verify_upload(&state.crypto, token).map_err(&error)?;
     if payload.tenant != *tenant {
-        return Err(upload_signature(TokenError::Invalid));
+        return Err(error(TokenError::Invalid));
     }
     Ok(payload)
+}
+
+fn verified_blob<L: ruse::ResponseSet>(
+    state: &ApiState,
+    token: &str,
+    op: BlobOp,
+) -> Result<BlobPayload, ruse::Errors<L>> {
+    let error = token_error("invalid-blob-token");
+    let payload = blob_token::verify_blob(&state.crypto, token).map_err(&error)?;
+    if payload.op != op {
+        return Err(error(TokenError::Invalid));
+    }
+    Ok(payload)
+}
+
+fn blob_url(state: &ApiState, base_url: &str, payload: &BlobPayload) -> String {
+    format!(
+        "{base_url}/api/v1/blobs/{}",
+        blob_token::sign_blob(&state.crypto, payload)
+    )
 }
 
 fn multipart_upload(payload: UploadPayload) -> MultipartUpload {
@@ -90,8 +104,7 @@ fn storage_failure<L: ruse::ResponseSet>(
 ) -> ruse::Errors<L> {
     match error {
         mttx_storage::Error::HashMismatch { .. } | mttx_storage::Error::SizeMismatch { .. } => {
-            problem(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            unprocessable_entity(
                 "hash-mismatch",
                 "the uploaded file did not match its expected hash or size",
             )
@@ -100,405 +113,331 @@ fn storage_failure<L: ruse::ResponseSet>(
     }
 }
 
-fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    CREATE_FILE_UPLOADS.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let tenant = req.path.tenant.clone();
-            let base_url = state.base_url(&req.raw().headers);
-            if req.payload.files.len() > MAX_FILES_PER_REQUEST {
-                return Err(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-request",
-                    format!("at most {MAX_FILES_PER_REQUEST} files can be queried at once"),
-                ));
-            }
-            // Deduplicate by hash, keeping the first size.
-            let mut specs = BTreeMap::new();
-            for file in req.payload.files {
-                if state.storage.kind() == "s3" && file.size > S3_MAX_FILE_SIZE {
-                    return Err(problem(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "file-too-large",
-                        format!("file {} is larger than 5 TiB", file.sha256),
-                    ));
-                }
-                specs.entry(file.sha256).or_insert(file.size);
-            }
-            let hashes: Vec<Sha256> = specs.keys().cloned().collect();
-            let missing: std::collections::BTreeSet<Sha256> = state
+scoped_route!(create_file_uploads => CREATE_FILE_UPLOADS, Files, TenantScopeLayer, DeploymentsWrite, |state, req| {
+    let tenant = req.path.tenant.clone();
+    let base_url = state.base_url(&req.raw().headers);
+    if req.payload.files.len() > MAX_FILES_PER_REQUEST {
+        return Err(unprocessable_entity(
+            "invalid-request",
+            format!("at most {MAX_FILES_PER_REQUEST} files can be queried at once"),
+        ));
+    }
+    // Deduplicate by hash, keeping the first size.
+    let mut specs = BTreeMap::new();
+    for file in req.payload.files {
+        if state.storage.kind() == "s3" && file.size > S3_MAX_FILE_SIZE {
+            return Err(payload_too_large(
+                "file-too-large",
+                format!("file {} is larger than 5 TiB", file.sha256),
+            ));
+        }
+        specs.entry(file.sha256).or_insert(file.size);
+    }
+    let hashes: Vec<Sha256> = specs.keys().cloned().collect();
+    let missing = state.depot.missing_files(&tenant, &hashes).await.db()?;
+    let now = Timestamp::now();
+    let expires_at = now.add_minutes(15);
+    let mut uploads = Vec::new();
+    for (sha256, size) in specs {
+        if !missing.contains(&sha256) {
+            continue;
+        }
+        let key = file_key(&tenant, &sha256);
+        let head = state
+            .storage
+            .head(&key)
+            .await
+            .map_err(|error| internal(format!("check stored file: {error}")))?;
+        if head == Some(size) {
+            let _ = state
                 .depot
-                .missing_files(&tenant, &hashes)
+                .file_record(&tenant, &FileInfo { sha256, size })
+                .await;
+            continue;
+        }
+        let expected = Expected {
+            size,
+            sha256: sha256.as_hex().to_owned(),
+        };
+        if state.storage.kind() == "s3" && size > S3_SINGLE_LIMIT {
+            let mut part_size = TARGET_PART_SIZE.max(size.div_ceil(MAX_PARTS));
+            part_size = part_size.div_ceil(1024 * 1024) * (1024 * 1024);
+            part_size = part_size.max(MIN_PART_SIZE);
+            let part_count = size.div_ceil(part_size);
+            let part_count_u32 = u32::try_from(part_count)
+                .map_err(|_| payload_too_large("file-too-large", "file has too many parts"))?;
+            let multipart = state
+                .storage
+                .multipart_create(&key, expected)
                 .await
-                .map_err(internal)?
-                .into_iter()
-                .collect();
-            let now = Timestamp::now();
-            let expires_at = now.add_minutes(15);
-            let mut uploads = Vec::new();
-            for (sha256, size) in specs {
-                if !missing.contains(&sha256) {
-                    continue;
-                }
-                let key = file_key(&tenant, &sha256);
-                let head = state
-                    .storage
-                    .head(&key)
-                    .await
-                    .map_err(|error| internal(format!("check stored file: {error}")))?;
-                if head == Some(size) {
-                    let _ = state
-                        .depot
-                        .file_record(&tenant, &FileInfo { sha256, size })
-                        .await;
-                    continue;
-                }
-                let expected = Expected {
+                .map_err(|error| internal(format!("start multipart upload: {error}")))?;
+            let upload_expires = now.add_days(1);
+            let payload = UploadPayload {
+                kind: "upload".to_owned(),
+                tenant: tenant.clone(),
+                sha256: sha256.clone(),
+                size,
+                upload_id: multipart.upload_id,
+                key,
+                part_size,
+                exp: upload_expires.unix_timestamp(),
+            };
+            let token = blob_token::sign_upload(&state.crypto, &payload);
+            uploads.push(UploadTarget::Multipart(ApiMultipartUpload {
+                sha256,
+                size,
+                upload_id: token,
+                part_size,
+                part_count: part_count_u32,
+                expires_at: upload_expires,
+            }));
+        } else {
+            let presigned = state
+                .storage
+                .presign(Presign::Put {
+                    key: key.clone(),
                     size,
                     sha256: sha256.as_hex().to_owned(),
-                };
-                if state.storage.kind() == "s3" && size > S3_SINGLE_LIMIT {
-                    let mut part_size = TARGET_PART_SIZE.max(size.div_ceil(MAX_PARTS));
-                    part_size = part_size.div_ceil(1024 * 1024) * (1024 * 1024);
-                    part_size = part_size.max(MIN_PART_SIZE);
-                    let part_count = size.div_ceil(part_size);
-                    let part_count_u32 = u32::try_from(part_count).map_err(|_| {
-                        problem(
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            "file-too-large",
-                            "file has too many parts",
-                        )
-                    })?;
-                    let multipart = state
-                        .storage
-                        .multipart_create(&key, expected)
-                        .await
-                        .map_err(|error| internal(format!("start multipart upload: {error}")))?;
-                    let upload_expires = now.add_days(1);
-                    let payload = UploadPayload {
-                        kind: "upload".to_owned(),
+                    expires_in: MAX_UPLOAD_URL_TTL,
+                })
+                .map_err(|error| internal(format!("presign upload: {error}")))?;
+            match presigned {
+                Some(request) => uploads.push(UploadTarget::Single(SingleUpload {
+                    sha256,
+                    url: request.url,
+                    headers: request.headers.into_iter().collect(),
+                    expires_at,
+                })),
+                None => {
+                    let payload = BlobPayload {
+                        kind: "blob".to_owned(),
+                        op: BlobOp::Put,
                         tenant: tenant.clone(),
                         sha256: sha256.clone(),
                         size,
-                        upload_id: multipart.upload_id,
-                        key,
-                        part_size,
-                        exp: upload_expires.unix_timestamp(),
+                        exp: expires_at.unix_timestamp(),
                     };
-                    let token = blob_token::sign_upload(&state.crypto, &payload);
-                    uploads.push(UploadTarget::Multipart(ApiMultipartUpload {
+                    uploads.push(UploadTarget::Single(SingleUpload {
                         sha256,
-                        size,
-                        upload_id: token,
-                        part_size,
-                        part_count: part_count_u32,
-                        expires_at: upload_expires,
+                        url: blob_url(&state, &base_url, &payload),
+                        headers: BTreeMap::new(),
+                        expires_at,
                     }));
-                } else {
-                    let presigned = state
-                        .storage
-                        .presign(Presign::Put {
-                            key: key.clone(),
-                            size,
-                            sha256: sha256.as_hex().to_owned(),
-                            expires_in: MAX_UPLOAD_URL_TTL,
-                        })
-                        .map_err(|error| internal(format!("presign upload: {error}")))?;
-                    match presigned {
-                        Some(request) => uploads.push(UploadTarget::Single(SingleUpload {
-                            sha256,
-                            url: request.url,
-                            headers: request.headers.into_iter().collect(),
-                            expires_at,
-                        })),
-                        None => {
-                            let payload = BlobPayload {
-                                kind: "blob".to_owned(),
-                                op: BlobOp::Put,
-                                tenant: tenant.clone(),
-                                sha256: sha256.clone(),
-                                size,
-                                exp: expires_at.unix_timestamp(),
-                            };
-                            let token = blob_token::sign_blob(&state.crypto, &payload);
-                            uploads.push(UploadTarget::Single(SingleUpload {
-                                sha256,
-                                url: format!("{base_url}/api/v1/blobs/{token}"),
-                                headers: BTreeMap::new(),
-                                expires_at,
-                            }));
-                        }
-                    }
                 }
             }
-            Ok(Responses::new(CreateFileUploadsResponse { uploads }))
-        }),
-    )
-}
-
-fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    CREATE_FILE_UPLOAD_PARTS.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let payload = verified_upload(&state, &req.path.tenant, &req.path.upload_id)?;
-            let request: CreateFileUploadPartsRequest = req.payload;
-            if request.parts.len() > MAX_FILES_PER_REQUEST {
-                return Err(problem(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid-request",
-                    format!("at most {MAX_FILES_PER_REQUEST} parts can be queried at once"),
-                ));
-            }
-            let upload = multipart_upload(payload.clone());
-            let part_count = payload.size.div_ceil(payload.part_size);
-            let expires_at = Timestamp::now().add_minutes(15);
-            let mut parts = Vec::with_capacity(request.parts.len());
-            for part_number in request.parts {
-                if part_number == 0 || u64::from(part_number) > part_count {
-                    return Err(problem(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid-part",
-                        format!("part number {part_number} is out of range"),
-                    ));
-                }
-                let part_size = if u64::from(part_number) == part_count {
-                    payload.size - payload.part_size * (part_count - 1)
-                } else {
-                    payload.part_size
-                };
-                let signed = state
-                    .storage
-                    .presign_part(
-                        &upload,
-                        PartSpec {
-                            part_number,
-                            size: part_size,
-                            sha256: String::new(),
-                        },
-                    )
-                    .map_err(|error| internal(format!("presign part: {error}")))?;
-                parts.push(PartUpload {
+        }
+    }
+    Ok(Responses::new(CreateFileUploadsResponse { uploads }))
+});
+scoped_route!(create_file_upload_parts => CREATE_FILE_UPLOAD_PARTS, Files, TenantScopeLayer, DeploymentsWrite, |state, req| {
+    let payload = verified_upload(&state, &req.path.tenant, &req.path.upload_id)?;
+    let request: CreateFileUploadPartsRequest = req.payload;
+    if request.parts.len() > MAX_FILES_PER_REQUEST {
+        return Err(unprocessable_entity(
+            "invalid-request",
+            format!("at most {MAX_FILES_PER_REQUEST} parts can be queried at once"),
+        ));
+    }
+    let upload = multipart_upload(payload.clone());
+    let part_count = payload.size.div_ceil(payload.part_size);
+    let expires_at = Timestamp::now().add_minutes(15);
+    let mut parts = Vec::with_capacity(request.parts.len());
+    for part_number in request.parts {
+        if part_number == 0 || u64::from(part_number) > part_count {
+            return Err(unprocessable_entity(
+                "invalid-part",
+                format!("part number {part_number} is out of range"),
+            ));
+        }
+        let part_size = if u64::from(part_number) == part_count {
+            payload.size - payload.part_size * (part_count - 1)
+        } else {
+            payload.part_size
+        };
+        let signed = state
+            .storage
+            .presign_part(
+                &upload,
+                PartSpec {
                     part_number,
-                    url: signed.url,
-                    headers: signed.headers.into_iter().collect(),
-                    expires_at,
-                });
+                    size: part_size,
+                    sha256: String::new(),
+                },
+            )
+            .map_err(|error| internal(format!("presign part: {error}")))?;
+        parts.push(PartUpload {
+            part_number,
+            url: signed.url,
+            headers: signed.headers.into_iter().collect(),
+            expires_at,
+        });
+    }
+    Ok(Responses::new(CreateFileUploadPartsResponse { parts }))
+});
+scoped_route!(complete_file_upload => COMPLETE_FILE_UPLOAD, Files, TenantScopeLayer, DeploymentsWrite, |state, req| {
+    let payload = verified_upload(&state, &req.path.tenant, &req.path.upload_id)?;
+    let request: CompleteFileUploadRequest = req.payload;
+    let upload = multipart_upload(payload.clone());
+    let parts: Vec<mttx_storage::UploadedPart> = request
+        .parts
+        .into_iter()
+        .map(|part| mttx_storage::UploadedPart {
+            part_number: part.part_number,
+            etag: part.etag,
+        })
+        .collect();
+    state
+        .storage
+        .multipart_complete(&upload, &parts)
+        .await
+        .map_err(|error| storage_failure("complete multipart upload", error))?;
+    let info = FileInfo {
+        sha256: payload.sha256,
+        size: payload.size,
+    };
+    state
+        .depot
+        .file_record(&req.path.tenant, &info)
+        .await
+        .db()?;
+    Ok(Responses::new(info))
+});
+scoped_route!(abort_file_upload => ABORT_FILE_UPLOAD, Files, TenantScopeLayer, DeploymentsWrite, |state, req| {
+    let upload = multipart_upload(verified_upload(
+        &state,
+        &req.path.tenant,
+        &req.path.upload_id,
+    )?);
+    let _ = state.storage.multipart_abort(&upload).await;
+    Ok(Responses::raw(no_content()))
+});
+scoped_route!(create_file_downloads => CREATE_FILE_DOWNLOADS, Files, TenantScopeLayer, DeploymentsRead, |state, req| {
+    let tenant = req.path.tenant.clone();
+    let base_url = state.base_url(&req.raw().headers);
+    let request: CreateFileDownloadsRequest = req.payload;
+    let missing = state
+        .depot
+        .missing_files(&tenant, &request.sha256)
+        .await
+        .db()?;
+    if let Some(first) = missing.first() {
+        return Err(not_found(
+            "file-not-found",
+            format!("file {first} is not stored"),
+        ));
+    }
+    let expires_at = Timestamp::now().add_minutes(15);
+    let mut downloads = Vec::with_capacity(request.sha256.len());
+    for sha256 in request.sha256 {
+        let key = file_key(&tenant, &sha256);
+        let presigned = state
+            .storage
+            .presign(Presign::Get {
+                key,
+                expires_in: MAX_UPLOAD_URL_TTL,
+            })
+            .map_err(|error| internal(format!("presign download: {error}")))?;
+        let url = match presigned {
+            Some(request) => request.url,
+            None => {
+                let payload = BlobPayload {
+                    kind: "blob".to_owned(),
+                    op: BlobOp::Get,
+                    tenant: tenant.clone(),
+                    sha256: sha256.clone(),
+                    size: 0,
+                    exp: expires_at.unix_timestamp(),
+                };
+                blob_url(&state, &base_url, &payload)
             }
-            Ok(Responses::new(CreateFileUploadPartsResponse { parts }))
-        }),
-    )
+        };
+        downloads.push(DownloadTarget {
+            sha256,
+            url,
+            expires_at,
+        });
+    }
+    Ok(Responses::new(CreateFileDownloadsResponse { downloads }))
+});
+async fn blob_route<L: ruse::ResponseSet>(
+    state: &ApiState,
+    token: &str,
+    op: BlobOp,
+    disabled_detail: &str,
+) -> Result<BlobPayload, ruse::Errors<L>> {
+    if state.storage.kind() == "s3" {
+        return Err(not_found("blob-route-disabled", disabled_detail));
+    }
+    let payload = verified_blob(state, token, op)?;
+    if state
+        .depot
+        .tenant_get(&payload.tenant)
+        .await
+        .db()?
+        .is_none()
+    {
+        return Err(tenant_not_found());
+    }
+    Ok(payload)
 }
 
-fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    COMPLETE_FILE_UPLOAD.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let payload = verified_upload(&state, &req.path.tenant, &req.path.upload_id)?;
-            let request: CompleteFileUploadRequest = req.payload;
-            let upload = multipart_upload(payload.clone());
-            let parts: Vec<mttx_storage::UploadedPart> = request
-                .parts
-                .into_iter()
-                .map(|part| mttx_storage::UploadedPart {
-                    part_number: part.part_number,
-                    etag: part.etag,
-                })
-                .collect();
-            state
-                .storage
-                .multipart_complete(&upload, &parts)
-                .await
-                .map_err(|error| storage_failure("complete multipart upload", error))?;
-            let info = FileInfo {
+public_route!(upload_blob => UPLOAD_BLOB, Files, |state, req| {
+    let payload = blob_route(
+        &state,
+        &req.path.token,
+        BlobOp::Put,
+        "this server does not accept blob uploads directly",
+    )
+    .await?;
+    let key = file_key(&payload.tenant, &payload.sha256);
+    let expected = Expected {
+        size: payload.size,
+        sha256: payload.sha256.as_hex().to_owned(),
+    };
+    let bridge = futures_util::stream::unfold(req.payload, |mut body| async move {
+        match body.chunk().await {
+            Some(Ok(chunk)) => Some((Ok::<bytes::Bytes, std::io::Error>(chunk), body)),
+            Some(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), body)),
+            None => None,
+        }
+    });
+    state
+        .storage
+        .put_verified(&key, bridge.boxed(), expected)
+        .await
+        .map_err(|error| storage_failure("store uploaded file", error))?;
+    state
+        .depot
+        .file_record(
+            &payload.tenant,
+            &FileInfo {
                 sha256: payload.sha256,
                 size: payload.size,
-            };
-            state
-                .depot
-                .file_record(&req.path.tenant, &info)
-                .await
-                .map_err(internal)?;
-            Ok(Responses::new(info))
-        }),
+            },
+        )
+        .await
+        .db()?;
+    Ok(Responses::raw(no_content()))
+});
+public_route!(download_blob => DOWNLOAD_BLOB, Files, |state, req| {
+    let payload = blob_route(
+        &state,
+        &req.path.token,
+        BlobOp::Get,
+        "this server does not serve blob downloads directly",
     )
-}
-
-fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    ABORT_FILE_UPLOAD.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let upload = multipart_upload(verified_upload(
-                &state,
-                &req.path.tenant,
-                &req.path.upload_id,
-            )?);
-            let _ = state.storage.multipart_abort(&upload).await;
-            Ok(Responses::raw(no_content()))
-        }),
-    )
-}
-
-fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
-    CREATE_FILE_DOWNLOADS.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let tenant = req.path.tenant.clone();
-            let base_url = state.base_url(&req.raw().headers);
-            let request: CreateFileDownloadsRequest = req.payload;
-            let missing = state
-                .depot
-                .missing_files(&tenant, &request.sha256)
-                .await
-                .map_err(internal)?;
-            if let Some(first) = missing.first() {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "file-not-found",
-                    format!("file {first} is not stored"),
-                ));
-            }
-            let expires_at = Timestamp::now().add_minutes(15);
-            let mut downloads = Vec::with_capacity(request.sha256.len());
-            for sha256 in request.sha256 {
-                let key = file_key(&tenant, &sha256);
-                let presigned = state
-                    .storage
-                    .presign(Presign::Get {
-                        key,
-                        expires_in: MAX_UPLOAD_URL_TTL,
-                    })
-                    .map_err(|error| internal(format!("presign download: {error}")))?;
-                let url = match presigned {
-                    Some(request) => request.url,
-                    None => {
-                        let payload = BlobPayload {
-                            kind: "blob".to_owned(),
-                            op: BlobOp::Get,
-                            tenant: tenant.clone(),
-                            sha256: sha256.clone(),
-                            size: 0,
-                            exp: expires_at.unix_timestamp(),
-                        };
-                        let token = blob_token::sign_blob(&state.crypto, &payload);
-                        format!("{base_url}/api/v1/blobs/{token}")
-                    }
-                };
-                downloads.push(DownloadTarget {
-                    sha256,
-                    url,
-                    expires_at,
-                });
-            }
-            Ok(Responses::new(CreateFileDownloadsResponse { downloads }))
-        }),
-    )
-}
-
-fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
-    UPLOAD_BLOB.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            if state.storage.kind() == "s3" {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "blob-route-disabled",
-                    "this server does not accept blob uploads directly",
-                ));
-            }
-            let payload =
-                blob_token::verify_blob(&state.crypto, &req.path.token).map_err(blob_signature)?;
-            if payload.op != BlobOp::Put {
-                return Err(blob_signature(TokenError::Invalid));
-            }
-            if state
-                .depot
-                .tenant_get(&payload.tenant)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(tenant_not_found());
-            }
-            let key = file_key(&payload.tenant, &payload.sha256);
-            let expected = Expected {
-                size: payload.size,
-                sha256: payload.sha256.as_hex().to_owned(),
-            };
-            let bridge = futures_util::stream::unfold(req.payload, |mut body| async move {
-                match body.chunk().await {
-                    Some(Ok(chunk)) => Some((Ok::<bytes::Bytes, std::io::Error>(chunk), body)),
-                    Some(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), body)),
-                    None => None,
-                }
-            });
-            state
-                .storage
-                .put_verified(&key, bridge.boxed(), expected)
-                .await
-                .map_err(|error| storage_failure("store uploaded file", error))?;
-            state
-                .depot
-                .file_record(
-                    &payload.tenant,
-                    &FileInfo {
-                        sha256: payload.sha256,
-                        size: payload.size,
-                    },
-                )
-                .await
-                .map_err(internal)?;
-            Ok(Responses::raw(no_content()))
-        }),
-    )
-}
-
-fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
-    DOWNLOAD_BLOB.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            if state.storage.kind() == "s3" {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "blob-route-disabled",
-                    "this server does not serve blob downloads directly",
-                ));
-            }
-            let payload =
-                blob_token::verify_blob(&state.crypto, &req.path.token).map_err(blob_signature)?;
-            if payload.op != BlobOp::Get {
-                return Err(blob_signature(TokenError::Invalid));
-            }
-            if state
-                .depot
-                .tenant_get(&payload.tenant)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(tenant_not_found());
-            }
-            let Some(bytes) = state
-                .storage
-                .get(&file_key(&payload.tenant, &payload.sha256))
-                .await
-                .map_err(internal)?
-            else {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "file-not-found",
-                    "file not found",
-                ));
-            };
-            Ok(Responses::raw(build(
-                StatusCode::OK,
-                &[("content-type", "application/octet-stream")],
-                bytes,
-            )))
-        }),
-    )
-}
+    .await?;
+    let Some(bytes) = state
+        .storage
+        .get(&file_key(&payload.tenant, &payload.sha256))
+        .await
+        .db()?
+    else {
+        return Err(not_found("file-not-found", "file not found"));
+    };
+    Ok(Responses::raw(build(
+        StatusCode::OK,
+        &[("content-type", "application/octet-stream")],
+        bytes,
+    )))
+});

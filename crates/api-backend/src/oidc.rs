@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Actor, Email};
+use mttx_domain::Actor;
 use serde::Deserialize;
 use tokio::sync::RwLock;
 
@@ -48,24 +48,6 @@ struct Claims {
     run_id: Option<serde_json::Value>,
     #[serde(default)]
     sha: Option<String>,
-}
-
-/// Identifies a person or CI context.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VerifiedIdentity {
-    Account(Email),
-    Github(Actor),
-}
-
-impl VerifiedIdentity {
-    pub fn actor(&self) -> Actor {
-        match self {
-            Self::Account(email) => Actor::Account {
-                email: email.clone(),
-            },
-            Self::Github(actor) => actor.clone(),
-        }
-    }
 }
 
 /// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.

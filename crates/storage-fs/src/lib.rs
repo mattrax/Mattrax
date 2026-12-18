@@ -14,9 +14,33 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
+type Res<T> = Result<T, Error>;
+type Stream<'a> = BoxStream<'a, io::Result<Bytes>>;
 const TEMP_PREFIX: &str = ".mttx-tmp-";
+const URL_PREFIX: &str = "filesystem storage URL must start with fs:// or file://";
+const URL_PATH: &str = "filesystem storage URL must include a directory path";
+const TEMP_ERROR: &str = "could not allocate a temporary storage file";
+const CONFIGURE: &str = "configure filesystem storage";
+const CREATE_DIR: &str = "create filesystem storage directory";
+const INSPECT_DIR: &str = "inspect filesystem storage directory";
+const RESOLVE_DIR: &str = "resolve filesystem storage directory";
+const CHECK_FS: &str = "check filesystem storage";
+const READ_FS: &str = "read from filesystem storage";
+const WRITE_FS: &str = "write to filesystem storage";
+const DELETE_FS: &str = "delete from filesystem storage";
+const LIST_FS: &str = "list filesystem storage";
+const INSPECT_FILE: &str = "inspect filesystem storage file";
+const TEMP_CREATE: &str = "create temporary filesystem storage file";
+const READ_BODY: &str = "read upload body";
+const FLUSH_FILE: &str = "flush filesystem storage file";
+const RENAME_FILE: &str = "move filesystem storage file into place";
+const LIST_DIR: &str = "list filesystem storage directory";
+const INSPECT_ENTRY: &str = "inspect filesystem storage entry";
+const INSPECT_PREFIX: &str = "inspect filesystem storage prefix";
+const DELETE_PREFIX: &str = "delete filesystem storage prefix";
+const NO_PARENT: &str = "key has no parent directory";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-fn invalid_input(message: &'static str) -> io::Error {
+fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 fn unsupported() -> Error {
@@ -24,45 +48,50 @@ fn unsupported() -> Error {
         operation: "multipart upload",
     }
 }
-fn backend_error(
-    operation: &'static str,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> Error {
-    Error::backend(operation, error)
+fn not_directory(root: &Path) -> io::Error {
+    let message = format!("'{}' is not a directory", root.display());
+    io::Error::new(io::ErrorKind::NotADirectory, message)
+}
+fn size_mismatch(expected: u64, actual: u64) -> Error {
+    Error::SizeMismatch { expected, actual }
+}
+fn hash_mismatch(expected: String, actual: String) -> Error {
+    Error::HashMismatch { expected, actual }
+}
+fn invalid_name(name: std::ffi::OsString) -> io::Error {
+    let name = name.to_string_lossy();
+    let message = format!("storage entry name is not valid UTF-8: {name}");
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn map_not_found<T>(result: io::Result<T>, operation: &'static str) -> Res<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::backend(operation, error)),
+    }
 }
 #[derive(Clone, Debug)]
 pub struct FsStorage {
     root: Arc<PathBuf>,
 }
 impl FsStorage {
-    pub fn from_url(url: &str) -> Result<Self, Error> {
-        let configure = |error: io::Error| backend_error("configure filesystem storage", error);
+    pub fn from_url(url: &str) -> Res<Self> {
+        let configure = |error: io::Error| Error::backend(CONFIGURE, error);
+        let invalid = |message: &'static str| configure(invalid(message));
         let path = ["fs://", "file://", "fs:", "file:"]
             .into_iter()
             .find_map(|prefix| url.strip_prefix(prefix))
-            .ok_or_else(|| {
-                configure(invalid_input(
-                    "filesystem storage URL must start with fs:// or file://",
-                ))
-            })?;
+            .ok_or_else(|| invalid(URL_PREFIX))?;
         if path.is_empty() {
-            return Err(configure(invalid_input(
-                "filesystem storage URL must include a directory path",
-            )));
+            return Err(invalid(URL_PATH));
         }
         let root = PathBuf::from(path);
-        std::fs::create_dir_all(&root)
-            .map_err(|e| backend_error("create filesystem storage directory", e))?;
-        let metadata = std::fs::metadata(&root)
-            .map_err(|e| backend_error("inspect filesystem storage directory", e))?;
+        std::fs::create_dir_all(&root).map_err(|e| Error::backend(CREATE_DIR, e))?;
+        let metadata = std::fs::metadata(&root).map_err(|e| Error::backend(INSPECT_DIR, e))?;
         if !metadata.is_dir() {
-            return Err(configure(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                format!("'{}' is not a directory", root.display()),
-            )));
+            return Err(configure(not_directory(&root)));
         }
-        let root = std::fs::canonicalize(&root)
-            .map_err(|e| backend_error("resolve filesystem storage directory", e))?;
+        let root = std::fs::canonicalize(&root).map_err(|e| Error::backend(RESOLVE_DIR, e))?;
         Ok(Self {
             root: Arc::new(root),
         })
@@ -81,198 +110,147 @@ impl Storage for FsStorage {
     fn capabilities(&self) -> Capabilities {
         Capabilities::FILESYSTEM
     }
-    async fn health(&self) -> Result<(), Error> {
+    async fn health(&self) -> Res<()> {
         let metadata = fs::metadata(self.root.as_ref())
             .await
-            .map_err(|e| backend_error("check filesystem storage", e))?;
+            .map_err(|e| Error::backend(CHECK_FS, e))?;
         if metadata.is_dir() {
             Ok(())
         } else {
-            Err(backend_error(
-                "check filesystem storage",
-                io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    format!("'{}' is not a directory", self.root.display()),
-                ),
-            ))
+            let error = not_directory(self.root.as_ref());
+            Err(Error::backend(CHECK_FS, error))
         }
     }
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+    async fn get(&self, key: &str) -> Res<Option<Vec<u8>>> {
         validate_key(key)?;
-        match fs::read(self.path_for(key)).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(backend_error("read from filesystem storage", error)),
-        }
+        map_not_found(fs::read(self.path_for(key)).await, READ_FS)
     }
-    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
+    async fn put(&self, key: &str, bytes: &[u8]) -> Res<()> {
         validate_key(key)?;
         let path = self.path_for(key);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .await
-                .map_err(|e| backend_error("create filesystem storage directory", e))?;
+                .map_err(|e| Error::backend(CREATE_DIR, e))?;
         }
         fs::write(&path, bytes)
             .await
-            .map_err(|e| backend_error("write to filesystem storage", e))
+            .map_err(|e| Error::backend(WRITE_FS, e))
     }
-    async fn delete(&self, key: &str) -> Result<bool, Error> {
+    async fn delete(&self, key: &str) -> Res<bool> {
         validate_key(key)?;
         match fs::remove_file(self.path_for(key)).await {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(backend_error("delete from filesystem storage", error)),
+            Err(error) => Err(Error::backend(DELETE_FS, error)),
         }
     }
-    async fn list(&self, prefix: &str) -> Result<Vec<FileInfo>, Error> {
+    async fn list(&self, prefix: &str) -> Res<Vec<FileInfo>> {
         validate_prefix(prefix)?;
         let root = Arc::clone(&self.root);
         let prefix = prefix.to_owned();
         tokio::task::spawn_blocking(move || walk(root.as_ref(), &prefix))
             .await
-            .map_err(|e| backend_error("list filesystem storage", e))?
-            .map_err(|e| backend_error("list filesystem storage", e))
+            .map_err(|e| Error::backend(LIST_FS, e))?
+            .map_err(|e| Error::backend(LIST_FS, e))
     }
-    async fn head(&self, key: &str) -> Result<Option<u64>, Error> {
+    async fn head(&self, key: &str) -> Res<Option<u64>> {
         validate_key(key)?;
-        match fs::metadata(self.path_for(key)).await {
-            Ok(metadata) if metadata.is_file() => Ok(Some(metadata.len())),
-            Ok(_) => Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(backend_error("inspect filesystem storage file", error)),
-        }
+        let metadata = map_not_found(fs::metadata(self.path_for(key)).await, INSPECT_FILE)?;
+        Ok(metadata.filter(|m| m.is_file()).map(|m| m.len()))
     }
-    async fn put_verified(
-        &self,
-        key: &str,
-        mut body: BoxStream<'_, io::Result<Bytes>>,
-        expect: Expected,
-    ) -> Result<(), Error> {
+    async fn put_verified(&self, key: &str, mut body: Stream<'_>, expect: Expected) -> Res<()> {
         validate_key(key)?;
         validate_expected(&expect)?;
         let path = self.path_for(key);
-        let parent = path.parent().ok_or_else(|| {
-            backend_error(
-                "write to filesystem storage",
-                invalid_input("key has no parent directory"),
-            )
-        })?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::backend(WRITE_FS, invalid(NO_PARENT)))?;
         fs::create_dir_all(parent)
             .await
-            .map_err(|e| backend_error("create filesystem storage directory", e))?;
+            .map_err(|e| Error::backend(CREATE_DIR, e))?;
         let (temp_path, mut file) = create_temp_file(parent)
             .await
-            .map_err(|e| backend_error("create temporary filesystem storage file", e))?;
+            .map_err(|e| Error::backend(TEMP_CREATE, e))?;
         let mut hasher = Sha256::new();
-        let mut total: u64 = 0;
-        let digest = async {
+        let mut total = 0u64;
+        let result = async {
             while let Some(chunk) = body.next().await {
-                let chunk = chunk.map_err(|error| backend_error("read upload body", error))?;
+                let chunk = chunk.map_err(|error| Error::backend(READ_BODY, error))?;
                 total = total
                     .checked_add(chunk.len() as u64)
-                    .ok_or(Error::SizeMismatch {
-                        expected: expect.size,
-                        actual: u64::MAX,
-                    })?;
+                    .ok_or_else(|| size_mismatch(expect.size, u64::MAX))?;
                 if total > expect.size {
-                    return Err(Error::SizeMismatch {
-                        expected: expect.size,
-                        actual: total,
-                    });
+                    return Err(size_mismatch(expect.size, total));
                 }
                 file.write_all(&chunk)
                     .await
-                    .map_err(|error| backend_error("write to filesystem storage", error))?;
+                    .map_err(|error| Error::backend(WRITE_FS, error))?;
                 hasher.update(&chunk);
             }
             if total != expect.size {
-                return Err(Error::SizeMismatch {
-                    expected: expect.size,
-                    actual: total,
-                });
+                return Err(size_mismatch(expect.size, total));
             }
             file.flush()
                 .await
-                .map_err(|error| backend_error("flush filesystem storage file", error))?;
-            Ok(hex::encode(hasher.finalize()))
+                .map_err(|error| Error::backend(FLUSH_FILE, error))?;
+            let actual = hex::encode(hasher.finalize());
+            if actual == expect.sha256 {
+                Ok(())
+            } else {
+                Err(hash_mismatch(expect.sha256.clone(), actual))
+            }
         }
         .await;
-        let actual = match digest {
-            Ok(actual) => actual,
-            Err(error) => return fail_temp(&temp_path, file, error).await,
-        };
-        if actual != expect.sha256 {
-            return fail_temp(
-                &temp_path,
-                file,
-                Error::HashMismatch {
-                    expected: expect.sha256,
-                    actual,
-                },
-            )
-            .await;
+        if let Err(error) = result {
+            return fail_temp(&temp_path, file, error).await;
         }
         drop(file);
         fs::rename(&temp_path, &path)
             .await
-            .map_err(|error| backend_error("move filesystem storage file into place", error))?;
+            .map_err(|error| Error::backend(RENAME_FILE, error))?;
         Ok(())
     }
-    fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
+    fn presign(&self, request: Presign) -> Res<Option<PresignedRequest>> {
         request.validate(false, false)?;
         Ok(None)
     }
-    async fn multipart_create(
-        &self,
-        key: &str,
-        expect: Expected,
-    ) -> Result<MultipartUpload, Error> {
+    async fn multipart_create(&self, key: &str, expect: Expected) -> Res<MultipartUpload> {
         validate_key(key)?;
         validate_expected(&expect)?;
         Err(unsupported())
     }
-    fn presign_part(
-        &self,
-        upload: &MultipartUpload,
-        part: PartSpec,
-    ) -> Result<PresignedRequest, Error> {
+    fn presign_part(&self, upload: &MultipartUpload, part: PartSpec) -> Res<PresignedRequest> {
         validate_key(&upload.key)?;
         validate_part_number(part.part_number)?;
         validate_sha256(&part.sha256)?;
         Err(unsupported())
     }
-    async fn multipart_complete(
-        &self,
-        upload: &MultipartUpload,
-        _parts: &[UploadedPart],
-    ) -> Result<(), Error> {
+    async fn multipart_complete(&self, u: &MultipartUpload, _p: &[UploadedPart]) -> Res<()> {
+        validate_key(&u.key)?;
+        Err(unsupported())
+    }
+    async fn multipart_abort(&self, upload: &MultipartUpload) -> Res<()> {
         validate_key(&upload.key)?;
         Err(unsupported())
     }
-    async fn multipart_abort(&self, upload: &MultipartUpload) -> Result<(), Error> {
-        validate_key(&upload.key)?;
-        Err(unsupported())
-    }
-    async fn delete_prefix(&self, prefix: &str) -> Result<(), Error> {
+    async fn delete_prefix(&self, prefix: &str) -> Res<()> {
         validate_prefix(prefix)?;
         if prefix.is_empty() {
             let mut entries = match fs::read_dir(self.root.as_ref()).await {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => {
-                    return Err(backend_error("list filesystem storage directory", error));
-                }
+                Err(error) => return Err(Error::backend(LIST_DIR, error)),
             };
             while let Some(entry) = entries
                 .next_entry()
                 .await
-                .map_err(|e| backend_error("list filesystem storage directory", e))?
+                .map_err(|e| Error::backend(LIST_DIR, e))?
             {
                 let path = entry.path();
                 let metadata = fs::metadata(&path)
                     .await
-                    .map_err(|e| backend_error("inspect filesystem storage entry", e))?;
+                    .map_err(|e| Error::backend(INSPECT_ENTRY, e))?;
                 remove_tree(&path, metadata.is_dir()).await?;
             }
             return Ok(());
@@ -287,43 +265,39 @@ impl Storage for FsStorage {
         match fs::metadata(&path).await {
             Ok(metadata) => remove_tree(&path, metadata.is_dir()).await,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(backend_error("inspect filesystem storage prefix", error)),
+            Err(error) => Err(Error::backend(INSPECT_PREFIX, error)),
         }
     }
 }
-async fn remove_tree(path: &Path, is_dir: bool) -> Result<(), Error> {
+async fn remove_tree(path: &Path, is_dir: bool) -> Res<()> {
     let result = if is_dir {
         fs::remove_dir_all(path).await
     } else {
         fs::remove_file(path).await
     };
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(backend_error("delete filesystem storage prefix", error)),
+    if let Err(error) = result {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(Error::backend(DELETE_PREFIX, error));
+        }
     }
+    Ok(())
 }
 async fn create_temp_file(directory: &Path) -> io::Result<(PathBuf, fs::File)> {
     for _ in 0..100 {
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!("{TEMP_PREFIX}{}-{counter}", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let opened = options.open(&path).await;
+        match opened {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate a temporary storage file",
-    ))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, TEMP_ERROR))
 }
-async fn fail_temp<T>(path: &Path, file: fs::File, error: Error) -> Result<T, Error> {
+async fn fail_temp<T>(path: &Path, file: fs::File, error: Error) -> Res<T> {
     drop(file);
     let _ = fs::remove_file(path).await;
     Err(error)
@@ -335,15 +309,7 @@ fn walk(root: &Path, prefix: &str) -> io::Result<Vec<FileInfo>> {
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
             let file_type = entry.file_type()?;
-            let name = entry.file_name().into_string().map_err(|name| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "storage entry name is not valid UTF-8: {}",
-                        name.to_string_lossy()
-                    ),
-                )
-            })?;
+            let name = entry.file_name().into_string().map_err(invalid_name)?;
             if name.starts_with(TEMP_PREFIX) {
                 continue;
             }

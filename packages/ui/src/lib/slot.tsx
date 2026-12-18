@@ -11,10 +11,10 @@ export function slotElement<K extends IntrinsicTag>(tag: K, slot: string | undef
   };
 }
 export const divSlot = (slot: string | undefined, base: string) => slotElement("div", slot, base);
-export function classed<C extends (props: any) => JSX.Element>(component: C, base: string): (props: Parameters<C>[0]) => JSX.Element {
+export function classed<C extends (props: any) => JSX.Element>(component: C, base: string, defaults?: Partial<Parameters<C>[0]>): (props: Parameters<C>[0]) => JSX.Element {
   return (props: Parameters<C>[0]) => {
     const [local, others] = splitProps(props as Parameters<C>[0] & ClassProps, ["class"]);
     const Component = component as any;
-    return <Component {...(others as any)} class={cn(base, local.class)} />;
+    return <Component {...(defaults as any)} {...(others as any)} class={cn(base, local.class)} />;
   };
 }

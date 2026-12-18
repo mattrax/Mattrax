@@ -6,7 +6,7 @@
 use mttx_api_backend::crypto::{TokenPrefix, format_token, hash_secret};
 use mttx_depot::{NewSession, NewTenant};
 use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId};
-use mttx_testkit::{StatusCode, TestServer, TestTenant, all_scopes, config_json};
+use mttx_testkit::{StatusCode, TestServer, TestTenant, all_scopes, basic_session, config_json};
 use serde_json::{Value, json};
 
 /// An access token on a session created directly in the depot.
@@ -33,20 +33,15 @@ impl<'a> TokenSpec<'a> {
         server
             .depot()
             .session_create(NewSession {
-                email: self.email.clone(),
-                session_id: session_id.clone(),
-                kind: SessionKind::OAuth,
-                principal: SessionPrincipal::Account,
-                client_id: "mttx-cli".to_owned(),
                 scopes: all_scopes(),
                 idp: self.idp.map(str::to_owned),
-                refresh_id: None,
-                refresh_secret_sha256: None,
                 access_id: Some(token_id.clone()),
                 access_secret_sha256: Some(hash_secret("secret")),
                 created_at: Timestamp::now().add_minutes(-30),
                 session_expires_at: self.session_expires_at,
                 access_expires_at: Some(self.access_expires_at),
+                session_id: session_id.clone(),
+                ..basic_session(self.email, Timestamp::now())
             })
             .await
             .unwrap();
@@ -84,11 +79,8 @@ async fn bearer_scheme_is_case_insensitive() {
         token.clone(),
         "Bearer".to_owned(),
     ] {
-        assert_eq!(
-            me(&server, &header).await,
-            StatusCode::UNAUTHORIZED,
-            "{header}"
-        );
+        let r3 = me(&server, &header).await;
+        assert_eq!(r3, StatusCode::UNAUTHORIZED, "{header}");
     }
 }
 
@@ -110,10 +102,8 @@ async fn unauthorized_responses_point_to_the_protected_resource_metadata() {
         .value_status(StatusCode::OK)
         .await;
     assert_eq!(metadata["resource"], "http://mattrax.test/api/v1");
-    assert_eq!(
-        metadata["authorization_servers"],
-        json!(["http://mattrax.test"])
-    );
+    let r0 = &metadata["authorization_servers"];
+    assert_eq!(r0, &json!(["http://mattrax.test"]));
 }
 
 #[tokio::test]
@@ -128,11 +118,8 @@ async fn expired_access_tokens_or_sessions_are_unauthorized() {
             spec.session_expires_at = Timestamp::now().add_seconds(-1);
         }
         let (token, _) = spec.create(&server).await;
-        assert_eq!(
-            me(&server, &format!("Bearer {token}")).await,
-            StatusCode::UNAUTHORIZED,
-            "{kind}"
-        );
+        let r4 = me(&server, &format!("Bearer {token}")).await;
+        assert_eq!(r4, StatusCode::UNAUTHORIZED, "{kind}");
     }
 }
 
@@ -141,19 +128,15 @@ async fn access_token_of_a_revoked_session_is_unauthorized() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let (token, session) = TokenSpec::new(&tenant.owner).create(&server).await;
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::OK
-    );
+    let r1 = me(&server, &format!("Bearer {token}")).await;
+    assert_eq!(r1, StatusCode::OK);
     server
         .depot()
         .session_revoke_by_id(&session, Timestamp::now())
         .await
         .unwrap();
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::UNAUTHORIZED
-    );
+    let r2 = me(&server, &format!("Bearer {token}")).await;
+    assert_eq!(r2, StatusCode::UNAUTHORIZED);
 }
 
 /// Adds a second tenant that `owner` administers, without SSO.

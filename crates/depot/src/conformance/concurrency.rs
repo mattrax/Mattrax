@@ -3,36 +3,28 @@
 //! Each case starts several calls at once so a backend that checks a row and
 //! then writes it without holding a lock lets more than one caller through.
 //! SQLite serialises writers, so these mostly guard the MySQL backend.
-
-use std::future::Future;
-use std::pin::Pin;
-use std::task::Poll;
-
+use super::{
+    ar, ascep, clog, create_test_tenant, dcert, dn, edev, email, envelope, esess, ok, osess,
+    rproof, secret, some, ubytes,
+};
+use crate::{
+    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceFilter, DevicePlatform,
+    EnrollmentCompleteOutcome, EnrollmentCompletion, Error, LoginVerify, NewSession,
+    NextSessionTokens, SessionRefresh, TenantCreate,
+};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_domain::{
-    Actor, Email, LoginId, NewOAuthRequest, OAuthClientSource, SessionId, SessionKind, Sha256,
-    TenantId, Timestamp, TokenId,
+    Actor, Email, NewOAuthRequest, OAuthClientSource, SessionId, SessionKind, TenantId, Timestamp,
+    TokenId,
 };
-
-use super::{
-    action_request, create_enrolled_device, create_test_tenant, email, envelope,
-    new_device_certificate, oauth_session, ok, secret, some, unique_bytes,
-};
-use crate::apple::NewAppleScepChallenge;
-use crate::{
-    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceFilter, DevicePlatform,
-    EnrollmentCompleteOutcome, EnrollmentCompletion, Error, LoginVerify, NewDeployment,
-    NewEnrollmentSession, NewLogin, NewSession, NewTenant, NextSessionTokens, RefreshProof,
-    SessionRefresh, TenantCreate,
-};
-
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 /// How many callers race in each case. Enough to overlap on a pool of ten
 /// MySQL connections without exhausting it.
 const RACERS: usize = 6;
-
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
-
 /// Poll every future until all finish, so their database calls overlap.
 async fn join_all<'a, T>(futures: Vec<BoxFuture<'a, T>>) -> Vec<T> {
     let mut pending: Vec<Option<BoxFuture<'a, T>>> = futures.into_iter().map(Some).collect();
@@ -55,8 +47,7 @@ async fn join_all<'a, T>(futures: Vec<BoxFuture<'a, T>>) -> Vec<T> {
     .await;
     results.into_iter().flatten().collect()
 }
-
-/// Run \`make(i)\` for \`0..RACERS\` concurrently.
+/// Run `make(i)` for `0..RACERS` concurrently.
 async fn race<'a, T, F>(make: impl Fn(usize) -> F) -> Vec<T>
 where
     F: Future<Output = T> + 'a,
@@ -72,7 +63,6 @@ where
 fn count<T>(results: &[T], matches: impl Fn(&T) -> bool) -> usize {
     results.iter().filter(|result| matches(result)).count()
 }
-
 /// Every result must succeed: a race may pick a winner but must not surface
 /// a database conflict to the caller.
 fn successes<T>(results: Vec<Result<T, Error>>, what: &str) -> Vec<T> {
@@ -84,6 +74,10 @@ fn successes<T>(results: Vec<Result<T, Error>>, what: &str) -> Vec<T> {
         .collect()
 }
 
+fn eq_versions(mut versions: Vec<u32>, what: &str) {
+    versions.sort_unstable();
+    assert_eq!(versions, (1..=RACERS as u32).collect::<Vec<_>>(), "{what}");
+}
 pub(super) async fn run(depot: &dyn Depot) {
     tenant_limit_holds_under_concurrent_creates(depot).await;
     concurrent_login_verifies_accept_the_code_once(depot).await;
@@ -105,11 +99,7 @@ async fn tenant_limit_holds_under_concurrent_creates(depot: &dyn Depot) {
         async move {
             depot
                 .tenant_create(
-                    NewTenant {
-                        id: TenantId::generate(),
-                        name: format!("Race {i}"),
-                        created_at: Timestamp::now(),
-                    },
+                    super::tn(TenantId::generate(), format!("Race {i}"), Timestamp::now()),
                     &owner,
                 )
                 .await
@@ -128,18 +118,9 @@ async fn tenant_limit_holds_under_concurrent_creates(depot: &dyn Depot) {
 }
 
 async fn concurrent_login_verifies_accept_the_code_once(depot: &dyn Depot) {
-    let id = LoginId::generate();
-    let code = unique_bytes();
+    let code = ubytes();
     let now = Timestamp::now();
-    ok(depot
-        .login_create(NewLogin {
-            id: id.clone(),
-            email: email("race-login"),
-            code_hmac: code,
-            created_at: now,
-            expires_at: now.add_minutes(10),
-        })
-        .await);
+    let id = clog(depot, email("race-login"), code, now, now.add_minutes(10)).await;
     let results = race(|_| depot.login_verify(&id, &code)).await;
     let verified = count(&results, |r| matches!(r, Ok(LoginVerify::Verified { .. })));
     assert_eq!(
@@ -151,27 +132,23 @@ async fn concurrent_login_verifies_accept_the_code_once(depot: &dyn Depot) {
 async fn concurrent_refreshes_rotate_once(depot: &dyn Depot) {
     let now = Timestamp::now();
     let refresh_id = TokenId::generate();
-    let refresh_secret = unique_bytes();
+    let refresh_secret = ubytes();
     ok(depot
         .session_create(NewSession {
             refresh_id: Some(refresh_id.clone()),
             refresh_secret_sha256: Some(refresh_secret),
             access_expires_at: None,
-            ..oauth_session(&email("race-refresh"), SessionId::generate(), now)
+            ..osess(&email("race-refresh"), SessionId::generate(), now)
         })
         .await);
     let results = race(|_| {
-        let proof = RefreshProof {
-            refresh_id: refresh_id.clone(),
-            secret_sha256: refresh_secret,
-            now,
-        };
+        let proof = rproof(refresh_id.clone(), refresh_secret, now);
         let next = NextSessionTokens {
             next_refresh_id: TokenId::generate(),
-            next_refresh_secret_sha256: unique_bytes(),
+            next_refresh_secret_sha256: ubytes(),
             next_refresh_expires_at: now.add_days(1),
             next_access_id: TokenId::generate(),
-            next_access_secret_sha256: unique_bytes(),
+            next_access_secret_sha256: ubytes(),
             next_access_expires_at: now.add_minutes(15),
             now,
         };
@@ -193,7 +170,7 @@ async fn create_bare_session(depot: &dyn Depot, id: &SessionId, owner: &Email, n
             kind: SessionKind::Browser,
             client_id: "mttx-web".to_owned(),
             access_expires_at: None,
-            ..oauth_session(owner, id.clone(), now)
+            ..osess(owner, id.clone(), now)
         })
         .await);
 }
@@ -227,7 +204,7 @@ async fn concurrent_oauth_consumes_issue_one_session(depot: &dyn Depot) {
                 &id,
                 &browser_session,
                 &approver,
-                Some(&unique_bytes()),
+                Some(&ubytes()),
                 Some(now.add_minutes(1)),
                 now,
             )
@@ -246,15 +223,15 @@ async fn concurrent_oauth_consumes_issue_one_session(depot: &dyn Depot) {
 async fn concurrent_scep_challenge_consumes_succeed_once(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race SCEP").await;
     let now = Timestamp::now();
-    let challenge = unique_bytes();
+    let challenge = ubytes();
     ok(depot
-        .apple_scep_challenge_create(NewAppleScepChallenge {
-            challenge_sha256: challenge,
-            tenant_id: tenant,
-            enrollment_id: "enrollment".to_owned(),
-            expires_at: now.add_minutes(10),
-            created_at: now,
-        })
+        .apple_scep_challenge_create(ascep(
+            &tenant,
+            challenge,
+            "enrollment",
+            now.add_minutes(10),
+            now,
+        ))
         .await);
     let results = race(|_| depot.apple_scep_challenge_consume(&challenge, now)).await;
     let consumed = count(&results, |r| matches!(r, Ok(Some(_))));
@@ -277,11 +254,7 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
         let id = TenantId::generate();
         ok(depot
             .tenant_create(
-                NewTenant {
-                    id: id.clone(),
-                    name: format!("Race purge {i}"),
-                    created_at: Timestamp::now(),
-                },
+                super::tn(id.clone(), format!("Race purge {i}"), Timestamp::now()),
                 &owner,
             )
             .await);
@@ -311,26 +284,18 @@ async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
         email: email("race-deployer"),
     };
     let results = race(|i| {
-        let deployment = NewDeployment {
-            config: Sha256::from_bytes(format!("race-config-{i}").as_bytes()),
-            message: None,
-            secrets: Vec::new(),
-            files: Vec::new(),
-            accounts: Vec::new(),
-            warnings: Vec::new(),
-        };
+        let deployment = dn(&format!("race-config-{i}"), &[]);
         depot.deployment_create(&tenant, deployment, &actor)
     })
     .await;
-    let mut versions: Vec<u32> = successes(results, "create deployment")
+    let versions = successes(results, "create deployment")
         .into_iter()
         .map(|outcome| match outcome {
             DeploymentCreate::Created(deployment) => deployment.version.get(),
             other => panic!("unexpected deployment outcome: {other:?}"),
         })
         .collect();
-    versions.sort_unstable();
-    assert_eq!(versions, (1..=RACERS as u32).collect::<Vec<_>>());
+    eq_versions(versions, "deployment versions");
 }
 
 async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
@@ -340,12 +305,11 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
         .map(|i| envelope(&format!("racer-{i}")))
         .collect();
     let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i])).await;
-    let mut versions: Vec<u32> = successes(results, "create secret")
+    let versions = successes(results, "create secret")
         .into_iter()
         .map(|info| info.version)
         .collect();
-    versions.sort_unstable();
-    assert_eq!(versions, (1..=RACERS as u32).collect::<Vec<_>>());
+    eq_versions(versions, "secret versions");
 }
 
 async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) {
@@ -354,18 +318,13 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
     let session_id = EnrollmentSessionId::generate();
     let csr = format!("csr-{}", EnrollmentSessionId::generate());
     ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: session_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::WorkProfile,
-            csr_public_key_sha256: csr.clone(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256: None,
-            email: None,
-            expires_at: now.add_minutes(10),
-            created_at: now,
-        })
+        .enrollment_session_create(esess(
+            &tenant,
+            session_id.clone(),
+            ManagementMode::WorkProfile,
+            csr.clone(),
+            now,
+        ))
         .await);
     let results = race(|_| {
         let device_id = DeviceId::generate();
@@ -374,7 +333,7 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
             device_id: device_id.clone(),
             mode: ManagementMode::WorkProfile,
             csr_public_key_sha256: csr.clone(),
-            certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+            certificate: dcert(&tenant, &device_id, &csr, now),
             approved_by: None,
             token_sha256: None,
             now,
@@ -391,26 +350,22 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
     assert_eq!(
         (enrolled, consumed),
         (1, RACERS - 1),
-        "one enrollment session enrolled {enrolled} devices"
+        "one session enrolled {enrolled} devices"
     );
-    let devices = ok(depot
-        .device_list(
-            &tenant,
-            DeviceFilter {
-                mode: None,
-                state: None,
-                search: None,
-                limit: 100,
-                cursor: None,
-            },
-        )
-        .await);
+    let filter = DeviceFilter {
+        mode: None,
+        state: None,
+        search: None,
+        limit: 100,
+        cursor: None,
+    };
+    let devices = ok(depot.device_list(&tenant, filter).await);
     assert_eq!(devices.items.len(), 1);
 }
 
 async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race actions").await;
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let (device, _) = edev(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();
     let actor = Actor::Account {
         email: email("race-actions"),
@@ -420,7 +375,7 @@ async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
         .map(|_| format!("race-lock-{}", TenantId::generate()))
         .collect();
     let results = race(|i| {
-        depot.device_action_create(action_request(
+        depot.device_action_create(ar(
             &tenant,
             &ids[i],
             &device_id,

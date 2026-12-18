@@ -1,15 +1,8 @@
-use super::{
-    Action, Command, action, command, one_positional, parse, parse_u32, positionals, with_tenant,
-};
-use crate::error::{Error, Usage};
-use crate::prompt;
-use lexopt::prelude::*;
+use super::*;
 use mttx_api::{
     DeclarationState, DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode,
     DevicePlatform, DeviceStatus,
 };
-use mttx_client::Client;
-use mttx_domain::TenantId;
 pub const COMMAND: Command = command(
     "devices",
     "Search, inspect and act on devices",
@@ -29,79 +22,21 @@ pub const COMMAND: Command = command(
         CANCEL_ACTION,
     ],
 );
-const LIST: Action = action(
-    "list",
-    "List devices",
-    "mttx devices list [--platform android|apple] [--mode <mode>] [--state <state>] [--search <text>] [--limit <n>] [--cursor <id>]",
-    list,
-);
-const GET: Action = action("get", "Show one device", "mttx devices get <id>", get);
-const SYNC: Action = action(
-    "sync",
-    "Ask devices to check in now",
-    "mttx devices sync [--yes] <device>...",
-    sync,
-);
-const RESTART: Action = action(
-    "restart",
-    "Restart devices",
-    "mttx devices restart [--yes] <device>...",
-    restart,
-);
-const SHUTDOWN: Action = action(
-    "shutdown",
-    "Shut devices down",
-    "mttx devices shutdown [--yes] <device>...",
-    shutdown,
-);
-const LOCK: Action = action(
-    "lock",
-    "Lock devices",
-    "mttx devices lock [--message <text>] [--phone <number>] [--yes] <device>...",
-    lock,
-);
-const WIPE: Action = action(
-    "wipe",
-    "Factory reset devices",
-    "mttx devices wipe [--yes] <device>...",
-    wipe,
-);
-const UNENROLL: Action = action(
-    "unenroll",
-    "Unenroll devices from management",
-    "mttx devices unenroll [--yes] <device>...",
-    unenroll,
-);
-const CLEAR_PASSCODE: Action = action(
-    "clear-passcode",
-    "Clear device passcodes",
-    "mttx devices clear-passcode [--yes] <device>...",
-    clear_passcode,
-);
-const LOST_MODE: Action = action(
-    "lost-mode",
-    "Enable, disable or play the sound for lost mode on supervised iOS/iPadOS devices",
-    "mttx devices lost-mode enable [--message <text>] [--phone <number>] [--footnote <text>] [--yes] <device>...\n       mttx devices lost-mode disable [--yes] <device>...\n       mttx devices lost-mode sound [--yes] <device>...",
-    lost_mode,
-);
-const REMOVE: Action = action(
-    "remove",
-    "Remove device records that are no longer managed",
-    "mttx devices remove [--yes] <device>...",
-    remove,
-);
-const ACTION: Action = action(
-    "action",
-    "Show one device action, including a macOS lock or wipe PIN",
-    "mttx devices action <device> <action-id>",
-    action_cmd,
-);
-const CANCEL_ACTION: Action = action(
-    "cancel-action",
-    "Cancel a queued device action before delivery",
-    "mttx devices cancel-action <device> <action-id>",
-    cancel_action,
-);
+actions! {
+    LIST = ("list", "List devices", "mttx devices list [--platform android|apple] [--mode <mode>] [--state <state>] [--search <text>] [--limit <n>] [--cursor <id>]", list),
+    GET = ("get", "Show one device", "mttx devices get <id>", get),
+    SYNC = ("sync", "Ask devices to check in now", "mttx devices sync [--yes] <device>...", simple_action),
+    RESTART = ("restart", "Restart devices", "mttx devices restart [--yes] <device>...", simple_action),
+    SHUTDOWN = ("shutdown", "Shut devices down", "mttx devices shutdown [--yes] <device>...", simple_action),
+    LOCK = ("lock", "Lock devices", "mttx devices lock [--message <text>] [--phone <number>] [--yes] <device>...", lock),
+    WIPE = ("wipe", "Factory reset devices", "mttx devices wipe [--yes] <device>...", simple_action),
+    UNENROLL = ("unenroll", "Unenroll devices from management", "mttx devices unenroll [--yes] <device>...", simple_action),
+    CLEAR_PASSCODE = ("clear-passcode", "Clear device passcodes", "mttx devices clear-passcode [--yes] <device>...", simple_action),
+    LOST_MODE = ("lost-mode", "Enable, disable or play the sound for lost mode on supervised iOS/iPadOS devices", "mttx devices lost-mode enable [--message <text>] [--phone <number>] [--footnote <text>] [--yes] <device>...\n       mttx devices lost-mode disable [--yes] <device>...\n       mttx devices lost-mode sound [--yes] <device>...", lost_mode),
+    REMOVE = ("remove", "Remove device records that are no longer managed", "mttx devices remove [--yes] <device>...", remove),
+    ACTION = ("action", "Show one device action, including a macOS lock or wipe PIN", "mttx devices action <device> <action-id>", action_cmd),
+    CANCEL_ACTION = ("cancel-action", "Cancel a queued device action before delivery", "mttx devices cancel-action <device> <action-id>", cancel_action),
+}
 const FLAG_MESSAGE: u8 = 1 << 0;
 const FLAG_PHONE: u8 = 1 << 1;
 const FLAG_FOOTNOTE: u8 = 1 << 2;
@@ -171,16 +106,14 @@ impl BulkOperation {
     }
 }
 fn is_removable(device: &DeviceDetail) -> bool {
-    match device.summary.platform {
-        DevicePlatform::Android => matches!(
-            device.summary.state,
-            DeviceStatus::Unenrolled | DeviceStatus::UnenrollUnconfirmed | DeviceStatus::Revoked
-        ),
-        DevicePlatform::Apple => matches!(
-            device.summary.state,
-            DeviceStatus::Enrolling | DeviceStatus::Unenrolled | DeviceStatus::Revoked
-        ),
-    }
+    use DeviceStatus::*;
+    matches!(
+        (device.summary.platform, device.summary.state),
+        (
+            DevicePlatform::Android,
+            Unenrolled | UnenrollUnconfirmed | Revoked
+        ) | (DevicePlatform::Apple, Enrolling | Unenrolled | Revoked)
+    )
 }
 fn confirmation_target(devices: &[ConfirmTarget<'_>]) -> String {
     if devices.len() < 4 {
@@ -206,12 +139,20 @@ fn device_display(device: &DeviceDetail) -> String {
         _ => device.summary.id.clone(),
     }
 }
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+fn print_field(label: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        println!("{label}: {value}");
+    }
+}
 fn opt_text<T: std::fmt::Display>(value: Option<T>, default: &str) -> String {
     value
         .map(|value| value.to_string())
         .unwrap_or_else(|| default.to_owned())
 }
-fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
+fn parse_mode(value: &str) -> Result<DeviceMode> {
     match value {
         "device_owner" | "device-owner" | "owner" => Ok(DeviceMode::DeviceOwner),
         "work_profile" | "work-profile" | "profile" => Ok(DeviceMode::WorkProfile),
@@ -221,7 +162,7 @@ fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
         .into()),
     }
 }
-fn parse_platform(value: &str) -> Result<DevicePlatform, Error> {
+fn parse_platform(value: &str) -> Result<DevicePlatform> {
     match value {
         "android" => Ok(DevicePlatform::Android),
         "apple" | "ios" | "macos" => Ok(DevicePlatform::Apple),
@@ -248,53 +189,41 @@ fn action_type_text(action_type: &DeviceActionType) -> &'static str {
 fn describe_action(action_type: &DeviceActionType) -> String {
     let label = match action_type {
         DeviceActionType::Sync => "sync (ask the device to check in now)",
-        DeviceActionType::Restart => "restart",
-        DeviceActionType::Shutdown => "shutdown",
-        DeviceActionType::Lock { .. } => "lock",
         DeviceActionType::Wipe => "wipe (factory reset; all data will be lost)",
         DeviceActionType::Unenroll => "unenroll (remove management from the device)",
-        DeviceActionType::ClearPasscode => "clear_passcode",
-        DeviceActionType::EnableLostMode { .. } => "enable_lost_mode",
-        DeviceActionType::DisableLostMode => "disable_lost_mode",
-        DeviceActionType::PlayLostModeSound => "play_lost_mode_sound",
+        other => action_type_text(other),
     };
-    let mut parameters = Vec::new();
-    match action_type {
+    let (message, phone, footnote) = match action_type {
         DeviceActionType::Lock {
             message,
             phone_number,
-        } => {
-            if let Some(message) = message {
-                parameters.push(format!("message: {message}"));
-            }
-            if let Some(phone) = phone_number {
-                parameters.push(format!("phone: {phone}"));
-            }
-        }
+        } => (message.as_deref(), phone_number.as_deref(), None),
         DeviceActionType::EnableLostMode {
             message,
             phone_number,
             footnote,
-        } => {
-            if let Some(message) = message {
-                parameters.push(format!("message: {message}"));
-            }
-            if let Some(phone) = phone_number {
-                parameters.push(format!("phone: {phone}"));
-            }
-            if let Some(footnote) = footnote {
-                parameters.push(format!("footnote: {footnote}"));
-            }
-        }
-        _ => {}
-    }
+        } => (
+            message.as_deref(),
+            phone_number.as_deref(),
+            footnote.as_deref(),
+        ),
+        _ => (None, None, None),
+    };
+    let parameters: Vec<String> = [
+        ("message", message),
+        ("phone", phone),
+        ("footnote", footnote),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| value.map(|value| format!("{name}: {value}")))
+    .collect();
     if parameters.is_empty() {
         label.to_owned()
     } else {
         format!("{label} ({})", parameters.join(", "))
     }
 }
-fn parse_state(value: &str) -> Result<DeviceStatus, Error> {
+fn parse_state(value: &str) -> Result<DeviceStatus> {
     match value {
         "enrolling" => Ok(DeviceStatus::Enrolling),
         "enrolled" => Ok(DeviceStatus::Enrolled),
@@ -338,7 +267,7 @@ fn state_text(state: DeviceStatus) -> &'static str {
         DeviceStatus::Revoked => "revoked",
     }
 }
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn list(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         platform: Option<DevicePlatform>,
@@ -348,34 +277,19 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         limit: Option<u32>,
         cursor: Option<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |_o: &mut Args, arg| match arg {
-        Long("platform") => Ok(Some(|o: &mut Args, v: String| {
-            o.platform = Some(parse_platform(&v)?);
-            Ok(())
-        })),
-        Long("mode") => Ok(Some(|o: &mut Args, v: String| {
-            o.mode = Some(parse_mode(&v)?);
-            Ok(())
-        })),
-        Long("state") => Ok(Some(|o: &mut Args, v: String| {
-            o.state = Some(parse_state(&v)?);
-            Ok(())
-        })),
-        Long("search") => Ok(Some(|o: &mut Args, v: String| {
-            o.search = Some(v);
-            Ok(())
-        })),
-        Long("limit") => Ok(Some(|o: &mut Args, v: String| {
-            o.limit = Some(parse_u32(&v, "--limit")?);
-            Ok(())
-        })),
-        Long("cursor") => Ok(Some(|o: &mut Args, v: String| {
-            o.cursor = Some(v);
-            Ok(())
-        })),
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+    let options: &[OptionSpec<Args>] = &[
+        option(None, "platform", |o, v| {
+            Ok(o.platform = Some(parse_platform(&v)?))
+        }),
+        option(None, "mode", |o, v| Ok(o.mode = Some(parse_mode(&v)?))),
+        option(None, "state", |o, v| Ok(o.state = Some(parse_state(&v)?))),
+        option(None, "search", |o, v| Ok(o.search = Some(v))),
+        option(None, "limit", |o, v| {
+            Ok(o.limit = Some(parse_u32(&v, "--limit")?))
+        }),
+        option(None, "cursor", |o, v| Ok(o.cursor = Some(v))),
+    ];
+    let Some(args) = cli.args(options, None)? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {
@@ -428,63 +342,45 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 fn print_detail(device: &DeviceDetail) {
+    let id = &device.summary.id;
+    let platform = platform_text(device.summary.platform);
+    let mode = mode_text(device.summary.mode);
+    let state = state_text(device.summary.state);
+    let enrolled = device.summary.enrolled_at;
+    let check_in = opt_text(device.summary.last_check_in_at, "never");
+    let converged = yes_no(device.summary.converged);
+    let reported = opt_text(device.summary.manifest_token.clone(), "none");
+    let desired = opt_text(device.summary.desired_manifest_token.clone(), "none");
     println!(
-        "Device: {}\nPlatform: {}\nMode: {}\nState: {}\nEnrolled: {}\nLast check-in: {}\nConverged: {}\nReported manifest: {}\nDesired manifest: {}",
-        device.summary.id,
-        platform_text(device.summary.platform),
-        mode_text(device.summary.mode),
-        state_text(device.summary.state),
-        device.summary.enrolled_at,
-        opt_text(device.summary.last_check_in_at, "never"),
-        if device.summary.converged {
-            "yes"
-        } else {
-            "no"
-        },
-        opt_text(device.summary.manifest_token.clone(), "none"),
-        opt_text(device.summary.desired_manifest_token.clone(), "none")
+        "Device: {id}\nPlatform: {platform}\nMode: {mode}\nState: {state}\nEnrolled: {enrolled}\nLast check-in: {check_in}\nConverged: {converged}\nReported manifest: {reported}\nDesired manifest: {desired}"
     );
     if !device.summary.actions.is_empty() {
         println!("Actions:");
         for action in &device.summary.actions {
+            let (id, kind) = (&action.id, action_type_text(&action.action_type));
+            let requested = opt_text(action.requested_at, "-");
+            let delivered = opt_text(action.delivered_at, "-");
+            let acknowledged = opt_text(action.acknowledged_at, "-");
+            let completed = opt_text(action.completed_at, "-");
+            let cancelled = opt_text(action.cancelled_at, "-");
             println!(
-                "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
-                action.id,
-                action_type_text(&action.action_type),
-                opt_text(action.requested_at, "-"),
-                opt_text(action.delivered_at, "-"),
-                opt_text(action.acknowledged_at, "-"),
-                opt_text(action.completed_at, "-"),
-                opt_text(action.cancelled_at, "-")
+                "  {id} {kind} requested {requested}, delivered {delivered}, acknowledged {acknowledged}, completed {completed}, cancelled {cancelled}"
             );
         }
     }
-    if let Some(error) = &device.summary.last_error {
-        println!("Last error: {error}");
-    }
-    if let Some(name) = &device.facts.name {
-        println!("Name: {name}");
-    }
-    if let Some(udid) = &device.facts.udid {
-        println!("UDID: {udid}");
-    }
-    if let Some(serial) = &device.facts.serial_number {
-        println!("Serial: {serial}");
-    }
-    if let Some(model) = &device.facts.model {
-        println!("Model: {model}");
-    }
+    print_field("Last error", device.summary.last_error.as_deref());
+    print_field("Name", device.facts.name.as_deref());
+    print_field("UDID", device.facts.udid.as_deref());
+    print_field("Serial", device.facts.serial_number.as_deref());
+    print_field("Model", device.facts.model.as_deref());
     if let Some(os) = &device.facts.os {
-        println!(
-            "OS: {}{}",
-            os,
-            device
-                .facts
-                .os_version
-                .as_ref()
-                .map(|version| format!(" {version}"))
-                .unwrap_or_default()
-        );
+        let version = device
+            .facts
+            .os_version
+            .as_deref()
+            .map(|version| format!(" {version}"))
+            .unwrap_or_default();
+        println!("OS: {os}{version}");
     }
     if device.summary.platform == DevicePlatform::Apple {
         println!(
@@ -496,25 +392,19 @@ fn print_detail(device: &DeviceDetail) {
             }
         );
     }
-    println!(
-        "Facts: android {}, sdk {}, mode {}, capabilities {}",
-        opt_text(device.facts.os_version.clone(), "?"),
-        opt_text(device.facts.sdk_int, "?"),
-        opt_text(device.facts.management_mode.clone(), "?"),
-        if device.facts.capabilities.is_empty() {
-            "none".to_owned()
-        } else {
-            device.facts.capabilities.join(", ")
-        }
-    );
+    let os = opt_text(device.facts.os_version.clone(), "?");
+    let sdk = opt_text(device.facts.sdk_int, "?");
+    let management_mode = opt_text(device.facts.management_mode.clone(), "?");
+    let capabilities = if device.facts.capabilities.is_empty() {
+        "none".to_owned()
+    } else {
+        device.facts.capabilities.join(", ")
+    };
+    println!("Facts: android {os}, sdk {sdk}, mode {management_mode}, capabilities {capabilities}");
     if let Some(cert) = &device.certificate {
-        println!(
-            "Certificate: {} serial {} expires {} (pending: {})",
-            cert.certificate_id,
-            cert.serial,
-            cert.expires_at,
-            opt_text(cert.pending_certificate_id.clone(), "none")
-        );
+        let (id, serial, expires) = (&cert.certificate_id, &cert.serial, &cert.expires_at);
+        let pending = opt_text(cert.pending_certificate_id.clone(), "none");
+        println!("Certificate: {id} serial {serial} expires {expires} (pending: {pending})");
     }
     if !device.declarations.is_empty() {
         println!("Declarations:");
@@ -524,18 +414,14 @@ fn print_detail(device: &DeviceDetail) {
                 .as_ref()
                 .map(|error| format!(" ({error})"))
                 .unwrap_or_default();
-            println!(
-                "  {} {} {}{}",
-                declaration.id,
-                declaration_state_text(declaration.state),
-                declaration.token.chars().take(12).collect::<String>(),
-                error
-            );
+            let (id, state) = (&declaration.id, declaration_state_text(declaration.state));
+            let token: String = declaration.token.chars().take(12).collect();
+            println!("  {id} {state} {token}{error}");
         }
     }
 }
-fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(id) = one_positional(parser, action, "a device id is required")? else {
+fn get(mut cli: Cli<'_>) -> Result<()> {
+    let Some(id) = cli.one_positional("a device id is required")? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {
@@ -543,46 +429,27 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
         Ok(())
     })
 }
-fn parse_args(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-    flags: u8,
-) -> Result<Option<ParsedArgs>, Error> {
-    parse(parser, action, |args: &mut ParsedArgs, arg| match arg {
-        Short('y') | Long("yes") => {
-            args.yes = true;
-            Ok(None)
-        }
-        Long("message") if flags & FLAG_MESSAGE != 0 => {
-            Ok(Some(|o: &mut ParsedArgs, v: String| {
-                o.message = Some(v);
-                Ok(())
-            }))
-        }
-        Long("phone") if flags & FLAG_PHONE != 0 => Ok(Some(|o: &mut ParsedArgs, v: String| {
-            o.phone = Some(v);
-            Ok(())
-        })),
-        Long("footnote") if flags & FLAG_FOOTNOTE != 0 => {
-            Ok(Some(|o: &mut ParsedArgs, v: String| {
-                o.footnote = Some(v);
-                Ok(())
-            }))
-        }
-        Value(value) => {
-            args.devices.push(value.string()?);
-            Ok(None)
-        }
-        arg => Err(Usage::unexpected(arg).into()),
-    })
+fn parse_bulk(cli: &mut Cli<'_>, flags: u8) -> Result<Option<ParsedArgs>> {
+    let mut options: Vec<OptionSpec<ParsedArgs>> = vec![flag(Some('y'), "yes", |o| o.yes = true)];
+    if flags & FLAG_MESSAGE != 0 {
+        options.push(option(None, "message", |o, v| Ok(o.message = Some(v))));
+    }
+    if flags & FLAG_PHONE != 0 {
+        options.push(option(None, "phone", |o, v| Ok(o.phone = Some(v))));
+    }
+    if flags & FLAG_FOOTNOTE != 0 {
+        options.push(option(None, "footnote", |o, v| Ok(o.footnote = Some(v))));
+    }
+    let positional = |o: &mut ParsedArgs, v: String| Ok(o.devices.push(v));
+    cli.args(&options, Some(positional))
 }
-fn require_devices(devices: Vec<String>) -> Result<Vec<String>, Error> {
+fn require_devices(devices: Vec<String>) -> Result<Vec<String>> {
     if devices.is_empty() {
         return Err(Usage::new("at least one device id is required").into());
     }
     Ok(devices)
 }
-fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Result<(), Error> {
+fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Result<()> {
     if !yes && !prompt::stdin_is_terminal() {
         return Err(crate::error::msg(
             "stdin is not a terminal; pass --yes to skip confirmation",
@@ -592,12 +459,8 @@ fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Res
         execute_bulk(client, tenant, operation, device_ids, yes).await
     })
 }
-fn run_simple(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-    action_type: DeviceActionType,
-) -> Result<(), Error> {
-    let Some(args) = parse_args(parser, action, 0)? else {
+fn run_simple(mut cli: Cli<'_>, action_type: DeviceActionType) -> Result<()> {
+    let Some(args) = parse_bulk(&mut cli, 0)? else {
         return Ok(());
     };
     run_bulk(
@@ -606,26 +469,20 @@ fn run_simple(
         args.yes,
     )
 }
-fn sync(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::Sync)
+fn simple_action(cli: Cli<'_>) -> Result<()> {
+    let action_type = match cli.action.name {
+        "sync" => DeviceActionType::Sync,
+        "restart" => DeviceActionType::Restart,
+        "shutdown" => DeviceActionType::Shutdown,
+        "wipe" => DeviceActionType::Wipe,
+        "unenroll" => DeviceActionType::Unenroll,
+        "clear-passcode" => DeviceActionType::ClearPasscode,
+        _ => unreachable!("simple_action requires a simple action"),
+    };
+    run_simple(cli, action_type)
 }
-fn restart(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::Restart)
-}
-fn shutdown(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::Shutdown)
-}
-fn wipe(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::Wipe)
-}
-fn unenroll(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::Unenroll)
-}
-fn clear_passcode(p: &mut lexopt::Parser, a: &'static Action) -> Result<(), Error> {
-    run_simple(p, a, DeviceActionType::ClearPasscode)
-}
-fn lock(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(args) = parse_args(parser, action, FLAG_MESSAGE | FLAG_PHONE)? else {
+fn lock(mut cli: Cli<'_>) -> Result<()> {
+    let Some(args) = parse_bulk(&mut cli, FLAG_MESSAGE | FLAG_PHONE)? else {
         return Ok(());
     };
     run_bulk(
@@ -637,9 +494,8 @@ fn lock(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         args.yes,
     )
 }
-fn lost_mode(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(mut args) = parse_args(parser, action, FLAG_MESSAGE | FLAG_PHONE | FLAG_FOOTNOTE)?
-    else {
+fn lost_mode(mut cli: Cli<'_>) -> Result<()> {
+    let Some(mut args) = parse_bulk(&mut cli, FLAG_MESSAGE | FLAG_PHONE | FLAG_FOOTNOTE)? else {
         return Ok(());
     };
     if args.devices.is_empty() {
@@ -678,8 +534,8 @@ fn lost_mode(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(),
         args.yes,
     )
 }
-fn remove(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(args) = parse_args(parser, action, 0)? else {
+fn remove(mut cli: Cli<'_>) -> Result<()> {
+    let Some(args) = parse_bulk(&mut cli, 0)? else {
         return Ok(());
     };
     run_bulk(
@@ -688,22 +544,25 @@ fn remove(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         args.yes,
     )
 }
-fn confirm_bulk(operation: &BulkOperation, devices: &[DeviceDetail]) -> Result<bool, Error> {
+fn confirm_bulk(operation: &BulkOperation, devices: &[DeviceDetail]) -> Result<bool> {
     if operation.is_destructive() {
-        match operation {
-            BulkOperation::Action(DeviceActionType::Wipe) => println!(
-                "Wipe will factory reset the selected devices and all data on them will be lost."
+        let warning = match operation {
+            BulkOperation::Action(DeviceActionType::Wipe) => Some(
+                "Wipe will factory reset the selected devices and all data on them will be lost.",
             ),
             BulkOperation::Action(DeviceActionType::Unenroll) => {
-                println!("Unenroll will remove Mattrax management from the selected devices.")
+                Some("Unenroll will remove Mattrax management from the selected devices.")
             }
             BulkOperation::Action(DeviceActionType::ClearPasscode) => {
-                println!("Clear passcode will remove the passcode from the selected devices.")
+                Some("Clear passcode will remove the passcode from the selected devices.")
             }
-            BulkOperation::Action(_) => {}
             BulkOperation::Remove => {
-                println!("This will permanently remove the selected device records.")
+                Some("This will permanently remove the selected device records.")
             }
+            BulkOperation::Action(_) => None,
+        };
+        if let Some(warning) = warning {
+            println!("{warning}");
         }
         let entries = devices
             .iter()
@@ -739,7 +598,7 @@ async fn execute_bulk(
     operation: BulkOperation,
     device_ids: Vec<String>,
     yes: bool,
-) -> Result<(), Error> {
+) -> Result<()> {
     let mut eligible = Vec::new();
     let mut failed = 0usize;
     for id in &device_ids {
@@ -847,30 +706,23 @@ async fn execute_bulk(
     Ok(())
 }
 fn print_action(device_id: &str, device_action: &DeviceAction) {
+    let id = &device_action.id;
+    let kind = describe_action(&device_action.action_type);
+    let requested = opt_text(device_action.requested_at, "-");
+    let by = &device_action.requested_by;
+    let delivered = opt_text(device_action.delivered_at, "-");
+    let acknowledged = opt_text(device_action.acknowledged_at, "-");
+    let completed = opt_text(device_action.completed_at, "-");
+    let cancelled = opt_text(device_action.cancelled_at, "-");
+    let failed = opt_text(device_action.failed_at, "-");
     println!(
-        "Device: {device_id}\nAction: {}\nType: {}\nRequested: {} by {}\nDelivered: {}\nAcknowledged: {}\nCompleted: {}\nCancelled: {}\nFailed: {}",
-        device_action.id,
-        describe_action(&device_action.action_type),
-        opt_text(device_action.requested_at, "-"),
-        device_action.requested_by,
-        opt_text(device_action.delivered_at, "-"),
-        opt_text(device_action.acknowledged_at, "-"),
-        opt_text(device_action.completed_at, "-"),
-        opt_text(device_action.cancelled_at, "-"),
-        opt_text(device_action.failed_at, "-")
+        "Device: {device_id}\nAction: {id}\nType: {kind}\nRequested: {requested} by {by}\nDelivered: {delivered}\nAcknowledged: {acknowledged}\nCompleted: {completed}\nCancelled: {cancelled}\nFailed: {failed}"
     );
-    if let Some(error) = &device_action.error {
-        println!("Error: {error}");
-    }
-    if let Some(pin) = &device_action.pin {
-        println!("PIN: {pin}");
-    }
+    print_field("Error", device_action.error.as_deref());
+    print_field("PIN", device_action.pin.as_deref());
 }
-fn parse_device_and_action(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-) -> Result<Option<(String, String)>, Error> {
-    let Some(mut values) = positionals(parser, action, 2, None)? else {
+fn parse_device_and_action(mut cli: Cli<'_>) -> Result<Option<(String, String)>> {
+    let Some(mut values) = cli.positionals(2, None)? else {
         return Ok(None);
     };
     if values.is_empty() {
@@ -882,8 +734,8 @@ fn parse_device_and_action(
     let action_id = values.pop().unwrap();
     Ok(Some((values.pop().unwrap(), action_id)))
 }
-fn action_cmd(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some((id, action_id)) = parse_device_and_action(parser, action)? else {
+fn action_cmd(cli: Cli<'_>) -> Result<()> {
+    let Some((id, action_id)) = parse_device_and_action(cli)? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {
@@ -894,8 +746,8 @@ fn action_cmd(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         Ok(())
     })
 }
-fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some((id, action_id)) = parse_device_and_action(parser, action)? else {
+fn cancel_action(cli: Cli<'_>) -> Result<()> {
+    let Some((id, action_id)) = parse_device_and_action(cli)? else {
         return Ok(());
     };
     with_tenant(async |client, tenant| {

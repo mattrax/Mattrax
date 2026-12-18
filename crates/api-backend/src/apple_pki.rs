@@ -15,22 +15,19 @@ const CA_LIFETIME_DAYS: i64 = 5 * 365;
 const CA_RENEW_AFTER_DAYS: i64 = 4 * 365;
 const ISSUED_CERT_LIFETIME_DAYS: i64 = 365;
 
-#[derive(Debug)]
-pub struct ApplePkiError(String);
-
-impl ApplePkiError {
-    fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-impl fmt::Display for ApplePkiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for ApplePkiError {}
+crate::http_util::string_error!(ApplePkiError);
 
 type Result<T> = std::result::Result<T, ApplePkiError>;
+
+trait ApplePkiExt<T> {
+    fn pki(self) -> Result<T>;
+}
+
+impl<T, E: fmt::Display> ApplePkiExt<T> for std::result::Result<T, E> {
+    fn pki(self) -> Result<T> {
+        self.map_err(|error| ApplePkiError::new(error.to_string()))
+    }
+}
 
 #[derive(Clone)]
 pub struct ApplePki {
@@ -54,7 +51,7 @@ impl ApplePki {
         self.depot
             .lease_acquire(name, &holder, now, now.add_seconds(seconds))
             .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))
+            .pki()
     }
 
     fn ca_purpose(tenant: &TenantId, issuer_id: &str) -> String {
@@ -68,9 +65,7 @@ impl ApplePki {
         key: &apple_certs::PrivateKey,
     ) -> Result<String> {
         let storage_key = format!("tenants/{tenant}/apple/ca/{issuer_id}.key.enc");
-        let pem = key
-            .to_pkcs8_pem()
-            .map_err(|error| ApplePkiError::new(error.to_string()))?;
+        let pem = key.to_pkcs8_pem().pki()?;
         crypto::store_encrypted(
             self.storage.as_ref(),
             &self.crypto,
@@ -103,46 +98,27 @@ impl ApplePki {
 
     /// Ensure the tenant has a current Apple CA, rotating it after four years.
     pub async fn ensure_ca(&self, tenant: &TenantId) -> Result<AppleCaRecord> {
-        if let Some(current) = self
-            .depot
-            .apple_ca_current(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?
-        {
+        if let Some(current) = self.depot.apple_ca_current(tenant).await.pki()? {
             let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
             if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
                 return Ok(current);
             }
         }
         if !self.try_lease(&format!("apple:pki:{tenant}"), 60).await? {
-            if let Some(current) = self
-                .depot
-                .apple_ca_current(tenant)
-                .await
-                .map_err(|error| ApplePkiError::new(error.to_string()))?
-            {
+            if let Some(current) = self.depot.apple_ca_current(tenant).await.pki()? {
                 return Ok(current);
             }
             return Err(ApplePkiError::new(
                 "another replica is generating the Apple tenant CA",
             ));
         }
-        if let Some(current) = self
-            .depot
-            .apple_ca_current(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?
-        {
+        if let Some(current) = self.depot.apple_ca_current(tenant).await.pki()? {
             let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
             if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
                 return Ok(current);
             }
         }
-        let history = self
-            .depot
-            .apple_ca_history(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?;
+        let history = self.depot.apple_ca_history(tenant).await.pki()?;
         let generation = history
             .iter()
             .map(|record| record.generation)
@@ -173,7 +149,7 @@ impl ApplePki {
                 not_after,
             })
             .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))
+            .pki()
     }
 
     /// Load the current CA certificate and key for signing SCEP responses.
@@ -232,7 +208,7 @@ impl ApplePki {
                 expires_at: not_after,
             })
             .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))
+            .pki()
     }
 
     /// Verify that a certificate is a live issued identity for the tenant.
@@ -248,7 +224,7 @@ impl ApplePki {
             .depot
             .apple_certificate_find_by_serial(&cert.serial())
             .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?
+            .pki()?
             .ok_or_else(|| ApplePkiError::new("certificate has no issuance record"))?;
         if record.tenant_id != *tenant {
             return Err(ApplePkiError::new("certificate belongs to another tenant"));
@@ -264,11 +240,7 @@ impl ApplePki {
                 "certificate is outside its validity period",
             ));
         }
-        let history = self
-            .depot
-            .apple_ca_history(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?;
+        let history = self.depot.apple_ca_history(tenant).await.pki()?;
         let ca = history
             .iter()
             .find(|ca| ca.issuer_id == record.issuer_id)

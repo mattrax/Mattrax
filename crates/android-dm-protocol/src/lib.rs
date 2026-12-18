@@ -1,5 +1,5 @@
 use android_dm_declarations::DeclarationStatus;
-use android_dm_policy::{DeviceFacts, ManagementMode};
+use android_dm_policy::{DeviceFacts, ManagementMode, table_enums, table_structs};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -8,78 +8,51 @@ use std::str::FromStr;
 pub const MDM_PREFIX: &str = "/mdm/v1";
 pub const WELL_KNOWN_ENROLLMENT: &str = "/.well-known/mattrax-android-enrollment";
 pub const ENROLL_HOST: &str = "enroll";
-pub mod b64url {
-    use base64::Engine as _;
-    pub fn encode(bytes: &[u8]) -> String {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    }
-    pub fn decode(text: &str) -> Result<Vec<u8>, String> {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(text)
-            .map_err(|error| format!("invalid base64url: {error}"))
-    }
+macro_rules! base64_module {
+    ($name:ident, $engine:path, $error:literal) => {
+        pub mod $name {
+            use base64::Engine as _;
+            pub fn encode(bytes: &[u8]) -> String {
+                $engine.encode(bytes)
+            }
+            pub fn decode(text: &str) -> Result<Vec<u8>, String> {
+                $engine
+                    .decode(text)
+                    .map_err(|error| format!($error, error = error))
+            }
+        }
+    };
 }
-pub mod pem_b64 {
-    use base64::Engine as _;
-    pub fn encode(bytes: &[u8]) -> String {
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    }
-    pub fn decode(text: &str) -> Result<Vec<u8>, String> {
-        base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .map_err(|error| format!("invalid base64: {error}"))
-    }
+base64_module!(
+    b64url,
+    base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    "invalid base64url: {error}"
+);
+base64_module!(
+    pem_b64,
+    base64::engine::general_purpose::STANDARD,
+    "invalid base64: {error}"
+);
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum EnrollLink { Setup, Email { email: mttx_domain::Email, mode: Option<ManagementMode> }, Token { server: String, ca_pin: String, token: String, mode: ManagementMode } }
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum EnrollUriError { NotEnrollUri, UnsupportedVersion(String), MissingParameter(&'static str), DuplicateParameter(String), ConflictingParameters(String), InvalidParameter(String, String), TooLong }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiscoveryDocument {
-    pub tenant_id: TenantId,
-    pub tenant_name: String,
-    pub domain: String,
-    pub server_url: String,
-    pub renewal_url: String,
-    pub root_ca_pem: String,
-    pub root_ca_spki_sha256: String,
-    pub supported_modes: Vec<ManagementMode>,
-    pub enrollment_session_url: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EnrollLink {
-    Setup,
-    Email {
-        email: mttx_domain::Email,
-        mode: Option<ManagementMode>,
-    },
-    Token {
-        server: String,
-        ca_pin: String,
-        token: String,
-        mode: ManagementMode,
-    },
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnrollCallback {
-    pub session: String,
-    pub state: String,
-    pub outcome: Result<String, String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EnrollUriError {
-    NotEnrollUri,
-    UnsupportedVersion(String),
-    MissingParameter(&'static str),
-    DuplicateParameter(String),
-    ConflictingParameters(String),
-    InvalidParameter(String, String),
-    TooLong,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct EnrollCallback { pub session: String, pub state: String, pub outcome: Result<String, String> }
 }
 impl fmt::Display for EnrollUriError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotEnrollUri => write!(f, "not a mattrax://enroll URI"),
-            Self::UnsupportedVersion(v) => write!(
-                f,
-                "unsupported enrollment URI version '{v}'; update the app"
-            ),
+            Self::UnsupportedVersion(v) => {
+                write!(
+                    f,
+                    "unsupported enrollment URI version '{v}'; update the app"
+                )
+            }
             Self::MissingParameter(name) => write!(f, "missing required parameter '{name}'"),
             Self::DuplicateParameter(name) => write!(f, "duplicate parameter '{name}'"),
             Self::ConflictingParameters(message) => write!(f, "{message}"),
@@ -176,8 +149,7 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             "callback parameters are not accepted on the enrollment link",
         ));
     }
-    let email = params.get("email");
-    let token = params.get("token");
+    let (email, token) = (params.get("email"), params.get("token"));
     if email.is_some() && token.is_some() {
         return Err(conflict("email and token are mutually exclusive"));
     }
@@ -185,32 +157,27 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
         .get("mode")
         .map(|text| parse_mode(text))
         .transpose()?;
-    match (email, token) {
-        (None, None) => Err(missing("email or token")),
-        (Some(email), None) => {
-            if params.contains_key("server") || params.contains_key("ca") {
-                return Err(conflict("server and ca are only valid with a token"));
-            }
-            let email = mttx_domain::Email::parse(email)
-                .map_err(|error| invalid("email", error.to_string()))?;
-            Ok(EnrollLink::Email { email, mode })
-        }
-        (None, Some(token)) => {
-            let mode = mode.ok_or(missing("mode"))?;
-            let server = params.get("server").ok_or(missing("server"))?;
-            let ca = params.get("ca").ok_or(missing("ca"))?;
-            validate_server_origin(server)?;
-            validate_ca_pin(ca)?;
-            validate_token(token)?;
-            Ok(EnrollLink::Token {
-                server: server.clone(),
-                ca_pin: ca.clone(),
-                token: token.clone(),
-                mode,
-            })
-        }
-        (Some(_), Some(_)) => unreachable!(),
+    if let Some(token) = token {
+        let mode = mode.ok_or(missing("mode"))?;
+        let server = params.get("server").ok_or(missing("server"))?;
+        let ca = params.get("ca").ok_or(missing("ca"))?;
+        validate_server_origin(server)?;
+        validate_ca_pin(ca)?;
+        validate_token(token)?;
+        return Ok(EnrollLink::Token {
+            server: server.clone(),
+            ca_pin: ca.clone(),
+            token: token.clone(),
+            mode,
+        });
     }
+    let email = email.ok_or(missing("email or token"))?;
+    if params.contains_key("server") || params.contains_key("ca") {
+        return Err(conflict("server and ca are only valid with a token"));
+    }
+    let email =
+        mttx_domain::Email::parse(email).map_err(|error| invalid("email", error.to_string()))?;
+    Ok(EnrollLink::Email { email, mode })
 }
 fn parse_mode(text: &str) -> Result<ManagementMode, EnrollUriError> {
     match text {
@@ -260,18 +227,18 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
     }
     let params = parsed.params;
     check_version(&params)?;
-    let required = |name: &'static str| {
+    let non_empty = |name: &'static str| {
         params
             .get(name)
             .filter(|value| !value.is_empty())
             .cloned()
             .ok_or(missing(name))
     };
-    let session = required("session")?;
-    let state = required("state")?;
-    let outcome = match (params.get("code").cloned(), params.get("error").cloned()) {
-        (Some(code), None) if !code.is_empty() => Ok(code),
-        (None, Some(error)) if !error.is_empty() => Err(error),
+    let session = non_empty("session")?;
+    let state = non_empty("state")?;
+    let outcome = match (params.get("code"), params.get("error")) {
+        (Some(code), None) if !code.is_empty() => Ok(code.clone()),
+        (None, Some(error)) if !error.is_empty() => Err(error.clone()),
         (Some(_), Some(_)) => return Err(conflict("code and error cannot both be present")),
         _ => return Err(missing("code or error")),
     };
@@ -316,55 +283,55 @@ wire_id!(EnrollmentSessionId, "ens_");
 wire_id!(DeviceId, "dev_");
 wire_id!(CommandId, "cmd_");
 wire_id!(CertificateId, "crt_");
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentStartRequest {
-    pub mode: ManagementMode,
-    pub csr_der_b64: String,
-    pub csr_public_key_sha256: String,
-    pub pkce_challenge: String,
-    pub state: String,
-    #[serde(default)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub email: Option<mttx_domain::Email>,
+macro_rules! wire_structs {
+    ($derive:meta, $(
+        pub struct $name:ident {
+            $($(#[$field_meta:meta])* pub $field:ident: $ty:ty),* $(,)?
+        }
+    )*) => {
+        $(
+            #[$derive]
+            pub struct $name {
+                $($(#[$field_meta])* pub $field: $ty),*
+            }
+        )*
+    };
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentStartResponse {
-    pub session_id: EnrollmentSessionId,
-    pub state: String,
-    pub expires_at: Timestamp,
-    #[serde(default)]
-    pub authorization_url: Option<String>,
-    #[serde(default)]
-    pub code: Option<String>,
+wire_structs! {
+    derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize),
+    pub struct DiscoveryDocument { pub tenant_id: TenantId, pub tenant_name: String, pub domain: String, pub server_url: String, pub renewal_url: String, pub root_ca_pem: String, pub root_ca_spki_sha256: String, pub supported_modes: Vec<ManagementMode>, pub enrollment_session_url: String }
+    pub struct EnrollmentStartRequest { pub mode: ManagementMode, pub csr_der_b64: String, pub csr_public_key_sha256: String, pub pkce_challenge: String, pub state: String, #[serde(default)] pub token: Option<String>, #[serde(default)] pub email: Option<mttx_domain::Email> }
+    pub struct EnrollmentStartResponse { pub session_id: EnrollmentSessionId, pub state: String, pub expires_at: Timestamp, #[serde(default)] pub authorization_url: Option<String>, #[serde(default)] pub code: Option<String> }
+    pub struct EnrollmentCompleteRequest { pub code: String, pub pkce_verifier: String }
+    pub struct EnrollmentCompleteResponse { pub device_id: DeviceId, pub tenant_id: TenantId, pub mode: ManagementMode, pub certificate_id: CertificateId, pub certificate_chain_pem: String, pub root_ca_pem: String, pub server_url: String, pub renewal_url: String, pub issued_at: Timestamp, pub expires_at: Timestamp }
+    pub struct CommandAck { pub id: CommandId, pub outcome: CommandOutcome, #[serde(default)] pub detail: Option<String> }
+    pub struct RenewCertificateRequest { pub csr_der_b64: String, pub csr_public_key_sha256: String, #[serde(default)] pub current_certificate_id: Option<CertificateId> }
+    pub struct RenewCertificateResponse { pub certificate_id: CertificateId, pub certificate_chain_pem: String, pub issued_at: Timestamp, pub expires_at: Timestamp }
+    pub struct ConfirmCertificateRequest { pub certificate_id: CertificateId }
+    pub struct ConfirmCertificateResponse { pub certificate_id: CertificateId, pub activated_at: Timestamp }
+    pub struct UserUnenrollRequest { #[serde(default)] pub reason: Option<String> }
+    pub struct UnenrollReportRequest { #[serde(default)] pub reason: Option<String> }
+    pub struct UnenrollResponse { pub state: String }
+    pub struct WakeEvent { pub id: String, pub reason: WakeReason, pub occurred_at: Timestamp }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentCompleteRequest {
-    pub code: String,
-    pub pkce_verifier: String,
+wire_structs! {
+    derive(Clone, Debug, PartialEq, Serialize, Deserialize),
+    pub struct SyncRequest { #[serde(default)] pub manifest_token: Option<Sha256>, #[serde(default)] pub status_token: Option<Sha256>, #[serde(default)] pub statuses: Option<Vec<DeclarationStatus>>, #[serde(default)] pub facts: DeviceFacts, #[serde(default)] pub command_acks: Vec<CommandAck> }
+    pub struct SyncResponse { pub server_time: Timestamp, pub manifest: ManifestChange, pub status_ack: Sha256, pub request_status: bool, pub commands: Vec<Command>, #[serde(default)] pub full_resync: bool }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentCompleteResponse {
-    pub device_id: DeviceId,
-    pub tenant_id: TenantId,
-    pub mode: ManagementMode,
-    pub certificate_id: CertificateId,
-    pub certificate_chain_pem: String,
-    pub root_ca_pem: String,
-    pub server_url: String,
-    pub renewal_url: String,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CommandOutcome { Received, Completed, Failed, Unsupported }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum WakeReason { DesiredStateChanged, CommandQueued, CertificateRevoked, Unenrolled }
 }
 pub use android_dm_declarations::ManifestSync as ManifestChange;
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Command {
-    Sync { id: CommandId },
-    Unenroll { id: CommandId },
-    Restart { id: CommandId },
-    Lock { id: CommandId },
-    Wipe { id: CommandId },
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum Command { Sync { id: CommandId }, Unenroll { id: CommandId }, Restart { id: CommandId }, Lock { id: CommandId }, Wipe { id: CommandId } }
 }
 impl Command {
     pub fn id(&self) -> &CommandId {
@@ -377,102 +344,22 @@ impl Command {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandOutcome {
-    Received,
-    Completed,
-    Failed,
-    Unsupported,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandAck {
-    pub id: CommandId,
-    pub outcome: CommandOutcome,
-    #[serde(default)]
-    pub detail: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SyncRequest {
-    #[serde(default)]
-    pub manifest_token: Option<Sha256>,
-    #[serde(default)]
-    pub status_token: Option<Sha256>,
-    #[serde(default)]
-    pub statuses: Option<Vec<DeclarationStatus>>,
-    #[serde(default)]
-    pub facts: DeviceFacts,
-    #[serde(default)]
-    pub command_acks: Vec<CommandAck>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SyncResponse {
-    pub server_time: Timestamp,
-    pub manifest: ManifestChange,
-    pub status_ack: Sha256,
-    pub request_status: bool,
-    pub commands: Vec<Command>,
-    #[serde(default)]
-    pub full_resync: bool,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenewCertificateRequest {
-    pub csr_der_b64: String,
-    pub csr_public_key_sha256: String,
-    #[serde(default)]
-    pub current_certificate_id: Option<CertificateId>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenewCertificateResponse {
-    pub certificate_id: CertificateId,
-    pub certificate_chain_pem: String,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfirmCertificateRequest {
-    pub certificate_id: CertificateId,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfirmCertificateResponse {
-    pub certificate_id: CertificateId,
-    pub activated_at: Timestamp,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserUnenrollRequest {
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnenrollReportRequest {
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnenrollResponse {
-    pub state: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WakeReason {
-    DesiredStateChanged,
-    CommandQueued,
-    CertificateRevoked,
-    Unenrolled,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeEvent {
-    pub id: String,
-    pub reason: WakeReason,
-    pub occurred_at: Timestamp,
-}
 impl WakeEvent {
     pub fn to_sse_frame(&self) -> String {
         let data = serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned());
-        format!("id: {}\nevent: wake\ndata: {}\n\n", self.id, data)
+        format!(
+            "id: {}
+event: wake
+data: {}
+
+",
+            self.id, data
+        )
     }
 }
-pub const SSE_HEARTBEAT: &str = ": heartbeat\n\n";
+pub const SSE_HEARTBEAT: &str = ": heartbeat
+
+";
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

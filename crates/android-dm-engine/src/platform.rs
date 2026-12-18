@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformError {
     pub code: String,
@@ -135,6 +135,14 @@ pub enum DpmScope {
     Device,
     Profile,
 }
+impl fmt::Display for DpmScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Device => "device",
+            Self::Profile => "profile",
+        })
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DpmCommand {
     pub command_id: String,
@@ -165,16 +173,14 @@ impl DpmResult {
         Self {
             ok: true,
             observed,
-            code: None,
-            message: None,
+            ..Self::default()
         }
     }
     pub fn failure(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            ok: false,
-            observed: None,
             code: Some(code.into()),
             message: Some(message.into()),
+            ..Self::default()
         }
     }
 }
@@ -216,7 +222,7 @@ pub struct ProvisioningRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_pin: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProvisioningResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -230,17 +236,14 @@ impl ProvisioningResult {
     pub fn ok() -> Self {
         Self {
             ok: true,
-            unsupported: false,
-            reason: None,
-            code: None,
+            ..Self::default()
         }
     }
     pub fn unsupported(reason: impl Into<String>) -> Self {
         Self {
-            ok: false,
             unsupported: true,
             reason: Some(reason.into()),
-            code: None,
+            ..Self::default()
         }
     }
 }
@@ -277,11 +280,9 @@ pub struct GoogleAdapterResult {
 impl GoogleAdapterResult {
     pub fn failure(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            ok: false,
             code: Some(code.into()),
             message: Some(message.into()),
-            unsupported: None,
-            extra: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -317,11 +318,10 @@ pub struct PackageInstallResult {
 impl PackageInstallResult {
     pub fn failure(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            ok: false,
             code: Some(code.into()),
             message: Some(message.into()),
             unsupported: Some(true),
-            extra: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -371,7 +371,7 @@ struct FakeKey {
     public_key_spki: Vec<u8>,
     backing: KeyBacking,
 }
-type DeviceActionHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+type DeviceActionHook = Arc<dyn Fn(&str) + Send + Sync>;
 #[derive(Default)]
 struct FakeState {
     keys: BTreeMap<String, FakeKey>,
@@ -395,15 +395,13 @@ impl Default for FakePlatform {
 impl FakePlatform {
     pub fn new() -> Self {
         let role = ManagementRole::DeviceOwner;
+        let mut state = FakeState {
+            role,
+            ..FakeState::default()
+        };
+        state.device_info.management_mode = role;
         Self {
-            state: Mutex::new(FakeState {
-                role,
-                device_info: DeviceInfo {
-                    management_mode: role,
-                    ..DeviceInfo::default()
-                },
-                ..FakeState::default()
-            }),
+            state: Mutex::new(state),
         }
     }
     fn state(&self) -> Result<std::sync::MutexGuard<'_, FakeState>, PlatformError> {
@@ -450,7 +448,7 @@ impl FakePlatform {
         });
     }
     pub fn set_device_action_hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
-        self.with_state(|state| state.device_action_hook = Some(std::sync::Arc::new(hook)));
+        self.with_state(|state| state.device_action_hook = Some(Arc::new(hook)));
     }
     pub fn applied_settings(&self) -> BTreeMap<String, Value> {
         self.read_state(|state| {
@@ -490,22 +488,19 @@ impl Platform for FakePlatform {
     ) -> Result<GeneratedKey, PlatformError> {
         let mut state = self.state()?;
         let has_strongbox = state.device_info.capabilities.contains("strongbox");
-        let backing = if !prefer_strongbox {
-            KeyBacking::Software
-        } else if has_strongbox {
-            KeyBacking::Strongbox
-        } else {
-            KeyBacking::Tee
+        let backing = match (prefer_strongbox, has_strongbox) {
+            (false, _) => KeyBacking::Software,
+            (true, true) => KeyBacking::Strongbox,
+            (true, false) => KeyBacking::Tee,
         };
         use p256::elliptic_curve::Generate as _;
         use p256::pkcs8::EncodePublicKey as _;
         let signing_key = p256::ecdsa::SigningKey::generate();
-        let public_key_spki = signing_key
-            .verifying_key()
+        let public_key = signing_key.verifying_key();
+        let public_key_der = public_key
             .to_public_key_der()
-            .map_err(|error| PlatformError::new("key_encoding", error.to_string()))?
-            .as_bytes()
-            .to_vec();
+            .map_err(|error| PlatformError::new("key_encoding", error.to_string()))?;
+        let public_key_spki = public_key_der.as_bytes().to_vec();
         state.keys.insert(
             alias.to_owned(),
             FakeKey {
@@ -534,28 +529,23 @@ impl Platform for FakePlatform {
             ));
         }
         let state = self.state()?;
-        let key = state
-            .keys
-            .get(alias)
-            .ok_or_else(|| PlatformError::new("key_not_found", "key alias does not exist"))?;
+        let key = state.keys.get(alias).ok_or_else(key_not_found)?;
         let signature: p256::ecdsa::Signature = key.signing_key.sign(data);
         Ok(signature.to_der().as_bytes().to_vec())
     }
     async fn keystore_public_key(&self, alias: &str) -> Result<Vec<u8>, PlatformError> {
         let state = self.state()?;
-        state
-            .keys
-            .get(alias)
-            .map(|key| key.public_key_spki.clone())
-            .ok_or_else(|| PlatformError::new("key_not_found", "key alias does not exist"))
+        match state.keys.get(alias) {
+            Some(key) => Ok(key.public_key_spki.clone()),
+            None => Err(key_not_found()),
+        }
     }
     async fn keystore_backing(&self, alias: &str) -> Result<KeyBacking, PlatformError> {
         let state = self.state()?;
-        state
-            .keys
-            .get(alias)
-            .map(|key| key.backing)
-            .ok_or_else(|| PlatformError::new("key_not_found", "key alias does not exist"))
+        match state.keys.get(alias) {
+            Some(key) => Ok(key.backing),
+            None => Err(key_not_found()),
+        }
     }
     async fn keystore_delete(&self, alias: &str) -> Result<(), PlatformError> {
         let mut state = self.record(format!("key_delete:{alias}"))?;
@@ -563,11 +553,7 @@ impl Platform for FakePlatform {
         Ok(())
     }
     async fn dpm_apply(&self, command: &DpmCommand) -> Result<DpmResult, PlatformError> {
-        let mut state = self.record(format!(
-            "apply:{}:{}",
-            scope_str(command.scope),
-            command.setting
-        ))?;
+        let mut state = self.record(format!("apply:{}:{}", command.scope, command.setting))?;
         if command.scope == DpmScope::Device && state.role == ManagementRole::WorkProfile {
             return Ok(DpmResult::failure(
                 "unsupported_scope",
@@ -592,11 +578,7 @@ impl Platform for FakePlatform {
         Ok(DpmResult::ok(Some(command.value.clone())))
     }
     async fn dpm_release(&self, command: &DpmReleaseCommand) -> Result<DpmResult, PlatformError> {
-        let mut state = self.record(format!(
-            "release:{}:{}",
-            scope_str(command.scope),
-            command.setting
-        ))?;
+        let mut state = self.record(format!("release:{}:{}", command.scope, command.setting))?;
         if command.scope == DpmScope::Device && state.role == ManagementRole::WorkProfile {
             return Ok(DpmResult::failure(
                 "unsupported_scope",
@@ -682,17 +664,11 @@ impl Platform for FakePlatform {
             ),
             PackageProvider::SelfHostedApk => PackageInstallResult {
                 ok: true,
-                code: None,
-                message: None,
-                unsupported: None,
-                extra: BTreeMap::new(),
+                ..PackageInstallResult::default()
             },
         })
     }
 }
-fn scope_str(scope: DpmScope) -> &'static str {
-    match scope {
-        DpmScope::Device => "device",
-        DpmScope::Profile => "profile",
-    }
+fn key_not_found() -> PlatformError {
+    PlatformError::new("key_not_found", "key alias does not exist")
 }

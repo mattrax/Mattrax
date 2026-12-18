@@ -12,32 +12,61 @@ pub use registry::{
     ManagementMode, MergeError, Scope, SettingSpec, SettingValue, get as setting, merge_settings,
     registry,
 };
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PolicyDocument {
-    #[serde(rename = "type")]
-    pub platform: PolicyPlatform,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub conditions: Option<Conditions>,
-    pub payload: PolicyPayload,
+#[macro_export]
+macro_rules! table_structs {
+    ($(
+        $(#[$meta:meta])*
+        pub struct $name:ident { $($(#[$field_meta:meta])* pub $field:ident: $ty:ty),* $(,)? }
+    )*) => {
+        $(
+            $(#[$meta])*
+            pub struct $name {
+                $($(#[$field_meta])* pub $field: $ty),*
+            }
+        )*
+    };
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PolicyPlatform {
-    Android,
+#[macro_export]
+macro_rules! table_enums {
+    ($(
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $variant:ident
+                $( { $($(#[$field_meta:meta])* $field:ident: $field_ty:ty),* $(,)? } )?
+                $( ( $($tuple_ty:ty),* $(,)? ) )?
+            ),* $(,)?
+        }
+    )*) => {
+        $(
+            $(#[$meta])*
+            pub enum $name {
+                $(
+                    $variant
+                    $( { $($(#[$field_meta])* $field: $field_ty),* } )?
+                    $( ( $($tuple_ty),* ) )?
+                ),*
+            }
+        )*
+    };
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-pub struct PolicyPayload {
-    #[serde(flatten)]
-    pub settings: BTreeMap<String, Value>,
+crate::table_structs! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PolicyDocument { #[serde(rename = "type")] pub platform: PolicyPlatform, #[serde(default)] pub id: Option<String>, #[serde(default)] pub conditions: Option<Conditions>, pub payload: PolicyPayload }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+    pub struct PolicyPayload { #[serde(flatten)] pub settings: BTreeMap<String, Value> }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PolicyIssue { pub code: String, pub pointer: String, pub message: String }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ValidatedPolicy { pub document: PolicyDocument, pub settings: BTreeMap<String, SettingValue>, pub canonical: Vec<u8>, pub token: Sha256 }
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct PolicyConflict { pub setting: String, pub first_policy: String, pub second_policy: String, pub message: String }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyIssue {
-    pub code: String,
-    pub pointer: String,
-    pub message: String,
+crate::table_enums! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PolicyPlatform { Android }
 }
 impl PolicyIssue {
     pub fn new(
@@ -52,12 +81,10 @@ impl PolicyIssue {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct ValidatedPolicy {
-    pub document: PolicyDocument,
-    pub settings: BTreeMap<String, SettingValue>,
-    pub canonical: Vec<u8>,
-    pub token: Sha256,
+macro_rules! issue {
+    ($issues:ident, $code:literal, $pointer:expr, $message:expr) => {{
+        $issues.push(PolicyIssue::new($code, $pointer, $message));
+    }};
 }
 impl PolicyDocument {
     #[cfg(feature = "parse")]
@@ -80,21 +107,21 @@ impl PolicyDocument {
     pub fn validate(&self) -> Result<ValidatedPolicy, Vec<PolicyIssue>> {
         let mut issues = Vec::new();
         if self.platform != PolicyPlatform::Android {
-            push_issue(
-                &mut issues,
+            issue!(
+                issues,
                 "unsupported-platform",
                 "/type",
-                "only android policies are supported",
+                "only android policies are supported"
             );
         }
         if let Some(id) = &self.id
             && (id.trim().is_empty() || id.len() > 128)
         {
-            push_issue(
-                &mut issues,
+            issue!(
+                issues,
                 "invalid-id",
                 "/id",
-                "policy id must be 1-128 characters",
+                "policy id must be 1-128 characters"
             );
         }
         if let Some(conditions) = &self.conditions {
@@ -104,11 +131,11 @@ impl PolicyDocument {
         for (key, value) in &self.settings_or_grouped() {
             let pointer = format!("/payload/{}", escape_pointer(key));
             let Some(canonical) = registry::normalize_key(key) else {
-                push_issue(
-                    &mut issues,
+                issue!(
+                    issues,
                     "unknown-setting",
                     &pointer,
-                    format!("unknown Android policy setting '{key}'"),
+                    format!("unknown Android policy setting '{key}'")
                 );
                 continue;
             };
@@ -116,30 +143,29 @@ impl PolicyDocument {
             let parsed = match spec.parse(value) {
                 Ok(parsed) => parsed,
                 Err(message) => {
-                    push_issue(
-                        &mut issues,
+                    issue!(
+                        issues,
                         "invalid-setting",
                         &pointer,
-                        format!("{key}: {message}"),
+                        format!("{key}: {message}")
                     );
                     continue;
                 }
             };
-            match settings.get(&canonical) {
-                None => {
-                    settings.insert(canonical, parsed);
+            match settings.entry(canonical) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(parsed);
                 }
-                Some(existing) => match merge_settings(&canonical, existing, &parsed) {
-                    Ok(merged) => {
-                        settings.insert(canonical, merged);
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    match merge_settings(slot.key(), slot.get(), &parsed) {
+                        Ok(merged) => {
+                            slot.insert(merged);
+                        }
+                        Err(error) => {
+                            issue!(issues, "conflicting-setting", &pointer, error.to_string())
+                        }
                     }
-                    Err(error) => push_issue(
-                        &mut issues,
-                        "conflicting-setting",
-                        &pointer,
-                        error.to_string(),
-                    ),
-                },
+                }
             }
         }
         if !issues.is_empty() {
@@ -165,30 +191,24 @@ impl PolicyDocument {
     fn settings_or_grouped(&self) -> BTreeMap<String, Value> {
         let mut out = BTreeMap::new();
         for (key, value) in &self.payload.settings {
-            if let (Value::Object(map), true) = (value, is_area_key(key)) {
-                if key == "appRestrictions" {
+            match (value, is_area_key(key)) {
+                (Value::Object(map), true) if key == "appRestrictions" => {
                     if !map.is_empty() {
-                        out.insert(key.to_owned(), value.clone());
+                        out.insert(key.clone(), value.clone());
                     }
-                } else {
+                }
+                (Value::Object(map), true) => {
                     for (child, child_value) in map {
                         out.insert(format!("{key}.{child}"), child_value.clone());
                     }
                 }
-            } else {
-                out.insert(key.to_owned(), value.clone());
+                _ => {
+                    out.insert(key.clone(), value.clone());
+                }
             }
         }
         out
     }
-}
-fn push_issue(
-    issues: &mut Vec<PolicyIssue>,
-    code: &str,
-    pointer: &str,
-    message: impl Into<String>,
-) {
-    issues.push(PolicyIssue::new(code, pointer, message));
 }
 fn is_area_key(key: &str) -> bool {
     const AREA_KEYS: &str = "deviceRestrictions passwords biometrics storage connectivity workProfile updates kiosk management appRestrictions certificates delegatedGrants allowedApps blockedApps wifi vpn proxy";
@@ -199,13 +219,6 @@ fn escape_pointer(segment: &str) -> String {
 }
 pub fn canonical_json<T: Serialize>(value: &T) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_default()
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PolicyConflict {
-    pub setting: String,
-    pub first_policy: String,
-    pub second_policy: String,
-    pub message: String,
 }
 impl fmt::Display for PolicyConflict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

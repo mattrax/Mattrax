@@ -3,37 +3,16 @@
 use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// Lifecycle state of an Apple device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AppleDeviceState {
-    Enrolling,
-    Enrolled,
-    Unenrolling,
-    Unenrolled,
-    Revoked,
-}
+use crate::actions::string_enum;
 
-impl AppleDeviceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Enrolling => "enrolling",
-            Self::Enrolled => "enrolled",
-            Self::Unenrolling => "unenrolling",
-            Self::Unenrolled => "unenrolled",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "enrolling" => Some(Self::Enrolling),
-            "enrolled" => Some(Self::Enrolled),
-            "unenrolling" => Some(Self::Unenrolling),
-            "unenrolled" => Some(Self::Unenrolled),
-            "revoked" => Some(Self::Revoked),
-            _ => None,
-        }
+string_enum! {
+    /// Lifecycle state of an Apple device.
+    pub enum AppleDeviceState {
+        Enrolling => "enrolling",
+        Enrolled => "enrolled",
+        Unenrolling => "unenrolling",
+        Unenrolled => "unenrolled",
+        Revoked => "revoked",
     }
 }
 

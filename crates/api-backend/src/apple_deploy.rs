@@ -1,5 +1,6 @@
 //! Apple policy compilation, deployment bundles and per-device manifests.
 
+use crate::http_util::MapToString as _;
 use apple_dm_policy::{
     ApplePolicyKind, CompiledAsset, CompiledDeclaration, DeviceFacts, PolicyConditions,
 };
@@ -225,7 +226,7 @@ pub async fn load_bundle(
         .storage
         .get(&bundle_key(tenant, version))
         .await
-        .map_err(|error| error.to_string())?
+        .string()?
     else {
         return Ok(AppleDeploymentBundle::default());
     };
@@ -270,62 +271,56 @@ pub fn device_facts_from_auth(
 }
 
 /// Extract Apple device facts from a DDM status report's status items.
+fn nested_value<'a>(
+    items: &'a std::collections::HashMap<String, plist::Value>,
+    path: &[&str],
+) -> Option<&'a plist::Value> {
+    let mut value = items.get(*path.first()?)?;
+    for key in &path[1..] {
+        value = value.as_dictionary()?.get(*key)?;
+    }
+    Some(value)
+}
+
 pub fn facts_from_status_items(
     existing: &DeviceFacts,
     items: &std::collections::HashMap<String, plist::Value>,
 ) -> DeviceFacts {
     let mut facts = existing.clone();
-    if let Some(device) = items.get("device").and_then(|value| value.as_dictionary()) {
-        if let Some(model) = device.get("model").and_then(|value| value.as_dictionary()) {
-            if let Some(name) = model
-                .get("marketing-name")
-                .and_then(|value| value.as_string())
-            {
-                facts.model = Some(name.to_owned());
-            }
-            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string())
-                && facts.model.is_none()
-            {
-                facts.model = Some(identifier.to_owned());
-            }
-        }
-        if let Some(os) = device
-            .get("operating-system")
-            .and_then(|value| value.as_dictionary())
-        {
-            if let Some(version) = os.get("version").and_then(|value| value.as_string()) {
-                facts.os_version = Some(version.to_owned());
-            }
-            if let Some(name) = os.get("marketing-name").and_then(|value| value.as_string()) {
-                facts.product_name = Some(name.to_owned());
-                if facts.os.is_none() {
-                    facts.os = apple_dm_policy::Os::from_product_name(name)
-                        .map(|os| os.as_str().to_owned());
-                }
-            }
-            if let Some(family) = os.get("family").and_then(|value| value.as_string())
-                && facts.os.is_none()
-            {
-                facts.os =
-                    apple_dm_policy::Os::from_product_name(family).map(|os| os.as_str().to_owned());
-            }
-        }
-        if let Some(identifier) = device
-            .get("identifier")
-            .and_then(|value| value.as_dictionary())
-        {
-            if let Some(serial) = identifier
-                .get("serial-number")
-                .and_then(|value| value.as_string())
-            {
-                facts.serial_number = Some(serial.to_owned());
-            }
-            if let Some(udid) = identifier.get("udid").and_then(|value| value.as_string()) {
-                facts.udid = Some(udid.to_owned());
-            }
+    let text = |path: &[&str]| {
+        nested_value(items, path)
+            .and_then(|value| value.as_string())
+            .map(str::to_owned)
+    };
+    if let Some(name) = text(&["device", "model", "marketing-name"]) {
+        facts.model = Some(name);
+    }
+    if facts.model.is_none()
+        && let Some(identifier) = text(&["device", "model", "identifier"])
+    {
+        facts.model = Some(identifier);
+    }
+    if let Some(version) = text(&["device", "operating-system", "version"]) {
+        facts.os_version = Some(version);
+    }
+    if let Some(name) = text(&["device", "operating-system", "marketing-name"]) {
+        facts.product_name = Some(name.clone());
+        if facts.os.is_none() {
+            facts.os =
+                apple_dm_policy::Os::from_product_name(&name).map(|os| os.as_str().to_owned());
         }
     }
-    // Also accept flat status item keys.
+    if facts.os.is_none()
+        && let Some(family) = text(&["device", "operating-system", "family"])
+    {
+        facts.os = apple_dm_policy::Os::from_product_name(&family).map(|os| os.as_str().to_owned());
+    }
+    if let Some(serial) = text(&["device", "identifier", "serial-number"]) {
+        facts.serial_number = Some(serial);
+    }
+    if let Some(udid) = text(&["device", "identifier", "udid"]) {
+        facts.udid = Some(udid);
+    }
     for (key, value) in items {
         let Some(text) = value.as_string() else {
             continue;
@@ -568,12 +563,7 @@ pub async fn active_manifest_for_device(
     tenant: &TenantId,
     record: &AppleDeviceRecord,
 ) -> Result<Option<BuiltManifest>, String> {
-    let Some(tenant_record) = state
-        .depot
-        .tenant_get(tenant)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let Some(tenant_record) = state.depot.tenant_get(tenant).await.string()? else {
         return Ok(None);
     };
     let Some(version) = tenant_record.active_deployment else {

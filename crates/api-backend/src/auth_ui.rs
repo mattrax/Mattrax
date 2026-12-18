@@ -21,7 +21,7 @@ use passkey_auth::{
     AuthenticationResponse, CosePublicKey, CredentialId, PasskeyCredential, RegistrationResponse,
     Webauthn,
 };
-use ruse::{Body, Errors, Group, Handled, ResponseExt, Responses, SameSite, StatusCode};
+use ruse::{Body, Errors, Group, ResponseExt, Responses, SameSite, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::{Value, json};
 use url::Url;
@@ -31,7 +31,10 @@ use crate::auth::{
     not_found, problem_with, rate_limited, rate_limited_exhausted, unauthorized_code,
 };
 use crate::crypto;
-use crate::http_util::{build, empty, json_bytes, with_state};
+use crate::http_util::MapDbError as _;
+use crate::http_util::MapToString as _;
+use crate::http_util::bare_route;
+use crate::http_util::{empty, json_bytes, text_response};
 use crate::oauth::{ClientSnapshot, PasskeyChallenge, display_user_code};
 use crate::state::{ApiState, RATE_WINDOW};
 
@@ -75,20 +78,15 @@ pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
 }
 
 fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<String> {
-    for header in headers.get_all(http::header::COOKIE) {
-        let Ok(text) = header.to_str() else {
-            continue;
-        };
-        for pair in text.split(';') {
-            let pair = pair.trim();
-            if let Some((key, value)) = pair.split_once('=')
-                && key.trim() == name
-            {
-                return Some(value.trim().to_owned());
-            }
-        }
-    }
-    None
+    headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|text| text.split(';'))
+        .find_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key.trim() == name).then(|| value.trim().to_owned())
+        })
 }
 
 fn cookie(name: &str, value: &str, http_only: bool, max_age: u64) -> ruse::Cookie {
@@ -138,7 +136,7 @@ pub(crate) fn verify_csrf<L: ruse::ResponseSet>(
     Ok(cookie)
 }
 
-async fn load_browser_session(
+pub(crate) async fn browser_session(
     state: &ApiState,
     headers: &http::HeaderMap,
     account_only: bool,
@@ -150,12 +148,7 @@ async fn load_browser_session(
     let Ok(id) = SessionId::parse(&raw) else {
         return Ok(None);
     };
-    let Some(session) = state
-        .depot
-        .session_get(&id)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let Some(session) = state.depot.session_get(&id).await.string()? else {
         return Ok(None);
     };
     if session.kind != SessionKind::Browser
@@ -166,20 +159,6 @@ async fn load_browser_session(
         return Ok(None);
     }
     Ok(Some(session))
-}
-
-async fn current_browser_session(
-    state: &ApiState,
-    headers: &http::HeaderMap,
-) -> Result<Option<SessionRecord>, String> {
-    load_browser_session(state, headers, true).await
-}
-
-pub(crate) async fn browser_session_any(
-    state: &ApiState,
-    headers: &http::HeaderMap,
-) -> Result<Option<SessionRecord>, String> {
-    load_browser_session(state, headers, false).await
 }
 
 pub(crate) async fn create_browser_session_with(
@@ -210,7 +189,7 @@ pub(crate) async fn create_browser_session_with(
             access_expires_at: None,
         })
         .await
-        .map_err(internal)?;
+        .db()?;
     Ok(SessionRecord {
         id: session_id,
         email: email.clone(),
@@ -229,7 +208,7 @@ async fn require_session<S: ruse::ResponseSet>(
     state: &ApiState,
     headers: &http::HeaderMap,
 ) -> Result<SessionRecord, Errors<S>> {
-    match current_browser_session(state, headers).await {
+    match browser_session(state, headers, true).await {
         Ok(Some(session)) => Ok(session),
         Ok(None) => Err(unauthorized_code(
             "not-signed-in",
@@ -265,139 +244,120 @@ fn session_info(session: Option<&SessionRecord>, csrf: String) -> BrowserSession
     }
 }
 
-fn get_session(state: Arc<ApiState>) -> Handled<AuthUi> {
-    GET_AUTH_UI_SESSION.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        let csrf = csrf_token(&headers);
-        let session = current_browser_session(&state, &headers)
-            .await
-            .map_err(internal)?;
-        let info = session_info(session.as_ref(), csrf.clone());
-        Ok(Responses::new(info).set_cookie(csrf_cookie(&csrf)))
-    }))
-}
-
-fn delete_session(state: Arc<ApiState>) -> Handled<AuthUi> {
-    DELETE_AUTH_UI_SESSION.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        if let Ok(Some(session)) = current_browser_session(&state, &headers).await {
-            let _ = state
-                .depot
-                .session_revoke_by_id(&session.id, Timestamp::now())
-                .await;
-        }
-        let mut response = empty(StatusCode::NO_CONTENT);
-        let _ = response.headers_mut().insert(
-            http::header::SET_COOKIE,
-            clear_session_cookie().to_header_value(),
-        );
-        Ok(Responses::raw(response))
-    }))
-}
-
-fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
-    START_AUTH_UI_EMAIL.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        let Some(mailer) = state.mailer.clone() else {
-            return Err(forbidden(
-                "email-login-disabled",
-                "email sign-in is disabled on this server",
-            ));
-        };
-        let email = req.payload.email.clone();
-        check_limit(
-            &state,
-            &format!("email:{}", email.as_str()),
-            5,
-            "too many sign-in emails requested for this address",
-            false,
-        )?;
-        let ip = client_ip(&headers);
-        check_limit(
-            &state,
-            &format!("ip:{ip}"),
-            20,
-            "too many sign-in requests from this address",
-            false,
-        )?;
-        let login_id = LoginId::generate();
-        let code = crypto::generate_login_code();
-        let now = Timestamp::now();
-        let expires_at = now.add_minutes(10);
-        state
+bare_route!(get_session => GET_AUTH_UI_SESSION, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    let csrf = csrf_token(&headers);
+    let session = browser_session(&state, &headers, true).await.db()?;
+    let info = session_info(session.as_ref(), csrf.clone());
+    Ok(Responses::new(info).set_cookie(csrf_cookie(&csrf)))
+});
+bare_route!(delete_session => DELETE_AUTH_UI_SESSION, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    if let Ok(Some(session)) = browser_session(&state, &headers, true).await {
+        let _ = state
             .depot
-            .login_create(NewLogin {
-                id: login_id.clone(),
-                email: email.clone(),
-                code_hmac: state.crypto.login_code_hmac(&login_id, &code),
-                created_at: now,
-                expires_at,
-            })
-            .await
-            .map_err(internal)?;
-        let login_id_response = login_id.clone();
-        tokio::spawn(async move {
-            if let Err(error) = mailer.send_code(&email, &code).await {
-                eprintln!("could not send sign-in code: {error}");
-            }
-        });
-        Ok(Responses::new(StartLoginResponse {
-            login_id: login_id_response,
+            .session_revoke_by_id(&session.id, Timestamp::now())
+            .await;
+    }
+    let mut response = empty(StatusCode::NO_CONTENT);
+    let _ = response.headers_mut().insert(
+        http::header::SET_COOKIE,
+        clear_session_cookie().to_header_value(),
+    );
+    Ok(Responses::raw(response))
+});
+bare_route!(email_start => START_AUTH_UI_EMAIL, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    let Some(mailer) = state.mailer.clone() else {
+        return Err(forbidden(
+            "email-login-disabled",
+            "email sign-in is disabled on this server",
+        ));
+    };
+    let email = req.payload.email.clone();
+    check_limit(
+        &state,
+        &format!("email:{}", email.as_str()),
+        5,
+        "too many sign-in emails requested for this address",
+        false,
+    )?;
+    let ip = client_ip(&headers);
+    check_limit(
+        &state,
+        &format!("ip:{ip}"),
+        20,
+        "too many sign-in requests from this address",
+        false,
+    )?;
+    let login_id = LoginId::generate();
+    let code = crypto::generate_login_code();
+    let now = Timestamp::now();
+    let expires_at = now.add_minutes(10);
+    state
+        .depot
+        .login_create(NewLogin {
+            id: login_id.clone(),
+            email: email.clone(),
+            code_hmac: state.crypto.login_code_hmac(&login_id, &code),
+            created_at: now,
             expires_at,
-        }))
-    }))
-}
-
-fn email_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
-    VERIFY_AUTH_UI_EMAIL.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        let ip = client_ip(&headers);
-        check_limit(
-            &state,
-            &format!("email-verify:{ip}"),
-            30,
-            "too many code verification attempts",
-            true,
-        )?;
-        let login_id = req.payload.login_id.clone();
-        let code = req.payload.code.trim().to_owned();
-        let hmac = state.crypto.login_code_hmac(&login_id, &code);
-        match state
-            .depot
-            .login_verify(&login_id, &hmac)
-            .await
-            .map_err(internal)?
-        {
-            LoginVerify::Verified { email } => {
-                let session =
-                    create_browser_session_with(&state, &email, SessionPrincipal::Account, None)
-                        .await?;
-                let csrf = csrf_token(&headers);
-                let info = session_info(Some(&session), csrf.clone());
-                Ok(Responses::new(info)
-                    .set_cookie(session_cookie(&session.id))
-                    .set_cookie(csrf_cookie(&csrf)))
-            }
-            LoginVerify::WrongCode { attempts_left } => Err(problem_with(
-                Problem::new(
-                    StatusCode::UNAUTHORIZED,
-                    "wrong-code",
-                    "the sign-in code is incorrect",
-                )
-                .with_attempts_left(attempts_left),
-                &[],
-            )),
-            LoginVerify::Gone => Err(gone(
-                "login-gone",
-                "this sign-in attempt has expired or been used",
-            )),
+        })
+        .await
+        .db()?;
+    let login_id_response = login_id.clone();
+    tokio::spawn(async move {
+        if let Err(error) = mailer.send_code(&email, &code).await {
+            eprintln!("could not send sign-in code: {error}");
         }
+    });
+    Ok(Responses::new(StartLoginResponse {
+        login_id: login_id_response,
+        expires_at,
     }))
-}
-
+});
+bare_route!(email_verify => VERIFY_AUTH_UI_EMAIL, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    let ip = client_ip(&headers);
+    check_limit(
+        &state,
+        &format!("email-verify:{ip}"),
+        30,
+        "too many code verification attempts",
+        true,
+    )?;
+    let login_id = req.payload.login_id.clone();
+    let code = req.payload.code.trim().to_owned();
+    let hmac = state.crypto.login_code_hmac(&login_id, &code);
+    match state.depot.login_verify(&login_id, &hmac).await.db()? {
+        LoginVerify::Verified { email } => {
+            let session =
+                create_browser_session_with(&state, &email, SessionPrincipal::Account, None)
+                    .await?;
+            let csrf = csrf_token(&headers);
+            let info = session_info(Some(&session), csrf.clone());
+            Ok(Responses::new(info)
+                .set_cookie(session_cookie(&session.id))
+                .set_cookie(csrf_cookie(&csrf)))
+        }
+        LoginVerify::WrongCode { attempts_left } => Err(problem_with(
+            Problem::new(
+                StatusCode::UNAUTHORIZED,
+                "wrong-code",
+                "the sign-in code is incorrect",
+            )
+            .with_attempts_left(attempts_left),
+            &[],
+        )),
+        LoginVerify::Gone => Err(gone(
+            "login-gone",
+            "this sign-in attempt has expired or been used",
+        )),
+    }
+});
 fn webauthn_for(state: &ApiState, headers: &http::HeaderMap) -> Result<Webauthn, Errors<()>> {
     let url = Url::parse(&state.base_url(headers))
         .map_err(|_| internal_code("internal-error", "invalid server origin for WebAuthn"))?;
@@ -411,14 +371,7 @@ fn webauthn_for(state: &ApiState, headers: &http::HeaderMap) -> Result<Webauthn,
 }
 
 fn raw_json(status: StatusCode, value: &Value, cookies: &[ruse::Cookie]) -> http::Response<Body> {
-    let mut response = build(
-        status,
-        &[
-            ("content-type", "application/json"),
-            ("cache-control", "no-store"),
-        ],
-        json_bytes(value),
-    );
+    let mut response = text_response(status, "application/json", json_bytes(value));
     for cookie in cookies {
         let _ = response
             .headers_mut()
@@ -427,85 +380,73 @@ fn raw_json(status: StatusCode, value: &Value, cookies: &[ruse::Cookie]) -> http
     response
 }
 
-fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
-    PASSKEY_UI_OPTIONS.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        let ip = client_ip(&headers);
-        check_limit(
-            &state,
-            &format!("passkey-options:{ip}"),
-            30,
-            "too many passkey requests",
-            false,
-        )?;
-        let webauthn = webauthn_for(&state, &headers)?;
-        let challenge_id = crypto::generate_secret();
-        let (response, challenge) = match req.payload.mode {
-            PasskeyMode::Register => {
-                let session = require_session::<()>(&state, &headers).await?;
-                require_global_identity(&session)?;
-                let email = session.email.clone();
-                let existing = state
-                    .depot
-                    .passkey_list_for(&email)
-                    .await
-                    .map_err(internal)?;
-                let ids: Vec<_> = existing
-                    .iter()
-                    .filter_map(|passkey| CredentialId::from_b64url(&passkey.credential_id).ok())
-                    .collect();
-                let (challenge, state_json) = webauthn.start_registration(
-                    email.as_str().as_bytes(),
-                    email.as_str(),
-                    email.as_str(),
-                    &ids,
-                );
-                (
-                    json!({ "challenge_id": challenge_id, "publicKey": challenge }),
-                    PasskeyChallenge::Register {
-                        email,
-                        state: state_json,
-                    },
-                )
+bare_route!(passkey_options => PASSKEY_UI_OPTIONS, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    let ip = client_ip(&headers);
+    check_limit(
+        &state,
+        &format!("passkey-options:{ip}"),
+        30,
+        "too many passkey requests",
+        false,
+    )?;
+    let webauthn = webauthn_for(&state, &headers)?;
+    let challenge_id = crypto::generate_secret();
+    let (response, challenge) = match req.payload.mode {
+        PasskeyMode::Register => {
+            let session = require_session::<()>(&state, &headers).await?;
+            require_global_identity(&session)?;
+            let email = session.email.clone();
+            let existing = state.depot.passkey_list_for(&email).await.db()?;
+            let ids: Vec<_> = existing
+                .iter()
+                .filter_map(|passkey| CredentialId::from_b64url(&passkey.credential_id).ok())
+                .collect();
+            let (challenge, state_json) = webauthn.start_registration(
+                email.as_str().as_bytes(),
+                email.as_str(),
+                email.as_str(),
+                &ids,
+            );
+            (
+                json!({ "challenge_id": challenge_id, "publicKey": challenge }),
+                PasskeyChallenge::Register {
+                    email,
+                    state: state_json,
+                },
+            )
+        }
+        PasskeyMode::Login => {
+            let Some(email) = req.payload.email.clone() else {
+                return Err(bad_request(
+                    "email-required",
+                    "email is required for passkey sign-in",
+                ));
+            };
+            let records = state.depot.passkey_list_for(&email).await.db()?;
+            if records.is_empty() {
+                return Err(bad_request("no-passkeys", "this account has no passkeys"));
             }
-            PasskeyMode::Login => {
-                let Some(email) = req.payload.email.clone() else {
-                    return Err(bad_request(
-                        "email-required",
-                        "email is required for passkey sign-in",
-                    ));
-                };
-                let records = state
-                    .depot
-                    .passkey_list_for(&email)
-                    .await
-                    .map_err(internal)?;
-                if records.is_empty() {
-                    return Err(bad_request("no-passkeys", "this account has no passkeys"));
-                }
-                let credentials: Vec<_> = records.iter().filter_map(passkey_credential).collect();
-                let (challenge, state_json) =
-                    webauthn.start_authentication_with_creds(&credentials);
-                (
-                    json!({ "challenge_id": challenge_id, "publicKey": challenge }),
-                    PasskeyChallenge::Login {
-                        email,
-                        state: state_json,
-                    },
-                )
-            }
-        };
-        state
-            .oauth
-            .passkey_challenges
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(challenge_id, (Instant::now(), challenge));
-        Ok(Responses::raw(raw_json(StatusCode::OK, &response, &[])))
-    }))
-}
-
+            let credentials: Vec<_> = records.iter().filter_map(passkey_credential).collect();
+            let (challenge, state_json) = webauthn.start_authentication_with_creds(&credentials);
+            (
+                json!({ "challenge_id": challenge_id, "publicKey": challenge }),
+                PasskeyChallenge::Login {
+                    email,
+                    state: state_json,
+                },
+            )
+        }
+    };
+    state
+        .oauth
+        .passkey_challenges
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(challenge_id, (Instant::now(), challenge));
+    Ok(Responses::raw(raw_json(StatusCode::OK, &response, &[])))
+});
 fn passkey_credential(record: &mttx_domain::PasskeyRecord) -> Option<PasskeyCredential> {
     let id = CredentialId::from_b64url(&record.credential_id).ok()?;
     let mut credential = PasskeyCredential::new(
@@ -533,8 +474,7 @@ fn parse_passkey_verify(value: &Value) -> Result<(String, Value), String> {
     Ok((challenge_id.to_owned(), Value::Object(rest)))
 }
 
-fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
-    PASSKEY_UI_VERIFY.handle(with_state!(state, |state, req| {
+bare_route!(passkey_verify => PASSKEY_UI_VERIFY, AuthUi, |state, req| {
         let headers = req.raw().headers.clone();
         verify_csrf::<()>(&headers)?; let ip = client_ip(&headers);
         check_limit(&state, &format!("passkey-verify:{ip}"), 30, "too many passkey attempts", false)?;
@@ -545,9 +485,8 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
         let (challenge_id, response_value) = parse_passkey_verify(&value)
             .map_err(|message| bad_request("invalid-request", message))?;
         let challenge = {
-            let mut challenges = state.oauth.passkey_challenges.lock()
-                .unwrap_or_else(|error| error.into_inner());
-            challenges.remove(&challenge_id).map(|(_, challenge)| challenge)
+            crate::oauth::lock(&state.oauth.passkey_challenges)
+                .remove(&challenge_id).map(|(_, challenge)| challenge)
         }
         .ok_or_else(|| bad_request("invalid-challenge", "the passkey challenge is missing or already used"))?;
         let webauthn = webauthn_for(&state, &headers)?;
@@ -573,7 +512,7 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                     transports: serde_json::to_string(&credential.transports).ok(),
                     aaguid: Some(hex::encode(credential.aaguid)), name: "Passkey".to_owned(),
                     created_at: Timestamp::now(),
-                }).await.map_err(internal)?;
+                }).await.db()?;
                 Ok(Responses::raw(raw_json(StatusCode::CREATED,
                     &json!({ "credential_id": credential_id, "name": "Passkey" }), &[])))
             } PasskeyChallenge::Login { email, state: ceremony } => {
@@ -598,8 +537,8 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                     "account": { "email": email }, "expires_at": session.expires_at, "csrf_token": csrf,
                 }); Ok(Responses::raw(raw_json(StatusCode::OK, &body,
                     &[session_cookie(&session.id), csrf_cookie(&csrf)])))
-            } } }))
-}
+            } }
+});
 
 async fn find_request(
     state: &ApiState,
@@ -635,132 +574,125 @@ async fn load_pending_request(
     Ok(request)
 }
 
-fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
-    GET_AUTH_UI_REQUEST.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        let request = load_pending_request(&state, &req.path.id).await?;
-        let snapshot: ClientSnapshot =
-            serde_json::from_str(&request.client_snapshot).unwrap_or(ClientSnapshot {
-                client_id: request.client_id.clone(),
-                client_name: "OAuth client".to_owned(),
-                logo_uri: None,
-                redirect_uris: Vec::new(),
-            });
-        let scopes = normalize_granted_scopes(request.scope_list())
-            .into_iter()
-            .map(|name| ScopeInfo {
-                description: scope_def(&name)
-                    .map(|scope| scope.description.to_owned())
-                    .unwrap_or_else(|| name.clone()),
-                name,
-            })
-            .collect();
-        let session = current_browser_session(&state, &headers)
-            .await
-            .map_err(internal)?;
-        Ok(Responses::new(AuthRequestContext {
-            id: request.id.clone(),
-            kind: if request.device_code_hash.is_some() {
-                AuthRequestKind::Device
-            } else {
-                AuthRequestKind::Consent
-            },
-            client_id: snapshot.client_id.clone(),
-            client_name: snapshot.client_name.clone(),
-            logo_uri: snapshot.logo_uri.clone(),
-            client_source: request.client_source,
-            redirect_uri: request.redirect_uri.clone(),
-            scopes,
-            state: request.state.clone(),
-            user_code: request.user_code.as_deref().map(display_user_code),
-            expires_at: request.expires_at,
-            signed_in: session.map(|session| mttx_domain::Account {
-                email: session.email,
-            }),
-        }))
+bare_route!(get_request => GET_AUTH_UI_REQUEST, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    let request = load_pending_request(&state, &req.path.id).await?;
+    let snapshot: ClientSnapshot =
+        serde_json::from_str(&request.client_snapshot).unwrap_or(ClientSnapshot {
+            client_id: request.client_id.clone(),
+            client_name: "OAuth client".to_owned(),
+            logo_uri: None,
+            redirect_uris: Vec::new(),
+        });
+    let scopes = normalize_granted_scopes(request.scope_list())
+        .into_iter()
+        .map(|name| ScopeInfo {
+            description: scope_def(&name)
+                .map(|scope| scope.description.to_owned())
+                .unwrap_or_else(|| name.clone()),
+            name,
+        })
+        .collect();
+    let session = browser_session(&state, &headers, true).await.db()?;
+    Ok(Responses::new(AuthRequestContext {
+        id: request.id.clone(),
+        kind: if request.device_code_hash.is_some() {
+            AuthRequestKind::Device
+        } else {
+            AuthRequestKind::Consent
+        },
+        client_id: snapshot.client_id.clone(),
+        client_name: snapshot.client_name.clone(),
+        logo_uri: snapshot.logo_uri.clone(),
+        client_source: request.client_source,
+        redirect_uri: request.redirect_uri.clone(),
+        scopes,
+        state: request.state.clone(),
+        user_code: request.user_code.as_deref().map(display_user_code),
+        expires_at: request.expires_at,
+        signed_in: session.map(|session| mttx_domain::Account {
+            email: session.email,
+        }),
     }))
-}
-
-fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
-    DECIDE_AUTH_UI_REQUEST.handle(with_state!(state, |state, req| {
-        let headers = req.raw().headers.clone();
-        verify_csrf::<()>(&headers)?;
-        let session = require_session::<()>(&state, &headers).await?;
-        let request = load_pending_request(&state, &req.path.id).await?;
-        let now = Timestamp::now();
-        let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
-        let is_device = request.device_code_hash.is_some();
-        let handled = || {
-            conflict(
-                "request-handled",
-                "this authorization request was already handled",
-            )
-        };
-        let redirect_to = |key: &str, value: &str| -> Option<String> {
-            if is_device {
-                return None;
-            }
-            let mut params = vec![(key, value), ("iss", iss.as_str())];
-            if let Some(state_param) = request.state.as_deref() {
-                params.push(("state", state_param));
-            }
-            Some(append_query(
-                request.redirect_uri.as_deref().unwrap_or(""),
-                &params,
-            ))
-        };
-        if req.payload.decision == AuthDecision::Deny {
-            if state
-                .depot
-                .oauth_request_deny(&request.id, &session.id, now)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(handled());
-            }
-            return Ok(Responses::new(AuthRequestDecisionResponse {
-                redirect_to: redirect_to("error", "access_denied"),
-                status: DecisionStatus::Denied,
-            }));
-        }
+});
+bare_route!(decide_request => DECIDE_AUTH_UI_REQUEST, AuthUi, |state, req| {
+    let headers = req.raw().headers.clone();
+    verify_csrf::<()>(&headers)?;
+    let session = require_session::<()>(&state, &headers).await?;
+    let request = load_pending_request(&state, &req.path.id).await?;
+    let now = Timestamp::now();
+    let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
+    let is_device = request.device_code_hash.is_some();
+    let handled = || {
+        conflict(
+            "request-handled",
+            "this authorization request was already handled",
+        )
+    };
+    let redirect_to = |key: &str, value: &str| -> Option<String> {
         if is_device {
-            if state
-                .depot
-                .oauth_request_approve(&request.id, &session.id, &session.email, None, None, now)
-                .await
-                .map_err(internal)?
-                .is_none()
-            {
-                return Err(handled());
-            }
-            return Ok(Responses::new(AuthRequestDecisionResponse {
-                redirect_to: None,
-                status: DecisionStatus::Approved,
-            }));
+            return None;
         }
-        let code = URL_SAFE_NO_PAD.encode(crypto::generate_secret().as_bytes());
-        let code_hash = crypto::hash_secret(&code);
-        let code_expires_at = now.add_seconds(60);
+        let mut params = vec![(key, value), ("iss", iss.as_str())];
+        if let Some(state_param) = request.state.as_deref() {
+            params.push(("state", state_param));
+        }
+        Some(append_query(
+            request.redirect_uri.as_deref().unwrap_or(""),
+            &params,
+        ))
+    };
+    if req.payload.decision == AuthDecision::Deny {
         if state
             .depot
-            .oauth_request_approve(
-                &request.id,
-                &session.id,
-                &session.email,
-                Some(&code_hash),
-                Some(code_expires_at),
-                now,
-            )
+            .oauth_request_deny(&request.id, &session.id, now)
             .await
-            .map_err(internal)?
+            .db()?
             .is_none()
         {
             return Err(handled());
         }
-        Ok(Responses::new(AuthRequestDecisionResponse {
-            redirect_to: redirect_to("code", &code),
+        return Ok(Responses::new(AuthRequestDecisionResponse {
+            redirect_to: redirect_to("error", "access_denied"),
+            status: DecisionStatus::Denied,
+        }));
+    }
+    if is_device {
+        if state
+            .depot
+            .oauth_request_approve(&request.id, &session.id, &session.email, None, None, now)
+            .await
+            .db()?
+            .is_none()
+        {
+            return Err(handled());
+        }
+        return Ok(Responses::new(AuthRequestDecisionResponse {
+            redirect_to: None,
             status: DecisionStatus::Approved,
-        }))
+        }));
+    }
+    let code = URL_SAFE_NO_PAD.encode(crypto::generate_secret().as_bytes());
+    let code_hash = crypto::hash_secret(&code);
+    let code_expires_at = now.add_seconds(60);
+    if state
+        .depot
+        .oauth_request_approve(
+            &request.id,
+            &session.id,
+            &session.email,
+            Some(&code_hash),
+            Some(code_expires_at),
+            now,
+        )
+        .await
+        .db()?
+        .is_none()
+    {
+        return Err(handled());
+    }
+    Ok(Responses::new(AuthRequestDecisionResponse {
+        redirect_to: redirect_to("code", &code),
+        status: DecisionStatus::Approved,
     }))
-}
+});

@@ -7,10 +7,10 @@ use mttx_domain::{FileInfo, Sha256};
 use mttx_testkit::{StatusCode, TestResponse, TestServer, TestTenant};
 use serde_json::{Value, json};
 
-fn info(bytes: &[u8]) -> FileInfo {
+fn info(bs: &[u8]) -> FileInfo {
     FileInfo {
-        sha256: Sha256::from_bytes(bytes),
-        size: bytes.len() as u64,
+        sha256: Sha256::from_bytes(bs),
+        size: bs.len() as u64,
     }
 }
 
@@ -18,8 +18,8 @@ fn file_json(file: &FileInfo) -> Value {
     json!({ "sha256": file.sha256.as_hex(), "size": file.size })
 }
 
-fn tenant_path(tenant: &TestTenant, kind: &str) -> String {
-    format!("/api/v1/tenants/{}/files/{kind}", tenant.id)
+fn path(tenant: &TestTenant, kind: &str) -> String {
+    tenant.path(format!("/files/{kind}"))
 }
 
 async fn uploads(
@@ -29,17 +29,17 @@ async fn uploads(
 ) -> TestResponse {
     let files: Vec<_> = files.into_iter().collect();
     tenant
-        .post(server, tenant_path(tenant, "uploads"))
+        .post(server, path(tenant, "uploads"))
         .json(&json!({ "files": files }))
         .send()
         .await
 }
 
 async fn downloads(server: &TestServer, tenant: &TestTenant, files: &[FileInfo]) -> TestResponse {
-    let hashes: Vec<_> = files.iter().map(|file| file.sha256.as_hex()).collect();
+    let sha256: Vec<_> = files.iter().map(|file| file.sha256.as_hex()).collect();
     tenant
-        .post(server, tenant_path(tenant, "downloads"))
-        .json(&json!({ "sha256": hashes }))
+        .post(server, path(tenant, "downloads"))
+        .json(&json!({ "sha256": sha256 }))
         .send()
         .await
 }
@@ -48,16 +48,13 @@ async fn downloads(server: &TestServer, tenant: &TestTenant, files: &[FileInfo])
 async fn uploaded_file_downloads_with_the_same_bytes() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-
-    for bytes in [b"installer contents".as_slice(), b"".as_slice()] {
-        let file = server.upload_file(&tenant, bytes).await;
+    for bs in [b"installer contents".as_slice(), b"".as_slice()] {
+        let file = server.upload_file(&tenant, bs).await;
         let url = server.download_url(&tenant, &file.sha256).await;
-        let download = server.get(url).status(StatusCode::OK).await;
-        assert_eq!(download.body.as_ref(), bytes);
-        assert_eq!(
-            download.header("content-type"),
-            Some("application/octet-stream")
-        );
+        let dl = server.get(url).status(StatusCode::OK).await;
+        assert_eq!(dl.body.as_ref(), bs);
+        let content_type = dl.header("content-type");
+        assert_eq!(content_type, Some("application/octet-stream"));
     }
 }
 
@@ -65,18 +62,17 @@ async fn uploaded_file_downloads_with_the_same_bytes() {
 async fn upload_skips_files_the_tenant_already_has() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let stored = server.upload_file(&tenant, b"stored").await;
+    let st = server.upload_file(&tenant, b"stored").await;
     let new = info(b"new");
-
-    let response = uploads(&server, &tenant, [&stored, &new, &new].map(file_json))
+    let body = uploads(&server, &tenant, [&st, &new, &new].map(file_json))
         .await
         .ok()
         .json_value();
-    let hashes: Vec<&str> = response["uploads"]
+    let hashes: Vec<&str> = body["uploads"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|upload| upload["sha256"].as_str().unwrap())
+        .map(|u| u["sha256"].as_str().unwrap())
         .collect();
     assert_eq!(hashes, [new.sha256.as_hex()]);
 }
@@ -85,9 +81,8 @@ async fn upload_skips_files_the_tenant_already_has() {
 async fn upload_with_different_content_is_rejected_and_not_recorded() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let expected = info(b"expected");
-    let url = server.upload_url(&tenant, &expected).await.unwrap();
-
+    let exp = info(b"expected");
+    let url = server.upload_url(&tenant, &exp).await.unwrap();
     for body in ["tampered", "expecte", "expected!"] {
         server
             .put(&url)
@@ -95,18 +90,17 @@ async fn upload_with_different_content_is_rejected_and_not_recorded() {
             .error(StatusCode::UNPROCESSABLE_ENTITY, "hash-mismatch")
             .await;
     }
-    assert!(server.upload_url(&tenant, &expected).await.is_some());
-    downloads(&server, &tenant, &[expected.clone()])
+    assert!(server.upload_url(&tenant, &exp).await.is_some());
+    downloads(&server, &tenant, std::slice::from_ref(&exp))
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
-
     // The same URL still accepts the right content afterwards.
     server
         .put(&url)
         .body(b"expected".to_vec())
         .status(StatusCode::NO_CONTENT)
         .await;
-    assert!(server.upload_url(&tenant, &expected).await.is_none());
+    assert!(server.upload_url(&tenant, &exp).await.is_none());
 }
 
 #[tokio::test]
@@ -115,16 +109,16 @@ async fn files_are_stored_per_tenant() {
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
     let file = server.upload_file(&acme, b"acme only").await;
-
     downloads(&server, &globex, std::slice::from_ref(&file))
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
     // Globex has to upload the bytes itself.
     assert!(server.upload_url(&globex, &file).await.is_some());
     // And cannot ask for upload or download URLs in Acme.
+    let body = json!({ "sha256": [file.sha256.as_hex()] });
     globex
-        .post(&server, tenant_path(&acme, "downloads"))
-        .json(&json!({ "sha256": [file.sha256.as_hex()] }))
+        .post(&server, path(&acme, "downloads"))
+        .json(&body)
         .status(StatusCode::NOT_FOUND)
         .await;
 }
@@ -133,9 +127,9 @@ async fn files_are_stored_per_tenant() {
 async fn download_fails_if_any_requested_file_is_missing() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let stored = server.upload_file(&tenant, b"stored").await;
-    let missing = info(b"missing");
-    let problem = downloads(&server, &tenant, &[stored, missing.clone()])
+    let st = server.upload_file(&tenant, b"stored").await;
+    let miss = info(b"missing");
+    let problem = downloads(&server, &tenant, &[st, miss.clone()])
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found")
         .json_value();
@@ -143,7 +137,7 @@ async fn download_fails_if_any_requested_file_is_missing() {
         problem["detail"]
             .as_str()
             .unwrap()
-            .contains(missing.sha256.as_hex()),
+            .contains(miss.sha256.as_hex()),
         "{problem}"
     );
 }
@@ -152,33 +146,34 @@ async fn download_fails_if_any_requested_file_is_missing() {
 async fn blob_tokens_are_scoped_tamper_evident_and_revoked_with_the_tenant() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let stored = server.upload_file(&tenant, b"stored").await;
-    let download = server.download_url(&tenant, &stored.sha256).await;
-    let upload = server.upload_url(&tenant, &info(b"pending")).await.unwrap();
+    let st = server.upload_file(&tenant, b"stored").await;
+    let dl = server.download_url(&tenant, &st.sha256).await;
+    let up = server.upload_url(&tenant, &info(b"pending")).await.unwrap();
 
     // Tokens only allow the operation they were signed for.
     server
-        .put(&download)
+        .put(&dl)
         .body(b"stored".to_vec())
         .error(StatusCode::FORBIDDEN, "invalid-blob-token")
         .await;
     server
-        .get(&upload)
+        .get(&up)
         .error(StatusCode::FORBIDDEN, "invalid-blob-token")
         .await;
 
     // Tampered or garbage tokens are rejected.
-    let token = download.rsplit('/').next().unwrap();
+    let token = dl.rsplit('/').next().unwrap();
     let (payload, mac) = token.split_once('.').unwrap();
-    let mut tampered_payload = payload.to_owned();
-    let last = tampered_payload.pop().unwrap();
-    tampered_payload.push(if last == 'A' { 'B' } else { 'A' });
-    for token in [
-        format!("{tampered_payload}.{mac}"),
+    let mut tampered = payload.to_owned();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    let bad_tokens = [
+        format!("{tampered}.{mac}"),
         format!("{payload}."),
         payload.to_owned(),
         "garbage".to_owned(),
-    ] {
+    ];
+    for token in bad_tokens {
         server
             .get(format!("/api/v1/blobs/{token}"))
             .error(StatusCode::FORBIDDEN, "invalid-blob-token")
@@ -187,12 +182,12 @@ async fn blob_tokens_are_scoped_tamper_evident_and_revoked_with_the_tenant() {
 
     // URLs stop working when the tenant is deleted.
     tenant
-        .delete(&server, format!("/api/v1/tenants/{}", tenant.id))
+        .delete(&server, tenant.path(""))
         .status(StatusCode::OK)
         .await;
-    server.get(&download).status(StatusCode::NOT_FOUND).await;
+    server.get(&dl).status(StatusCode::NOT_FOUND).await;
     server
-        .put(&upload)
+        .put(&up)
         .body(b"pending".to_vec())
         .status(StatusCode::NOT_FOUND)
         .await;
@@ -203,7 +198,7 @@ async fn at_most_1000_files_per_upload_request() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let files: Vec<Value> = (0..1001)
-        .map(|index| file_json(&info(format!("file {index}").as_bytes())))
+        .map(|i| file_json(&info(format!("file {i}").as_bytes())))
         .collect();
     uploads(&server, &tenant, files[..1000].iter().cloned())
         .await
@@ -217,12 +212,13 @@ async fn at_most_1000_files_per_upload_request() {
 async fn multipart_endpoints_reject_unsigned_upload_ids() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let base = format!("/api/v1/tenants/{}/files/uploads/not-a-token", tenant.id);
-    for (method, path, body) in [
+    let base = tenant.path("/files/uploads/not-a-token");
+    let cases = [
         ("POST", format!("{base}/parts"), json!({ "parts": [1] })),
         ("POST", format!("{base}/complete"), json!({ "parts": [] })),
         ("DELETE", base, Value::Null),
-    ] {
+    ];
+    for (method, path, body) in cases {
         let request = if method == "POST" {
             tenant.post(&server, path)
         } else {
@@ -245,17 +241,19 @@ async fn file_routes_need_deployment_scopes() {
     let tenant = server.tenant().await;
     let reader = server.token_for(&tenant.owner, "deployments:read").await;
     let file = info(b"bytes");
+    let upload_body = json!({ "files": [file_json(&file)] });
     server
-        .post(tenant_path(&tenant, "uploads"))
+        .post(path(&tenant, "uploads"))
         .bearer(&reader)
-        .json(&json!({ "files": [file_json(&file)] }))
+        .json(&upload_body)
         .status(StatusCode::FORBIDDEN)
         .await;
     let secrets_only = server.token_for(&tenant.owner, "secrets:read").await;
+    let download_body = json!({ "sha256": [] });
     server
-        .post(tenant_path(&tenant, "downloads"))
+        .post(path(&tenant, "downloads"))
         .bearer(&secrets_only)
-        .json(&json!({ "sha256": [] }))
+        .json(&download_body)
         .status(StatusCode::FORBIDDEN)
         .await;
 }

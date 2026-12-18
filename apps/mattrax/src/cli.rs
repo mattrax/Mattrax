@@ -1,25 +1,25 @@
 use crate::commands;
-use crate::error::{Error, Usage};
+use crate::error::{Result, Usage};
 use lexopt::prelude::*;
 use std::ffi::OsStr;
-pub fn run() -> Result<(), Error> {
+pub fn run() -> Result<()> {
     parse(&mut lexopt::Parser::from_env())
 }
-fn parse(parser: &mut lexopt::Parser) -> Result<(), Error> {
+fn parse(parser: &mut lexopt::Parser) -> Result<()> {
     match parser.next()? {
         None | Some(Short('h') | Long("help")) => {
             commands::print_root_help();
             Ok(())
         }
         Some(Short('V') | Long("version")) => {
-            println!("{} {}", env!("CARGO_PKG_NAME"), mattrax_version::version!());
+            commands::print_version();
             Ok(())
         }
         Some(Value(name)) => dispatch(&name, parser),
         Some(arg) => Err(Usage::unexpected(arg).into()),
     }
 }
-fn dispatch(name: &OsStr, parser: &mut lexopt::Parser) -> Result<(), Error> {
+fn dispatch(name: &OsStr, parser: &mut lexopt::Parser) -> Result<()> {
     let Some(name) = name.to_str() else {
         return Err(Usage::new(format!("unknown command '{}'", name.to_string_lossy())).into());
     };

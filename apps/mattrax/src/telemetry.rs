@@ -83,18 +83,16 @@ fn otlp_provider() -> Result<Option<SdkTracerProvider>, Error> {
     Ok(Some(provider))
 }
 fn otlp_enabled() -> bool {
-    if env_value("OTEL_SDK_DISABLED").is_some_and(|value| is_true(&value)) {
-        return false;
-    }
-    if env_value("OTEL_TRACES_EXPORTER").is_some_and(|value| value.eq_ignore_ascii_case("none")) {
-        return false;
-    }
-    [
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-    ]
-    .iter()
-    .any(|name| env_value(name).is_some())
+    let disabled = env_value("OTEL_SDK_DISABLED").is_some_and(|value| is_true(&value))
+        || env_value("OTEL_TRACES_EXPORTER")
+            .is_some_and(|value| value.eq_ignore_ascii_case("none"));
+    !disabled
+        && [
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+        ]
+        .iter()
+        .any(|name| env_value(name).is_some())
 }
 fn env_value(name: &str) -> Option<String> {
     env::var(name)

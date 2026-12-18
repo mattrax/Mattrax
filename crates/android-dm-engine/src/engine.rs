@@ -170,6 +170,23 @@ impl PersistedState {
             command_acks,
         }
     }
+    fn sync_payload(&self) -> (SyncRequest, Vec<CommandId>, Option<Sha256>) {
+        let statuses = self.status_payload();
+        let ids = self
+            .pending_command_acks
+            .iter()
+            .map(|ack| ack.id.clone())
+            .collect();
+        let status = self
+            .status_report
+            .as_ref()
+            .map(|report| report.token.clone());
+        (
+            self.sync_request(statuses, self.pending_command_acks.clone()),
+            ids,
+            status,
+        )
+    }
     fn activate(&mut self, enrollment: EnrollmentState) {
         self.enrollment = Some(enrollment);
         self.pending_enrollment = None;
@@ -325,28 +342,17 @@ impl Engine {
             .block_on(self.inner.call_install_package(request))
     }
     fn ensure_sse(&self) {
-        if !self.inner.started.load(Ordering::SeqCst)
-            || self.inner.stop_requested.load(Ordering::SeqCst)
-        {
+        if !self.inner.running() {
             return;
         }
-        let enrolled = self
-            .inner
-            .state
-            .lock()
-            .map(|state| state.enrollment.is_some())
-            .unwrap_or(false);
-        if !enrolled {
+        if !self.inner.enrolled() {
             self.stop_sse();
             return;
         }
         if self.inner.sse_running.swap(true, Ordering::SeqCst) {
             return;
         }
-        let inner = Arc::clone(&self.inner);
-        let handle = self.inner.runtime.spawn(async move {
-            inner.sse_loop().await;
-        });
+        let handle = self.inner.runtime.spawn(Arc::clone(&self.inner).sse_loop());
         if let Ok(mut task) = self.inner.sse_task.lock()
             && let Some(old) = task.replace(handle)
         {
@@ -362,19 +368,14 @@ impl Engine {
         self.inner.sse_running.store(false, Ordering::SeqCst);
     }
     fn spawn_background_sync(&self) {
-        if !self.inner.started.load(Ordering::SeqCst)
-            || self.inner.stop_requested.load(Ordering::SeqCst)
-        {
+        if !self.inner.running() {
             return;
         }
         let inner = Arc::clone(&self.inner);
         self.inner.runtime.spawn(async move {
             if let Ok(network) = inner.platform.network_state().await
                 && network.online
-                && inner
-                    .lock_state()
-                    .map(|state| state.enrollment.is_some())
-                    .unwrap_or(false)
+                && inner.enrolled()
             {
                 let _ = inner.sync_now().await;
             }
@@ -382,6 +383,15 @@ impl Engine {
     }
 }
 impl Inner {
+    fn running(&self) -> bool {
+        self.started.load(Ordering::SeqCst) && !self.stop_requested.load(Ordering::SeqCst)
+    }
+    fn enrolled(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.enrollment.is_some())
+            .unwrap_or(false)
+    }
     fn fail<T>(&self, error: EngineError) -> Result<T, EngineError> {
         self.set_last_error(Some(&error))?;
         Err(error)
@@ -444,6 +454,23 @@ impl Inner {
     async fn abandon_pending(&self, alias: &str) {
         let _ = self.platform.keystore_delete(alias).await;
         let _ = self.update_state(|state| state.pending_enrollment = None);
+    }
+    async fn release_setting(
+        &self,
+        scope: DpmScope,
+        setting: &str,
+    ) -> Result<Result<(), String>, EngineError> {
+        let command = DpmReleaseCommand {
+            command_id: self.next_command_id()?,
+            scope,
+            setting: setting.to_owned(),
+            restore: None,
+        };
+        Ok(match self.platform.dpm_release(&command).await {
+            Ok(result) if result.ok => Ok(()),
+            Ok(result) => Err(result.code.unwrap_or_else(|| "release_failed".to_owned())),
+            Err(error) => Err(error.code),
+        })
     }
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, PersistedState>, EngineError> {
         self.state
@@ -552,11 +579,10 @@ impl Inner {
     async fn refresh_facts(&self) -> Result<(), EngineError> {
         let info = self.platform.device_info().await?;
         let role = self.platform.management_role().await?;
-        let mode = role.mode().or_else(|| info.management_mode.mode());
         let facts = DeviceFacts {
             os_version: Some(info.os_version.clone()),
             sdk_int: Some(info.sdk_int),
-            management_mode: mode,
+            management_mode: role.mode().or_else(|| info.management_mode.mode()),
             capabilities: info.capabilities.clone(),
         };
         self.update_state(|state| state.facts = facts)?;
@@ -565,8 +591,7 @@ impl Inner {
     async fn handle_intent(&self, intent: Intent) -> Result<(), EngineError> {
         match intent {
             Intent::SyncNow => {
-                let enrolled = self.state_clone()?.enrollment.is_some();
-                if !enrolled {
+                if self.state_clone()?.enrollment.is_none() {
                     return Err(err("not_enrolled", "device is not enrolled"));
                 }
                 self.sync_now().await
@@ -584,11 +609,10 @@ impl Inner {
         let renew = matches!(event, OsEvent::CertificateTick);
         self.refresh_facts().await?;
         self.reconcile(force).await?;
-        if renew {
-            self.maybe_renew_certificate().await
-        } else {
-            Ok(())
+        if !renew {
+            return Ok(());
         }
+        self.maybe_renew_certificate().await
     }
     async fn schedule_current(&self) {
         let Ok(state) = self.state_clone() else {
@@ -605,23 +629,19 @@ impl Inner {
     async fn sse_loop(self: Arc<Self>) {
         let mut backoff_attempt = 0u32;
         loop {
-            if self.stop_requested.load(Ordering::SeqCst) || !self.started.load(Ordering::SeqCst) {
+            if !self.running() {
                 break;
             }
-            let state = match self.state_clone() {
-                Ok(state) => state,
-                Err(_) => break,
+            let Ok(state) = self.state_clone() else {
+                break;
             };
             let Some(enrollment) = state.enrollment.clone() else {
                 break;
             };
-            let network = match self.platform.network_state().await {
-                Ok(network) => network,
-                Err(_) => NetworkState {
-                    online: false,
-                    metered: false,
-                },
-            };
+            let network = self.platform.network_state().await.unwrap_or(NetworkState {
+                online: false,
+                metered: false,
+            });
             if !network.online {
                 if self.wait_or_stop(Duration::from_secs(30)).await {
                     break;
@@ -629,11 +649,7 @@ impl Inner {
                 continue;
             }
             let _ = self.sync_now().await;
-            if !self
-                .lock_state()
-                .map(|state| state.enrollment.is_some())
-                .unwrap_or(false)
-            {
+            if !self.enrolled() {
                 break;
             }
             let Ok(root) = enrollment_root(&enrollment) else {
@@ -654,14 +670,10 @@ impl Inner {
                         connection.next_event_data(),
                     )
                     .await;
-                    match next {
-                        Ok(Ok(Some(_data))) => {
-                            let _ = self.sync_now().await;
-                        }
-                        Ok(Ok(None)) | Ok(Err(_)) => break,
-                        Err(_) => {
-                            break;
-                        }
+                    if matches!(next, Ok(Ok(Some(_)))) {
+                        let _ = self.sync_now().await;
+                    } else {
+                        break;
                     }
                 }
             }
@@ -701,10 +713,8 @@ impl Inner {
             state
                 .pending_command_acks
                 .retain(|ack| !sent_ids.contains(&ack.id));
-            if let Some(token) = &sent_status
-                && response.status_ack == *token
-            {
-                state.reported_status_token = Some(token.clone());
+            if let Some(token) = sent_status.filter(|token| &response.status_ack == token) {
+                state.reported_status_token = Some(token);
                 if !full {
                     state.force_status_report = response.request_status;
                 }
@@ -735,23 +745,7 @@ impl Inner {
             return self.fail(err("offline", "The device has no network connection."));
         }
         self.refresh_facts().await?;
-        let (request, sent_ids, sent_status) = {
-            let state = self.lock_state()?;
-            let request =
-                state.sync_request(state.status_payload(), state.pending_command_acks.clone());
-            (
-                request,
-                state
-                    .pending_command_acks
-                    .iter()
-                    .map(|ack| ack.id.clone())
-                    .collect::<Vec<_>>(),
-                state
-                    .status_report
-                    .as_ref()
-                    .map(|report| report.token.clone()),
-            )
-        };
+        let (request, sent_ids, sent_status) = self.lock_state()?.sync_payload();
         let response = match self.send_sync(request, sent_ids, sent_status, true).await {
             Ok(response) => response,
             Err(error) => return self.fail(error),
@@ -762,28 +756,20 @@ impl Inner {
         } = &response.manifest
         {
             let state = self.state_clone()?;
-            let incoming: BTreeMap<(String, String), Declaration> = declarations
-                .iter()
-                .map(|d| {
-                    (
-                        (d.id().to_string(), d.token().as_hex().to_owned()),
-                        d.clone(),
-                    )
-                })
-                .collect();
             let mut new_cache = BTreeMap::new();
             for reference in &manifest.declarations {
-                let key = (
-                    reference.id.to_string(),
-                    reference.token.as_hex().to_owned(),
-                );
-                let declaration = incoming.get(&key).cloned().or_else(|| {
-                    state
-                        .declarations
-                        .get(reference.id.as_str())
-                        .filter(|existing| existing.token() == &reference.token)
-                        .cloned()
-                });
+                let declaration = declarations
+                    .iter()
+                    .rev()
+                    .find(|d| d.id() == &reference.id && d.token() == &reference.token)
+                    .cloned()
+                    .or_else(|| {
+                        state
+                            .declarations
+                            .get(reference.id.as_str())
+                            .filter(|existing| existing.token() == &reference.token)
+                            .cloned()
+                    });
                 let Some(declaration) = declaration else {
                     return self.fail(err(
                         "missing_declaration",
@@ -805,27 +791,7 @@ impl Inner {
             if !sync_commands.is_empty() {
                 self.finish_sync_commands(&sync_commands, None).await;
             }
-            match command {
-                Command::Sync { .. } => {}
-                Command::Unenroll { .. } => {
-                    self.execute_server_unenroll(command).await;
-                    return Ok(());
-                }
-                Command::Wipe { .. } => {
-                    self.execute_server_wipe(command).await;
-                    return Ok(());
-                }
-                Command::Restart { .. } => {
-                    self.execute_device_action(command, DeviceActionCommand::Restart)
-                        .await;
-                    return Ok(());
-                }
-                Command::Lock { .. } => {
-                    self.execute_device_action(command, DeviceActionCommand::Lock)
-                        .await;
-                    return Ok(());
-                }
-            }
+            return self.execute_device_command(command).await;
         }
         let result = self.reconcile(!sync_commands.is_empty()).await;
         if !sync_commands.is_empty() {
@@ -877,13 +843,10 @@ impl Inner {
                 ));
             }
         }
-        let desired_statuses = outcome.desired.clone();
-        self.update_state(|state| state.desired = desired_statuses)?;
+        self.update_state(|state| state.desired = outcome.desired.clone())?;
         let mut failed = BTreeMap::new();
-        self.reconcile_settings(&outcome, mode, sdk, &mut failed)
-            .await?;
-        let final_statuses = finalize_statuses(&outcome, &state.declarations, &failed);
-        let report = StatusReport::new(final_statuses);
+        self.reconcile_settings(&outcome, mode, &mut failed).await?;
+        let report = StatusReport::new(finalize_statuses(&outcome, &state.declarations, &failed));
         self.update_state(|state| state.status_report = Some(report))?;
         Ok(())
     }
@@ -891,7 +854,6 @@ impl Inner {
         &self,
         outcome: &EvaluationOutcome,
         mode: ManagementMode,
-        _sdk: u32,
         failed: &mut BTreeMap<String, String>,
     ) -> Result<(), EngineError> {
         let state = self.state_clone()?;
@@ -904,22 +866,10 @@ impl Inner {
                 self.set_ledger(key, None)?;
                 continue;
             }
-            let command = DpmReleaseCommand {
-                command_id: self.next_command_id()?,
-                scope: entry.scope,
-                setting: key.clone(),
-                restore: None,
-            };
-            match self.platform.dpm_release(&command).await {
-                Ok(result) if result.ok => self.set_ledger(key, None)?,
-                Ok(result) => {
-                    failed.insert(
-                        key.clone(),
-                        result.code.unwrap_or_else(|| "release_failed".to_owned()),
-                    );
-                }
-                Err(error) => {
-                    failed.insert(key.clone(), error.code);
+            match self.release_setting(entry.scope, key).await? {
+                Ok(()) => self.set_ledger(key, None)?,
+                Err(code) => {
+                    failed.insert(key.clone(), code);
                 }
             }
         }
@@ -932,49 +882,29 @@ impl Inner {
         for key in removed {
             if key == "management.maximumSyncIntervalMinutes" {
                 self.schedule_periodic(DEFAULT_SYNC_INTERVAL_MINUTES).await;
-                self.update_state(|state| {
-                    state.management_values.remove(&key);
-                    state.management_max_sync_interval = None;
-                })?;
-            } else {
-                self.update_state(|state| {
-                    state.management_values.remove(&key);
-                })?;
             }
+            self.update_state(|state| {
+                state.management_values.remove(&key);
+                if key == "management.maximumSyncIntervalMinutes" {
+                    state.management_max_sync_interval = None;
+                }
+            })?;
         }
         for (key, value) in &outcome.merged {
-            let (declaration_id, declaration_token) = outcome
-                .source_map
-                .get(key)
-                .cloned()
-                .map_or((None, None), |(id, token)| (Some(id), Some(token)));
             if key.starts_with("management.") {
-                if state
-                    .management_values
-                    .get(key)
-                    .is_some_and(|existing| existing == value)
-                {
+                if state.management_values.get(key) == Some(value) {
                     continue;
                 }
-                match self
-                    .apply_management_setting(key, value, &state.enrollment)
-                    .await
-                {
-                    Ok(()) => {
-                        let interval = match (key.as_str(), value) {
-                            (
-                                "management.maximumSyncIntervalMinutes",
-                                SettingValue::UInt(minutes),
-                            ) => Some((*minutes).clamp(1, 10_080) as u32),
-                            _ => None,
-                        };
-                        self.update_state(|state| {
-                            state.management_values.insert(key.clone(), value.clone());
-                            if key == "management.maximumSyncIntervalMinutes" {
-                                state.management_max_sync_interval = interval;
-                            }
-                        })?;
-                    }
+                let result = self
+                    .apply_management_setting(key, value, state.enrollment.as_ref())
+                    .await;
+                match result {
+                    Ok(interval) => self.update_state(|state| {
+                        state.management_values.insert(key.clone(), value.clone());
+                        if let Some(interval) = interval {
+                            state.management_max_sync_interval = Some(interval);
+                        }
+                    })?,
                     Err(code) => {
                         failed.insert(key.clone(), code);
                     }
@@ -992,43 +922,38 @@ impl Inner {
             {
                 continue;
             }
-            let command_id = self.next_command_id()?;
             self.set_ledger(
                 key,
                 Some(LedgerEntry {
                     value: value.clone(),
                     scope,
-                    declaration_id: declaration_id.clone(),
-                    declaration_token: declaration_token.clone(),
+                    declaration_id: outcome.source_map.get(key).map(|(id, _)| id.clone()),
+                    declaration_token: outcome.source_map.get(key).map(|(_, token)| token.clone()),
                     applied: false,
                 }),
             )?;
             let command = DpmCommand {
-                command_id,
+                command_id: self.next_command_id()?,
                 scope,
                 setting: key.clone(),
                 value: value.to_json(),
                 disruptive: spec.disruptive,
             };
-            match self.platform.dpm_apply(&command).await {
+            let failure = match self.platform.dpm_apply(&command).await {
                 Ok(result) if result.ok => {
                     self.update_state(|state| {
                         if let Some(entry) = state.ledger.get_mut(key) {
                             entry.applied = true;
                         }
                     })?;
+                    None
                 }
-                Ok(result) => {
-                    failed.insert(
-                        key.clone(),
-                        result.code.unwrap_or_else(|| "apply_failed".to_owned()),
-                    );
-                    self.set_ledger(key, previous_ledger.get(key).cloned())?;
-                }
-                Err(error) => {
-                    failed.insert(key.clone(), error.code);
-                    self.set_ledger(key, previous_ledger.get(key).cloned())?;
-                }
+                Ok(result) => Some(result.code.unwrap_or_else(|| "apply_failed".to_owned())),
+                Err(error) => Some(error.code),
+            };
+            if let Some(code) = failure {
+                failed.insert(key.clone(), code);
+                self.set_ledger(key, previous_ledger.get(key).cloned())?;
             }
         }
         Ok(())
@@ -1037,8 +962,8 @@ impl Inner {
         &self,
         key: &str,
         value: &SettingValue,
-        enrollment: &Option<EnrollmentState>,
-    ) -> Result<(), String> {
+        enrollment: Option<&EnrollmentState>,
+    ) -> Result<Option<u32>, String> {
         match (key, value) {
             ("management.maximumSyncIntervalMinutes", SettingValue::UInt(minutes)) => {
                 let interval = (*minutes).clamp(1, 10_080) as u32;
@@ -1047,21 +972,21 @@ impl Inner {
                         interval_minutes: interval,
                     })
                     .await
-                    .map_err(|error| error.code)
+                    .map_err(|error| error.code)?;
+                Ok(Some(interval))
             }
             ("management.requireStrongBox", SettingValue::Bool(required)) => {
                 if *required
                     && enrollment
-                        .as_ref()
                         .is_some_and(|enrollment| enrollment.backing != KeyBacking::Strongbox)
                 {
                     Err("key_not_strongbox".to_owned())
                 } else {
-                    Ok(())
+                    Ok(None)
                 }
             }
-            ("management.playIntegrityEnabled", SettingValue::Bool(_)) => Ok(()),
-            ("management.userUnenrollDisabled", SettingValue::Bool(_)) => Ok(()),
+            ("management.playIntegrityEnabled", SettingValue::Bool(_))
+            | ("management.userUnenrollDisabled", SettingValue::Bool(_)) => Ok(None),
             _ => Err("unsupported_management_setting".to_owned()),
         }
     }
@@ -1085,31 +1010,18 @@ impl Inner {
         if let Some(uri) = extras.uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
             return self.handle_enroll_uri(uri).await;
         }
-        let server = extras
-            .server
-            .ok_or_else(|| err("invalid_provisioning_extras", "missing server"))?;
-        let token = extras
-            .token
-            .ok_or_else(|| err("invalid_provisioning_extras", "missing token"))?;
-        let ca = extras
-            .ca
-            .ok_or_else(|| err("invalid_provisioning_extras", "missing ca pin"))?;
-        let mode = extras
-            .mode
-            .ok_or_else(|| err("invalid_provisioning_extras", "missing mode"))?;
+        let missing = |field: &str| err("invalid_provisioning_extras", format!("missing {field}"));
+        let server = extras.server.ok_or_else(|| missing("server"))?;
+        let token = extras.token.ok_or_else(|| missing("token"))?;
+        let ca = extras.ca.ok_or_else(|| missing("ca pin"))?;
+        let mode = extras.mode.ok_or_else(|| missing("mode"))?;
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer
             .append_pair("v", "1")
             .append_pair("server", &server)
             .append_pair("ca", &ca)
             .append_pair("token", &token)
-            .append_pair(
-                "mode",
-                match mode {
-                    ManagementMode::DeviceOwner => "device_owner",
-                    ManagementMode::WorkProfile => "work_profile",
-                },
-            );
+            .append_pair("mode", mode.as_str());
         let uri = format!("mattrax://enroll?{}", serializer.finish());
         self.handle_enroll_uri(&uri).await
     }
@@ -1212,40 +1124,38 @@ impl Inner {
         let discovery = self.fetch_discovery(&domain).await?;
         self.update_state(|state| state.discovery = Some(discovery.clone()))?;
         let role = self.platform.management_role().await?;
+        let supported = &discovery.supported_modes;
         let mode = match requested_mode {
-            Some(mode) if discovery.supported_modes.contains(&mode) => mode,
+            Some(mode) if supported.contains(&mode) => mode,
             Some(mode) => {
                 return Err(err(
                     "mode_not_supported",
                     format!(
                         "The organisation does not support the {} management mode (supported: {}).",
                         mode.as_str(),
-                        supported_modes(&discovery.supported_modes)
+                        supported_modes(supported)
                     ),
                 ));
             }
             None => role
                 .mode()
-                .filter(|mode| discovery.supported_modes.contains(mode))
-                .or_else(|| {
-                    (discovery.supported_modes.len() == 1).then(|| discovery.supported_modes[0])
-                })
+                .filter(|mode| supported.contains(mode))
+                .or_else(|| (supported.len() == 1).then(|| supported[0]))
                 .ok_or_else(|| {
                     err(
                         "mode_required",
                         format!(
                             "A management mode must be selected (supported: {}).",
-                            supported_modes(&discovery.supported_modes)
+                            supported_modes(supported)
                         ),
                     )
                 })?,
         };
         self.check_role(mode).await?;
-        let root_der = first_cert_der(
+        let root = RootTrust::Pinned(first_cert_der(
             &discovery.root_ca_pem,
             format!("The discovery document for {domain} did not contain a root CA certificate."),
-        )?;
-        let root = RootTrust::Pinned(root_der);
+        )?);
         let pending = self
             .begin_session(
                 "email",
@@ -1303,24 +1213,23 @@ impl Inner {
             ));
         }
         let encoded: String = url::form_urlencoded::byte_serialize(domain.as_bytes()).collect();
-        let url = format!("https://{target}{WELL_KNOWN_ENROLLMENT}?domain={encoded}");
+        let endpoint = format!("https://{target}{WELL_KNOWN_ENROLLMENT}");
         let response = http::send(
             Arc::clone(&self.platform),
             RootTrust::Public,
             None,
-            HttpRequest::get(url),
+            HttpRequest::get(format!("{endpoint}?domain={encoded}")),
         )
         .await
         .map_err(|error| {
             err(
                 error.code,
                 format!(
-                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} failed: {}",
+                    "The discovery request to {endpoint} failed: {}",
                     error.message
                 ),
             )
         })?;
-        let endpoint = format!("https://{target}{WELL_KNOWN_ENROLLMENT}");
         if !response.is_success() {
             return Err(err(
                 response.error_code(),
@@ -1352,22 +1261,19 @@ impl Inner {
         verify_cert_spki_pin(&document.root_ca_pem, &document.root_ca_spki_sha256)?;
         validate_https_origin(&document.server_url)?;
         validate_https_origin(&document.renewal_url)?;
-        let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
+        let invalid = |detail: String| {
             err(
                 "invalid_discovery",
-                format!(
-                    "The discovery response contained an invalid enrollment session URL: {error}"
-                ),
+                format!("The discovery response contained {detail}"),
             )
-        })?;
+        };
+        let session = url::Url::parse(&document.enrollment_session_url)
+            .map_err(|error| invalid(format!("an invalid enrollment session URL: {error}")))?;
         if session.scheme() != "https" {
-            return Err(err(
-                "invalid_discovery",
-                format!(
-                    "The discovery response contained a non-HTTPS enrollment session URL: {}",
-                    document.enrollment_session_url
-                ),
-            ));
+            return Err(invalid(format!(
+                "a non-HTTPS enrollment session URL: {}",
+                document.enrollment_session_url
+            )));
         }
         Ok(document)
     }
@@ -1448,14 +1354,9 @@ impl Inner {
         email: Option<Email>,
     ) -> Result<PendingEnrollment, EngineError> {
         let (alias, generated) = self.generate_key(true).await?;
-        let csr_der =
-            match build_csr(self.platform.as_ref(), &alias, &generated.public_key_spki).await {
-                Ok(csr) => csr,
-                Err(error) => {
-                    let _ = self.platform.keystore_delete(&alias).await;
-                    return Err(error);
-                }
-            };
+        let csr_der = self
+            .build_csr_for(&alias, &generated.public_key_spki)
+            .await?;
         let (pkce_verifier, pkce_challenge) = pkce_pair();
         let state_value = random_token(16);
         let public_key_pin = spki_pin(&generated.public_key_spki);
@@ -1559,17 +1460,12 @@ impl Inner {
         self.update_state(|state| state.activate(enrollment.clone()))?;
         self.schedule_periodic(DEFAULT_SYNC_INTERVAL_MINUTES).await;
         self.schedule_renewal(&enrollment).await;
-        self.notify_text(
-            format!(
-                "Managed by {}",
-                enrollment
-                    .tenant_name
-                    .clone()
-                    .unwrap_or_else(|| "Mattrax".to_owned())
-            ),
-            true,
-        )
-        .await;
+        let tenant_name = enrollment
+            .tenant_name
+            .clone()
+            .unwrap_or_else(|| "Mattrax".to_owned());
+        self.notify_text(format!("Managed by {tenant_name}"), true)
+            .await;
         let _ = self.sync_now().await;
         Ok(())
     }
@@ -1611,6 +1507,19 @@ impl Inner {
             Err(err("offline", "The device has no network connection."))
         }
     }
+    async fn build_csr_for(
+        &self,
+        alias: &str,
+        public_key_spki: &[u8],
+    ) -> Result<Vec<u8>, EngineError> {
+        match build_csr(self.platform.as_ref(), alias, public_key_spki).await {
+            Ok(csr) => Ok(csr),
+            Err(error) => {
+                let _ = self.platform.keystore_delete(alias).await;
+                Err(error)
+            }
+        }
+    }
     async fn generate_key(
         &self,
         prefer_strongbox: bool,
@@ -1646,10 +1555,26 @@ impl Inner {
         });
         let _ = self.send_acks(vec![ack], false).await;
     }
-    async fn execute_server_unenroll(&self, command: &Command) {
+    async fn execute_device_command(&self, command: &Command) -> Result<(), EngineError> {
+        match command {
+            Command::Unenroll { .. } => self.execute_server_unenroll(command).await,
+            Command::Wipe { .. } => self.execute_server_wipe(command).await,
+            Command::Restart { .. } => {
+                self.execute_device_action(command, DeviceActionCommand::Restart)
+                    .await
+            }
+            Command::Lock { .. } => {
+                self.execute_device_action(command, DeviceActionCommand::Lock)
+                    .await
+            }
+            Command::Sync { .. } => Ok(()),
+        }
+    }
+    async fn execute_server_unenroll(&self, command: &Command) -> Result<(), EngineError> {
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
         self.decommission("server_command").await;
+        Ok(())
     }
     async fn decommission(&self, reason: &str) {
         let _ = self.release_all_settings().await;
@@ -1657,13 +1582,13 @@ impl Inner {
         self.clear_local_and_delete_keys().await;
         self.notify_unmanaged().await;
     }
-    async fn execute_server_wipe(&self, command: &Command) {
+    async fn execute_server_wipe(&self, command: &Command) -> Result<(), EngineError> {
         let role = match self.platform.management_role().await {
             Ok(role) => role,
             Err(error) => {
                 self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
                     .await;
-                return;
+                return Ok(());
             }
         };
         if role == ManagementRole::None {
@@ -1673,38 +1598,44 @@ impl Inner {
                 Some("unsupported_management_role".to_owned()),
             )
             .await;
-            return;
+            return Ok(());
         }
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
         self.decommission("server_command_factory_reset").await;
         let _ = self.platform.device_wipe().await;
+        Ok(())
     }
-    async fn execute_device_action(&self, command: &Command, action: DeviceActionCommand) {
+    async fn execute_device_action(
+        &self,
+        command: &Command,
+        action: DeviceActionCommand,
+    ) -> Result<(), EngineError> {
         let role = match self.platform.management_role().await {
             Ok(role) => role,
             Err(error) => {
                 self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
                     .await;
-                return;
+                return Ok(());
             }
         };
-        let allowed = match action {
-            DeviceActionCommand::Restart => role == ManagementRole::DeviceOwner,
-            DeviceActionCommand::Lock => role != ManagementRole::None,
+        let (allowed, detail) = match action {
+            DeviceActionCommand::Restart => (
+                role == ManagementRole::DeviceOwner,
+                "restart_requires_device_owner",
+            ),
+            DeviceActionCommand::Lock => {
+                (role != ManagementRole::None, "unsupported_management_role")
+            }
         };
         if !allowed {
-            let detail = match action {
-                DeviceActionCommand::Restart => "restart_requires_device_owner",
-                DeviceActionCommand::Lock => "unsupported_management_role",
-            };
             self.acknowledge_command(
                 command,
                 CommandOutcome::Unsupported,
                 Some(detail.to_owned()),
             )
             .await;
-            return;
+            return Ok(());
         }
         self.acknowledge_command(command, CommandOutcome::Received, None)
             .await;
@@ -1715,13 +1646,14 @@ impl Inner {
         match result {
             Ok(()) => {
                 self.acknowledge_command(command, CommandOutcome::Completed, None)
-                    .await;
+                    .await
             }
             Err(error) => {
                 self.acknowledge_command(command, CommandOutcome::Failed, Some(error.code))
-                    .await;
+                    .await
             }
         }
+        Ok(())
     }
     async fn report_unenroll(&self, reason: &str) {
         if let Ok(state) = self.state_clone()
@@ -1816,14 +1748,7 @@ impl Inner {
     async fn release_all_settings(&self) -> Result<(), EngineError> {
         let ledger = self.state_clone()?.ledger;
         for (setting_key, entry) in ledger {
-            let command_id = self.next_command_id()?;
-            let command = DpmReleaseCommand {
-                command_id,
-                scope: entry.scope,
-                setting: setting_key.clone(),
-                restore: None,
-            };
-            let _ = self.platform.dpm_release(&command).await;
+            let _ = self.release_setting(entry.scope, &setting_key).await?;
             let _ = self.set_ledger(&setting_key, None);
         }
         Ok(())
@@ -1838,40 +1763,27 @@ impl Inner {
             return Ok(());
         };
         let now = Timestamp::now();
+        if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
+            return Ok(());
+        }
         if let Some(pending) = state.pending_certificate.clone() {
-            if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
-                return Ok(());
-            }
             return self.confirm_pending_certificate(&enrollment, pending).await;
         }
         let renewal_at = renewal_time(enrollment.issued_at, enrollment.expires_at);
         if now < renewal_at {
             return Ok(());
         }
-        if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
-            return Ok(());
-        }
-        let online = self.platform.network_state().await?.online;
-        if !online {
+        if !self.platform.network_state().await?.online {
             return Err(err("offline", "network is offline"));
         }
-        let (new_alias, generated) = match self.generate_key(true).await {
-            Ok(value) => value,
-            Err(error) => return self.renewal_fail(error),
-        };
-        let csr_der = match build_csr(
-            self.platform.as_ref(),
-            &new_alias,
-            &generated.public_key_spki,
-        )
-        .await
-        {
-            Ok(csr) => csr,
-            Err(error) => {
-                let _ = self.platform.keystore_delete(&new_alias).await;
-                return self.renewal_fail(error);
-            }
-        };
+        let (new_alias, generated) = self
+            .generate_key(true)
+            .await
+            .or_else(|error| self.renewal_fail(error))?;
+        let csr_der = self
+            .build_csr_for(&new_alias, &generated.public_key_spki)
+            .await
+            .or_else(|error| self.renewal_fail(error))?;
         let request = RenewCertificateRequest {
             csr_der_b64: b64_encode(&csr_der),
             csr_public_key_sha256: spki_pin(&generated.public_key_spki),
@@ -1921,10 +1833,9 @@ impl Inner {
             certificate_id: pending.certificate_id.clone(),
         };
         let response: ConfirmCertificateResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => return self.renewal_fail(error),
-            };
+            http_post_json(self, &url, root, identity, &request)
+                .await
+                .or_else(|error| self.renewal_fail(error))?;
         let old_alias = enrollment.key_alias.clone();
         let new_enrollment = EnrollmentState {
             certificate_id: response.certificate_id,
@@ -1986,29 +1897,29 @@ impl Inner {
                 "could not read device capabilities",
             );
         };
-        match request.provider {
-            PackageProvider::ManagedGooglePlay => {
-                if !info.capabilities.contains("play_services") {
-                    return PackageInstallResult::failure(
-                        "play_services_missing",
-                        "Google Play Services is missing; deploy a self-hosted APK for this device",
-                    );
-                }
-                if !info.capabilities.contains("play_store") {
-                    return PackageInstallResult::failure(
-                        "managed_google_play_unavailable",
-                        "Google Play Store is unavailable; deploy a self-hosted APK for this device",
-                    );
-                }
+        let unsupported = match request.provider {
+            PackageProvider::ManagedGooglePlay if !info.capabilities.contains("play_services") => {
+                Some((
+                    "play_services_missing",
+                    "Google Play Services is missing; deploy a self-hosted APK for this device",
+                ))
             }
-            PackageProvider::SelfHostedApk => {
-                if !info.capabilities.contains("package_installer") {
-                    return PackageInstallResult::failure(
-                        "package_installer_unavailable",
-                        "this device does not allow package installation",
-                    );
-                }
+            PackageProvider::ManagedGooglePlay if !info.capabilities.contains("play_store") => {
+                Some((
+                    "managed_google_play_unavailable",
+                    "Google Play Store is unavailable; deploy a self-hosted APK for this device",
+                ))
             }
+            PackageProvider::SelfHostedApk if !info.capabilities.contains("package_installer") => {
+                Some((
+                    "package_installer_unavailable",
+                    "this device does not allow package installation",
+                ))
+            }
+            _ => None,
+        };
+        if let Some((code, message)) = unsupported {
+            return PackageInstallResult::failure(code, message);
         }
         match self.platform.install_package(&request).await {
             Ok(result) => result,
@@ -2031,20 +1942,14 @@ fn evaluate_manifest(
     let mut unsupported_reasons = BTreeMap::new();
     let mut filtered = Vec::new();
     for declaration in declarations {
-        match validate_declaration(declaration) {
-            Ok(()) => filtered.push(declaration.clone()),
-            Err(reason) => {
-                unsupported_reasons.insert(declaration.id().to_string(), reason);
-            }
+        if let Err(reason) = validate_declaration(declaration) {
+            unsupported_reasons.insert(declaration.id().to_string(), reason);
+        } else {
+            filtered.push(declaration.clone());
         }
     }
     let mut evaluation = evaluate_declarations(&filtered, facts);
     loop {
-        let status_by_id: BTreeMap<String, &DeclarationStatus> = evaluation
-            .statuses
-            .iter()
-            .map(|status| (status.id.to_string(), status))
-            .collect();
         let rejected = filtered.iter().find_map(|declaration| {
             if !matches!(
                 declaration,
@@ -2052,9 +1957,10 @@ fn evaluate_manifest(
             ) {
                 return None;
             }
-            let active = status_by_id
-                .get(declaration.id().as_str())
-                .is_some_and(|status| matches!(status.state, DeclarationState::Active));
+            let active = evaluation.statuses.iter().any(|status| {
+                status.id.as_str() == declaration.id().as_str()
+                    && matches!(status.state, DeclarationState::Active)
+            });
             if !active {
                 return None;
             }
@@ -2069,25 +1975,20 @@ fn evaluate_manifest(
         filtered.retain(|declaration| declaration.id().as_str() != id);
         evaluation = evaluate_declarations(&filtered, facts);
     }
-    let eval_statuses: BTreeMap<String, DeclarationStatus> = evaluation
+    let eval_statuses: BTreeMap<&str, &DeclarationStatus> = evaluation
         .statuses
         .iter()
-        .cloned()
-        .map(|status| (status.id.to_string(), status))
+        .map(|status| (status.id.as_str(), status))
         .collect();
     let mut statuses: BTreeMap<String, DeclarationStatus> = BTreeMap::new();
     for declaration in declarations {
         let id = declaration.id().to_string();
-        let token = declaration.token().clone();
-        let state = if let Some(reason) = unsupported_reasons.get(&id) {
-            DeclarationState::Unsupported {
-                reason: reason.clone(),
-            }
-        } else if let Some(status) = eval_statuses.get(&id) {
-            statuses.insert(id, status.clone());
+        if let Some(status) = eval_statuses.get(id.as_str()) {
+            statuses.insert(id, (*status).clone());
             continue;
-        } else if matches!(declaration, Declaration::Configuration { .. }) {
-            let reason = declarations.iter().find_map(|other| {
+        }
+        let activation_reason = || {
+            declarations.iter().find_map(|other| {
                 let Declaration::Activation { targets, .. } = other else {
                     return None;
                 };
@@ -2101,38 +2002,44 @@ fn evaluate_manifest(
                     Some(DeclarationState::Unsupported { reason }) => Some(reason.clone()),
                     _ => unsupported_reasons.get(other.id().as_str()).cloned(),
                 }
-            });
-            match reason {
-                Some(reason) => DeclarationState::Unsupported { reason },
-                None => DeclarationState::Inactive,
-            }
-        } else {
-            DeclarationState::Inactive
+            })
         };
+        let reason = unsupported_reasons.get(&id).cloned().or_else(|| {
+            matches!(declaration, Declaration::Configuration { .. })
+                .then(activation_reason)
+                .flatten()
+        });
+        let state = reason.map_or(DeclarationState::Inactive, |reason| {
+            DeclarationState::Unsupported { reason }
+        });
         statuses.insert(
             id,
             DeclarationStatus {
                 id: declaration.id().clone(),
-                token,
+                token: declaration.token().clone(),
                 state,
             },
         );
     }
-    let conflicts = evaluation.conflicts.clone();
     let mut merged = evaluation.settings.clone();
-    for conflict in &conflicts {
+    for conflict in &evaluation.conflicts {
         merged.remove(&conflict.setting);
-        for declaration in declarations {
-            if let Declaration::Configuration { id, settings, .. }
-            | Declaration::Management { id, settings, .. } = declaration
-                && settings.contains_key(&conflict.setting)
-                && let Some(status) = statuses.get_mut(id.as_str())
-                && matches!(status.state, DeclarationState::Active)
-            {
-                status.state = DeclarationState::Failed {
-                    code: "conflicting-settings".to_owned(),
-                };
-            }
+    }
+    for declaration in declarations {
+        if let Declaration::Configuration { id, settings, .. }
+        | Declaration::Management { id, settings, .. } = declaration
+            && settings.keys().any(|key| {
+                evaluation
+                    .conflicts
+                    .iter()
+                    .any(|conflict| &conflict.setting == key)
+            })
+            && let Some(status) = statuses.get_mut(id.as_str())
+            && matches!(status.state, DeclarationState::Active)
+        {
+            status.state = DeclarationState::Failed {
+                code: "conflicting-settings".to_owned(),
+            };
         }
     }
     let mut source_map = BTreeMap::new();
@@ -2146,21 +2053,16 @@ fn evaluate_manifest(
         if !is_active {
             continue;
         }
-        for key in settings.keys() {
-            if merged.contains_key(key) {
-                source_map.entry(key.clone()).or_insert_with(|| {
-                    (
-                        declaration.id().to_string(),
-                        declaration.token().as_hex().to_owned(),
-                    )
-                });
-            }
+        for key in settings.keys().filter(|key| merged.contains_key(*key)) {
+            source_map.entry(key.clone()).or_insert((
+                declaration.id().to_string(),
+                declaration.token().as_hex().to_owned(),
+            ));
         }
     }
-    let desired = statuses.values().cloned().collect();
     EvaluationOutcome {
+        desired: statuses.values().cloned().collect(),
         statuses,
-        desired,
         merged,
         source_map,
     }
@@ -2209,15 +2111,14 @@ fn validate_declaration(declaration: &Declaration) -> Result<(), String> {
     let Some(settings) = declaration_settings(declaration) else {
         return Ok(());
     };
-    for (key, value) in settings {
-        let Some(spec) = setting(key) else {
-            return Err(format!("unknown_setting:{key}"));
-        };
-        if !value_matches_kind(spec.kind, value) {
-            return Err(format!("invalid_setting_value:{key}"));
+    settings.iter().try_for_each(|(key, value)| {
+        let spec = setting(key).ok_or_else(|| format!("unknown_setting:{key}"))?;
+        if value_matches_kind(spec.kind, value) {
+            Ok(())
+        } else {
+            Err(format!("invalid_setting_value:{key}"))
         }
-    }
-    Ok(())
+    })
 }
 fn unsupported_condition(conditions: &Conditions) -> Option<String> {
     let predicate: Predicate = conditions.compile_predicate();
@@ -2250,13 +2151,10 @@ fn device_support(
     let Some(settings) = declaration_settings(declaration) else {
         return Ok(());
     };
-    for key in settings.keys() {
+    settings.keys().try_for_each(|key| {
         let spec = setting(key).ok_or_else(|| format!("unknown_setting:{key}"))?;
-        if let Some(reason) = device_setting_support(spec, facts, mode, sdk_int) {
-            return Err(reason);
-        }
-    }
-    Ok(())
+        device_setting_support(spec, facts, mode, sdk_int).map_or(Ok(()), Err)
+    })
 }
 fn device_setting_support(
     spec: &SettingSpec,

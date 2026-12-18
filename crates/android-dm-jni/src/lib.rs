@@ -13,7 +13,7 @@ use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 fn bridge_error(message: impl Into<String>) -> PlatformError {
     PlatformError::new("platform_bridge", message)
 }
@@ -266,29 +266,18 @@ impl Platform for JniPlatform {
         self.call_json(request, jni_str!("installPackage"))
     }
 }
-static ENGINE: OnceLock<Mutex<Option<Engine>>> = OnceLock::new();
-fn engine_slot() -> &'static Mutex<Option<Engine>> {
-    ENGINE.get_or_init(|| Mutex::new(None))
-}
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 fn current_engine() -> Option<Engine> {
-    engine_slot().lock().ok().and_then(|guard| guard.clone())
+    ENGINE.lock().ok().and_then(|guard| guard.clone())
 }
-fn throw_java(env: &mut Env<'_>, class: &JNIStr, message: &str) {
-    let _ = env.throw_new(class, JNIString::new(message));
+fn throw(env: &mut Env<'_>, class: &JNIStr, message: impl std::fmt::Display) {
+    let _ = env.throw_new(class, JNIString::new(message.to_string()));
 }
 fn throw_runtime(env: &mut Env<'_>, message: impl std::fmt::Display) {
-    throw_java(
-        env,
-        jni_str!("java/lang/RuntimeException"),
-        &message.to_string(),
-    );
+    throw(env, jni_str!("java/lang/RuntimeException"), message);
 }
 fn throw_illegal(env: &mut Env<'_>, message: impl std::fmt::Display) {
-    throw_java(
-        env,
-        jni_str!("java/lang/IllegalArgumentException"),
-        &message.to_string(),
-    );
+    throw(env, jni_str!("java/lang/IllegalArgumentException"), message);
 }
 fn java_string(env: &mut Env<'_>, value: &str) -> jstring {
     match JString::from_str(env, value) {
@@ -308,8 +297,9 @@ fn read_arg(env: &mut Env<'_>, value: JString<'_>) -> Option<String> {
         }
     }
 }
-fn parse_arg<T: DeserializeOwned>(env: &mut Env<'_>, raw: &str) -> Option<T> {
-    match serde_json::from_str(raw) {
+fn read_json_arg<T: DeserializeOwned>(env: &mut Env<'_>, value: JString<'_>) -> Option<T> {
+    let raw = read_arg(env, value)?;
+    match serde_json::from_str(&raw) {
         Ok(value) => Some(value),
         Err(error) => {
             throw_illegal(env, error);
@@ -329,7 +319,7 @@ fn snapshot_json(env: &mut Env<'_>, snapshot: &android_dm_engine::Snapshot) -> j
 fn require_engine(env: &mut Env<'_>) -> Option<Engine> {
     let engine = current_engine();
     if engine.is_none() {
-        throw_java(
+        throw(
             env,
             jni_str!("java/lang/IllegalStateException"),
             "engine is not started",
@@ -346,105 +336,95 @@ fn status_result(env: &mut Env<'_>, result: Result<(), String>) -> jni::errors::
         }
     }
 }
+fn enter_jni<T: Default>(
+    mut env: EnvUnowned<'_>,
+    body: impl FnOnce(&mut Env<'_>) -> jni::errors::Result<T>,
+) -> T {
+    env.with_env(body).resolve::<ThrowRuntimeExAndDefault>()
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeStart<'caller>(
-    mut unowned_env: EnvUnowned<'caller>,
+    unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     data_dir: JString<'caller>,
 ) -> jint {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<jint> {
-            let Some(data_dir) = read_arg(env, data_dir) else {
-                return Ok(-1);
-            };
-            let result = (|| {
-                let platform = JniPlatform::new(env).map_err(|error| error.to_string())?;
-                let engine = Engine::new(PathBuf::from(data_dir), platform)
-                    .map_err(|error| error.to_string())?;
-                engine.start().map_err(|error| error.to_string())?;
-                let mut slot = engine_slot().lock().map_err(|error| error.to_string())?;
-                if let Some(previous) = slot.take() {
-                    let _ = previous.stop();
-                }
-                *slot = Some(engine);
-                Ok(())
-            })();
-            status_result(env, result)
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    enter_jni(unowned_env, |env| {
+        let Some(data_dir) = read_arg(env, data_dir) else {
+            return Ok(-1);
+        };
+        let result = (|| {
+            let platform = JniPlatform::new(env).map_err(|error| error.to_string())?;
+            let engine = Engine::new(PathBuf::from(data_dir), platform)
+                .map_err(|error| error.to_string())?;
+            engine.start().map_err(|error| error.to_string())?;
+            let mut slot = ENGINE.lock().map_err(|error| error.to_string())?;
+            if let Some(previous) = slot.take() {
+                let _ = previous.stop();
+            }
+            *slot = Some(engine);
+            Ok(())
+        })();
+        status_result(env, result)
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeStop<'caller>(
-    mut unowned_env: EnvUnowned<'caller>,
+    unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
 ) -> jint {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<jint> {
-            let result = (|| {
-                let mut slot = engine_slot().lock().map_err(|error| error.to_string())?;
-                match slot.take() {
-                    Some(engine) => engine.stop().map_err(|error| error.to_string()),
-                    None => Ok(()),
-                }
-            })();
-            status_result(env, result)
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    enter_jni(unowned_env, |env| {
+        let result = (|| {
+            let mut slot = ENGINE.lock().map_err(|error| error.to_string())?;
+            match slot.take() {
+                Some(engine) => engine.stop().map_err(|error| error.to_string()),
+                None => Ok(()),
+            }
+        })();
+        status_result(env, result)
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeSubmitIntent<'caller>(
-    mut unowned_env: EnvUnowned<'caller>,
+    unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     intent_json: JString<'caller>,
 ) -> jstring {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<jstring> {
-            let Some(intent_json) = read_arg(env, intent_json) else {
-                return Ok(std::ptr::null_mut());
-            };
-            let Some(intent): Option<Intent> = parse_arg(env, &intent_json) else {
-                return Ok(std::ptr::null_mut());
-            };
-            let Some(engine) = require_engine(env) else {
-                return Ok(std::ptr::null_mut());
-            };
-            Ok(snapshot_json(env, &engine.submit_intent(intent)))
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    enter_jni(unowned_env, |env| {
+        let Some(intent) = read_json_arg::<Intent>(env, intent_json) else {
+            return Ok(std::ptr::null_mut());
+        };
+        let Some(engine) = require_engine(env) else {
+            return Ok(std::ptr::null_mut());
+        };
+        Ok(snapshot_json(env, &engine.submit_intent(intent)))
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeSnapshot<'caller>(
-    mut unowned_env: EnvUnowned<'caller>,
+    unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
 ) -> jstring {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<jstring> {
-            let snapshot = current_engine()
-                .map(|engine| engine.snapshot())
-                .unwrap_or_default();
-            Ok(snapshot_json(env, &snapshot))
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    enter_jni(unowned_env, |env| {
+        let snapshot = current_engine()
+            .map(|engine| engine.snapshot())
+            .unwrap_or_default();
+        Ok(snapshot_json(env, &snapshot))
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_mattrax_android_Engine_nativeOnEvent<'caller>(
-    mut unowned_env: EnvUnowned<'caller>,
+    unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     event_json: JString<'caller>,
 ) -> jint {
-    unowned_env
-        .with_env(|env| -> jni::errors::Result<jint> {
-            let Some(event_json) = read_arg(env, event_json) else {
-                return Ok(-1);
-            };
-            let Some(event): Option<OsEvent> = parse_arg(env, &event_json) else {
-                return Ok(-1);
-            };
-            let Some(engine) = require_engine(env) else {
-                return Ok(-1);
-            };
-            let _ = engine.on_event(event);
-            Ok(0)
-        })
-        .resolve::<ThrowRuntimeExAndDefault>()
+    enter_jni(unowned_env, |env| {
+        let Some(event) = read_json_arg::<OsEvent>(env, event_json) else {
+            return Ok(-1);
+        };
+        let Some(engine) = require_engine(env) else {
+            return Ok(-1);
+        };
+        let _ = engine.on_event(event);
+        Ok(0)
+    })
 }

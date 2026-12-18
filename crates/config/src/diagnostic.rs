@@ -81,9 +81,14 @@ pub struct Diagnostic {
     pub help: Option<String>,
 }
 impl Diagnostic {
-    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+    fn with_severity(
+        severity: Severity,
+        code: &'static str,
+        message: impl Into<String>,
+        primary: Span,
+    ) -> Self {
         Self {
-            severity: Severity::Error,
+            severity,
             code,
             message: message.into(),
             primary,
@@ -91,15 +96,11 @@ impl Diagnostic {
             help: None,
         }
     }
+    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self::with_severity(Severity::Error, code, message, primary)
+    }
     pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
-        Self {
-            severity: Severity::Warning,
-            code,
-            message: message.into(),
-            primary,
-            secondary: Vec::new(),
-            help: None,
-        }
+        Self::with_severity(Severity::Warning, code, message, primary)
     }
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
         self.secondary.push(SecondarySpan::new(span, label));
@@ -150,35 +151,37 @@ impl Diagnostics {
         let title = level
             .primary_title(diagnostic.message.clone())
             .id(diagnostic.code);
-        let mut files: Vec<&Path> = vec![diagnostic.primary.file.as_path()];
+        let mut files: Vec<&Path> = vec![&diagnostic.primary.file];
         for secondary in &diagnostic.secondary {
             if !files.contains(&secondary.span.file.as_path()) {
-                files.push(secondary.span.file.as_path());
+                files.push(&secondary.span.file);
             }
         }
         let mut elements: Vec<annotate_snippets::Element<'_>> = Vec::new();
-        for file in &files {
+        for file in files {
             let Some(source) = self.sources.iter().find(|source| source.path == *file) else {
                 continue;
             };
             if source.source.is_empty() {
                 continue;
             }
+            let len = source.source.len();
             let mut snippet =
                 Snippet::source(source.source.as_str()).path(file.display().to_string());
             if diagnostic.primary.file == *file {
-                let range = byte_range(&diagnostic.primary, source.source.len(), &source.source);
-                snippet = snippet.annotation(AnnotationKind::Primary.span(range));
+                snippet = snippet.annotation(AnnotationKind::Primary.span(byte_range(
+                    &diagnostic.primary,
+                    len,
+                    &source.source,
+                )));
             }
-            for secondary in &diagnostic.secondary {
-                if secondary.span.file == *file {
-                    let range = byte_range(&secondary.span, source.source.len(), &source.source);
-                    snippet = snippet.annotation(
-                        AnnotationKind::Context
-                            .span(range)
-                            .label(secondary.label.clone()),
-                    );
-                }
+            for secondary in diagnostic.secondary.iter().filter(|s| s.span.file == *file) {
+                let range = byte_range(&secondary.span, len, &source.source);
+                snippet = snippet.annotation(
+                    AnnotationKind::Context
+                        .span(range)
+                        .label(secondary.label.clone()),
+                );
             }
             elements.push(snippet.into());
         }

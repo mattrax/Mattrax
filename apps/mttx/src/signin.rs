@@ -1,4 +1,4 @@
-use crate::error::Error;
+use crate::error::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_client::{Client, DeviceTokenOutcome, StoredCredential};
@@ -16,7 +16,7 @@ fn random_b64(bytes: usize) -> String {
 fn percent_encode(input: &str) -> String {
     url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
-fn open_browser(url: &str) {
+pub fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(target_os = "linux")]
@@ -29,7 +29,7 @@ fn open_browser(url: &str) {
 pub fn credential_from_grant(
     email: mttx_domain::Email,
     grant: mttx_api::OAuthTokenGrant,
-) -> Result<StoredCredential, Error> {
+) -> Result<StoredCredential> {
     let refresh_token = grant
         .refresh_token
         .ok_or_else(|| "the server did not return a refresh token".to_owned())?;
@@ -42,15 +42,12 @@ pub fn credential_from_grant(
         refresh_expires_at: now.add_days(30),
     })
 }
-async fn finish_grant(
-    server: &str,
-    grant: mttx_api::OAuthTokenGrant,
-) -> Result<StoredCredential, Error> {
+async fn finish_grant(server: &str, grant: mttx_api::OAuthTokenGrant) -> Result<StoredCredential> {
     let mut me_client = Client::with_token(server, grant.access_token.clone())?;
     let me = me_client.get_me().await?;
     credential_from_grant(me.account.email, grant)
 }
-pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
+pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential> {
     let mut client = Client::new(server)?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -121,7 +118,7 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
         .await?;
     finish_grant(server, grant).await
 }
-pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
+pub async fn sign_in_device(server: &str) -> Result<StoredCredential> {
     let mut client = Client::new(server)?;
     let scope = mttx_api::all_scope_names();
     let authorization = client.oauth_device_authorize(CLIENT_ID, &scope).await?;
@@ -151,7 +148,7 @@ pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
         }
     }
 }
-pub async fn sign_in(server: &str, device: bool) -> Result<StoredCredential, Error> {
+pub async fn sign_in(server: &str, device: bool) -> Result<StoredCredential> {
     if device {
         sign_in_device(server).await
     } else {

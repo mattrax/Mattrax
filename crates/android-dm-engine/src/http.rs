@@ -31,7 +31,7 @@ pub enum RootTrust {
         captured: Arc<Mutex<Option<Vec<u8>>>>,
     },
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
@@ -43,8 +43,7 @@ impl HttpRequest {
         Self {
             method: "GET".to_owned(),
             url: url.into(),
-            headers: Vec::new(),
-            body: None,
+            ..Self::default()
         }
     }
     pub fn post_json(url: impl Into<String>, body: &[u8]) -> Self {
@@ -207,11 +206,7 @@ async fn exchange(
         .connect(server_name, tcp)
         .await
         .map_err(|e| err("tls_handshake", e.to_string()))?;
-    let path = match url.query() {
-        Some(query) => format!("{}?{query}", url.path()),
-        None if url.path().is_empty() => "/".to_owned(),
-        None => url.path().to_owned(),
-    };
+    let path = url[url::Position::BeforePath..url::Position::AfterQuery].to_owned();
     let host_header = if port == 443 {
         host
     } else {
@@ -221,20 +216,23 @@ async fn exchange(
         "{} {} HTTP/1.1\r\nHost: {host_header}\r\n",
         request.method, path
     );
-    let (mut has_connection, mut has_accept) = (false, false);
+    let has_header = |name: &str| {
+        request
+            .headers
+            .iter()
+            .any(|(header, _)| header.eq_ignore_ascii_case(name))
+    };
     for (name, value) in &request.headers {
-        has_connection |= name.eq_ignore_ascii_case("connection");
-        has_accept |= name.eq_ignore_ascii_case("accept");
         head.push_str(&format!("{name}: {value}\r\n"));
     }
-    if !has_connection {
+    if !has_header("connection") {
         head.push_str(if sse {
             "Connection: keep-alive\r\n"
         } else {
             "Connection: close\r\n"
         });
     }
-    if sse && !has_accept {
+    if sse && !has_header("accept") {
         head.push_str("Accept: text/event-stream\r\n");
     }
     match &request.body {
@@ -249,28 +247,16 @@ async fn exchange(
     if let Some(body) = &request.body {
         payload.extend_from_slice(body);
     }
-    stream
-        .write_all(&payload)
-        .await
-        .map_err(|e| err("network_write", e.to_string()))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| err("network_write", e.to_string()))?;
+    let write_error = |e: std::io::Error| err("network_write", e.to_string());
+    stream.write_all(&payload).await.map_err(write_error)?;
+    stream.flush().await.map_err(write_error)?;
     let (status, headers, leftover) = read_head(&mut stream).await?;
-    let mode = if headers
-        .get("transfer-encoding")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
-    {
-        BodyMode::Chunked
-    } else {
-        match headers
+    let mode = match headers.get("transfer-encoding") {
+        Some(value) if value.to_ascii_lowercase().contains("chunked") => BodyMode::Chunked,
+        _ => headers
             .get("content-length")
             .and_then(|value| value.parse::<u64>().ok())
-        {
-            Some(length) => BodyMode::Length(length),
-            None => BodyMode::Close,
-        }
+            .map_or(BodyMode::Close, BodyMode::Length),
     };
     Ok(Exchange {
         stream,
@@ -339,24 +325,19 @@ struct PlatformSigningKey {
 }
 impl fmt::Debug for PlatformSigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PlatformSigningKey")
-            .field(&self.alias)
-            .finish()
+        write!(f, "PlatformSigningKey({:?})", self.alias)
     }
 }
 impl SigningKey for PlatformSigningKey {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered
-            .iter()
-            .copied()
-            .find(|scheme| *scheme == SignatureScheme::ECDSA_NISTP256_SHA256)
-            .map(|scheme| {
-                Box::new(PlatformSigner {
-                    platform: Arc::clone(&self.platform),
-                    alias: self.alias.clone(),
-                    scheme,
-                }) as Box<dyn Signer>
-            })
+        let scheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+        offered.contains(&scheme).then(|| {
+            Box::new(PlatformSigner {
+                platform: Arc::clone(&self.platform),
+                alias: self.alias.clone(),
+                scheme,
+            }) as Box<dyn Signer>
+        })
     }
     fn algorithm(&self) -> SignatureAlgorithm {
         SignatureAlgorithm::ECDSA
@@ -369,7 +350,7 @@ struct PlatformSigner {
 }
 impl fmt::Debug for PlatformSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PlatformSigner").field(&self.alias).finish()
+        write!(f, "PlatformSigner({:?})", self.alias)
     }
 }
 impl Signer for PlatformSigner {
@@ -408,7 +389,7 @@ struct BootstrapVerifier {
 }
 impl fmt::Debug for BootstrapVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("BootstrapVerifier").field(&self.pin).finish()
+        write!(f, "BootstrapVerifier({:?})", self.pin)
     }
 }
 impl ServerCertVerifier for BootstrapVerifier {
@@ -440,12 +421,8 @@ impl ServerCertVerifier for BootstrapVerifier {
         roots
             .add(CertificateDer::from(root.clone()))
             .map_err(|error| RustlsError::General(error.to_string()))?;
-        let inner = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::clone(&self.provider),
-        )
-        .build()
-        .map_err(|error| RustlsError::General(error.to_string()))?;
+        let inner = webpki_verifier(roots, Arc::clone(&self.provider))
+            .map_err(|error| RustlsError::General(error.message))?;
         inner.verify_server_cert(
             end_entity,
             &intermediates[..intermediates.len() - 1],

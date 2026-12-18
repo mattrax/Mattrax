@@ -53,6 +53,16 @@ where
     }
 }
 
+/// Format `column = value` assignments for a dialect UPSERT clause.
+pub fn upsert_set(columns: &str, value: impl Fn(&str) -> String) -> String {
+    columns
+        .split(',')
+        .map(str::trim)
+        .map(|column| format!("{column} = {}", value(column)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn data_error(operation: &'static str, message: String) -> mttx_depot::Error {
     mttx_depot::Error::backend(
         operation,
@@ -129,7 +139,7 @@ pub trait SqlDatabase: Send + Sync + 'static {
     fn pki_key() -> &'static str;
 
     /// Dialect UPSERT clause updating each named column from its inserted value.
-    fn upsert_update(conflict_cols: &str, update_cols: &[&str]) -> String;
+    fn upsert_update(conflict_cols: &str, update_cols: &str) -> String;
 
     /// Dialect UPSERT clause that leaves an existing row untouched.
     fn upsert_ignore(conflict_cols: &str, noop_col: &str) -> String;

@@ -1,11 +1,6 @@
-use super::{Action, Command, action, block_on, command_run, parse};
-use crate::error::{Error, Usage};
-use crate::prompt;
-use crate::signin;
-use lexopt::prelude::*;
+use super::*;
 use mttx_api::Registration;
-use mttx_client::config::CONFIG_NAMES;
-use mttx_client::{CLOUD_URL, Client, Credentials, auth};
+use mttx_client::auth;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -16,28 +11,25 @@ pub const ACTION: Action = action(
     "mttx init [path]",
     run_action,
 );
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    run_action(parser, &ACTION)
+fn run(parser: &mut lexopt::Parser) -> Result<()> {
+    run_action(Cli {
+        parser,
+        action: &ACTION,
+    })
 }
-fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+fn run_action(mut cli: Cli<'_>) -> Result<()> {
     #[derive(Default)]
     struct Args {
         path: Option<String>,
     }
-    let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
-        Value(value) => {
-            let value = value.into_string().map_err(|value| {
-                Usage::new(format!("path is not UTF-8: {}", value.to_string_lossy()))
-            })?;
-            if o.path.is_some() {
-                return Err(Usage::new(format!("unexpected argument '{value}'")).into());
-            }
-            o.path = Some(value);
-            Ok(None)
+    let positional = |o: &mut Args, value: String| {
+        if o.path.is_some() {
+            return Err(Usage::new(format!("unexpected argument '{value}'")).into());
         }
-        arg => Err(Usage::unexpected(arg).into()),
-    })?
-    else {
+        o.path = Some(value);
+        Ok(())
+    };
+    let Some(args) = cli.args(&[], Some(positional))? else {
         return Ok(());
     };
     let directory = args.path.unwrap_or_else(|| ".".to_owned());
@@ -46,7 +38,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         return Err(format!("'{}' is not a directory", directory.display()).into());
     }
     if directory.is_dir() {
-        for name in CONFIG_NAMES {
+        for name in config_file::CONFIG_NAMES {
             let candidate = directory.join(name);
             if candidate.exists() {
                 return Err(format!(
@@ -59,7 +51,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
     }
     block_on(init(directory))
 }
-async fn init(directory: &Path) -> Result<(), Error> {
+async fn init(directory: &Path) -> Result<()> {
     let answer = prompt::ask("Server URL (leave empty for Mattrax Cloud): ")?;
     let (server, cloud) = if answer.trim().is_empty() {
         (CLOUD_URL.to_owned(), true)
@@ -67,20 +59,20 @@ async fn init(directory: &Path) -> Result<(), Error> {
         (answer.trim().trim_end_matches('/').to_owned(), false)
     };
     let mut probe = Client::new(&server)?;
-    let health = probe.health().await.map_err(|error| {
-        crate::error::msg(format!("server '{}' is not usable: {error}", server))
-    })?;
+    let health = probe
+        .health()
+        .await
+        .map_err(|error| crate::error::msg(format!("server '{server}' is not usable: {error}")))?;
     if let Some(error) = &health.error {
         return Err(format!("server '{server}' reported unhealthy: {error}").into());
     }
     if health.registration == Registration::Disabled {
         return Err(format!(
-            "server '{}' does not allow creating tenants (registration is disabled)",
-            server
+            "server '{server}' does not allow creating tenants (registration is disabled)"
         )
         .into());
     }
-    let (tenant, owner_email, owner_name) = match health.registration {
+    let (tenant, owner_email) = match health.registration {
         Registration::Admin => {
             let admin_token = match env::var("MATTRAX_ADMIN_TOKEN") {
                 Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
@@ -110,11 +102,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
                 &server,
                 signin::credential_from_grant(owner_email.clone(), grant)?,
             )?;
-            (
-                response.tenant,
-                owner_email,
-                prompt::git_config("user.name"),
-            )
+            (response.tenant, owner_email)
         }
         Registration::Open => {
             let credentials = Credentials::load().map_err(crate::error::msg)?;
@@ -131,14 +119,11 @@ async fn init(directory: &Path) -> Result<(), Error> {
             let owner_email = client.get_me().await?.account.email;
             let name = ask_tenant_name()?;
             let response = client.create_tenant(name, None).await?;
-            (
-                response.tenant,
-                owner_email,
-                prompt::git_config("user.name"),
-            )
+            (response.tenant, owner_email)
         }
         Registration::Disabled => unreachable!(),
     };
+    let owner_name = prompt::git_config("user.name");
     fs::create_dir_all(directory)
         .map_err(|error| format!("could not create '{}': {error}", directory.display()))?;
     let config_path = directory.join("mattrax.yaml");
@@ -171,7 +156,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
     println!("  2. Run `mttx deployment create -m 'Initial deployment'`");
     Ok(())
 }
-fn ask_tenant_name() -> Result<String, Error> {
+fn ask_tenant_name() -> Result<String> {
     loop {
         let name = prompt::ask("Tenant name: ")?;
         if !name.trim().is_empty() {

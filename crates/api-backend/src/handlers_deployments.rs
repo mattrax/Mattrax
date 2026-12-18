@@ -12,7 +12,7 @@ use mttx_api::{
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
 use mttx_domain::{DeploymentVersion, Email, FileInfo, SecretName, SecretRef, Sha256, TenantId};
-use ruse::{Group, Handled, Responses, StatusCode};
+use ruse::{Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
@@ -21,9 +21,12 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{
-    TenantScopeLayer, internal, invalid_config, issues_problem, problem, tenant_not_found,
+    TenantScopeLayer, conflict, internal, invalid_config, issues_problem, not_found,
+    tenant_not_found, unprocessable_issues,
 };
-use crate::http_util::{issue, with_state};
+use crate::http_util::MapDbError as _;
+use crate::http_util::issue;
+use crate::http_util::scoped_route;
 use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
@@ -114,88 +117,97 @@ fn escape_pointer(segment: &str) -> String {
     segment.replace('~', "~0").replace('/', "~1")
 }
 
+fn walk_secret(
+    map: &serde_json::Map<String, Value>,
+    raw: &Value,
+    pointer: String,
+    out: &mut Collected,
+) {
+    let Some(raw_name) = raw.as_str() else {
+        out.error(
+            "invalid-secret",
+            format!("{pointer}/$secret"),
+            "$secret must be a string",
+        );
+        return;
+    };
+    let name = match SecretName::parse(raw_name) {
+        Ok(name) => name,
+        Err(error) => {
+            out.error(
+                "invalid-secret",
+                format!("{pointer}/$secret"),
+                error.to_string(),
+            );
+            return;
+        }
+    };
+    let Some(version) = map.get("version").and_then(Value::as_u64) else {
+        out.error(
+            "secret-version-required",
+            pointer,
+            format!("secret '{name}' must name a version"),
+        );
+        return;
+    };
+    if !(1..=u64::from(u32::MAX)).contains(&version) {
+        out.error(
+            "invalid-secret",
+            format!("{pointer}/version"),
+            "secret version must be a positive integer",
+        );
+        return;
+    }
+    let reference = SecretRef {
+        name,
+        version: version as u32,
+    };
+    if !out
+        .secrets
+        .iter()
+        .any(|(existing, _)| existing == &reference)
+    {
+        out.secrets.push((reference, pointer));
+    }
+}
+
+fn walk_file(file: &serde_json::Map<String, Value>, pointer: String, out: &mut Collected) {
+    let sha = file
+        .get("sha256")
+        .and_then(Value::as_str)
+        .and_then(|value| Sha256::from_hex(value).ok());
+    let size = file.get("size").and_then(Value::as_u64);
+    match (sha, size) {
+        (Some(sha256), Some(size)) => {
+            if !out.files.iter().any(|f| f.sha256 == sha256) {
+                out.files.push(FileInfo { sha256, size });
+            }
+        }
+        _ => out.error(
+            "invalid-file",
+            format!("{pointer}/$file"),
+            "file reference is missing a valid sha256 or size",
+        ),
+    }
+}
+
 fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
     match value {
         Value::Object(map) => {
-            if let Some(secret_name) = map.get("$secret") {
-                let Some(name) = secret_name.as_str() else {
-                    collected.error(
-                        "invalid-secret",
-                        format!("{pointer}/$secret"),
-                        "$secret must be a string",
-                    );
-                    return;
-                };
-                let name = match SecretName::parse(name) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        collected.error(
-                            "invalid-secret",
-                            format!("{pointer}/$secret"),
-                            error.to_string(),
-                        );
-                        return;
-                    }
-                };
-                let version = match map.get("version").and_then(Value::as_u64) {
-                    Some(version) if version >= 1 && version <= u64::from(u32::MAX) => {
-                        version as u32
-                    }
-                    Some(_) => {
-                        collected.error(
-                            "invalid-secret",
-                            format!("{pointer}/version"),
-                            "secret version must be a positive integer",
-                        );
-                        return;
-                    }
-                    None => {
-                        collected.error(
-                            "secret-version-required",
-                            pointer.clone(),
-                            format!("secret '{name}' must name a version"),
-                        );
-                        return;
-                    }
-                };
-                let reference = SecretRef { name, version };
-                if !collected
-                    .secrets
-                    .iter()
-                    .any(|(existing, _)| existing == &reference)
-                {
-                    collected.secrets.push((reference, pointer));
-                }
-                return;
-            }
-            if map.len() == 1
+            if let Some(secret) = map.get("$secret") {
+                walk_secret(map, secret, pointer, collected);
+            } else if map.len() == 1
                 && let Some(Value::Object(file)) = map.get("$file")
             {
-                let sha = file
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .and_then(|value| Sha256::from_hex(value).ok());
-                let size = file.get("size").and_then(Value::as_u64);
-                match (sha, size) {
-                    (Some(sha256), Some(size)) => {
-                        if !collected.files.iter().any(|f| f.sha256 == sha256) {
-                            collected.files.push(FileInfo { sha256, size });
-                        }
-                    }
-                    _ => collected.error(
-                        "invalid-file",
-                        format!("{pointer}/$file"),
-                        "file reference is missing a valid sha256 or size",
-                    ),
+                walk_file(file, pointer, collected);
+            } else {
+                for (key, child) in map {
+                    walk_value(
+                        child,
+                        format!("{pointer}/{}", escape_pointer(key)),
+                        collected,
+                    );
                 }
-                return;
-            }
-            for (key, child) in map {
-                walk_value(
-                    child,
-                    format!("{pointer}/{}", escape_pointer(key)),
-                    collected,
-                );
             }
         }
         Value::Array(items) => {
@@ -235,11 +247,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
     files: &[FileInfo],
 ) -> Result<Vec<FileInfo>, ruse::Errors<L>> {
     let hashes: Vec<Sha256> = files.iter().map(|file| file.sha256.clone()).collect();
-    let missing = state
-        .depot
-        .missing_files(tenant, &hashes)
-        .await
-        .map_err(internal)?;
+    let missing = state.depot.missing_files(tenant, &hashes).await.db()?;
     let mut unresolved = Vec::new();
     for file in files {
         if !missing.contains(&file.sha256) {
@@ -251,11 +259,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
             .await
             .map_err(|error| internal(format!("check stored file: {error}")))?;
         if head == Some(file.size) {
-            state
-                .depot
-                .file_record(tenant, file)
-                .await
-                .map_err(internal)?;
+            state.depot.file_record(tenant, file).await.db()?;
         } else {
             unresolved.push(file.clone());
         }
@@ -263,9 +267,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
     Ok(unresolved)
 }
 
-fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
-    CREATE_DEPLOYMENT.handle_with((layer,), with_state!(state, |state, req| {
+scoped_route!(create_deployment => CREATE_DEPLOYMENT, Deployments, TenantScopeLayer, DeploymentsWrite, |state, req| {
         let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
         let actor = caller.actor();
         let tenant = req.path.tenant.clone();
@@ -280,7 +282,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             return Err(invalid_config(issues)); }
 
         // Check secrets: every reference must point at the latest live version.
-        let existing_secrets = state.depot.secret_list(&tenant, false).await.map_err(internal)?;
+        let existing_secrets = state.depot.secret_list(&tenant, false).await.db()?;
         let mut secret_issues = Vec::new();
         for (reference, pointer) in &collected.secrets {
             let Some(info) = existing_secrets.iter().find(|secret| secret.name == reference.name) else {
@@ -292,7 +294,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "secret '{}' is referenced at version {}, but the latest live version is {}",
                     reference.name, reference.version, info.latest_version)));
             } } if !secret_issues.is_empty() {
-            return Err(issues_problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets",
+            return Err(unprocessable_issues("invalid-secrets",
                 "every secret reference must name the latest live version of an existing secret", secret_issues));
         }
 
@@ -306,7 +308,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 Err(error) => Some(format!(
                     "the APNs certificate is unusable: {error}; run `mttx apple apns setup` to renew it")),
             }; if let Some(message) = message {
-                return Err(issues_problem(StatusCode::UNPROCESSABLE_ENTITY, "missing-apns", message.clone(),
+                return Err(unprocessable_issues("missing-apns", message.clone(),
                     vec![issue("missing-apns", "/tenant/apple", message)]));
             } }
 
@@ -316,7 +318,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let issues = unresolved.iter().map(|file| issue("missing-file", "",
                 format!("file {} ({} bytes) has not been uploaded", file.sha256, file.size))).collect();
             let list = unresolved.iter().map(|file| file.sha256.to_string()).collect::<Vec<_>>().join(", ");
-            return Err(issues_problem(StatusCode::UNPROCESSABLE_ENTITY, "missing-files",
+            return Err(unprocessable_issues("missing-files",
                 format!("the configuration references missing files: {list}"), issues));
         }
 
@@ -337,101 +339,69 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
         let files = collected.files.into_iter().map(|file| file.sha256).collect();
         let result = state.depot.deployment_create(&tenant, NewDeployment {
             config: sha, message, secrets, files, accounts: collected.accounts, warnings: Vec::new(),
-        }, &actor).await.map_err(internal)?;
+        }, &actor).await.db()?;
 
         match result { DeploymentCreate::Created(deployment) => {
                 store_android_compilation(&state, &tenant, deployment.version, &prepared).await
-                    .map_err(internal)?;
+                    .db()?;
                 store_apple_compilation(&state, &tenant, deployment.version, &prepared_apple).await
-                    .map_err(internal)?;
+                    .db()?;
                 Ok(Responses::new(deployment)) }
             DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
-            DeploymentCreate::MissingSecrets(missing) => Err(issues_problem(
-                StatusCode::UNPROCESSABLE_ENTITY, "missing-secrets", "the configuration references missing secrets",
+            DeploymentCreate::MissingSecrets(missing) => Err(unprocessable_issues(
+                "missing-secrets", "the configuration references missing secrets",
                 missing.iter().map(|reference| issue("missing-secret", "",
                     format!("secret '{reference}' does not exist"))).collect())),
-            DeploymentCreate::StaleSecrets(stale) => Err(issues_problem(
-                StatusCode::UNPROCESSABLE_ENTITY, "stale-secrets",
-                "the configuration references superseded secret versions",
+            DeploymentCreate::StaleSecrets(stale) => Err(unprocessable_issues(
+                "stale-secrets", "the configuration references superseded secret versions",
                 stale.iter().map(|reference| issue("stale-secret", "",
                     format!("secret '{reference}' is not the latest live version"))).collect())),
-            DeploymentCreate::MissingFiles(missing) => Err(issues_problem(
-                StatusCode::UNPROCESSABLE_ENTITY, "missing-files", "the configuration references missing files",
+            DeploymentCreate::MissingFiles(missing) => Err(unprocessable_issues(
+                "missing-files", "the configuration references missing files",
                 missing.iter().map(|sha| issue("missing-file", "", format!("file {sha} has not been uploaded")))
-                    .collect())), } }))
-}
+                    .collect())), }
+});
 
-fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
-    LIST_DEPLOYMENTS.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let ListDeploymentsQuery { limit, cursor } = req.query;
-            let page = state
-                .depot
-                .deployment_list(
-                    &req.path.tenant,
-                    Page {
-                        limit: limit.unwrap_or(20).clamp(1, 100),
-                        cursor,
-                    },
-                )
-                .await
-                .map_err(internal)?;
-            Ok(Responses::new(DeploymentList {
-                items: page.items,
-                active: page.active,
-                next_cursor: page.next_cursor,
-            }))
-        }),
-    )
-}
-
-fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
-    GET_DEPLOYMENT.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let DeploymentPath { tenant, version } = &req.path;
-            let detail = state
-                .depot
-                .deployment_get(tenant, *version)
-                .await
-                .map_err(internal)?
-                .ok_or_else(|| {
-                    problem(
-                        StatusCode::NOT_FOUND,
-                        "deployment-not-found",
-                        "deployment not found",
-                    )
-                })?;
-            Ok(Responses::new(detail))
-        }),
-    )
-}
-
-fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
-    GET_DEPLOYMENT_CONFIG.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let DeploymentPath { tenant, version } = &req.path;
-            let config = state
-                .active_config(tenant, *version)
-                .await
-                .map_err(internal)?
-                .ok_or_else(|| {
-                    problem(
-                        StatusCode::NOT_FOUND,
-                        "deployment-not-found",
-                        "deployment configuration not found",
-                    )
-                })?;
-            Ok(Responses::new(config))
-        }),
-    )
-}
-
+scoped_route!(list_deployments => LIST_DEPLOYMENTS, Deployments, TenantScopeLayer, DeploymentsRead, |state, req| {
+    let ListDeploymentsQuery { limit, cursor } = req.query;
+    let page = state
+        .depot
+        .deployment_list(
+            &req.path.tenant,
+            Page {
+                limit: limit.unwrap_or(20).clamp(1, 100),
+                cursor,
+            },
+        )
+        .await
+        .db()?;
+    Ok(Responses::new(DeploymentList {
+        items: page.items,
+        active: page.active,
+        next_cursor: page.next_cursor,
+    }))
+});
+scoped_route!(get_deployment => GET_DEPLOYMENT, Deployments, TenantScopeLayer, DeploymentsRead, |state, req| {
+    let DeploymentPath { tenant, version } = &req.path;
+    let detail = state
+        .depot
+        .deployment_get(tenant, *version)
+        .await
+        .db()?
+        .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
+    Ok(Responses::new(detail))
+});
+scoped_route!(get_deployment_config => GET_DEPLOYMENT_CONFIG, Deployments, TenantScopeLayer, DeploymentsRead, |state, req| {
+    let DeploymentPath { tenant, version } = &req.path;
+    let config = state
+        .active_config(tenant, *version)
+        .await
+        .db()?
+        .ok_or_else(|| {
+            not_found("deployment-not-found", "deployment configuration not found")
+        })?;
+    Ok(Responses::new(config))
+});
 async fn after_activation(state: &Arc<ApiState>, tenant: &TenantId, version: DeploymentVersion) {
     if let Ok(Some(config)) = state.active_config(tenant, version).await
         && let Err(error) = sync_tenant_domain(state, tenant, &config).await
@@ -445,72 +415,53 @@ async fn after_activation(state: &Arc<ApiState>, tenant: &TenantId, version: Dep
     });
 }
 
-fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsApprove>::new(&state);
-    APPROVE_DEPLOYMENT.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let caller: &TenantCaller<DeploymentsApprove> = req.provided.get();
-            let DeploymentPath { tenant, version } = &req.path;
-            let force = req.payload.force.unwrap_or(false);
-            match state
-                .depot
-                .deployment_approve(tenant, *version, force, &caller.actor())
-                .await
-                .map_err(internal)?
-            {
-                DeploymentApprove::Approved(deployment) => {
-                    after_activation(&state, tenant, deployment.version).await;
-                    Ok(Responses::new(deployment))
-                }
-                DeploymentApprove::NotFound => Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "deployment-not-found",
-                    "deployment not found",
-                )),
-                DeploymentApprove::NotPending => Err(problem(
-                    StatusCode::CONFLICT,
-                    "not-pending",
-                    "the deployment has already been approved",
-                )),
-                DeploymentApprove::Warnings(warnings) => Err(issues_problem(
-                    StatusCode::CONFLICT,
-                    "unacknowledged-warnings",
-                    "approving this deployment requires force to acknowledge its warnings",
-                    warnings,
-                )),
-            }
-        }),
-    )
-}
-
-fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsPromote>::new(&state);
-    PROMOTE_DEPLOYMENT.handle_with(
-        (layer,),
-        with_state!(state, |state, req| {
-            let DeploymentPath { tenant, version } = &req.path;
-            match state
-                .depot
-                .deployment_promote(tenant, *version)
-                .await
-                .map_err(internal)?
-            {
-                DeploymentPromote::Promoted(deployment) => {
-                    after_activation(&state, tenant, deployment.version).await;
-                    Ok(Responses::new(deployment))
-                }
-                DeploymentPromote::NotFound => Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "deployment-not-found",
-                    "deployment not found",
-                )),
-                DeploymentPromote::NotApproved => Err(problem(
-                    StatusCode::CONFLICT,
-                    "not-approved",
-                    "only approved deployments can be promoted",
-                )),
-            }
-        }),
-    )
-}
+scoped_route!(approve_deployment => APPROVE_DEPLOYMENT, Deployments, TenantScopeLayer, DeploymentsApprove, |state, req| {
+    let caller: &TenantCaller<DeploymentsApprove> = req.provided.get();
+    let DeploymentPath { tenant, version } = &req.path;
+    let force = req.payload.force.unwrap_or(false);
+    match state
+        .depot
+        .deployment_approve(tenant, *version, force, &caller.actor())
+        .await
+        .db()?
+    {
+        DeploymentApprove::Approved(deployment) => {
+            after_activation(&state, tenant, deployment.version).await;
+            Ok(Responses::new(deployment))
+        }
+        DeploymentApprove::NotFound => {
+            Err(not_found("deployment-not-found", "deployment not found"))
+        }
+        DeploymentApprove::NotPending => Err(conflict(
+            "not-pending",
+            "the deployment has already been approved",
+        )),
+        DeploymentApprove::Warnings(warnings) => Err(issues_problem(
+            StatusCode::CONFLICT,
+            "unacknowledged-warnings",
+            "approving this deployment requires force to acknowledge its warnings",
+            warnings,
+        )),
+    }
+});
+scoped_route!(promote_deployment => PROMOTE_DEPLOYMENT, Deployments, TenantScopeLayer, DeploymentsPromote, |state, req| {
+    let DeploymentPath { tenant, version } = &req.path;
+    match state
+        .depot
+        .deployment_promote(tenant, *version)
+        .await
+        .db()?
+    {
+        DeploymentPromote::Promoted(deployment) => {
+            after_activation(&state, tenant, deployment.version).await;
+            Ok(Responses::new(deployment))
+        }
+        DeploymentPromote::NotFound => {
+            Err(not_found("deployment-not-found", "deployment not found"))
+        }
+        DeploymentPromote::NotApproved => Err(conflict(
+            "not-approved",
+            "only approved deployments can be promoted",
+        )),
+    }
+});

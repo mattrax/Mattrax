@@ -31,30 +31,31 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 type Decls = BTreeMap<(DeclarationId, Sha256), Declaration>;
+const POLICY_A: &str = "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const POLICY_B: &str = "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const TENANT_ID: &str = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 fn temp_data_dir() -> PathBuf {
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
     let path = std::env::temp_dir().join(format!(
-        "android-dm-engine-test-{}-{counter}-{nanos}",
-        std::process::id()
+        "android-dm-engine-test-{}-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::SeqCst),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos())
     ));
     std::fs::create_dir_all(&path).expect("create temp data dir");
     path
 }
 fn policy(settings: Value, conditions: Option<Value>) -> PolicyDocument {
+    let settings = match settings {
+        Value::Object(map) => map.into_iter().collect(),
+        _ => BTreeMap::new(),
+    };
     PolicyDocument {
         platform: PolicyPlatform::Android,
         id: Some("hello".into()),
         conditions: conditions.map(|value| serde_json::from_value::<Conditions>(value).unwrap()),
-        payload: PolicyPayload {
-            settings: match settings {
-                Value::Object(map) => map.into_iter().collect(),
-                _ => BTreeMap::new(),
-            },
-        },
+        payload: PolicyPayload { settings },
     }
 }
 fn compile_declarations(policies: &[(&str, PolicyDocument)]) -> (Manifest, Decls) {
@@ -65,9 +66,9 @@ fn compile_declarations(policies: &[(&str, PolicyDocument)]) -> (Manifest, Decls
         let id = PolicyId::parse(if source.starts_with("pol_") {
             *source
         } else {
-            "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            POLICY_A
         })
-        .unwrap_or_else(|_| PolicyId::parse("pol_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap());
+        .unwrap_or_else(|_| PolicyId::parse(POLICY_A).unwrap());
         declarations.extend(compile_policy(id, *source, &validated).declarations);
     }
     let manifest = Manifest::from_declarations(&declarations);
@@ -148,6 +149,39 @@ impl Drop for TestServer {
         }
     }
 }
+fn test_tls_config(issuer: &Issuer<'static, KeyPair>, root_ca_der: Vec<u8>) -> ServerConfig {
+    let mut params = CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
+        .expect("server params");
+    params
+        .extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ServerAuth);
+    params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    let key = KeyPair::generate().expect("server key");
+    let cert = params.signed_by(&key, issuer).expect("server cert");
+    let chain = vec![
+        cert.der().clone(),
+        CertificateDer::from(root_ca_der.clone()),
+    ];
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let provider = Arc::new(crate::http::crypto_provider());
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(root_ca_der))
+        .expect("add client root");
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::clone(&provider),
+    )
+    .allow_unauthenticated()
+    .build()
+    .expect("client verifier");
+    ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)
+        .expect("server config")
+}
 impl TestServer {
     fn new() -> Self {
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
@@ -166,48 +200,15 @@ impl TestServer {
         let root_ca_der = ca_cert.der().to_vec();
         let root_ca_pin = cert_der_spki_pin(&root_ca_der).expect("root pin");
         let issuer = Issuer::new(ca_params, ca_key);
-        let mut server_params =
-            CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
-                .expect("server params");
-        server_params
-            .extended_key_usages
-            .push(ExtendedKeyUsagePurpose::ServerAuth);
-        server_params
-            .key_usages
-            .push(KeyUsagePurpose::DigitalSignature);
-        let server_key = KeyPair::generate().expect("server key");
-        let server_cert = server_params
-            .signed_by(&server_key, &issuer)
-            .expect("server cert");
-        let server_chain = vec![
-            server_cert.der().clone(),
-            CertificateDer::from(root_ca_der.clone()),
-        ];
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der()));
-        let provider = Arc::new(crate::http::crypto_provider());
-        let mut client_roots = RootCertStore::empty();
-        client_roots
-            .add(CertificateDer::from(root_ca_der))
-            .expect("add client root");
-        let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(client_roots),
-            Arc::clone(&provider),
-        )
-        .allow_unauthenticated()
-        .build()
-        .expect("client verifier");
-        let config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("protocol versions")
-            .with_client_cert_verifier(client_verifier)
-            .with_single_cert(server_chain, key_der)
-            .expect("server config");
+        let config = test_tls_config(&issuer, root_ca_der);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener
             .set_nonblocking(true)
             .expect("nonblocking listener");
-        let port = listener.local_addr().expect("addr").port();
-        let origin = format!("https://localhost:{port}");
+        let origin = format!(
+            "https://localhost:{}",
+            listener.local_addr().expect("addr").port()
+        );
         let state = Arc::new(Mutex::new(ServerState {
             origin: origin.clone(),
             root_ca_pem: root_ca_pem.clone(),
@@ -261,17 +262,13 @@ impl TestServer {
         self.state().sync_requests.clone()
     }
     fn token_uri_with(&self, token: &str, pin: &str, mode: ManagementMode) -> String {
-        let mode = match mode {
-            ManagementMode::DeviceOwner => "device_owner",
-            ManagementMode::WorkProfile => "work_profile",
-        };
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer
             .append_pair("v", "1")
             .append_pair("server", &self.origin)
             .append_pair("ca", pin)
             .append_pair("token", token)
-            .append_pair("mode", mode);
+            .append_pair("mode", mode.as_str());
         format!("mattrax://enroll?{}", serializer.finish())
     }
     fn token_uri(&self, token: &str, mode: ManagementMode) -> String {
@@ -298,11 +295,8 @@ async fn handle_connection(
     let Ok(mut tls) = acceptor.accept(stream).await else {
         return Ok(());
     };
-    let had_client_cert = tls
-        .get_ref()
-        .1
-        .peer_certificates()
-        .is_some_and(|certs| !certs.is_empty());
+    let certs = tls.get_ref().1.peer_certificates();
+    let had_client_cert = certs.is_some_and(|certs| !certs.is_empty());
     let mut buffer = Vec::new();
     let header_end = loop {
         if let Some(index) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -338,9 +332,7 @@ async fn handle_connection(
         body.extend_from_slice(&chunk[..read]);
     }
     body.truncate(content_length);
-    let (path, query) = target
-        .split_once('?')
-        .map_or((target.as_str(), ""), |(path, query)| (path, query));
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let (status, response_body) = {
         let mut guard = state.lock().expect("server state");
         guard.requests.push(RecordedRequest {
@@ -404,39 +396,10 @@ fn route(
     if protected && !had_client_cert {
         return http_error(401, "client certificate required");
     }
-    if method == "GET" && path == "/.well-known/mattrax-android-enrollment" {
-        return match &state.discovery {
-            Some(discovery) if query == format!("domain={}", discovery.domain) => ok(discovery),
-            _ => http_error(404, "not found"),
-        };
-    }
-    if method == "POST" && path == "/mdm/v1/enroll/sessions" {
-        let request = parse_body!(body, EnrollmentStartRequest, "invalid start");
-        let csr = match parse_csr(&request.csr_der_b64, &request.csr_public_key_sha256) {
-            Ok(csr) => csr,
-            Err(response) => return response,
-        };
-        state.next_session += 1;
-        let session_id = format!("ens_{}", state.next_session);
-        let code = format!("code_{}", state.next_session);
-        let response = EnrollmentStartResponse {
-            session_id: EnrollmentSessionId::new(session_id.clone()),
-            state: request.state.clone(),
-            expires_at: Timestamp::now().add_minutes(10),
-            authorization_url: request
-                .email
-                .as_ref()
-                .map(|_| format!("{}/authorize?session={session_id}", state.origin)),
-            code: request.token.as_ref().map(|_| code.clone()),
-        };
-        state
-            .pending
-            .insert(session_id, ServerPendingEnrollment { csr, request, code });
-        return ok(&response);
-    }
     if method == "POST"
-        && let Some(rest) = path.strip_prefix("/mdm/v1/enroll/sessions/")
-        && let Some(session_id) = rest.strip_suffix("/complete")
+        && let Some(session_id) = path
+            .strip_prefix("/mdm/v1/enroll/sessions/")
+            .and_then(|rest| rest.strip_suffix("/complete"))
     {
         let request = parse_body!(body, EnrollmentCompleteRequest, "invalid complete");
         let Some(pending) = state.pending.get(session_id).cloned() else {
@@ -446,10 +409,8 @@ fn route(
             return http_error(403, "bad code");
         }
         use sha2::{Digest, Sha256 as Sha256Digest};
-        let challenge = android_dm_protocol::b64url::encode(&Sha256Digest::digest(
-            request.pkce_verifier.as_bytes(),
-        ));
-        if challenge != pending.request.pkce_challenge {
+        let digest = Sha256Digest::digest(request.pkce_verifier.as_bytes());
+        if android_dm_protocol::b64url::encode(&digest) != pending.request.pkce_challenge {
             return http_error(403, "bad pkce");
         }
         let Ok(chain) = state.issue_certificate(&pending.csr) else {
@@ -459,7 +420,7 @@ fn route(
         let now = Timestamp::now();
         return ok(&EnrollmentCompleteResponse {
             device_id: android_dm_protocol::DeviceId::new(format!("dev_{}", state.next_device)),
-            tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
+            tenant_id: TenantId::parse(TENANT_ID).expect("tenant id"),
             mode: pending.request.mode,
             certificate_id: state.next_certificate_id(),
             certificate_chain_pem: chain,
@@ -470,20 +431,45 @@ fn route(
             expires_at: now.add_days(90),
         });
     }
-    if method == "POST" && path == "/mdm/v1/sync" {
-        let request = parse_body!(body, SyncRequest, "invalid sync");
-        state.sync_requests.push(request.clone());
-        let desired = state
-            .manifest
-            .clone()
-            .unwrap_or_else(|| Manifest::new(Vec::new()));
-        let manifest = if request.manifest_token.as_ref() == Some(&desired.token) {
-            ManifestChange::Unchanged {
-                token: desired.token.clone(),
-            }
-        } else {
-            ManifestChange::Changed {
-                declarations: desired
+    match (method, path) {
+        ("GET", "/.well-known/mattrax-android-enrollment") => match &state.discovery {
+            Some(discovery) if query == format!("domain={}", discovery.domain) => ok(discovery),
+            _ => http_error(404, "not found"),
+        },
+        ("POST", "/mdm/v1/enroll/sessions") => {
+            let request = parse_body!(body, EnrollmentStartRequest, "invalid start");
+            let csr = match parse_csr(&request.csr_der_b64, &request.csr_public_key_sha256) {
+                Ok(csr) => csr,
+                Err(response) => return response,
+            };
+            state.next_session += 1;
+            let session_id = format!("ens_{}", state.next_session);
+            let code = format!("code_{}", state.next_session);
+            let response = EnrollmentStartResponse {
+                session_id: EnrollmentSessionId::new(session_id.clone()),
+                state: request.state.clone(),
+                expires_at: Timestamp::now().add_minutes(10),
+                authorization_url: request
+                    .email
+                    .as_ref()
+                    .map(|_| format!("{}/authorize?session={session_id}", state.origin)),
+                code: request.token.as_ref().map(|_| code.clone()),
+            };
+            state
+                .pending
+                .insert(session_id, ServerPendingEnrollment { csr, request, code });
+            ok(&response)
+        }
+        ("POST", "/mdm/v1/sync") => {
+            let request = parse_body!(body, SyncRequest, "invalid sync");
+            state.sync_requests.push(request.clone());
+            let desired = state.manifest.clone().unwrap_or(Manifest::new(Vec::new()));
+            let manifest = if request.manifest_token.as_ref() == Some(&desired.token) {
+                ManifestChange::Unchanged {
+                    token: desired.token.clone(),
+                }
+            } else {
+                let declarations = desired
                     .declarations
                     .iter()
                     .filter_map(|reference| {
@@ -492,37 +478,40 @@ fn route(
                             .get(&(reference.id.clone(), reference.token.clone()))
                             .cloned()
                     })
-                    .collect(),
-                manifest: desired,
-            }
-        };
-        return ok(&SyncResponse {
-            server_time: Timestamp::now(),
-            manifest,
-            status_ack: request
-                .status_token
-                .clone()
-                .unwrap_or_else(|| Sha256::from_bytes(b"no-status")),
-            request_status: std::mem::take(&mut state.request_status),
-            commands: state.commands.drain(..).collect(),
-            full_resync: false,
-        });
+                    .collect();
+                ManifestChange::Changed {
+                    declarations,
+                    manifest: desired,
+                }
+            };
+            ok(&SyncResponse {
+                server_time: Timestamp::now(),
+                manifest,
+                status_ack: request
+                    .status_token
+                    .clone()
+                    .unwrap_or_else(|| Sha256::from_bytes(b"no-status")),
+                request_status: std::mem::take(&mut state.request_status),
+                commands: state.commands.drain(..).collect(),
+                full_resync: false,
+            })
+        }
+        ("POST", "/mdm/v1/unenroll/request") => {
+            parse_body!(body, UserUnenrollRequest, "invalid request");
+            state.unenroll_request_count += 1;
+            ok(&UnenrollResponse {
+                state: "unenrolling".into(),
+            })
+        }
+        ("POST", "/mdm/v1/unenroll/report") => {
+            parse_body!(body, UnenrollReportRequest, "invalid report");
+            state.unenroll_report_count += 1;
+            ok(&UnenrollResponse {
+                state: "unenrolled".into(),
+            })
+        }
+        _ => http_error(404, "not found"),
     }
-    if method == "POST" && path == "/mdm/v1/unenroll/request" {
-        parse_body!(body, UserUnenrollRequest, "invalid request");
-        state.unenroll_request_count += 1;
-        return ok(&UnenrollResponse {
-            state: "unenrolling".into(),
-        });
-    }
-    if method == "POST" && path == "/mdm/v1/unenroll/report" {
-        parse_body!(body, UnenrollReportRequest, "invalid report");
-        state.unenroll_report_count += 1;
-        return ok(&UnenrollResponse {
-            state: "unenrolled".into(),
-        });
-    }
-    http_error(404, "not found")
 }
 fn enroll_with_token(
     server: &TestServer,
@@ -624,14 +613,14 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     let server = TestServer::new();
     let (manifest, declarations) = compile_declarations(&[
         (
-            "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            POLICY_A,
             policy(
                 serde_json::json!({"cameraDisabled": false, "passwords.minimumLength": 8}),
                 Some(serde_json::json!({"os_version": ">= 14"})),
             ),
         ),
         (
-            "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            POLICY_B,
             policy(
                 serde_json::json!({"cameraDisabled": true, "passwords.minimumLength": 12, "statusBarDisabled": true}),
                 None,
@@ -673,22 +662,21 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     assert!(first_sync.manifest_token.is_none());
     assert!(first_sync.statuses.is_none());
     let snapshot = engine.snapshot();
-    let config_id = "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV:configuration";
-    let active_config = snapshot
+    let id_a = format!("{POLICY_A}:configuration");
+    let id_b = format!("{POLICY_B}:configuration");
+    let active = snapshot
         .declarations
         .iter()
-        .find(|entry| entry.id == "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW:configuration")
+        .find(|entry| entry.id == id_b)
         .expect("second configuration declaration");
-    assert_eq!(active_config.state, "applied");
+    assert_eq!(active.state, "applied");
+    assert!(snapshot.declarations.iter().any(|entry| entry.id == id_a));
     assert!(
         snapshot
-            .declarations
+            .desired
             .iter()
-            .any(|entry| entry.id == config_id)
+            .any(|entry| entry.id == id_b && entry.state == "active")
     );
-    assert!(snapshot.desired.iter().any(|entry| {
-        entry.id == "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW:configuration" && entry.state == "active"
-    }));
     let before = server.sync_requests().len();
     let _ = sync(&engine);
     let after = server.sync_requests();
@@ -786,17 +774,14 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
 #[test]
 fn email_discovery_and_browser_callback_enroll() {
     let server = TestServer::new();
-    let root_der = crate::crypto::certs_from_pem(&server.root_ca_pem)
-        .expect("root der")
-        .into_iter()
-        .next()
-        .expect("root cert");
+    let certs = crate::crypto::certs_from_pem(&server.root_ca_pem).expect("root der");
+    let root_der = certs.into_iter().next().expect("root cert");
     crate::http::add_test_public_root(root_der);
     let origin_url = url::Url::parse(&server.origin).expect("origin url");
     let host = origin_url.host_str().expect("host").to_owned();
     let port = origin_url.port().expect("port");
     server.state().discovery = Some(DiscoveryDocument {
-        tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
+        tenant_id: TenantId::parse(TENANT_ID).expect("tenant id"),
         tenant_name: "Acme".into(),
         domain: "example.com".into(),
         server_url: server.origin.clone(),

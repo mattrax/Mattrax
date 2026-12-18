@@ -1,4 +1,4 @@
-use super::{Command, env_value, print_command_help};
+use super::{Command, env_value, option_value, print_command_help};
 use crate::error::{Error, Usage};
 use lexopt::prelude::*;
 use std::io::{BufRead, BufReader, Write};
@@ -23,14 +23,10 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 return Ok(());
             }
             Long("listen") => {
-                let value = parser.value()?.string()?;
-                if value.trim().is_empty() {
-                    return Err(Usage::new(
-                        "--listen needs an address and port, e.g. '0.0.0.0:9005'",
-                    )
-                    .into());
-                }
-                listen = Some(value);
+                listen = Some(option_value(
+                    parser,
+                    "--listen needs an address and port, e.g. '0.0.0.0:9005'",
+                )?);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
@@ -47,12 +43,12 @@ fn probe(listen: &str) -> Result<(), Error> {
         "::" => "::1",
         host => host,
     };
-    let bracketed = connect_host.contains(':');
-    let target = if bracketed {
-        format!("[{connect_host}]:{port}")
+    let host_header = if connect_host.contains(':') {
+        format!("[{connect_host}]")
     } else {
-        format!("{connect_host}:{port}")
+        connect_host.to_owned()
     };
+    let target = format!("{host_header}:{port}");
     let timeout = Duration::from_secs(5);
     let addrs = target
         .to_socket_addrs()
@@ -76,11 +72,6 @@ fn probe(listen: &str) -> Result<(), Error> {
     })?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let host_header = if bracketed {
-        format!("[{connect_host}]")
-    } else {
-        connect_host.to_owned()
-    };
     write!(
         stream,
         "GET /api/v1/health HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n"

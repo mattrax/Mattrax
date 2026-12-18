@@ -24,6 +24,21 @@ const MAX_CSR_BASE64_CHARS: usize = 24 * 1024;
 pub const MAX_TENANT_NAME_CHARS: usize = 200;
 pub const MAX_SERVER_ORIGIN_CHARS: usize = 500;
 const MIN_RSA_BITS: usize = 2048;
+macro_rules! fail {
+    ($constructor:ident; $code:expr; $message:expr) => {
+        return Err($constructor($code, $message));
+    };
+}
+macro_rules! error {
+    ($constructor:ident; $code:expr; $message:expr) => {
+        $constructor($code, $message)
+    };
+}
+macro_rules! errval {
+    ($constructor:ident; $code:expr; $message:expr) => {
+        Err($constructor($code, $message))
+    };
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceError {
     pub status: u16,
@@ -181,19 +196,15 @@ where
         self.verify_turnstile(&request.turnstile_token, remote_ip)
             .await?;
         let ip = remote_ip_key(remote_ip);
-        for (key, limit) in [
-            (
-                format!("email:link:{}", link.id),
-                EMAIL_LIMIT_PER_LINK_PER_HOUR,
-            ),
-            (
-                format!("email:addr:{email}"),
-                EMAIL_LIMIT_PER_ADDRESS_PER_HOUR,
-            ),
-            (format!("email:ip:{ip}"), EMAIL_LIMIT_PER_IP_PER_HOUR),
-        ] {
-            self.check_rate_limit(&key, limit, now).await?;
-        }
+        let link_key = format!("email:link:{}", link.id);
+        let addr_key = format!("email:addr:{email}");
+        let ip_key = format!("email:ip:{ip}");
+        self.check_rate_limit(&link_key, EMAIL_LIMIT_PER_LINK_PER_HOUR, now)
+            .await?;
+        self.check_rate_limit(&addr_key, EMAIL_LIMIT_PER_ADDRESS_PER_HOUR, now)
+            .await?;
+        self.check_rate_limit(&ip_key, EMAIL_LIMIT_PER_IP_PER_HOUR, now)
+            .await?;
         let code = generate_code()?;
         let expires_at = now + CODE_TTL_SECONDS;
         self.store.code_invalidate(&link.id, &email, now).await?;
@@ -215,10 +226,7 @@ where
             .is_err()
         {
             let _ = self.store.code_invalidate(&link.id, &email, now).await;
-            return Err(upstream(
-                "email_failed",
-                "Could not send the verification email. Try again later.",
-            ));
+            fail!(upstream; "email_failed"; "Could not send the verification email. Try again later.");
         }
         Ok(SendEmailResponse {
             ok: true,
@@ -236,10 +244,7 @@ where
         let email = normalize_email(&request.email)?;
         let code = request.code.trim();
         if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(bad(
-                "invalid_code",
-                "Enter the 6-digit code from your email.",
-            ));
+            fail!(bad; "invalid_code"; "Enter the 6-digit code from your email.");
         }
         self.verify_turnstile(&request.turnstile_token, remote_ip)
             .await?;
@@ -250,22 +255,13 @@ where
         {
             VerifyOutcome::Ok => {}
             VerifyOutcome::Wrong { attempts_left: 0 } => {
-                return Err(limited(
-                    "too_many_attempts",
-                    "Too many incorrect attempts. Request a new code.",
-                ));
+                fail!(limited; "too_many_attempts"; "Too many incorrect attempts. Request a new code.");
             }
             VerifyOutcome::Wrong { attempts_left } => {
-                return Err(bad(
-                    "invalid_code",
-                    format!("Incorrect code. {attempts_left} attempts remaining."),
-                ));
+                fail!(bad; "invalid_code"; format!("Incorrect code. {attempts_left} attempts remaining."));
             }
             VerifyOutcome::Gone => {
-                return Err(bad(
-                    "invalid_code",
-                    "The code is invalid or has expired. Request a new code.",
-                ));
+                fail!(bad; "invalid_code"; "The code is invalid or has expired. Request a new code.");
             }
         }
         let session_token = random_token(32)?;
@@ -293,7 +289,7 @@ where
         let now = self.clock.now();
         let token = request.session_token.trim();
         if token.is_empty() {
-            return Err(unauth("unauthorized", "A verified session is required."));
+            fail!(unauth; "unauthorized"; "A verified session is required.");
         }
         let session = self
             .store
@@ -306,16 +302,10 @@ where
                 )
             })?;
         if now >= session.expires_at {
-            return Err(unauth(
-                "session_expired",
-                "The verification session has expired. Verify your email again.",
-            ));
+            fail!(unauth; "session_expired"; "The verification session has expired. Verify your email again.");
         }
         if session.link_id != link_id {
-            return Err(unauth(
-                "unauthorized",
-                "The verification session does not belong to this link.",
-            ));
+            fail!(unauth; "unauthorized"; "The verification session does not belong to this link.");
         }
         let mut link = self
             .store
@@ -335,39 +325,24 @@ where
             LINK_STATE_PENDING => {}
             LINK_STATE_EXPIRED => return Err(expired_error()),
             LINK_STATE_DENIED => {
-                return Err(conflict(
-                    "link_not_pending",
-                    "This request has been denied.",
-                ));
+                fail!(conflict; "link_not_pending"; "This request has been denied.");
             }
             _ => {
-                return Err(conflict(
-                    "link_not_pending",
-                    "This request can no longer be signed.",
-                ));
+                fail!(conflict; "link_not_pending"; "This request can no longer be signed.");
             }
         }
         self.store
             .link_set_verified_email(&link.id, &session.email)
             .await?;
-        let signing_failed = || {
-            upstream(
-                "signing_failed",
-                "Could not sign the certificate request. Try again later.",
-            )
-        };
+        let signing_failed = || error!(upstream; "signing_failed"; "Could not sign the certificate request. Try again later.");
+        let build_failed = || error!(upstream; "signing_failed"; "Could not build the signed certificate request. Try again later.");
         let chain = self.signer.chain_pem().map_err(|_| signing_failed())?;
         let signature = self
             .signer
             .sign_csr(&link.csr_der)
             .map_err(|_| signing_failed())?;
-        let plist =
-            apple_certs::apple_push_csr_plist(&chain, &link.csr_der, &signature).map_err(|_| {
-                upstream(
-                    "signing_failed",
-                    "Could not build the signed certificate request. Try again later.",
-                )
-            })?;
+        let plist = apple_certs::apple_push_csr_plist(&chain, &link.csr_der, &signature)
+            .map_err(|_| build_failed())?;
         self.store
             .link_set_state(&link.id, LINK_STATE_SIGNED, Some(&plist), now)
             .await?;
@@ -386,17 +361,11 @@ where
             .link_get(link_id)
             .await?
             .ok_or_else(not_found_error)?;
-        let forbidden = || {
-            forbidden(
-                "forbidden",
-                "A valid poll token is required to view this request.",
-            )
-        };
         let provided = hash_token(poll_token);
         if poll_token.is_empty()
             || !constant_time_eq(provided.as_bytes(), link.poll_token_hash.as_bytes())
         {
-            return Err(forbidden());
+            fail!(forbidden; "forbidden"; "A valid poll token is required to view this request.");
         }
         if link.state == LINK_STATE_PENDING && now >= link.expires_at {
             self.mark_expired(&mut link, now).await;
@@ -431,14 +400,12 @@ where
                 Err(expired_error())
             }
             LINK_STATE_PENDING => Ok(link),
-            LINK_STATE_SIGNED => Err(conflict(
-                "link_not_pending",
-                "This request has already been signed.",
-            )),
-            LINK_STATE_DENIED => Err(conflict(
-                "link_not_pending",
-                "This request has been denied.",
-            )),
+            LINK_STATE_SIGNED => {
+                errval!(conflict; "link_not_pending"; "This request has already been signed.")
+            }
+            LINK_STATE_DENIED => {
+                errval!(conflict; "link_not_pending"; "This request has been denied.")
+            }
             _ => Err(expired_error()),
         }
     }
@@ -449,21 +416,16 @@ where
     ) -> Result<(), ServiceError> {
         let token = token.trim();
         if token.is_empty() {
-            return Err(forbidden(
-                "turnstile_failed",
-                "Complete the Turnstile challenge and try again.",
-            ));
+            fail!(forbidden; "turnstile_failed"; "Complete the Turnstile challenge and try again.");
         }
         match self.turnstile.verify(token, remote_ip).await {
             Ok(true) => Ok(()),
-            Ok(false) => Err(forbidden(
-                "turnstile_failed",
-                "Turnstile verification failed. Try again.",
-            )),
-            Err(_) => Err(upstream(
-                "turnstile_unavailable",
-                "Could not verify the challenge. Try again later.",
-            )),
+            Ok(false) => Err(
+                error!(forbidden; "turnstile_failed"; "Turnstile verification failed. Try again."),
+            ),
+            Err(_) => Err(
+                error!(upstream; "turnstile_unavailable"; "Could not verify the challenge. Try again later."),
+            ),
         }
     }
     async fn check_rate_limit(&self, key: &str, limit: u32, now: i64) -> Result<(), ServiceError> {
@@ -474,20 +436,14 @@ where
         {
             Ok(())
         } else {
-            Err(limited(
-                "rate_limited",
-                "Too many requests. Try again later.",
-            ))
+            errval!(limited; "rate_limited"; "Too many requests. Try again later.")
         }
     }
 }
 fn decode_csr(raw: &str) -> Result<Vec<u8>, ServiceError> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > MAX_CSR_BASE64_CHARS {
-        return Err(bad(
-            "invalid_csr",
-            "The certificate request is missing or too large.",
-        ));
+        fail!(bad; "invalid_csr"; "The certificate request is missing or too large.");
     }
     let der = STANDARD.decode(raw).map_err(|_| {
         bad(
@@ -496,10 +452,7 @@ fn decode_csr(raw: &str) -> Result<Vec<u8>, ServiceError> {
         )
     })?;
     if der.is_empty() || der.len() > MAX_CSR_DER_BYTES {
-        return Err(bad(
-            "invalid_csr",
-            "The certificate request must be no larger than 16 KiB.",
-        ));
+        fail!(bad; "invalid_csr"; "The certificate request must be no larger than 16 KiB.");
     }
     apple_certs::validate_rsa_csr(&der, MIN_RSA_BITS).map_err(|_| {
         bad(
@@ -519,16 +472,10 @@ fn remote_ip_key(remote_ip: Option<&str>) -> String {
 fn validate_tenant_name(raw: &str) -> Result<String, ServiceError> {
     let name = raw.trim();
     if name.is_empty() || name.chars().count() > MAX_TENANT_NAME_CHARS {
-        return Err(bad(
-            "invalid_request",
-            "tenant_name must be between 1 and 200 characters.",
-        ));
+        fail!(bad; "invalid_request"; "tenant_name must be between 1 and 200 characters.");
     }
     if name.chars().any(char::is_control) {
-        return Err(bad(
-            "invalid_request",
-            "tenant_name contains invalid characters.",
-        ));
+        fail!(bad; "invalid_request"; "tenant_name contains invalid characters.");
     }
     Ok(name.to_string())
 }
@@ -544,10 +491,7 @@ fn validate_server_origin(raw: &str) -> Result<String, ServiceError> {
         || origin.chars().count() > MAX_SERVER_ORIGIN_CHARS
         || origin
             .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
-        || origin.contains('?')
-        || origin.contains('#')
-        || origin.contains('@')
+            .any(|ch| ch.is_control() || ch.is_whitespace() || "?#@".contains(ch))
     {
         return Err(invalid());
     }
@@ -560,6 +504,12 @@ fn validate_server_origin(raw: &str) -> Result<String, ServiceError> {
     if authority.is_empty() || authority.contains('/') {
         return Err(invalid());
     }
+    let valid_port = |port: &str| {
+        !port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|value| value != 0)
+    };
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
         let (ipv6, remainder) = inner.split_once(']').ok_or_else(invalid)?;
         if ipv6.is_empty()
@@ -580,33 +530,26 @@ fn validate_server_origin(raw: &str) -> Result<String, ServiceError> {
             Some((host, port)) => (host, Some(port)),
             None => (authority, None),
         };
-        if host.is_empty()
-            || host.len() > 253
-            || host.contains("..")
-            || host.starts_with('.')
-            || host.ends_with('.')
-            || host.starts_with('-')
-            || host.ends_with('-')
-            || !host
+        let valid_host = !host.is_empty()
+            && host.len() <= 253
+            && !host.contains("..")
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with(['.', '-'])
+            && host
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
-        {
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-');
+        if !valid_host {
             return Err(invalid());
         }
-        (host.to_string(), port)
+        (host.to_owned(), port)
     };
-    if let Some(port) = port {
-        if port.is_empty()
-            || port.len() > 5
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().map(|value| value == 0).unwrap_or(true)
-        {
-            return Err(invalid());
-        }
-        Ok(format!("{scheme}://{host}:{port}"))
-    } else {
-        Ok(format!("{scheme}://{host}"))
+    if port.is_some_and(|port| !valid_port(port)) {
+        return Err(invalid());
     }
+    Ok(match port {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
 }
 fn normalize_email(raw: &str) -> Result<String, ServiceError> {
     let invalid = || bad("invalid_email", "Enter a valid email address.");
@@ -614,6 +557,12 @@ fn normalize_email(raw: &str) -> Result<String, ServiceError> {
     let Some((local, domain)) = email.split_once('@') else {
         return Err(invalid());
     };
+    let email_ok = !email.is_empty()
+        && email.len() <= 254
+        && email.is_ascii()
+        && !email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | ','));
     let local_ok = !local.is_empty()
         && local.len() <= 64
         && !local.starts_with('.')
@@ -622,30 +571,23 @@ fn normalize_email(raw: &str) -> Result<String, ServiceError> {
         && local
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(ch));
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    };
     let domain_ok = !domain.is_empty()
         && domain.len() <= 253
         && domain.contains('.')
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && !domain.contains("..")
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-        });
-    if email.is_empty()
-        || email.len() > 254
-        || !email.is_ascii()
-        || email
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | ','))
-        || !local_ok
-        || !domain_ok
-    {
+        && domain.split('.').all(valid_label);
+    if !email_ok || !local_ok || !domain_ok {
         return Err(invalid());
     }
     Ok(email.to_ascii_lowercase())

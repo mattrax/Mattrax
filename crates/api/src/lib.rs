@@ -43,14 +43,47 @@ where
         .responses(Response::new().annotate(OpenAPI::Description(response)))
 }
 
+macro_rules! string_enum {
+    ($ty:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
+        impl $ty {
+            /// The wire name of the variant.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// Parse a wire name.
+            pub fn parse(value: &str) -> Option<Self> {
+                Some(match value {
+                    $($name => Self::$variant,)+
+                    _ => return None,
+                })
+            }
+        }
+    };
+}
+
+macro_rules! endpoint {
+    ($name:ident: $ty:ty = $builder:expr; $summary:literal; $description:literal; $response:literal) => {
+        #[doc = $summary]
+        pub const $name: $ty = described($builder, $summary, $description, $response);
+    };
+}
+
+type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
+type CreatedRoute<In, T, G> = Endpoint<In, response::Created<T>, (), G>;
+type AcceptedRoute<In, T, G> = Endpoint<In, response::Accepted<T>, (), G>;
+type NoContentRoute<In, G> = Endpoint<In, response::NoContent<()>, (), G>;
+
 // ---------------------------------------------------------------------------
 // Errors and issues
 // ---------------------------------------------------------------------------
 
 pub use mttx_domain::Issue;
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// An error response in the RFC 9457 problem details format.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Problem {
     /// URI that identifies the problem type.
     #[serde(rename = "type")]
@@ -130,8 +163,8 @@ public_group!(Secrets, "Secrets", V1);
 // System types and endpoint
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The state of one server dependency.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
     /// The dependency is reachable.
@@ -140,8 +173,8 @@ pub enum HealthStatus {
     Unavailable,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// Who may create tenants on this server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Registration {
     /// Nobody may create tenants.
@@ -152,8 +185,8 @@ pub enum Registration {
     Open,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// Whether accounts can sign in with an emailed code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoginMode {
     /// Accounts can sign in with a code sent by email.
@@ -255,15 +288,15 @@ pub const GET_HEALTH: Endpoint<Input, response::Ok<Health>, response::Of<HealthU
 // Auth DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Request for a sign-in code.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request for a sign-in code.
 pub struct StartLoginRequest {
     /// Email address to send the code to.
     pub email: Email,
 }
 
-/// A started sign-in. The response is the same whether or not the email address has an account.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A started sign-in. The response is the same whether or not the email address has an account.
 pub struct StartLoginResponse {
     /// Identifier to send back with the code.
     pub login_id: LoginId,
@@ -273,8 +306,8 @@ pub struct StartLoginResponse {
 
 public_group!(Me, "Account", V1);
 
-/// The signed-in account and the token used for the request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The signed-in account and the token used for the request.
 pub struct MeInfo {
     /// The signed-in account.
     pub account: Account,
@@ -286,13 +319,8 @@ pub struct MeInfo {
     pub client_id: Option<String>,
 }
 
-/// `GET /me`.
-pub const GET_ME: Endpoint<
-    Input,
-    response::Ok<MeInfo>,
-    (),
-    With<Me, (AccountScope<AccountRead>,)>,
-> = described(
+#[doc = "Get the current account"]
+pub const GET_ME: OkRoute<Input, MeInfo, With<Me, (AccountScope<AccountRead>,)>> = described(
     Endpoint::get("getMe", "/me"),
     "Get the current account",
     "Returns the signed-in account, the access token used for the request and the scopes it grants.",
@@ -303,29 +331,29 @@ pub const GET_ME: Endpoint<
 // Tenant DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Path addressing one tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one tenant.
 pub struct TenantPath {
     /// The tenant's identifier.
     pub tenant: TenantId,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Filters for listing tenants.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListTenantsQuery {
     /// Include deleted tenants that can still be restored. Defaults to `false`.
     pub include_deleted: Option<bool>,
 }
 
-/// The tenants the caller can access.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The tenants the caller can access.
 pub struct TenantList {
     /// The tenants.
     pub items: Vec<Tenant>,
 }
 
-/// Request to create a tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to create a tenant.
 pub struct CreateTenantRequest {
     /// Display name for the tenant.
     pub name: String,
@@ -333,8 +361,8 @@ pub struct CreateTenantRequest {
     pub owner_email: Option<Email>,
 }
 
-/// OAuth tokens issued to a tenant's owner.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// OAuth tokens issued to a tenant's owner.
 pub struct OAuthTokenGrant {
     /// Short-lived access token for the API.
     pub access_token: String,
@@ -348,8 +376,8 @@ pub struct OAuthTokenGrant {
     pub scope: String,
 }
 
-/// A newly created tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A newly created tenant.
 pub struct CreateTenantResponse {
     /// The new tenant.
     pub tenant: Tenant,
@@ -357,11 +385,10 @@ pub struct CreateTenantResponse {
     pub owner_grant: Option<OAuthTokenGrant>,
 }
 
-/// `GET /tenants`.
-pub const LIST_TENANTS: Endpoint<
+#[doc = "List tenants"]
+pub const LIST_TENANTS: OkRoute<
     Input<(), ListTenantsQuery>,
-    response::Ok<TenantList>,
-    (),
+    TenantList,
     With<Tenants, (AccountScope<TenantsRead>,)>,
 > = described(
     Endpoint::get("listTenants", "/tenants"),
@@ -370,11 +397,10 @@ pub const LIST_TENANTS: Endpoint<
     "The tenants.",
 );
 
-/// `POST /tenants`.
-pub const CREATE_TENANT: Endpoint<
+#[doc = "Create a tenant"]
+pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
-    response::Created<CreateTenantResponse>,
-    (),
+    CreateTenantResponse,
     With<Tenants, (AdminOrScope<TenantsWrite>,)>,
 > = described(
     Endpoint::post("createTenant", "/tenants"),
@@ -383,11 +409,10 @@ pub const CREATE_TENANT: Endpoint<
     "The new tenant.",
 );
 
-/// `GET /tenants/{tenant}`.
-pub const GET_TENANT: Endpoint<
+#[doc = "Get a tenant"]
+pub const GET_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (TenantScope<TenantsRead>,)>,
 > = described(
     Endpoint::get("getTenant", "/tenants/:tenant"),
@@ -396,11 +421,10 @@ pub const GET_TENANT: Endpoint<
     "The tenant.",
 );
 
-/// `DELETE /tenants/{tenant}`.
-pub const DELETE_TENANT: Endpoint<
+#[doc = "Delete a tenant"]
+pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (TenantScope<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("deleteTenant", "/tenants/:tenant"),
@@ -409,11 +433,10 @@ pub const DELETE_TENANT: Endpoint<
     "The deleted tenant.",
 );
 
-/// `POST /tenants/{tenant}/restore`.
-pub const RESTORE_TENANT: Endpoint<
+#[doc = "Restore a tenant"]
+pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (AccountScope<TenantsWrite>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
@@ -426,8 +449,8 @@ pub const RESTORE_TENANT: Endpoint<
 // File DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// A file the client wants to upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A file the client wants to upload.
 pub struct FileUploadSpec {
     /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
@@ -435,22 +458,22 @@ pub struct FileUploadSpec {
     pub size: u64,
 }
 
-/// Files the client wants to upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Files the client wants to upload.
 pub struct CreateFileUploadsRequest {
     /// The files, identified by content hash.
     pub files: Vec<FileUploadSpec>,
 }
 
-/// Where to upload the files the server does not have yet.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Where to upload the files the server does not have yet.
 pub struct CreateFileUploadsResponse {
     /// One target per missing file. Files the server already has are left out.
     pub uploads: Vec<UploadTarget>,
 }
 
-/// Path addressing one multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one multipart upload.
 pub struct UploadPath {
     /// The tenant's identifier.
     pub tenant: TenantId,
@@ -458,22 +481,22 @@ pub struct UploadPath {
     pub upload_id: String,
 }
 
-/// Parts of a multipart upload that need upload URLs.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Parts of a multipart upload that need upload URLs.
 pub struct CreateFileUploadPartsRequest {
     /// Part numbers, starting at 1.
     pub parts: Vec<u32>,
 }
 
-/// Upload URLs for parts of a multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Upload URLs for parts of a multipart upload.
 pub struct CreateFileUploadPartsResponse {
     /// One presigned request per part.
     pub parts: Vec<PartUpload>,
 }
 
-/// A part that finished uploading.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A part that finished uploading.
 pub struct UploadedPartInput {
     /// The part number, starting at 1.
     pub part_number: u32,
@@ -481,39 +504,38 @@ pub struct UploadedPartInput {
     pub etag: String,
 }
 
-/// The uploaded parts of a multipart upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The uploaded parts of a multipart upload.
 pub struct CompleteFileUploadRequest {
     /// Every part, in any order.
     pub parts: Vec<UploadedPartInput>,
 }
 
-/// Files the client wants to download.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Files the client wants to download.
 pub struct CreateFileDownloadsRequest {
     /// SHA-256 hashes of the files.
     pub sha256: Vec<Sha256>,
 }
 
-/// Where to download the requested files.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Where to download the requested files.
 pub struct CreateFileDownloadsResponse {
     /// One presigned URL per file.
     pub downloads: Vec<DownloadTarget>,
 }
 
-/// Path addressing a signed blob URL.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing a signed blob URL.
 pub struct BlobPath {
     /// Signed token from an upload or download target.
     pub token: String,
 }
 
-/// `POST /tenants/{tenant}/files/uploads`.
-pub const CREATE_FILE_UPLOADS: Endpoint<
+#[doc = "Start file uploads"]
+pub const CREATE_FILE_UPLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
-    response::Ok<CreateFileUploadsResponse>,
-    (),
+    CreateFileUploadsResponse,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
@@ -522,11 +544,10 @@ pub const CREATE_FILE_UPLOADS: Endpoint<
     "Upload targets for the missing files.",
 );
 
-/// `POST /tenants/{tenant}/files/uploads/{upload_id}/parts`.
-pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
+#[doc = "Get multipart upload URLs"]
+pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
     Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
-    response::Ok<CreateFileUploadPartsResponse>,
-    (),
+    CreateFileUploadPartsResponse,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
@@ -538,11 +559,10 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
     "Upload URLs for the parts.",
 );
 
-/// `POST /tenants/{tenant}/files/uploads/{upload_id}/complete`.
-pub const COMPLETE_FILE_UPLOAD: Endpoint<
+#[doc = "Complete a multipart upload"]
+pub const COMPLETE_FILE_UPLOAD: OkRoute<
     Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
-    response::Ok<FileInfo>,
-    (),
+    FileInfo,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
@@ -554,11 +574,9 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
     "The stored file.",
 );
 
-/// `DELETE /tenants/{tenant}/files/uploads/{upload_id}`.
-pub const ABORT_FILE_UPLOAD: Endpoint<
+#[doc = "Abort a multipart upload"]
+pub const ABORT_FILE_UPLOAD: NoContentRoute<
     Input<UploadPath>,
-    response::NoContent<()>,
-    (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
 > = described(
     Endpoint::delete(
@@ -570,11 +588,10 @@ pub const ABORT_FILE_UPLOAD: Endpoint<
     "The upload was aborted.",
 );
 
-/// `POST /tenants/{tenant}/files/downloads`.
-pub const CREATE_FILE_DOWNLOADS: Endpoint<
+#[doc = "Get file download URLs"]
+pub const CREATE_FILE_DOWNLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
-    response::Ok<CreateFileDownloadsResponse>,
-    (),
+    CreateFileDownloadsResponse,
     With<Files, (TenantScope<DeploymentsRead>,)>,
 > = described(
     Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
@@ -583,27 +600,22 @@ pub const CREATE_FILE_DOWNLOADS: Endpoint<
     "Download URLs for the files.",
 );
 
-/// `PUT /blobs/{token}`. Only used with filesystem storage.
-pub const UPLOAD_BLOB: Endpoint<
-    Input<BlobPath, (), (), Body>,
-    response::NoContent<()>,
-    (),
-    With<Files, (Public,)>,
-> = described(
-    Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
-    "Upload a file to a signed URL",
-    "Receives a file or part uploaded to a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
-    "The file was stored.",
-);
-
-/// `GET /blobs/{token}`. Only used with filesystem storage.
-pub const DOWNLOAD_BLOB: Endpoint<Input<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
+#[doc = "Upload a file to a signed URL"]
+pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Files, (Public,)>> =
     described(
-        Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
-        "Download a file from a signed URL",
-        "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
-        "The file's contents.",
+        Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
+        "Upload a file to a signed URL",
+        "Receives a file or part uploaded to a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+        "The file was stored.",
     );
+
+#[doc = "Download a file from a signed URL"]
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Body, With<Files, (Public,)>> = described(
+    Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
+    "Download a file from a signed URL",
+    "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+    "The file's contents.",
+);
 
 /// HTTP headers to send with a presigned request.
 pub type Headers = BTreeMap<String, String>;
@@ -612,8 +624,8 @@ pub type Headers = BTreeMap<String, String>;
 // Deployment DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Request to create a deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to create a deployment.
 pub struct CreateDeploymentRequest {
     /// The tenant's resolved configuration. Every file it references must already be uploaded.
     pub config: ResolvedConfig,
@@ -621,8 +633,8 @@ pub struct CreateDeploymentRequest {
     pub message: Option<String>,
 }
 
-/// Path addressing one deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one deployment.
 pub struct DeploymentPath {
     /// The tenant's identifier.
     pub tenant: TenantId,
@@ -630,8 +642,8 @@ pub struct DeploymentPath {
     pub version: DeploymentVersion,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Paging for listing deployments.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListDeploymentsQuery {
     /// Maximum number of deployments to return, from 1 to 100. Defaults to 20.
     pub limit: Option<u32>,
@@ -639,8 +651,8 @@ pub struct ListDeploymentsQuery {
     pub cursor: Option<DeploymentVersion>,
 }
 
-/// A page of deployments, newest first.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A page of deployments, newest first.
 pub struct DeploymentList {
     /// The deployments on this page.
     pub items: Vec<Deployment>,
@@ -650,18 +662,17 @@ pub struct DeploymentList {
     pub next_cursor: Option<DeploymentVersion>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Request to approve a deployment.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ApproveDeploymentRequest {
     /// Approve even if the deployment has warnings, such as a stale base. Defaults to `false`.
     pub force: Option<bool>,
 }
 
-/// `POST /tenants/{tenant}/deployments`.
-pub const CREATE_DEPLOYMENT: Endpoint<
+#[doc = "Create a deployment"]
+pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
-    response::Created<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
@@ -670,11 +681,10 @@ pub const CREATE_DEPLOYMENT: Endpoint<
     "The new pending deployment.",
 );
 
-/// `GET /tenants/{tenant}/deployments`.
-pub const LIST_DEPLOYMENTS: Endpoint<
+#[doc = "List deployments"]
+pub const LIST_DEPLOYMENTS: OkRoute<
     Input<TenantPath, ListDeploymentsQuery>,
-    response::Ok<DeploymentList>,
-    (),
+    DeploymentList,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("listDeployments", "/tenants/:tenant/deployments"),
@@ -683,11 +693,10 @@ pub const LIST_DEPLOYMENTS: Endpoint<
     "A page of deployments.",
 );
 
-/// `GET /tenants/{tenant}/deployments/{version}`.
-pub const GET_DEPLOYMENT: Endpoint<
+#[doc = "Get a deployment"]
+pub const GET_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<DeploymentDetail>,
-    (),
+    DeploymentDetail,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
@@ -696,11 +705,10 @@ pub const GET_DEPLOYMENT: Endpoint<
     "The deployment.",
 );
 
-/// `GET /tenants/{tenant}/deployments/{version}/config`.
-pub const GET_DEPLOYMENT_CONFIG: Endpoint<
+#[doc = "Get a deployment's configuration"]
+pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<ResolvedConfig>,
-    (),
+    ResolvedConfig,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
@@ -712,11 +720,10 @@ pub const GET_DEPLOYMENT_CONFIG: Endpoint<
     "The resolved configuration.",
 );
 
-/// `POST /tenants/{tenant}/deployments/{version}/approve`.
-pub const APPROVE_DEPLOYMENT: Endpoint<
+#[doc = "Approve a deployment"]
+pub const APPROVE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
-    response::Ok<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsApprove>,)>,
 > = described(
     Endpoint::post(
@@ -728,11 +735,10 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
     "The approved deployment.",
 );
 
-/// `POST /tenants/{tenant}/deployments/{version}/promote`.
-pub const PROMOTE_DEPLOYMENT: Endpoint<
+#[doc = "Promote a deployment"]
+pub const PROMOTE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsPromote>,)>,
 > = described(
     Endpoint::post(
@@ -748,8 +754,8 @@ pub const PROMOTE_DEPLOYMENT: Endpoint<
 // Secret DTOs and endpoints
 // ---------------------------------------------------------------------------
 
-/// Path addressing one secret.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one secret.
 pub struct SecretPath {
     /// The tenant's identifier.
     pub tenant: TenantId,
@@ -757,32 +763,31 @@ pub struct SecretPath {
     pub name: SecretName,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Filters for listing secrets.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListSecretsQuery {
     /// Include soft-deleted secrets. Defaults to `false`.
     pub include_deleted: Option<bool>,
 }
 
-/// The tenant's secrets. Values are never returned.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The tenant's secrets. Values are never returned.
 pub struct SecretList {
     /// The secrets.
     pub items: Vec<SecretInfo>,
 }
 
-/// The value to store in a secret.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The value to store in a secret.
 pub struct PutSecretRequest {
     /// The secret value. It is encrypted at rest and cannot be read back.
     pub value: String,
 }
 
-/// `GET /tenants/{tenant}/secrets`.
-pub const LIST_SECRETS: Endpoint<
+#[doc = "List secrets"]
+pub const LIST_SECRETS: OkRoute<
     Input<TenantPath, ListSecretsQuery>,
-    response::Ok<SecretList>,
-    (),
+    SecretList,
     With<Secrets, (TenantScope<SecretsRead>,)>,
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
@@ -791,11 +796,10 @@ pub const LIST_SECRETS: Endpoint<
     "The secrets.",
 );
 
-/// `PUT /tenants/{tenant}/secrets/{name}`.
-pub const PUT_SECRET: Endpoint<
+#[doc = "Create a secret version"]
+pub const PUT_SECRET: CreatedRoute<
     Input<SecretPath, (), (), Json<PutSecretRequest>>,
-    response::Created<SecretVersionInfo>,
-    (),
+    SecretVersionInfo,
     With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = described(
     Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name"),
@@ -804,11 +808,9 @@ pub const PUT_SECRET: Endpoint<
     "The new secret version.",
 );
 
-/// `DELETE /tenants/{tenant}/secrets/{name}`.
-pub const DELETE_SECRET: Endpoint<
+#[doc = "Delete a secret"]
+pub const DELETE_SECRET: NoContentRoute<
     Input<SecretPath>,
-    response::NoContent<()>,
-    (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
 > = described(
     Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name"),
@@ -825,16 +827,16 @@ public_group!(Devices, "Devices", V1);
 
 public_group!(Enrollment, "Enrollment", V1);
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The platform a device runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePlatform {
     Android,
     Apple,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// How an Android device is managed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceMode {
     /// Mattrax manages the whole device.
@@ -843,8 +845,8 @@ pub enum DeviceMode {
     WorkProfile,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// Where a device is in its management lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceStatus {
     /// The device is still enrolling.
@@ -861,8 +863,10 @@ pub enum DeviceStatus {
     Revoked,
 }
 
+string_enum!(DeviceStatus { Enrolling => "enrolling", Enrolled => "enrolled", Unenrolling => "unenrolling", Unenrolled => "unenrolled", UnenrollUnconfirmed => "unenroll_unconfirmed", Revoked => "revoked" });
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// The kind of action requested on a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DeviceActionType {
     /// Ask the device to check in now.
@@ -904,8 +908,8 @@ pub enum DeviceActionType {
     PlayLostModeSound,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The name of a device action, without parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceActionKind {
     Sync,
@@ -938,41 +942,10 @@ impl DeviceActionType {
     }
 }
 
-impl DeviceActionKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Lock => "lock",
-            Self::Wipe => "wipe",
-            Self::Unenroll => "unenroll",
-            Self::ClearPasscode => "clear_passcode",
-            Self::EnableLostMode => "enable_lost_mode",
-            Self::DisableLostMode => "disable_lost_mode",
-            Self::PlayLostModeSound => "play_lost_mode_sound",
-        }
-    }
+string_enum!(DeviceActionKind { Sync => "sync", Restart => "restart", Shutdown => "shutdown", Lock => "lock", Wipe => "wipe", Unenroll => "unenroll", ClearPasscode => "clear_passcode", EnableLostMode => "enable_lost_mode", DisableLostMode => "disable_lost_mode", PlayLostModeSound => "play_lost_mode_sound" });
 
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "sync" => Self::Sync,
-            "restart" => Self::Restart,
-            "shutdown" => Self::Shutdown,
-            "lock" => Self::Lock,
-            "wipe" => Self::Wipe,
-            "unenroll" => Self::Unenroll,
-            "clear_passcode" => Self::ClearPasscode,
-            "enable_lost_mode" => Self::EnableLostMode,
-            "disable_lost_mode" => Self::DisableLostMode,
-            "play_lost_mode_sound" => Self::PlayLostModeSound,
-            _ => return None,
-        })
-    }
-}
-
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// A server-initiated action on a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceAction {
     /// The action's identifier.
     pub id: String,
@@ -1000,8 +973,8 @@ pub struct DeviceAction {
     pub pin: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The state of one declaration on a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeclarationState {
     /// The declaration exists on the device but is not active.
@@ -1018,8 +991,8 @@ pub enum DeclarationState {
     Released,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// The state of one declaration on a device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeclarationReport {
     /// The declaration's identifier.
     pub id: String,
@@ -1032,8 +1005,8 @@ pub struct DeclarationReport {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// A device's management state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceSummary {
     /// The device's identifier.
     pub id: String,
@@ -1063,8 +1036,8 @@ pub struct DeviceSummary {
     pub name: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// The certificate a device uses to authenticate.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceCertificateInfo {
     /// The certificate's identifier.
     pub certificate_id: String,
@@ -1082,8 +1055,8 @@ pub struct DeviceCertificateInfo {
     pub pending_certificate_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// Everything about one device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceDetail {
     #[serde(flatten)]
     pub summary: DeviceSummary,
@@ -1134,8 +1107,8 @@ pub struct DeviceFactsReport {
     pub supervised: Option<bool>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Filters and paging for listing devices.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListDevicesQuery {
     /// Only return devices on this platform.
     pub platform: Option<DevicePlatform>,
@@ -1151,8 +1124,8 @@ pub struct ListDevicesQuery {
     pub cursor: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// A page of devices.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceList {
     /// The devices on this page.
     pub items: Vec<DeviceSummary>,
@@ -1160,8 +1133,8 @@ pub struct DeviceList {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// Path addressing one device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DevicePath {
     /// The tenant's identifier.
     pub tenant: TenantId,
@@ -1169,8 +1142,8 @@ pub struct DevicePath {
     pub device: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// Path addressing one device action.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceActionPath {
     /// The tenant's identifier.
     pub tenant: TenantId,
@@ -1180,8 +1153,8 @@ pub struct DeviceActionPath {
     pub action: String,
 }
 
-/// Request to create an enrollment token or link.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to create an enrollment token or link.
 pub struct CreateEnrollmentRequest {
     /// The platform the enrollment is for.
     pub platform: DevicePlatform,
@@ -1190,8 +1163,8 @@ pub struct CreateEnrollmentRequest {
     pub expires_in_seconds: Option<u32>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// A new enrollment token or link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct EnrollmentCreated {
     /// The platform the enrollment is for.
     pub platform: DevicePlatform,
@@ -1209,8 +1182,8 @@ pub struct EnrollmentCreated {
     pub apple: Option<AppleEnrollmentDetails>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// Android enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AndroidEnrollmentDetails {
     /// The mode the token enrolls devices in.
     pub mode: DeviceMode,
@@ -1222,8 +1195,8 @@ pub struct AndroidEnrollmentDetails {
     pub provisioning_extras: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, PartialEq, Eq)]
 /// Apple enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AppleEnrollmentDetails {
     /// URL that serves the enrollment profile.
     pub profile_url: String,
@@ -1233,11 +1206,10 @@ pub struct AppleEnrollmentDetails {
     pub max_devices: Option<u32>,
 }
 
-/// `GET /tenants/{tenant}/devices`.
-pub const LIST_DEVICES: Endpoint<
+#[doc = "List devices"]
+pub const LIST_DEVICES: OkRoute<
     Input<TenantPath, ListDevicesQuery>,
-    response::Ok<DeviceList>,
-    (),
+    DeviceList,
     With<Devices, (TenantScope<DevicesRead>,)>,
 > = described(
     Endpoint::get("listDevices", "/tenants/:tenant/devices"),
@@ -1246,11 +1218,10 @@ pub const LIST_DEVICES: Endpoint<
     "A page of devices.",
 );
 
-/// `GET /tenants/{tenant}/devices/{device}`.
-pub const GET_DEVICE: Endpoint<
+#[doc = "Get a device"]
+pub const GET_DEVICE: OkRoute<
     Input<DevicePath>,
-    response::Ok<DeviceDetail>,
-    (),
+    DeviceDetail,
     With<Devices, (TenantScope<DevicesRead>,)>,
 > = described(
     Endpoint::get("getDevice", "/tenants/:tenant/devices/:device"),
@@ -1259,11 +1230,10 @@ pub const GET_DEVICE: Endpoint<
     "The device.",
 );
 
-/// `POST /tenants/{tenant}/devices/{device}/actions`.
-pub const CREATE_DEVICE_ACTION: Endpoint<
+#[doc = "Create a device action"]
+pub const CREATE_DEVICE_ACTION: CreatedRoute<
     Input<DevicePath, (), (), Json<DeviceActionType>>,
-    response::Created<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
 > = described(
     Endpoint::post(
@@ -1275,11 +1245,10 @@ pub const CREATE_DEVICE_ACTION: Endpoint<
     "The created action.",
 );
 
-/// `GET /tenants/{tenant}/devices/{device}/actions/{action}`.
-pub const GET_DEVICE_ACTION: Endpoint<
+#[doc = "Get a device action"]
+pub const GET_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
-    response::Ok<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
 > = described(
     Endpoint::get(
@@ -1291,11 +1260,10 @@ pub const GET_DEVICE_ACTION: Endpoint<
     "The device action.",
 );
 
-/// `DELETE /tenants/{tenant}/devices/{device}/actions/{action}`.
-pub const CANCEL_DEVICE_ACTION: Endpoint<
+#[doc = "Cancel a device action"]
+pub const CANCEL_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
-    response::Ok<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
 > = described(
     Endpoint::delete(
@@ -1307,11 +1275,9 @@ pub const CANCEL_DEVICE_ACTION: Endpoint<
     "The cancelled action.",
 );
 
-/// `DELETE /tenants/{tenant}/devices/{device}`.
-pub const DELETE_DEVICE: Endpoint<
+#[doc = "Remove a device"]
+pub const DELETE_DEVICE: NoContentRoute<
     Input<DevicePath>,
-    response::NoContent<()>,
-    (),
     With<Devices, (TenantScope<DevicesManage>,)>,
 > = described(
     Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device"),
@@ -1320,11 +1286,10 @@ pub const DELETE_DEVICE: Endpoint<
     "The device was removed.",
 );
 
-/// `POST /tenants/{tenant}/enrollments`.
-pub const CREATE_ENROLLMENT: Endpoint<
+#[doc = "Create an enrollment token or link"]
+pub const CREATE_ENROLLMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateEnrollmentRequest>>,
-    response::Created<EnrollmentCreated>,
-    (),
+    EnrollmentCreated,
     With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
 > = described(
     Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments"),
@@ -1339,8 +1304,8 @@ pub const CREATE_ENROLLMENT: Endpoint<
 
 public_group!(OAuth, "OAuth", ());
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Parameters of an OAuth authorization request.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct OAuthAuthorizeQuery {
     /// Must be `code`.
     pub response_type: Option<String>,
@@ -1362,40 +1327,34 @@ pub struct OAuthAuthorizeQuery {
     pub prompt: Option<String>,
 }
 
-pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
-    Input,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::get(
-        "getOAuthAuthorizationServerMetadata",
-        "/.well-known/oauth-authorization-server",
-    ),
-    "Get authorization server metadata",
-    "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
-    "The authorization server metadata.",
-);
+#[doc = "Get authorization server metadata"]
+pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::get(
+            "getOAuthAuthorizationServerMetadata",
+            "/.well-known/oauth-authorization-server",
+        ),
+        "Get authorization server metadata",
+        "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
+        "The authorization server metadata.",
+    );
 
-pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
-    Input,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::get(
-        "getOAuthProtectedResourceMetadata",
-        "/.well-known/oauth-protected-resource",
-    ),
-    "Get protected resource metadata",
-    "Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server.",
-    "The protected resource metadata.",
-);
+#[doc = "Get protected resource metadata"]
+pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::get(
+            "getOAuthProtectedResourceMetadata",
+            "/.well-known/oauth-protected-resource",
+        ),
+        "Get protected resource metadata",
+        "Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server.",
+        "The protected resource metadata.",
+    );
 
-pub const GET_OAUTH_AUTHORIZE: Endpoint<
+#[doc = "Start authorization"]
+pub const GET_OAUTH_AUTHORIZE: OkRoute<
     Input<(), OAuthAuthorizeQuery>,
-    response::Ok<Body>,
-    (),
+    Body,
     With<OAuth, (Public,)>,
 > = described(
     Endpoint::get("oauthAuthorize", "/oauth/authorize"),
@@ -1404,34 +1363,28 @@ pub const GET_OAUTH_AUTHORIZE: Endpoint<
     "The sign-in or consent screen, or a redirect.",
 );
 
-pub const POST_OAUTH_TOKEN: Endpoint<
-    Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::post("oauthToken", "/oauth/token"),
-    "Get tokens",
-    "Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749.",
-    "The issued tokens.",
-);
+#[doc = "Get tokens"]
+pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthToken", "/oauth/token"),
+        "Get tokens",
+        "Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749.",
+        "The issued tokens.",
+    );
 
-pub const POST_OAUTH_REVOKE: Endpoint<
-    Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::post("oauthRevoke", "/oauth/revoke"),
-    "Revoke a token",
-    "Revokes an access or refresh token, as defined by RFC 7009.",
-    "The token was revoked, or was not valid.",
-);
+#[doc = "Revoke a token"]
+pub const POST_OAUTH_REVOKE: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthRevoke", "/oauth/revoke"),
+        "Revoke a token",
+        "Revokes an access or refresh token, as defined by RFC 7009.",
+        "The token was revoked, or was not valid.",
+    );
 
-pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
+#[doc = "Start device authorization"]
+pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
     Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
+    Body,
     With<OAuth, (Public,)>,
 > = described(
     Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
@@ -1440,17 +1393,14 @@ pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
     "The device code, user code and verification URL.",
 );
 
-pub const POST_OAUTH_REGISTER: Endpoint<
-    Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::post("oauthRegister", "/oauth/register"),
-    "Register a client",
-    "Registers a public OAuth client using dynamic client registration, as defined by RFC 7591.",
-    "The registered client.",
-);
+#[doc = "Register a client"]
+pub const POST_OAUTH_REGISTER: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthRegister", "/oauth/register"),
+        "Register a client",
+        "Registers a public OAuth client using dynamic client registration, as defined by RFC 7591.",
+        "The registered client.",
+    );
 
 // ---------------------------------------------------------------------------
 // Authorization-server UI API (cookie session)
@@ -1458,8 +1408,8 @@ pub const POST_OAUTH_REGISTER: Endpoint<
 
 public_group!(AuthUi, "Sign-in", ());
 
-/// The browser's sign-in session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The browser's sign-in session.
 pub struct BrowserSessionInfo {
     /// The signed-in account. Absent when signed out.
     pub account: Option<Account>,
@@ -1469,8 +1419,8 @@ pub struct BrowserSessionInfo {
     pub csrf_token: String,
 }
 
-/// A sign-in code to verify.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A sign-in code to verify.
 pub struct EmailVerifyRequest {
     /// The `login_id` returned when the code was sent.
     pub login_id: LoginId,
@@ -1478,8 +1428,8 @@ pub struct EmailVerifyRequest {
     pub code: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// What a passkey ceremony is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum PasskeyMode {
     /// Sign in with an existing passkey.
@@ -1488,8 +1438,8 @@ pub enum PasskeyMode {
     Register,
 }
 
-/// Request to start a passkey ceremony.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to start a passkey ceremony.
 pub struct PasskeyOptionsRequest {
     /// Whether to sign in or add a passkey.
     pub mode: PasskeyMode,
@@ -1497,15 +1447,15 @@ pub struct PasskeyOptionsRequest {
     pub email: Option<Email>,
 }
 
-/// Path addressing one authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one authorization request.
 pub struct AuthRequestPath {
     /// The authorization request's identifier.
     pub id: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// Whether to approve or deny a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthDecision {
     /// Approve the request.
@@ -1514,15 +1464,15 @@ pub enum AuthDecision {
     Deny,
 }
 
-/// A decision on an authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A decision on an authorization request.
 pub struct AuthRequestDecision {
     /// Whether to approve or deny the request.
     pub decision: AuthDecision,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The kind of authorization request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthRequestKind {
     /// A browser authorization request.
@@ -1531,8 +1481,8 @@ pub enum AuthRequestKind {
     Device,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// The outcome of a decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DecisionStatus {
     /// The request was approved.
@@ -1541,8 +1491,8 @@ pub enum DecisionStatus {
     Denied,
 }
 
-/// An OAuth scope and what it allows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// An OAuth scope and what it allows.
 pub struct ScopeInfo {
     /// The scope's name, such as `tenants:read`.
     pub name: String,
@@ -1550,8 +1500,8 @@ pub struct ScopeInfo {
     pub description: String,
 }
 
-/// What the consent screen shows for a pending authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// What the consent screen shows for a pending authorization request.
 pub struct AuthRequestContext {
     /// The authorization request's identifier.
     pub id: String,
@@ -1579,8 +1529,8 @@ pub struct AuthRequestContext {
     pub signed_in: Option<Account>,
 }
 
-/// The result of deciding an authorization request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The result of deciding an authorization request.
 pub struct AuthRequestDecisionResponse {
     /// Where to send the browser next. Absent for device authorization requests.
     pub redirect_to: Option<String>,
@@ -1588,25 +1538,26 @@ pub struct AuthRequestDecisionResponse {
     pub status: DecisionStatus,
 }
 
-pub const GET_AUTH_UI_SESSION: Endpoint<Input, response::Ok<BrowserSessionInfo>, (), AuthUi> =
-    described(
-        Endpoint::get("getAuthUiSession", "/auth/session"),
-        "Get the browser session",
-        "Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens.",
-        "The browser session.",
-    );
+#[doc = "Get the browser session"]
+pub const GET_AUTH_UI_SESSION: OkRoute<Input, BrowserSessionInfo, AuthUi> = described(
+    Endpoint::get("getAuthUiSession", "/auth/session"),
+    "Get the browser session",
+    "Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens.",
+    "The browser session.",
+);
 
-pub const DELETE_AUTH_UI_SESSION: Endpoint<Input, response::NoContent<()>, (), AuthUi> = described(
+#[doc = "Sign out"]
+pub const DELETE_AUTH_UI_SESSION: NoContentRoute<Input, AuthUi> = described(
     Endpoint::delete("deleteAuthUiSession", "/auth/session"),
     "Sign out",
     "Ends the browser's sign-in session.",
     "The session has ended.",
 );
 
-pub const START_AUTH_UI_EMAIL: Endpoint<
+#[doc = "Send a sign-in code"]
+pub const START_AUTH_UI_EMAIL: AcceptedRoute<
     Input<(), (), (), Json<StartLoginRequest>>,
-    response::Accepted<StartLoginResponse>,
-    (),
+    StartLoginResponse,
     AuthUi,
 > = described(
     Endpoint::post("startAuthUiEmail", "/auth/email/start"),
@@ -1615,10 +1566,10 @@ pub const START_AUTH_UI_EMAIL: Endpoint<
     "The code was sent if the address has an account.",
 );
 
-pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
+#[doc = "Verify a sign-in code"]
+pub const VERIFY_AUTH_UI_EMAIL: OkRoute<
     Input<(), (), (), Json<EmailVerifyRequest>>,
-    response::Ok<BrowserSessionInfo>,
-    (),
+    BrowserSessionInfo,
     AuthUi,
 > = described(
     Endpoint::post("verifyAuthUiEmail", "/auth/email/verify"),
@@ -1627,10 +1578,10 @@ pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
     "The new browser session.",
 );
 
-pub const PASSKEY_UI_OPTIONS: Endpoint<
+#[doc = "Start passkey sign-in or registration"]
+pub const PASSKEY_UI_OPTIONS: OkRoute<
     Input<(), (), (), Json<PasskeyOptionsRequest>>,
-    response::Ok<Body>,
-    (),
+    Body,
     AuthUi,
 > = described(
     Endpoint::post("passkeyUiOptions", "/auth/passkey/options"),
@@ -1639,30 +1590,27 @@ pub const PASSKEY_UI_OPTIONS: Endpoint<
     "WebAuthn options to pass to the browser.",
 );
 
-pub const PASSKEY_UI_VERIFY: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), AuthUi> =
-    described(
-        Endpoint::post("passkeyUiVerify", "/auth/passkey/verify"),
-        "Finish passkey sign-in or registration",
-        "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
-        "The result of the ceremony.",
-    );
-
-pub const GET_AUTH_UI_REQUEST: Endpoint<
-    Input<AuthRequestPath>,
-    response::Ok<AuthRequestContext>,
-    (),
-    AuthUi,
-> = described(
-    Endpoint::get("getAuthUiRequest", "/auth/requests/:id"),
-    "Get an authorization request",
-    "Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account.",
-    "The authorization request.",
+#[doc = "Finish passkey sign-in or registration"]
+pub const PASSKEY_UI_VERIFY: OkRoute<Input<(), (), (), Body>, Body, AuthUi> = described(
+    Endpoint::post("passkeyUiVerify", "/auth/passkey/verify"),
+    "Finish passkey sign-in or registration",
+    "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
+    "The result of the ceremony.",
 );
 
-pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
+#[doc = "Get an authorization request"]
+pub const GET_AUTH_UI_REQUEST: OkRoute<Input<AuthRequestPath>, AuthRequestContext, AuthUi> =
+    described(
+        Endpoint::get("getAuthUiRequest", "/auth/requests/:id"),
+        "Get an authorization request",
+        "Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account.",
+        "The authorization request.",
+    );
+
+#[doc = "Decide an authorization request"]
+pub const DECIDE_AUTH_UI_REQUEST: OkRoute<
     Input<AuthRequestPath, (), (), Json<AuthRequestDecision>>,
-    response::Ok<AuthRequestDecisionResponse>,
-    (),
+    AuthRequestDecisionResponse,
     AuthUi,
 > = described(
     Endpoint::post("decideAuthUiRequest", "/auth/requests/:id"),
@@ -1679,15 +1627,15 @@ pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
 // API access policy because the screen authenticates with a browser session.
 public_group!(Enroll, "Enrollment", ());
 
-/// Path addressing one enrollment session.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one enrollment session.
 pub struct EnrollmentSessionPath {
     /// The enrollment session's identifier.
     pub session: String,
 }
 
-/// What the enrollment approval screen shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// What the enrollment approval screen shows.
 pub struct EnrollmentContext {
     /// The tenant the device is enrolling into.
     pub tenant_id: TenantId,
@@ -1707,15 +1655,15 @@ pub struct EnrollmentContext {
     pub assigned_user_email: Option<Email>,
 }
 
-/// The user to assign a device to.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The user to assign a device to.
 pub struct AssignedUserInput {
     /// The user's email address.
     pub email: Email,
 }
 
-/// A decision on a device enrollment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A decision on a device enrollment.
 pub struct EnrollmentDecision {
     /// Whether to approve or deny the enrollment.
     pub decision: AuthDecision,
@@ -1724,8 +1672,8 @@ pub struct EnrollmentDecision {
     pub assigned_user: Option<AssignedUserInput>,
 }
 
-/// The result of deciding a device enrollment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The result of deciding a device enrollment.
 pub struct EnrollmentDecisionResponse {
     /// Where to send the browser next.
     pub redirect_to: String,
@@ -1733,22 +1681,19 @@ pub struct EnrollmentDecisionResponse {
     pub status: DecisionStatus,
 }
 
-pub const GET_ENROLL_CONTEXT: Endpoint<
-    Input<EnrollmentSessionPath>,
-    response::Ok<EnrollmentContext>,
-    (),
-    Enroll,
-> = described(
-    Endpoint::get("getEnrollContext", "/enroll/:session/context"),
-    "Get an enrollment session",
-    "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
-    "The enrollment session.",
-);
+#[doc = "Get an enrollment session"]
+pub const GET_ENROLL_CONTEXT: OkRoute<Input<EnrollmentSessionPath>, EnrollmentContext, Enroll> =
+    described(
+        Endpoint::get("getEnrollContext", "/enroll/:session/context"),
+        "Get an enrollment session",
+        "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
+        "The enrollment session.",
+    );
 
-pub const DECIDE_ENROLL: Endpoint<
+#[doc = "Decide an enrollment"]
+pub const DECIDE_ENROLL: OkRoute<
     Input<EnrollmentSessionPath, (), (), Json<EnrollmentDecision>>,
-    response::Ok<EnrollmentDecisionResponse>,
-    (),
+    EnrollmentDecisionResponse,
     Enroll,
 > = described(
     Endpoint::post("decideEnroll", "/enroll/:session"),
@@ -1763,15 +1708,15 @@ pub const DECIDE_ENROLL: Endpoint<
 
 public_group!(Sso, "SSO", ());
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Filter for finding SSO providers.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoProvidersQuery {
     /// Only return providers that accept this email address.
     pub email: Option<String>,
 }
 
-/// An identity provider that can sign people in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// An identity provider that can sign people in.
 pub struct SsoProviderInfo {
     /// Server-wide key for the provider, used in SSO URLs.
     pub key: String,
@@ -1787,22 +1732,22 @@ pub struct SsoProviderInfo {
     pub tenant_name: Option<String>,
 }
 
-/// SSO providers that can sign people in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// SSO providers that can sign people in.
 pub struct SsoProvidersResponse {
     /// The providers.
     pub providers: Vec<SsoProviderInfo>,
 }
 
-/// Path addressing one SSO provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Path addressing one SSO provider.
 pub struct SsoProviderPath {
     /// The provider's `key`.
     pub provider: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// Where to go after SSO sign-in.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoStartQuery {
     /// Path on this server to return to after signing in. Defaults to `/`.
     pub next: Option<String>,
@@ -1810,8 +1755,8 @@ pub struct SsoStartQuery {
     pub enrollment: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 /// The OpenID Connect authorization response.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SsoCallbackQuery {
     /// Authorization code from the identity provider.
     pub code: Option<String>,
@@ -1823,53 +1768,39 @@ pub struct SsoCallbackQuery {
     pub error_description: Option<String>,
 }
 
-pub const GET_SSO_PROVIDERS: Endpoint<
-    Input<(), SsoProvidersQuery>,
-    response::Ok<SsoProvidersResponse>,
-    (),
-    Sso,
-> = described(
-    Endpoint::get("getSsoProviders", "/auth/sso/providers"),
-    "List SSO providers",
-    "Lists the identity providers that can sign in the given email address, based on each provider's allowed domains.",
-    "The matching providers.",
-);
+#[doc = "List SSO providers"]
+pub const GET_SSO_PROVIDERS: OkRoute<Input<(), SsoProvidersQuery>, SsoProvidersResponse, Sso> =
+    described(
+        Endpoint::get("getSsoProviders", "/auth/sso/providers"),
+        "List SSO providers",
+        "Lists the identity providers that can sign in the given email address, based on each provider's allowed domains.",
+        "The matching providers.",
+    );
 
-pub const GET_SSO_START: Endpoint<
-    Input<SsoProviderPath, SsoStartQuery>,
-    response::Ok<Body>,
-    (),
-    Sso,
-> = described(
+#[doc = "Start SSO sign-in"]
+pub const GET_SSO_START: OkRoute<Input<SsoProviderPath, SsoStartQuery>, Body, Sso> = described(
     Endpoint::get("getSsoStart", "/auth/sso/:provider/start"),
     "Start SSO sign-in",
     "Redirects the browser to the identity provider to sign in.",
     "A redirect to the identity provider.",
 );
 
-pub const POST_SSO_ACS: Endpoint<
-    Input<SsoProviderPath, (), (), Body>,
-    response::Ok<Body>,
-    (),
-    Sso,
-> = described(
+#[doc = "Receive a SAML response"]
+pub const POST_SSO_ACS: OkRoute<Input<SsoProviderPath, (), (), Body>, Body, Sso> = described(
     Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs"),
     "Receive a SAML response",
     "SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards.",
     "A redirect after signing in.",
 );
 
-pub const GET_SSO_CALLBACK: Endpoint<
-    Input<SsoProviderPath, SsoCallbackQuery>,
-    response::Ok<Body>,
-    (),
-    Sso,
-> = described(
-    Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback"),
-    "Receive an OpenID Connect response",
-    "OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards.",
-    "A redirect after signing in.",
-);
+#[doc = "Receive an OpenID Connect response"]
+pub const GET_SSO_CALLBACK: OkRoute<Input<SsoProviderPath, SsoCallbackQuery>, Body, Sso> =
+    described(
+        Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback"),
+        "Receive an OpenID Connect response",
+        "OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards.",
+        "A redirect after signing in.",
+    );
 
 // ---------------------------------------------------------------------------
 // Apple device management admin DTOs and endpoints
@@ -1877,15 +1808,15 @@ pub const GET_SSO_CALLBACK: Endpoint<
 
 public_group!(Apple, "Apple", V1);
 
-/// Request to start an Apple APNs CSR signing request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to start an Apple APNs CSR signing request.
 pub struct StartAppleApnsRequest {
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
 }
 
-/// A newly started APNs signing request.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A newly started APNs signing request.
 pub struct StartAppleApnsResponse {
     /// Identifier of the signing request, shown with the pending request in the APNs status.
     pub id: String,
@@ -1895,8 +1826,8 @@ pub struct StartAppleApnsResponse {
     pub csr_fingerprint: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Copy, PartialEq, Eq)]
 /// Where an Apple APNs signing request is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AppleApnsRequestState {
     /// Waiting for email verification and approval on the signing service.
@@ -1911,33 +1842,10 @@ pub enum AppleApnsRequestState {
     Imported,
 }
 
-impl AppleApnsRequestState {
-    /// The wire name of the state.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Signed => "signed",
-            Self::Expired => "expired",
-            Self::Denied => "denied",
-            Self::Imported => "imported",
-        }
-    }
+string_enum!(AppleApnsRequestState { Pending => "pending", Signed => "signed", Expired => "expired", Denied => "denied", Imported => "imported" });
 
-    /// Parse a wire state name.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "pending" => Some(Self::Pending),
-            "signed" => Some(Self::Signed),
-            "expired" => Some(Self::Expired),
-            "denied" => Some(Self::Denied),
-            "imported" => Some(Self::Imported),
-            _ => None,
-        }
-    }
-}
-
-/// Request to import an Apple APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// Request to import an Apple APNs certificate.
 pub struct ImportAppleApnsRequest {
     /// The certificate in PEM format.
     pub certificate: String,
@@ -1954,8 +1862,8 @@ pub struct ImportAppleApnsRequest {
     pub force: bool,
 }
 
-/// An imported APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// An imported APNs certificate.
 pub struct AppleApnsCertificateSummary {
     /// APNs topic encoded in the certificate, starting with `com.apple.mgmt.`.
     pub topic: String,
@@ -1973,8 +1881,8 @@ pub struct AppleApnsCertificateSummary {
     pub imported_at: Timestamp,
 }
 
-/// A pending APNs signing request shown in status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A pending APNs signing request shown in status.
 pub struct AppleApnsPending {
     /// Identifier of the signing request.
     pub id: String,
@@ -1994,8 +1902,8 @@ pub struct AppleApnsPending {
     pub error: Option<String>,
 }
 
-/// A tenant's Apple APNs status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// A tenant's Apple APNs status.
 pub struct AppleApnsStatus {
     /// The certificate the server pushes with: the most recently imported one.
     pub active: Option<AppleApnsCertificateSummary>,
@@ -2008,11 +1916,10 @@ pub struct AppleApnsStatus {
     pub warnings: Vec<String>,
 }
 
-/// `POST /tenants/{tenant}/apple/apns/requests`.
-pub const START_APPLE_APNS_REQUEST: Endpoint<
+#[doc = "Start an Apple APNs signing request"]
+pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
-    response::Created<StartAppleApnsResponse>,
-    (),
+    StartAppleApnsResponse,
     With<Apple, (TenantScope<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
@@ -2024,11 +1931,10 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
     "The signing request.",
 );
 
-/// `POST /tenants/{tenant}/apple/apns/import`.
-pub const IMPORT_APPLE_APNS: Endpoint<
+#[doc = "Import an Apple APNs certificate"]
+pub const IMPORT_APPLE_APNS: OkRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
-    response::Ok<AppleApnsCertificateSummary>,
-    (),
+    AppleApnsCertificateSummary,
     With<Apple, (TenantScope<ApnsWrite>,)>,
 > = described(
     Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import"),
@@ -2037,11 +1943,10 @@ pub const IMPORT_APPLE_APNS: Endpoint<
     "The imported certificate.",
 );
 
-/// `GET /tenants/{tenant}/apple/apns`.
-pub const GET_APPLE_APNS: Endpoint<
+#[doc = "Get Apple APNs status"]
+pub const GET_APPLE_APNS: OkRoute<
     Input<TenantPath>,
-    response::Ok<AppleApnsStatus>,
-    (),
+    AppleApnsStatus,
     With<Apple, (TenantScope<ApnsRead>,)>,
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),

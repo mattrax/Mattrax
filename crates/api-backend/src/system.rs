@@ -3,11 +3,10 @@
 use std::sync::Arc;
 
 use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
-use ruse::{Errors, Group, Handled, Responses};
+use ruse::{Errors, Group, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::PublicLayer;
-use crate::http_util::with_state;
+use crate::http_util::public_route;
 use crate::state::ApiState;
 
 /// The System tag and everything mounted under it.
@@ -17,39 +16,34 @@ pub fn system(state: Arc<ApiState>) -> Group<System> {
         .with(health(state))
 }
 
-fn health(state: Arc<ApiState>) -> Handled<System> {
-    GET_HEALTH.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, _request| {
-            let version = Version::parse(mattrax_version::version!()).unwrap_or_default();
-            let mut errors = Vec::new();
-            let storage_status = match state.storage.health().await {
-                Ok(()) => HealthStatus::Ok,
-                Err(error) => {
-                    errors.push(format!("storage: {error}"));
-                    HealthStatus::Unavailable
-                }
-            };
-            let depot_status = match state.depot.health().await {
-                Ok(()) => HealthStatus::Ok,
-                Err(error) => {
-                    errors.push(format!("depot: {error}"));
-                    HealthStatus::Unavailable
-                }
-            };
-            let health = Health {
-                version,
-                storage: storage_status,
-                depot: depot_status,
-                registration: state.registration,
-                login: state.login_mode(),
-                error: (!errors.is_empty()).then(|| errors.join("; ")),
-            };
-            if health.error.is_some() {
-                Err(Errors::new(HealthUnavailable(health)))
-            } else {
-                Ok(Responses::new(health))
-            }
-        }),
-    )
-}
+public_route!(health => GET_HEALTH, System, |state, _request| {
+    let version = Version::parse(mattrax_version::version!()).unwrap_or_default();
+    let mut errors = Vec::new();
+    let storage_status = match state.storage.health().await {
+        Ok(()) => HealthStatus::Ok,
+        Err(error) => {
+            errors.push(format!("storage: {error}"));
+            HealthStatus::Unavailable
+        }
+    };
+    let depot_status = match state.depot.health().await {
+        Ok(()) => HealthStatus::Ok,
+        Err(error) => {
+            errors.push(format!("depot: {error}"));
+            HealthStatus::Unavailable
+        }
+    };
+    let health = Health {
+        version,
+        storage: storage_status,
+        depot: depot_status,
+        registration: state.registration,
+        login: state.login_mode(),
+        error: (!errors.is_empty()).then(|| errors.join("; ")),
+    };
+    if health.error.is_some() {
+        Err(Errors::new(HealthUnavailable(health)))
+    } else {
+        Ok(Responses::new(health))
+    }
+});

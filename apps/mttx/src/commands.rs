@@ -1,8 +1,12 @@
-use crate::error::{Error, Usage, not_implemented};
+use crate::error::not_implemented;
+pub use crate::error::{Error, Reported, Result, Usage};
+pub use crate::prompt;
+pub use crate::signin;
 use lexopt::prelude::*;
-use mttx_client::Client;
-use mttx_client::config as config_file;
-use mttx_domain::TenantId;
+pub use mttx_client::Client;
+pub use mttx_client::config as config_file;
+pub use mttx_client::{CLOUD_URL, Credentials};
+pub use mttx_domain::TenantId;
 mod apple;
 mod auth;
 mod deployment;
@@ -22,8 +26,43 @@ pub struct Action {
     pub usage: &'static str,
     pub run: ActionFn,
 }
-pub type ActionFn = fn(&mut lexopt::Parser, &'static Action) -> Result<(), Error>;
-pub type RunFn = fn(&mut lexopt::Parser) -> Result<(), Error>;
+macro_rules! actions {
+    ($($name:ident = ($n:expr, $a:expr, $u:expr, $r:expr)),* $(,)?) => {
+        $(const $name: Action = $crate::commands::action($n, $a, $u, $r);)*
+    };
+}
+pub(crate) use actions;
+pub type ActionFn = fn(Cli<'_>) -> Result<()>;
+pub struct Cli<'a> {
+    pub parser: &'a mut lexopt::Parser,
+    pub action: &'static Action,
+}
+impl Cli<'_> {
+    pub fn args<T: Default>(
+        &mut self,
+        options: &[OptionSpec<T>],
+        positional: Option<fn(&mut T, String) -> Result<()>>,
+    ) -> Result<Option<T>> {
+        parse_args(self.parser, self.action, options, positional)
+    }
+    pub fn no_args(&mut self) -> Result<bool> {
+        no_args(self.parser, self.action)
+    }
+    pub fn positionals(
+        &mut self,
+        max: usize,
+        missing: Option<&str>,
+    ) -> Result<Option<Vec<String>>> {
+        positionals(self.parser, self.action, max, missing)
+    }
+    pub fn one_positional(&mut self, missing: &str) -> Result<Option<String>> {
+        one_positional(self.parser, self.action, missing)
+    }
+    pub fn stub(self, label: &'static str) -> Result<()> {
+        stub(self.parser, self.action, label)
+    }
+}
+pub type RunFn = fn(&mut lexopt::Parser) -> Result<()>;
 pub struct Command {
     pub name: &'static str,
     pub about: &'static str,
@@ -63,55 +102,120 @@ pub const fn command_run(name: &'static str, about: &'static str, run: RunFn) ->
         run: Some(run),
     }
 }
-pub fn runtime() -> Result<tokio::runtime::Runtime, Error> {
+pub fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("could not start async runtime: {error}").into())
 }
-pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+pub fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     runtime()?.block_on(future)
 }
-pub fn with_tenant<T>(
-    run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T, Error>,
-) -> Result<T, Error> {
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    block_on(async {
-        let mut client = Client::new(&server)?;
-        run(&mut client, &tenant).await
-    })
-}
-pub fn with_metadata<T>(
-    run: impl AsyncFnOnce(&mut Client, &config_file::Metadata) -> Result<T, Error>,
-) -> Result<T, Error> {
+pub fn with_client<T>(
+    run: impl AsyncFnOnce(&mut Client, &config_file::Metadata) -> Result<T>,
+) -> Result<T> {
     let metadata = config_file::load_metadata()?;
     block_on(async {
         let mut client = Client::new(&metadata.server_url())?;
         run(&mut client, &metadata).await
     })
 }
-pub type Setter<T> = fn(&mut T, String) -> Result<(), Error>;
-pub fn parse<T: Default>(
+pub fn with_tenant<T>(run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T>) -> Result<T> {
+    with_client(async |client, metadata| {
+        let tenant = metadata.tenant_id()?;
+        run(client, &tenant).await
+    })
+}
+pub fn resolve_config(path: &std::path::Path) -> Result<mttx_config::Resolved> {
+    mttx_config::resolve(path).map_err(|diagnostics| Reported(diagnostics.render()).into())
+}
+pub fn print_config_warnings(resolved: &mttx_config::Resolved) {
+    if !resolved.warnings.is_empty() {
+        eprintln!(
+            "{}",
+            mttx_config::Diagnostics::from_parts(
+                resolved.warnings.clone(),
+                resolved.sources.clone()
+            )
+            .render()
+        );
+    }
+}
+pub fn server_url(resolved: &mttx_config::Resolved) -> String {
+    let tenant = &resolved.config.tenant;
+    tenant
+        .server
+        .clone()
+        .unwrap_or_else(|| CLOUD_URL.to_owned())
+}
+pub fn with_metadata<T>(
+    run: impl AsyncFnOnce(&mut Client, &config_file::Metadata) -> Result<T>,
+) -> Result<T> {
+    with_client(run)
+}
+pub struct OptionSpec<T> {
+    short: Option<char>,
+    long: &'static str,
+    apply: Apply<T>,
+}
+enum Apply<T> {
+    Flag(fn(&mut T)),
+    Value(fn(&mut T, String) -> Result<()>),
+}
+pub fn flag<T>(short: Option<char>, long: &'static str, set: fn(&mut T)) -> OptionSpec<T> {
+    OptionSpec {
+        short,
+        long,
+        apply: Apply::Flag(set),
+    }
+}
+pub fn option<T>(
+    short: Option<char>,
+    long: &'static str,
+    set: fn(&mut T, String) -> Result<()>,
+) -> OptionSpec<T> {
+    OptionSpec {
+        short,
+        long,
+        apply: Apply::Value(set),
+    }
+}
+pub fn parse_args<T: Default>(
     parser: &mut lexopt::Parser,
     action: &'static Action,
-    mut visit: impl FnMut(&mut T, lexopt::Arg<'_>) -> Result<Option<Setter<T>>, Error>,
-) -> Result<Option<T>, Error> {
+    options: &[OptionSpec<T>],
+    positional: Option<fn(&mut T, String) -> Result<()>>,
+) -> Result<Option<T>> {
     let mut state = T::default();
     while let Some(arg) = parser.next()? {
         if matches!(arg, Short('h') | Long("help")) {
             print_action_help(action);
             return Ok(None);
         }
-        if let Some(setter) = visit(&mut state, arg)? {
-            let value = parser.value()?.string()?;
-            setter(&mut state, value)?;
+        match arg {
+            Value(value) => match positional {
+                Some(set) => set(&mut state, value.string()?)?,
+                None => return Err(Usage::unexpected(Value(value)).into()),
+            },
+            arg => {
+                let spec = options.iter().find(|spec| match arg {
+                    Short(short) => spec.short == Some(short),
+                    Long(long) => spec.long == long,
+                    Value(_) => false,
+                });
+                let Some(spec) = spec else {
+                    return Err(Usage::unexpected(arg).into());
+                };
+                match spec.apply {
+                    Apply::Flag(set) => set(&mut state),
+                    Apply::Value(set) => set(&mut state, parser.value()?.string()?)?,
+                }
+            }
         }
     }
     Ok(Some(state))
 }
-pub fn no_args(parser: &mut lexopt::Parser, action: &'static Action) -> Result<bool, Error> {
+pub fn no_args(parser: &mut lexopt::Parser, action: &'static Action) -> Result<bool> {
     match parser.next()? {
         Some(Short('h') | Long("help")) => {
             print_action_help(action);
@@ -126,7 +230,7 @@ pub fn positionals(
     action: &'static Action,
     max: usize,
     missing: Option<&str>,
-) -> Result<Option<Vec<String>>, Error> {
+) -> Result<Option<Vec<String>>> {
     let mut values = Vec::new();
     while let Some(arg) = parser.next()? {
         match arg {
@@ -143,8 +247,10 @@ pub fn positionals(
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    if values.is_empty() && missing.is_some() {
-        return Err(Usage::new(missing.unwrap()).into());
+    if values.is_empty()
+        && let Some(missing) = missing
+    {
+        return Err(Usage::new(missing).into());
     }
     Ok(Some(values))
 }
@@ -152,15 +258,15 @@ pub fn one_positional(
     parser: &mut lexopt::Parser,
     action: &'static Action,
     missing: &str,
-) -> Result<Option<String>, Error> {
-    Ok(positionals(parser, action, 1, Some(missing))?.map(|mut values| values.pop().unwrap()))
+) -> Result<Option<String>> {
+    Ok(positionals(parser, action, 1, Some(missing))?.and_then(|mut values| values.pop()))
 }
-pub fn parse_u32(value: &str, name: &str) -> Result<u32, Error> {
+pub fn parse_u32(value: &str, name: &str) -> Result<u32> {
     value
         .parse::<u32>()
         .map_err(|error| Usage::new(format!("invalid {name}: {error}")).into())
 }
-pub fn parse_tenant(value: &str) -> Result<TenantId, Error> {
+pub fn parse_tenant(value: &str) -> Result<TenantId> {
     TenantId::parse(value).map_err(|error| error.to_string().into())
 }
 const COMMANDS: &[Command] = &[
@@ -187,7 +293,7 @@ pub fn command_names() -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-pub fn run(command: &'static Command, parser: &mut lexopt::Parser) -> Result<(), Error> {
+pub fn run(command: &'static Command, parser: &mut lexopt::Parser) -> Result<()> {
     if let Some(run) = command.run {
         return run(parser);
     }
@@ -210,7 +316,7 @@ pub fn run(command: &'static Command, parser: &mut lexopt::Parser) -> Result<(),
                 ))
                 .into());
             };
-            (action.run)(parser, action)
+            (action.run)(Cli { parser, action })
         }
         Some(arg) => Err(Usage::unexpected(arg).into()),
         None => Err(Usage::new(format!(
@@ -225,7 +331,7 @@ pub fn stub(
     parser: &mut lexopt::Parser,
     action: &'static Action,
     label: &'static str,
-) -> Result<(), Error> {
+) -> Result<()> {
     match parser.next()? {
         Some(Short('h') | Long("help")) => {
             print_action_help(action);

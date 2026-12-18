@@ -31,9 +31,7 @@ impl EmailSender for WorkerEmailSender {
     ) -> Result<(), String> {
         let subject = format!("Your Mattrax verification code for {tenant_name}");
         let body = format!(
-            "Your verification code for {tenant_name} is: {code}\n\n\
-             Open this link to approve the Apple Push certificate request:\n{verification_url}\n\n\
-             The code expires in 10 minutes. If you did not request this, ignore this email.\n"
+            "Your verification code for {tenant_name} is: {code}\n\nOpen this link to approve the Apple Push certificate request:\n{verification_url}\n\nThe code expires in 10 minutes. If you did not request this, ignore this email.\n"
         );
         let builder = SendEmailBuilder::new(&self.from, to, &subject);
         builder.set_text(&body);
@@ -95,14 +93,13 @@ pub struct WorkerVendorSigner {
 }
 impl WorkerVendorSigner {
     pub fn from_env(env: &Env) -> Result<Self, String> {
-        let cert = env
-            .secret("APPLE_VENDOR_CERT")
-            .map_err(|_| "APPLE_VENDOR_CERT is not configured".to_string())?
-            .to_string();
-        let key = env
-            .secret("APPLE_VENDOR_KEY")
-            .map_err(|_| "APPLE_VENDOR_KEY is not configured".to_string())?
-            .to_string();
+        let secret = |name: &str| {
+            env.secret(name)
+                .map(|value| value.to_string())
+                .map_err(|_| format!("{name} is not configured"))
+        };
+        let cert = secret("APPLE_VENDOR_CERT")?;
+        let key = secret("APPLE_VENDOR_KEY")?;
         if cert.trim().is_empty() || key.trim().is_empty() {
             return Err("vendor certificate or key is empty".into());
         }

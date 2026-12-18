@@ -23,6 +23,11 @@ pub enum Error {
     Other(String),
     Config(Diagnostics),
 }
+impl Error {
+    pub(crate) fn other(message: impl Into<String>) -> Self {
+        Self::Other(message.into())
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

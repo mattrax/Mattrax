@@ -1,4 +1,5 @@
 use crate::{Error, Result};
+use der::asn1::ObjectIdentifier;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,21 +10,21 @@ pub(crate) enum DigestAlg {
     Sha512,
 }
 impl DigestAlg {
-    pub(crate) fn from_digest_oid(oids: &[u64]) -> Option<Self> {
-        match oids {
-            [1, 3, 14, 3, 2, 26] => Some(Self::Sha1),
-            [2, 16, 840, 1, 101, 3, 4, 2, 1] => Some(Self::Sha256),
-            [2, 16, 840, 1, 101, 3, 4, 2, 2] => Some(Self::Sha384),
-            [2, 16, 840, 1, 101, 3, 4, 2, 3] => Some(Self::Sha512),
+    pub(crate) fn from_digest_oid(oid: ObjectIdentifier) -> Option<Self> {
+        match oid.to_string().as_str() {
+            "1.3.14.3.2.26" => Some(Self::Sha1),
+            "2.16.840.1.101.3.4.2.1" => Some(Self::Sha256),
+            "2.16.840.1.101.3.4.2.2" => Some(Self::Sha384),
+            "2.16.840.1.101.3.4.2.3" => Some(Self::Sha512),
             _ => None,
         }
     }
-    pub(crate) fn from_signature_oid(oids: &[u64]) -> Option<Self> {
-        match oids {
-            [1, 2, 840, 113549, 1, 1, 5] => Some(Self::Sha1),
-            [1, 2, 840, 113549, 1, 1, 11] => Some(Self::Sha256),
-            [1, 2, 840, 113549, 1, 1, 12] => Some(Self::Sha384),
-            [1, 2, 840, 113549, 1, 1, 13] => Some(Self::Sha512),
+    pub(crate) fn from_signature_oid(oid: ObjectIdentifier) -> Option<Self> {
+        match oid.to_string().as_str() {
+            "1.2.840.113549.1.1.5" => Some(Self::Sha1),
+            "1.2.840.113549.1.1.11" => Some(Self::Sha256),
+            "1.2.840.113549.1.1.12" => Some(Self::Sha384),
+            "1.2.840.113549.1.1.13" => Some(Self::Sha512),
             _ => None,
         }
     }
@@ -53,17 +54,8 @@ impl DigestAlg {
 pub(crate) fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
-pub(crate) fn sha1(data: &[u8]) -> Vec<u8> {
-    Sha1::digest(data).to_vec()
-}
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[usize::from(byte >> 4)] as char);
-        out.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    out
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
     hex_lower(&sha256(data))

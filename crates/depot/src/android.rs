@@ -8,6 +8,8 @@ use android_dm_protocol::{
 use mttx_domain::{Email, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::string_enum;
+
 /// A hashed administrator one-time enrollment token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentTokenRecord {
@@ -65,37 +67,14 @@ pub struct NewEnrollmentSession {
     pub created_at: Timestamp,
 }
 
-/// Lifecycle state of an enrolled device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceState {
-    Enrolled,
-    Unenrolling,
-    Unenrolled,
-    UnenrollUnconfirmed,
-    Revoked,
-}
-
-impl DeviceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Enrolled => "enrolled",
-            Self::Unenrolling => "unenrolling",
-            Self::Unenrolled => "unenrolled",
-            Self::UnenrollUnconfirmed => "unenroll_unconfirmed",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "enrolled" => Some(Self::Enrolled),
-            "unenrolling" => Some(Self::Unenrolling),
-            "unenrolled" => Some(Self::Unenrolled),
-            "unenroll_unconfirmed" => Some(Self::UnenrollUnconfirmed),
-            "revoked" => Some(Self::Revoked),
-            _ => None,
-        }
+string_enum! {
+    /// Lifecycle state of an enrolled device.
+    pub enum DeviceState {
+        Enrolled => "enrolled",
+        Unenrolling => "unenrolling",
+        Unenrolled => "unenrolled",
+        UnenrollUnconfirmed => "unenroll_unconfirmed",
+        Revoked => "revoked",
     }
 }
 
@@ -139,37 +118,14 @@ pub struct DevicePage {
     pub next_cursor: Option<DeviceId>,
 }
 
-/// The kind of issued certificate record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CertificateKind {
-    Device,
-    PendingDevice,
-    Server,
-    Issuer,
-    Root,
-}
-
-impl CertificateKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Device => "device",
-            Self::PendingDevice => "pending_device",
-            Self::Server => "server",
-            Self::Issuer => "issuer",
-            Self::Root => "root",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "device" => Some(Self::Device),
-            "pending_device" => Some(Self::PendingDevice),
-            "server" => Some(Self::Server),
-            "issuer" => Some(Self::Issuer),
-            "root" => Some(Self::Root),
-            _ => None,
-        }
+string_enum! {
+    /// The kind of issued certificate record.
+    pub enum CertificateKind {
+        Device => "device",
+        PendingDevice => "pending_device",
+        Server => "server",
+        Issuer => "issuer",
+        Root => "root",
     }
 }
 

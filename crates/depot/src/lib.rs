@@ -43,6 +43,9 @@ pub use apple::{
     NewAppleScepChallenge, NewAppleUserChannel,
 };
 
+/// Result returned by depot operations.
+pub type DepotResult<T> = Result<T, Error>;
+
 /// A storage backend for Mattrax metadata.
 ///
 /// The trait is object-safe, so a backend can be shared as an `Arc<dyn Depot>`.
@@ -52,70 +55,68 @@ pub trait Depot: Send + Sync {
     fn kind(&self) -> &'static str;
 
     /// Check that the backend is reachable and usable.
-    async fn health(&self) -> Result<(), Error>;
+    async fn health(&self) -> DepotResult<()>;
 
     // Tenants
-    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error>;
+    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> DepotResult<TenantCreate>;
     /// Active tenants only unless `include_deleted` is set.
     async fn tenant_list_for(
         &self,
         email: &Email,
         include_deleted: bool,
-    ) -> Result<Vec<Tenant>, Error>;
+    ) -> DepotResult<Vec<Tenant>>;
     /// Active tenants only. A deleted tenant returns `None`, same as a missing
     /// or unauthorised one.
-    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> DepotResult<Option<Tenant>>;
     /// Active tenant by id, regardless of account membership.
-    async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    async fn tenant_get(&self, id: &TenantId) -> DepotResult<Option<Tenant>>;
     /// Every active tenant, for background PKI and maintenance workers.
-    async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
-        Err(unsupported("tenant list active"))
-    }
-    async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
-    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
+    async fn tenant_list_active(&self) -> DepotResult<Vec<Tenant>>;
+    async fn tenant_delete(&self, id: &TenantId, email: &Email) -> DepotResult<TenantDelete>;
+    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> DepotResult<TenantRestore>;
     /// Atomically claims due tenants so only one replica works on each.
-    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
+    async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> DepotResult<Vec<TenantId>>;
     /// Deletes every depot row for a claimed tenant in one transaction.
-    async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
+    async fn tenant_purge_finish(&self, id: &TenantId) -> DepotResult<bool>;
 
     // Auth
-    async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
-    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
-    async fn session_create(&self, session: NewSession) -> Result<(), Error>;
+    async fn login_create(&self, login: NewLogin) -> DepotResult<LoginId>;
+    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> DepotResult<LoginVerify>;
+    async fn session_create(&self, session: NewSession) -> DepotResult<()>;
     async fn session_refresh(
         &self,
         proof: RefreshProof,
         next: NextSessionTokens,
-    ) -> Result<SessionRefresh, Error>;
-    async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
-    async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
-    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
+    ) -> DepotResult<SessionRefresh>;
+    async fn session_revoke(&self, proof: RefreshProof) -> DepotResult<bool>;
+    async fn session_get(&self, id: &SessionId) -> DepotResult<Option<SessionRecord>>;
+    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> DepotResult<bool>;
     async fn access_token_session(
         &self,
         id: &TokenId,
         secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
+    ) -> DepotResult<Option<SessionRecord>>;
     async fn refresh_token_session(
         &self,
         id: &TokenId,
         secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
+    ) -> DepotResult<Option<SessionRecord>>;
 
     // OAuth
-    async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error>;
-    async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error>;
+    async fn oauth_request_create(&self, request: NewOAuthRequest) -> DepotResult<()>;
+    async fn oauth_request_get(&self, id: &str) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_find_by_user_code(
         &self,
         user_code: &str,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_find_by_code_hash(
         &self,
         hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_find_by_device_code_hash(
         &self,
         hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_approve(
         &self,
         id: &str,
@@ -124,42 +125,42 @@ pub trait Depot: Send + Sync {
         code_hash: Option<&[u8; 32]>,
         code_expires_at: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_deny(
         &self,
         id: &str,
         session_id: &SessionId,
         now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
     async fn oauth_request_consume(
         &self,
         id: &str,
         issued_session_id: &SessionId,
         now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error>;
-    async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error>;
-    async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error>;
-    async fn oauth_client_count(&self) -> Result<u64, Error>;
+    ) -> DepotResult<Option<OAuthRequestRecord>>;
+    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> DepotResult<()>;
+    async fn oauth_client_create(&self, client: NewOAuthClient) -> DepotResult<()>;
+    async fn oauth_client_get(&self, client_id: &str) -> DepotResult<Option<OAuthClientRecord>>;
+    async fn oauth_client_count(&self) -> DepotResult<u64>;
 
     // Passkeys
-    async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error>;
-    async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error>;
-    async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error>;
+    async fn passkey_create(&self, passkey: NewPasskey) -> DepotResult<()>;
+    async fn passkey_list_for(&self, email: &Email) -> DepotResult<Vec<PasskeyRecord>>;
+    async fn passkey_get(&self, credential_id: &str) -> DepotResult<Option<PasskeyRecord>>;
     async fn passkey_update_use(
         &self,
         credential_id: &str,
         sign_count: u64,
         now: Timestamp,
-    ) -> Result<bool, Error>;
+    ) -> DepotResult<bool>;
 
     async fn token_authenticate(
         &self,
         id: &TokenId,
         secret_sha256: &[u8; 32],
-    ) -> Result<Option<Caller>, Error>;
+    ) -> DepotResult<Option<Caller>>;
     /// Token metadata, regardless of expiry or revocation.
-    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
+    async fn token_get(&self, id: &TokenId) -> DepotResult<Option<TokenInfo>>;
 
     // Secrets
     /// List secrets, newest version metadata per name. Deleted secrets are
@@ -168,16 +169,16 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         include_deleted: bool,
-    ) -> Result<Vec<SecretInfo>, Error>;
+    ) -> DepotResult<Vec<SecretInfo>>;
     /// Append a new immutable version to a secret, numbering from 1 per name.
     async fn secret_create(
         &self,
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
-    ) -> Result<SecretVersionInfo, Error>;
+    ) -> DepotResult<SecretVersionInfo>;
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
-    async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
+    async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> DepotResult<bool>;
 
     /// The stored envelope for an exact secret version, including soft-deleted
     /// secrets whose version is still kept.
@@ -186,10 +187,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         name: &SecretName,
         version: u32,
-    ) -> Result<Option<Envelope>, Error> {
-        let _ = (tenant, name, version);
-        Err(unsupported("secret version get"))
-    }
+    ) -> DepotResult<Option<Envelope>>;
 
     // Deployments
     async fn deployment_create(
@@ -197,45 +195,41 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         deployment: NewDeployment,
         created_by: &Actor,
-    ) -> Result<DeploymentCreate, Error>;
-    async fn deployment_list(&self, tenant: &TenantId, page: Page)
-    -> Result<DeploymentPage, Error>;
+    ) -> DepotResult<DeploymentCreate>;
+    async fn deployment_list(&self, tenant: &TenantId, page: Page) -> DepotResult<DeploymentPage>;
     async fn deployment_get(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<DeploymentDetail>, Error>;
+    ) -> DepotResult<Option<DeploymentDetail>>;
     /// The config content hash for a deployment, if it exists.
     async fn deployment_config(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<Sha256>, Error>;
+    ) -> DepotResult<Option<Sha256>>;
     async fn deployment_secrets(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Vec<(SecretRef, Envelope)>, Error>;
+    ) -> DepotResult<Vec<(SecretRef, Envelope)>>;
     async fn deployment_approve(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
         force: bool,
         approved_by: &Actor,
-    ) -> Result<DeploymentApprove, Error>;
+    ) -> DepotResult<DeploymentApprove>;
     async fn deployment_promote(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<DeploymentPromote, Error>;
+    ) -> DepotResult<DeploymentPromote>;
     /// Hashes not present in the tenant's `files` table.
-    async fn missing_files(
-        &self,
-        tenant: &TenantId,
-        hashes: &[Sha256],
-    ) -> Result<Vec<Sha256>, Error>;
+    async fn missing_files(&self, tenant: &TenantId, hashes: &[Sha256])
+    -> DepotResult<Vec<Sha256>>;
     /// Record an uploaded file in the tenant's `files` table.
-    async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error>;
+    async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> DepotResult<()>;
 
     // -----------------------------------------------------------------------
     // Android device management
@@ -246,10 +240,7 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         source_key: &str,
-    ) -> Result<Option<(PolicyId, String)>, Error> {
-        let _ = (tenant, source_key);
-        Err(unsupported("policy mapping get"))
-    }
+    ) -> DepotResult<Option<(PolicyId, String)>>;
 
     /// Record a policy source's stable identity and current revision.
     async fn policy_mapping_put(
@@ -258,46 +249,31 @@ pub trait Depot: Send + Sync {
         source_key: &str,
         policy_id: &PolicyId,
         revision: &str,
-    ) -> Result<(), Error> {
-        let _ = (tenant, source_key, policy_id, revision);
-        Err(unsupported("policy mapping put"))
-    }
+    ) -> DepotResult<()>;
 
     /// Store an immutable compiled declaration keyed by identifier and token.
     async fn declaration_put(
         &self,
         tenant: &TenantId,
         declaration: &Declaration,
-    ) -> Result<(), Error> {
-        let _ = (tenant, declaration);
-        Err(unsupported("declaration put"))
-    }
+    ) -> DepotResult<()>;
 
     /// Load declarations by reference.
     async fn declarations_get(
         &self,
         tenant: &TenantId,
         refs: &[DeclarationRef],
-    ) -> Result<Vec<Declaration>, Error> {
-        let _ = (tenant, refs);
-        Err(unsupported("declarations get"))
-    }
+    ) -> DepotResult<Vec<Declaration>>;
 
     /// Store an immutable manifest keyed by its token.
-    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
-        let _ = (tenant, manifest);
-        Err(unsupported("manifest put"))
-    }
+    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> DepotResult<()>;
 
     /// Load a manifest by token.
     async fn manifest_get(
         &self,
         tenant: &TenantId,
         token: &Sha256,
-    ) -> Result<Option<Manifest>, Error> {
-        let _ = (tenant, token);
-        Err(unsupported("manifest get"))
-    }
+    ) -> DepotResult<Option<Manifest>>;
 
     /// Associate a deployment version with the Android manifest it compiles to.
     async fn deployment_manifest_set(
@@ -305,73 +281,42 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         version: DeploymentVersion,
         manifest_token: &Sha256,
-    ) -> Result<(), Error> {
-        let _ = (tenant, version, manifest_token);
-        Err(unsupported("deployment manifest set"))
-    }
+    ) -> DepotResult<()>;
 
     /// The Android manifest token of a deployment, if it has Android policies.
     async fn deployment_manifest_get(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<Sha256>, Error> {
-        let _ = (tenant, version);
-        Err(unsupported("deployment manifest get"))
-    }
+    ) -> DepotResult<Option<Sha256>>;
 
     /// Set or clear the tenant's discovery domain.
-    async fn tenant_domain_set(
-        &self,
-        tenant: &TenantId,
-        domain: Option<&str>,
-    ) -> Result<(), Error> {
-        let _ = (tenant, domain);
-        Err(unsupported("tenant domain set"))
-    }
+    async fn tenant_domain_set(&self, tenant: &TenantId, domain: Option<&str>) -> DepotResult<()>;
 
     /// Find an active tenant configured for a discovery domain.
-    async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
-        let _ = domain;
-        Err(unsupported("tenant find by domain"))
-    }
+    async fn tenant_find_by_domain(&self, domain: &str) -> DepotResult<Option<Tenant>>;
 
     // Enrollment
 
-    async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
-        let _ = token;
-        Err(unsupported("enrollment token create"))
-    }
+    async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> DepotResult<()>;
 
     async fn enrollment_token_get(
         &self,
         token_sha256: &[u8; 32],
-    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("enrollment token get"))
-    }
+    ) -> DepotResult<Option<EnrollmentTokenRecord>>;
 
-    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
-        let _ = session;
-        Err(unsupported("enrollment session create"))
-    }
+    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> DepotResult<()>;
 
     async fn enrollment_session_get(
         &self,
         id: &EnrollmentSessionId,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = id;
-        Err(unsupported("enrollment session get"))
-    }
+    ) -> DepotResult<Option<EnrollmentSessionRecord>>;
 
     async fn enrollment_session_find_by_token_key(
         &self,
         token_sha256: &[u8; 32],
         csr_key: &str,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (token_sha256, csr_key);
-        Err(unsupported("enrollment session find by token key"))
-    }
+    ) -> DepotResult<Option<EnrollmentSessionRecord>>;
 
     async fn enrollment_session_authorize(
         &self,
@@ -379,18 +324,12 @@ pub trait Depot: Send + Sync {
         code_sha256: [u8; 32],
         approver: &Email,
         now: Timestamp,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (id, code_sha256, approver, now);
-        Err(unsupported("enrollment session authorize"))
-    }
+    ) -> DepotResult<Option<EnrollmentSessionRecord>>;
 
     async fn enrollment_complete(
         &self,
         completion: EnrollmentCompletion,
-    ) -> Result<EnrollmentCompleteOutcome, Error> {
-        let _ = completion;
-        Err(unsupported("enrollment complete"))
-    }
+    ) -> DepotResult<EnrollmentCompleteOutcome>;
 
     // Devices
 
@@ -398,56 +337,33 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("device get"))
-    }
+    ) -> DepotResult<Option<DeviceRecord>>;
 
-    async fn device_list(
-        &self,
-        tenant: &TenantId,
-        filter: DeviceFilter,
-    ) -> Result<DevicePage, Error> {
-        let _ = (tenant, filter);
-        Err(unsupported("device list"))
-    }
+    async fn device_list(&self, tenant: &TenantId, filter: DeviceFilter)
+    -> DepotResult<DevicePage>;
 
-    async fn device_sync(
-        &self,
-        update: DeviceSyncUpdate,
-    ) -> Result<Option<DeviceSyncOutcome>, Error> {
-        let _ = update;
-        Err(unsupported("device sync"))
-    }
+    async fn device_sync(&self, update: DeviceSyncUpdate)
+    -> DepotResult<Option<DeviceSyncOutcome>>;
 
     // Device actions
 
     async fn device_action_create(
         &self,
         action: NewDeviceAction,
-    ) -> Result<DeviceActionCreateOutcome, Error> {
-        let _ = action;
-        Err(unsupported("device action create"))
-    }
+    ) -> DepotResult<DeviceActionCreateOutcome>;
 
     async fn device_action_get(
         &self,
         tenant: &TenantId,
         device_id: &str,
         id: &str,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id);
-        Err(unsupported("device action get"))
-    }
+    ) -> DepotResult<Option<DeviceActionRecord>>;
 
     async fn device_action_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("device action list"))
-    }
+    ) -> DepotResult<Vec<DeviceActionRecord>>;
 
     async fn device_action_cancel(
         &self,
@@ -455,10 +371,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         id: &str,
         now: Timestamp,
-    ) -> Result<DeviceActionCancelOutcome, Error> {
-        let _ = (tenant, device_id, id, now);
-        Err(unsupported("device action cancel"))
-    }
+    ) -> DepotResult<DeviceActionCancelOutcome>;
 
     /// Complete pending actions of one type when the device checks in.
     async fn device_action_complete_pending(
@@ -468,10 +381,7 @@ pub trait Depot: Send + Sync {
         platform: DevicePlatform,
         action_type: &str,
         now: Timestamp,
-    ) -> Result<Vec<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, platform, action_type, now);
-        Err(unsupported("device action complete pending"))
-    }
+    ) -> DepotResult<Vec<DeviceActionRecord>>;
 
     /// Record that a wake for a pending action reached the push service or device.
     async fn device_action_mark_delivered(
@@ -480,10 +390,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         id: &str,
         now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id, now);
-        Err(unsupported("device action mark delivered"))
-    }
+    ) -> DepotResult<Option<DeviceActionRecord>>;
 
     /// Fail a pending action that can no longer be delivered.
     async fn device_action_fail(
@@ -493,10 +400,7 @@ pub trait Depot: Send + Sync {
         id: &str,
         error: &str,
         now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id, error, now);
-        Err(unsupported("device action fail"))
-    }
+    ) -> DepotResult<Option<DeviceActionRecord>>;
 
     /// Remove a device that is no longer managed and its dependent rows.
     async fn device_delete(
@@ -504,10 +408,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         platform: DevicePlatform,
         device_id: &str,
-    ) -> Result<DeviceDeleteOutcome, Error> {
-        let _ = (tenant, platform, device_id);
-        Err(unsupported("device delete"))
-    }
+    ) -> DepotResult<DeviceDeleteOutcome>;
 
     /// Record a device-initiated unenroll notice.
     async fn device_user_unenroll(
@@ -516,10 +417,7 @@ pub trait Depot: Send + Sync {
         id: &DeviceId,
         reason: Option<&str>,
         now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, reason, now);
-        Err(unsupported("device user unenroll"))
-    }
+    ) -> DepotResult<Option<DeviceRecord>>;
 
     /// Record a device's unenroll completion report.
     async fn device_report_unenrolled(
@@ -528,10 +426,7 @@ pub trait Depot: Send + Sync {
         id: &DeviceId,
         reason: Option<&str>,
         now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, reason, now);
-        Err(unsupported("device report unenrolled"))
-    }
+    ) -> DepotResult<Option<DeviceRecord>>;
 
     // Certificates
 
@@ -539,19 +434,13 @@ pub trait Depot: Send + Sync {
         &self,
         issuer_id: &str,
         serial: &str,
-    ) -> Result<CertificateLookup, Error> {
-        let _ = (issuer_id, serial);
-        Err(unsupported("certificate lookup"))
-    }
+    ) -> DepotResult<CertificateLookup>;
 
     async fn certificate_get(
         &self,
         tenant: &TenantId,
         id: &android_dm_protocol::CertificateId,
-    ) -> Result<Option<IssuedCertificateRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("certificate get"))
-    }
+    ) -> DepotResult<Option<IssuedCertificateRecord>>;
 
     async fn certificate_set_pending(
         &self,
@@ -559,10 +448,7 @@ pub trait Depot: Send + Sync {
         device: &DeviceId,
         certificate: NewIssuedCertificate,
         now: Timestamp,
-    ) -> Result<CertificatePending, Error> {
-        let _ = (tenant, device, certificate, now);
-        Err(unsupported("certificate set pending"))
-    }
+    ) -> DepotResult<CertificatePending>;
 
     async fn certificate_activate(
         &self,
@@ -570,10 +456,7 @@ pub trait Depot: Send + Sync {
         device: &DeviceId,
         certificate_id: &android_dm_protocol::CertificateId,
         now: Timestamp,
-    ) -> Result<CertificateActivate, Error> {
-        let _ = (tenant, device, certificate_id, now);
-        Err(unsupported("certificate activate"))
-    }
+    ) -> DepotResult<CertificateActivate>;
 
     // Wake rows
 
@@ -582,26 +465,15 @@ pub trait Depot: Send + Sync {
         device: &DeviceId,
         after_id: i64,
         limit: u32,
-    ) -> Result<Vec<WakeRow>, Error> {
-        let _ = (device, after_id, limit);
-        Err(unsupported("wake list"))
-    }
+    ) -> DepotResult<Vec<WakeRow>>;
 
-    async fn wake_latest_id(&self) -> Result<i64, Error> {
-        Err(unsupported("wake latest id"))
-    }
+    async fn wake_latest_id(&self) -> DepotResult<i64>;
 
     // PKI and leases
 
-    async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
-        let _ = key;
-        Err(unsupported("pki state get"))
-    }
+    async fn pki_state_get(&self, key: &str) -> DepotResult<Option<PkiStateRecord>>;
 
-    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
-        let _ = (key, value, now);
-        Err(unsupported("pki state put"))
-    }
+    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> DepotResult<()>;
 
     async fn lease_acquire(
         &self,
@@ -609,15 +481,9 @@ pub trait Depot: Send + Sync {
         holder: &str,
         now: Timestamp,
         expires_at: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (name, holder, now, expires_at);
-        Err(unsupported("lease acquire"))
-    }
+    ) -> DepotResult<bool>;
 
-    async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
-        let _ = (name, holder);
-        Err(unsupported("lease release"))
-    }
+    async fn lease_release(&self, name: &str, holder: &str) -> DepotResult<bool>;
 
     /// Clean expired enrollment material and old manifests, and move devices
     /// whose work profile disappeared past the confirmation window to
@@ -627,10 +493,7 @@ pub trait Depot: Send + Sync {
         now: Timestamp,
         pending_cert_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
-    ) -> Result<CleanupCounts, Error> {
-        let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
-        Err(unsupported("android cleanup"))
-    }
+    ) -> DepotResult<CleanupCounts>;
 
     // -----------------------------------------------------------------------
     // Apple device management
@@ -640,69 +503,45 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple device get"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_device_get_by_udid(
         &self,
         tenant: &TenantId,
         udid: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, udid);
-        Err(unsupported("apple device get by udid"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_device_get_by_certificate(
         &self,
         certificate_id: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = certificate_id;
-        Err(unsupported("apple device get by certificate"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_device_list(
         &self,
         tenant: &TenantId,
         filter: AppleDeviceFilter,
-    ) -> Result<AppleDevicePage, Error> {
-        let _ = (tenant, filter);
-        Err(unsupported("apple device list"))
-    }
+    ) -> DepotResult<AppleDevicePage>;
 
-    async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
-        let _ = tenant;
-        Err(unsupported("apple device count"))
-    }
+    async fn apple_device_count(&self, tenant: &TenantId) -> DepotResult<u32>;
 
     async fn apple_device_authenticate(
         &self,
         input: AppleAuthenticateInput,
-    ) -> Result<AppleDeviceRecord, Error> {
-        let _ = input;
-        Err(unsupported("apple device authenticate"))
-    }
+    ) -> DepotResult<AppleDeviceRecord>;
 
     async fn apple_device_token_update(
         &self,
         tenant: &TenantId,
         device_id: &str,
         input: AppleTokenUpdateInput,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, input);
-        Err(unsupported("apple device token update"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_device_checkout(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple device checkout"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_device_set_bootstrap_token(
         &self,
@@ -710,10 +549,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         token: Option<Vec<u8>>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, token, now);
-        Err(unsupported("apple device set bootstrap token"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_set_facts(
         &self,
@@ -722,10 +558,7 @@ pub trait Depot: Send + Sync {
         facts: &str,
         manifest_token: Option<&Sha256>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, facts, manifest_token, now);
-        Err(unsupported("apple device set facts"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_set_supervised(
         &self,
@@ -733,10 +566,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         supervised: bool,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, supervised, now);
-        Err(unsupported("apple device set supervised"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_set_manifest(
         &self,
@@ -744,29 +574,20 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         manifest_token: &Sha256,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, manifest_token, now);
-        Err(unsupported("apple device set manifest"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_touch(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple device touch"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_clear_push(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple device clear push"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_device_set_state(
         &self,
@@ -774,163 +595,103 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         state: AppleDeviceState,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, state, now);
-        Err(unsupported("apple device set state"))
-    }
+    ) -> DepotResult<Option<AppleDeviceRecord>>;
 
     async fn apple_user_channel_upsert(
         &self,
         channel: NewAppleUserChannel,
-    ) -> Result<AppleUserChannelRecord, Error> {
-        let _ = channel;
-        Err(unsupported("apple user channel upsert"))
-    }
+    ) -> DepotResult<AppleUserChannelRecord>;
 
     async fn apple_user_channel_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<AppleUserChannelRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple user channel list"))
-    }
+    ) -> DepotResult<Vec<AppleUserChannelRecord>>;
 
     async fn apple_user_channel_get(
         &self,
         tenant: &TenantId,
         device_id: &str,
         user_id: &str,
-    ) -> Result<Option<AppleUserChannelRecord>, Error> {
-        let _ = (tenant, device_id, user_id);
-        Err(unsupported("apple user channel get"))
-    }
+    ) -> DepotResult<Option<AppleUserChannelRecord>>;
 
     async fn apple_user_channel_clear_push(
         &self,
         tenant: &TenantId,
         device_id: &str,
         user_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, user_id);
-        Err(unsupported("apple user channel clear push"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_enrollment_create(
         &self,
         enrollment: NewAppleEnrollment,
-    ) -> Result<AppleEnrollmentRecord, Error> {
-        let _ = enrollment;
-        Err(unsupported("apple enrollment create"))
-    }
+    ) -> DepotResult<AppleEnrollmentRecord>;
 
     async fn apple_enrollment_get_by_token(
         &self,
         token_sha256: &[u8; 32],
-    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("apple enrollment get by token"))
-    }
+    ) -> DepotResult<Option<AppleEnrollmentRecord>>;
 
-    async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple enrollment delete"))
-    }
+    async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> DepotResult<bool>;
 
     async fn apple_scep_challenge_create(
         &self,
         challenge: NewAppleScepChallenge,
-    ) -> Result<(), Error> {
-        let _ = challenge;
-        Err(unsupported("apple scep challenge create"))
-    }
+    ) -> DepotResult<()>;
 
     async fn apple_scep_challenge_consume(
         &self,
         challenge_sha256: &[u8; 32],
         now: Timestamp,
-    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
-        let _ = (challenge_sha256, now);
-        Err(unsupported("apple scep challenge consume"))
-    }
+    ) -> DepotResult<Option<AppleScepChallengeRecord>>;
 
-    async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple ca current"))
-    }
+    async fn apple_ca_current(&self, tenant: &TenantId) -> DepotResult<Option<AppleCaRecord>>;
 
-    async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple ca history"))
-    }
+    async fn apple_ca_history(&self, tenant: &TenantId) -> DepotResult<Vec<AppleCaRecord>>;
 
-    async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
-        let _ = ca;
-        Err(unsupported("apple ca add"))
-    }
+    async fn apple_ca_add(&self, ca: NewAppleCa) -> DepotResult<AppleCaRecord>;
 
     async fn apple_certificate_create(
         &self,
         cert: NewAppleIssuedCertificate,
-    ) -> Result<AppleIssuedCertificateRecord, Error> {
-        let _ = cert;
-        Err(unsupported("apple certificate create"))
-    }
+    ) -> DepotResult<AppleIssuedCertificateRecord>;
 
     async fn apple_certificate_find_by_serial(
         &self,
         serial: &str,
-    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
-        let _ = serial;
-        Err(unsupported("apple certificate find by serial"))
-    }
+    ) -> DepotResult<Option<AppleIssuedCertificateRecord>>;
 
     async fn apple_certificate_get(
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple certificate get"))
-    }
+    ) -> DepotResult<Option<AppleIssuedCertificateRecord>>;
 
     async fn apple_certificate_bind_device(
         &self,
         tenant: &TenantId,
         certificate_id: &str,
         device_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, certificate_id, device_id);
-        Err(unsupported("apple certificate bind device"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_certificate_revoke_for_device(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple certificate revoke for device"))
-    }
+    ) -> DepotResult<u32>;
 
     async fn apple_command_queue(
         &self,
         command: NewAppleCommand,
-    ) -> Result<AppleCommandRecord, Error> {
-        let _ = command;
-        Err(unsupported("apple command queue"))
-    }
+    ) -> DepotResult<AppleCommandRecord>;
 
     async fn apple_command_next(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<Option<AppleCommandRecord>, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple command next"))
-    }
+    ) -> DepotResult<Option<AppleCommandRecord>>;
 
     async fn apple_command_complete(
         &self,
@@ -939,44 +700,29 @@ pub trait Depot: Send + Sync {
         status: &str,
         result: Option<&str>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, command_id, status, result, now);
-        Err(unsupported("apple command complete"))
-    }
+    ) -> DepotResult<bool>;
 
     async fn apple_command_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<AppleCommandRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple command list"))
-    }
+    ) -> DepotResult<Vec<AppleCommandRecord>>;
 
     async fn apple_apns_request_create(
         &self,
         request: NewAppleApnsRequest,
-    ) -> Result<AppleApnsRequestRecord, Error> {
-        let _ = request;
-        Err(unsupported("apple apns request create"))
-    }
+    ) -> DepotResult<AppleApnsRequestRecord>;
 
     async fn apple_apns_request_get(
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleApnsRequestRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple apns request get"))
-    }
+    ) -> DepotResult<Option<AppleApnsRequestRecord>>;
 
     async fn apple_apns_request_list(
         &self,
         tenant: &TenantId,
-    ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple apns request list"))
-    }
+    ) -> DepotResult<Vec<AppleApnsRequestRecord>>;
 
     async fn apple_apns_request_set_state(
         &self,
@@ -985,10 +731,7 @@ pub trait Depot: Send + Sync {
         state: &str,
         plist: Option<&[u8]>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, state, plist, now);
-        Err(unsupported("apple apns request set state"))
-    }
+    ) -> DepotResult<bool>;
 
     /// Attach a validated certificate to a request and mark it imported.
     async fn apple_apns_request_complete(
@@ -996,20 +739,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         id: &str,
         import: AppleApnsImport,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, import);
-        Err(unsupported("apple apns request complete"))
-    }
-}
-
-fn unsupported(operation: &'static str) -> Error {
-    Error::backend(
-        operation,
-        std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "depot backend does not implement this operation",
-        ),
-    )
+    ) -> DepotResult<bool>;
 }
 
 /// A tenant to create.

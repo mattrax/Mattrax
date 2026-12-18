@@ -1,43 +1,50 @@
-#[cfg(feature = "validation")]
-use mttx_domain::Sha256;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
-pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Os {
-    Macos,
-    Ios,
-    Ipados,
-    Tvos,
-    Visionos,
-}
-impl Os {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Macos => "macos",
-            Self::Ios => "ios",
-            Self::Ipados => "ipados",
-            Self::Tvos => "tvos",
-            Self::Visionos => "visionos",
+macro_rules! string_enum {
+    ($name:ident, $rename:literal, [$($variant:ident => $text:literal),+ $(,)?]) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = $rename)]
+        pub enum $name {
+            $($variant),+
         }
-    }
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+string_enum!(Os, "lowercase", [
+    Macos => "macos", Ios => "ios", Ipados => "ipados", Tvos => "tvos", Visionos => "visionos",
+]);
+string_enum!(ApplePolicyKind, "snake_case", [
+    Profile => "profile", Declaration => "declaration", Certificate => "certificate",
+]);
+#[cfg(feature = "validation")]
+pub use validation::*;
+pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
+impl Os {
     pub fn parse(value: &str) -> Result<Self, String> {
         let value = value.trim().to_ascii_lowercase();
-        let os = match value.as_str() {
-            "macos" | "macosx" | "mac os x" => Self::Macos,
-            "ios" => Self::Ios,
-            "ipados" => Self::Ipados,
-            "tvos" => Self::Tvos,
-            "visionos" => Self::Visionos,
-            other => {
-                return Err(format!(
-                    "unknown operating system '{other}'; expected one of macos, ios, ipados, tvos, visionos"
-                ));
-            }
-        };
-        Ok(os)
+        match value.as_str() {
+            "macos" | "macosx" | "mac os x" => Ok(Self::Macos),
+            "ios" => Ok(Self::Ios),
+            "ipados" => Ok(Self::Ipados),
+            "tvos" => Ok(Self::Tvos),
+            "visionos" => Ok(Self::Visionos),
+            other => Err(format!(
+                "unknown operating system '{other}'; expected one of macos, ios, ipados, tvos, visionos"
+            )),
+        }
     }
     pub fn from_product_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
@@ -50,11 +57,6 @@ impl Os {
         }
     }
 }
-impl fmt::Display for Os {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 impl FromStr for Os {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -62,14 +64,7 @@ impl FromStr for Os {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Operator {
-    Eq,
-    Ne,
-    Ge,
-    Gt,
-    Le,
-    Lt,
-}
+struct Operator(fn(Ordering) -> bool);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VersionConstraint {
     clauses: Vec<(Operator, Vec<u64>)>,
@@ -77,50 +72,41 @@ pub struct VersionConstraint {
 impl VersionConstraint {
     pub fn parse(value: &str) -> Result<Self, String> {
         const OPERATORS: &[(&str, Operator)] = &[
-            (">=", Operator::Ge),
-            ("<=", Operator::Le),
-            ("!=", Operator::Ne),
-            ("==", Operator::Eq),
-            (">", Operator::Gt),
-            ("<", Operator::Lt),
-            ("=", Operator::Eq),
+            (">=", Operator(|ordering| ordering != Ordering::Less)),
+            ("<=", Operator(|ordering| ordering != Ordering::Greater)),
+            ("!=", Operator(|ordering| ordering != Ordering::Equal)),
+            ("==", Operator(|ordering| ordering == Ordering::Equal)),
+            (">", Operator(|ordering| ordering == Ordering::Greater)),
+            ("<", Operator(|ordering| ordering == Ordering::Less)),
+            ("=", Operator(|ordering| ordering == Ordering::Equal)),
         ];
-        let mut clauses = Vec::new();
-        for raw in value.split(',') {
-            let clause = raw.trim();
-            if clause.is_empty() {
-                return Err("empty version constraint clause".to_owned());
-            }
-            let (operator, rest) = OPERATORS
-                .iter()
-                .find_map(|(prefix, operator)| {
-                    clause.strip_prefix(prefix).map(|rest| (*operator, rest))
-                })
-                .unwrap_or((Operator::Eq, clause));
-            let version = parse_version(rest.trim())
-                .ok_or_else(|| format!("invalid version '{rest}' in constraint '{value}'"))?;
-            clauses.push((operator, version));
-        }
-        if clauses.is_empty() {
-            return Err("version constraint must not be empty".to_owned());
-        }
+        let clauses = value
+            .split(',')
+            .map(|raw| {
+                let clause = raw.trim();
+                if clause.is_empty() {
+                    return Err("empty version constraint clause".to_owned());
+                }
+                let (operator, rest) = OPERATORS
+                    .iter()
+                    .find_map(|(prefix, operator)| {
+                        clause.strip_prefix(prefix).map(|rest| (*operator, rest))
+                    })
+                    .unwrap_or((Operator(|ordering| ordering == Ordering::Equal), clause));
+                let version = parse_version(rest.trim())
+                    .ok_or_else(|| format!("invalid version '{rest}' in constraint '{value}'"))?;
+                Ok((operator, version))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { clauses })
     }
     pub fn matches(&self, version: &str) -> bool {
         let Some(actual) = parse_version(version) else {
             return false;
         };
-        self.clauses.iter().all(|(operator, expected)| {
-            let ordering = compare_versions(&actual, expected);
-            match operator {
-                Operator::Eq => ordering == std::cmp::Ordering::Equal,
-                Operator::Ne => ordering != std::cmp::Ordering::Equal,
-                Operator::Ge => ordering != std::cmp::Ordering::Less,
-                Operator::Gt => ordering == std::cmp::Ordering::Greater,
-                Operator::Le => ordering != std::cmp::Ordering::Greater,
-                Operator::Lt => ordering == std::cmp::Ordering::Less,
-            }
-        })
+        self.clauses
+            .iter()
+            .all(|(matches, expected)| matches.0(compare_versions(&actual, expected)))
     }
 }
 impl FromStr for VersionConstraint {
@@ -136,25 +122,21 @@ fn parse_version(value: &str) -> Option<Vec<u64>> {
     value
         .split('.')
         .map(|part| {
-            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if digits.is_empty() {
-                None
-            } else {
-                digits.parse::<u64>().ok()
-            }
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            (end > 0).then(|| part[..end].parse().ok()).flatten()
         })
         .collect()
 }
-fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
-    for index in 0..left.len().max(right.len()) {
-        let a = left.get(index).copied().unwrap_or(0);
-        let b = right.get(index).copied().unwrap_or(0);
-        match a.cmp(&b) {
-            std::cmp::Ordering::Equal => continue,
-            ordering => return ordering,
-        }
-    }
-    std::cmp::Ordering::Equal
+fn compare_versions(left: &[u64], right: &[u64]) -> Ordering {
+    left.iter()
+        .chain(std::iter::repeat(&0))
+        .zip(right.iter().chain(std::iter::repeat(&0)))
+        .take(left.len().max(right.len()))
+        .map(|(a, b)| a.cmp(b))
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,70 +149,37 @@ pub struct PolicyConditions {
 impl PolicyConditions {
     pub fn parse(os: Option<&str>, os_version: Option<&str>) -> Result<Self, String> {
         let os = os.map(Os::parse).transpose()?;
-        let os_version = os_version
-            .map(|value| -> Result<String, String> {
-                VersionConstraint::parse(value)?;
-                Ok(value.to_owned())
-            })
-            .transpose()?;
+        let os_version =
+            os_version.map(|value| VersionConstraint::parse(value).map(|_| value.to_owned()));
+        let os_version = os_version.transpose()?;
         Ok(Self { os, os_version })
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceFacts {
-    #[serde(default)]
     pub os: Option<String>,
-    #[serde(default)]
     pub os_version: Option<String>,
-    #[serde(default)]
     pub product_name: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub serial_number: Option<String>,
-    #[serde(default)]
     pub udid: Option<String>,
 }
 impl DeviceFacts {
     pub fn os_value(&self) -> Option<Os> {
-        self.os
-            .as_deref()
-            .and_then(|value| Os::parse(value).ok())
-            .or_else(|| self.product_name.as_deref().and_then(Os::from_product_name))
+        let os = self.os.as_deref().and_then(|value| Os::parse(value).ok());
+        os.or_else(|| self.product_name.as_deref().and_then(Os::from_product_name))
     }
     pub fn matches(&self, conditions: &PolicyConditions) -> bool {
         let os_ok = conditions
             .os
             .is_none_or(|required| self.os_value() == Some(required));
-        let version_ok = match &conditions.os_version {
-            None => true,
-            Some(text) => VersionConstraint::parse(text)
+        let version_ok = conditions.os_version.as_deref().is_none_or(|text| {
+            VersionConstraint::parse(text)
                 .ok()
                 .zip(self.os_version.as_deref())
-                .is_some_and(|(constraint, version)| constraint.matches(version)),
-        };
+                .is_some_and(|(constraint, version)| constraint.matches(version))
+        });
         os_ok && version_ok
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApplePolicyKind {
-    Profile,
-    Declaration,
-    Certificate,
-}
-impl ApplePolicyKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Profile => "profile",
-            Self::Declaration => "declaration",
-            Self::Certificate => "certificate",
-        }
-    }
-}
-impl fmt::Display for ApplePolicyKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 impl FromStr for ApplePolicyKind {
@@ -247,307 +196,253 @@ impl FromStr for ApplePolicyKind {
     }
 }
 #[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileIssue {
-    pub code: &'static str,
-    pub message: String,
-}
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileInfo {
-    pub display_name: Option<String>,
-    pub identifier: Option<String>,
-    pub is_signed: bool,
-}
-#[cfg(feature = "validation")]
-fn profile_error(code: &'static str, message: impl Into<String>) -> ProfileIssue {
-    ProfileIssue {
-        code,
-        message: message.into(),
+mod validation {
+    use super::*;
+    use mttx_domain::Sha256;
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ProfileIssue {
+        pub code: &'static str,
+        pub message: String,
     }
-}
-#[cfg(feature = "validation")]
-pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> {
-    let invalid = |message: &str| Err(vec![profile_error("invalid-profile", message)]);
-    if bytes.len() > MAX_PROFILE_BYTES {
-        return Err(vec![profile_error(
-            "profile-too-large",
-            format!(
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ProfileInfo {
+        pub display_name: Option<String>,
+        pub identifier: Option<String>,
+        pub is_signed: bool,
+    }
+    fn profile_error(code: &'static str, message: impl Into<String>) -> ProfileIssue {
+        ProfileIssue {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> {
+        let invalid = |message: &str| Err(vec![profile_error("invalid-profile", message)]);
+        if bytes.len() > MAX_PROFILE_BYTES {
+            let message = format!(
                 "profile is {} bytes; the limit is {MAX_PROFILE_BYTES} bytes",
                 bytes.len()
-            ),
-        )]);
-    }
-    if bytes.is_empty() {
-        return invalid("profile is empty");
-    }
-    let (plist_bytes, is_signed) = match parse_plist(bytes) {
-        Some(value) => (value, false),
-        None => match apple_certs::cms_signed_data_content(bytes) {
-            Ok(Some(content)) => match parse_plist(&content) {
-                Some(value) => (value, true),
-                None => return invalid("signed profile does not contain a valid plist"),
+            );
+            return Err(vec![profile_error("profile-too-large", message)]);
+        }
+        if bytes.is_empty() {
+            return invalid("profile is empty");
+        }
+        let (plist_bytes, is_signed) = match parse_plist(bytes) {
+            Some(value) => (value, false),
+            None => match apple_certs::cms_signed_data_content(bytes) {
+                Ok(Some(content)) => match parse_plist(&content) {
+                    Some(value) => (value, true),
+                    None => return invalid("signed profile does not contain a valid plist"),
+                },
+                _ => return invalid("profile is not a valid plist or CMS-signed plist"),
             },
-            _ => return invalid("profile is not a valid plist or CMS-signed plist"),
-        },
-    };
-    let Some(root) = plist_bytes.as_dictionary() else {
-        return invalid("profile root must be a dictionary");
-    };
-    let is_mdm = |value: &plist::Value| {
-        value
-            .as_dictionary()
-            .and_then(|dict| dict.get("PayloadType"))
-            .and_then(|value| value.as_string())
-            == Some("com.apple.mdm")
-    };
-    let mut issues = Vec::new();
-    let mdm = || {
-        profile_error(
-            "mdm-payload",
-            "profiles must not contain a com.apple.mdm payload",
-        )
-    };
-    if root.get("PayloadType").and_then(|v| v.as_string()) == Some("com.apple.mdm") {
-        issues.push(mdm());
-    }
-    if let Some(content) = root.get("PayloadContent") {
-        let contains = match content {
-            plist::Value::Array(items) => items.iter().any(is_mdm),
-            value => is_mdm(value),
         };
-        if contains {
+        let Some(root) = plist_bytes.as_dictionary() else {
+            return invalid("profile root must be a dictionary");
+        };
+        fn ptype(dict: &plist::Dictionary) -> Option<&str> {
+            dict.get("PayloadType")?.as_string()
+        }
+        let is_mdm =
+            |value: &plist::Value| value.as_dictionary().and_then(ptype) == Some("com.apple.mdm");
+        let mut issues = Vec::new();
+        const MDM_PAYLOAD: &str = "profiles must not contain a com.apple.mdm payload";
+        let mdm = || profile_error("mdm-payload", MDM_PAYLOAD);
+        if ptype(root) == Some("com.apple.mdm") {
             issues.push(mdm());
         }
-    }
-    if !issues.is_empty() {
-        return Err(issues);
-    }
-    Ok(ProfileInfo {
-        display_name: root
-            .get("PayloadDisplayName")
-            .and_then(|v| v.as_string())
-            .map(str::to_owned),
-        identifier: root
-            .get("PayloadIdentifier")
-            .and_then(|v| v.as_string())
-            .map(str::to_owned),
-        is_signed,
-    })
-}
-#[cfg(feature = "validation")]
-fn parse_plist(bytes: &[u8]) -> Option<plist::Value> {
-    plist::from_bytes::<plist::Value>(bytes).ok()
-}
-#[cfg(feature = "validation")]
-pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "certificate must be UTF-8 PEM text".to_owned())?;
-    let certs = apple_certs::Certificate::parse_pem_chain(text)
-        .map_err(|error| format!("invalid certificate: {error}"))?;
-    if certs.len() != 1 {
-        return Err(format!(
-            "certificate must contain exactly one PEM certificate, found {}",
-            certs.len()
-        ));
-    }
-    Ok(())
-}
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq)]
-pub struct DeclarationSource {
-    pub ty: String,
-    pub payload: serde_json::Value,
-}
-#[cfg(feature = "validation")]
-pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
-    let value: serde_json::Value = match serde_json::from_slice(bytes) {
-        Ok(value) => value,
-        Err(json_error) => match serde_norway::from_slice::<serde_json::Value>(bytes) {
-            Ok(value) => value,
-            Err(_) => return Err(format!("declaration must be JSON or YAML: {json_error}")),
-        },
-    };
-    let object = value
-        .as_object()
-        .ok_or_else(|| "declaration must be an object".to_owned())?;
-    let ty = object
-        .get("Type")
-        .or_else(|| object.get("type"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "declaration requires a non-empty Type string".to_owned())?;
-    let payload = object
-        .get("Payload")
-        .or_else(|| object.get("payload"))
-        .cloned()
-        .ok_or_else(|| "declaration requires a Payload".to_owned())?;
-    Ok(DeclarationSource {
-        ty: ty.to_owned(),
-        payload,
-    })
-}
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CompiledDeclaration {
-    pub identifier: String,
-    pub server_token: String,
-    #[serde(rename = "Type")]
-    pub ty: String,
-    #[serde(rename = "Payload")]
-    pub payload: serde_json::Value,
-}
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CompiledAsset {
-    pub identifier: String,
-    pub data: Vec<u8>,
-    pub content_type: String,
-    pub declaration: Option<CompiledDeclaration>,
-}
-#[cfg(feature = "validation")]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CompiledPolicy {
-    pub source: String,
-    pub kind: ApplePolicyKind,
-    pub declaration: CompiledDeclaration,
-    pub asset: Option<CompiledAsset>,
-}
-#[cfg(feature = "validation")]
-pub fn declaration_identifier(source: &str) -> String {
-    let hash = Sha256::from_bytes(source.as_bytes());
-    format!("app.mattrax.policy.{}", &hash.as_hex()[..32])
-}
-#[cfg(feature = "validation")]
-pub fn asset_identifier(source: &str) -> String {
-    format!("{}.asset", declaration_identifier(source))
-}
-#[cfg(feature = "validation")]
-fn canonical_json(value: &serde_json::Value) -> String {
-    fn sort(value: &serde_json::Value) -> serde_json::Value {
-        match value {
-            serde_json::Value::Object(map) => serde_json::Value::Object(
-                map.iter()
-                    .map(|(key, value)| (key.clone(), sort(value)))
-                    .collect(),
-            ),
-            serde_json::Value::Array(items) => {
-                serde_json::Value::Array(items.iter().map(sort).collect())
-            }
-            other => other.clone(),
-        }
-    }
-    serde_json::to_string(&sort(value)).unwrap_or_default()
-}
-#[cfg(feature = "validation")]
-fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(ty.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(canonical_json(payload).as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(extra);
-    Sha256::from_bytes(&bytes).as_hex().to_owned()
-}
-#[cfg(feature = "validation")]
-fn make_declaration(
-    identifier: String,
-    ty: &str,
-    payload: serde_json::Value,
-    extra: &[u8],
-) -> CompiledDeclaration {
-    CompiledDeclaration {
-        identifier,
-        server_token: content_token(ty, &payload, extra),
-        ty: ty.to_owned(),
-        payload,
-    }
-}
-#[cfg(feature = "validation")]
-pub fn compile_policy(
-    source: &str,
-    kind: ApplePolicyKind,
-    bytes: &[u8],
-    origin: &str,
-) -> Result<CompiledPolicy, String> {
-    let identifier = declaration_identifier(source);
-    let asset_id = asset_identifier(source);
-    let origin = origin.trim_end_matches('/');
-    let (declaration, asset) = match kind {
-        ApplePolicyKind::Profile => {
-            validate_profile(bytes).map_err(|issues| {
-                issues
-                    .into_iter()
-                    .map(|issue| issue.message)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })?;
-            let payload = serde_json::json!({
-                "ProfileURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
-                "Authentication": { "Type": "MDM" },
+        let contains_mdm = root
+            .get("PayloadContent")
+            .is_some_and(|content| match content {
+                plist::Value::Array(items) => items.iter().any(is_mdm),
+                value => is_mdm(value),
             });
-            let declaration =
-                make_declaration(identifier, "com.apple.configuration.legacy", payload, bytes);
-            let asset = CompiledAsset {
-                identifier: asset_id,
-                data: bytes.to_vec(),
-                content_type: "application/x-apple-aspen-config".to_owned(),
-                declaration: None,
-            };
-            (declaration, Some(asset))
+        if contains_mdm {
+            issues.push(mdm());
         }
-        ApplePolicyKind::Certificate => {
-            validate_certificate(bytes)?;
-            let payload = serde_json::json!({ "CredentialAssetReference": asset_id });
-            let declaration = make_declaration(
-                identifier,
-                "com.apple.configuration.security.certificate",
-                payload,
-                bytes,
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        let string = |key: &str| root.get(key).and_then(|v| v.as_string()).map(str::to_owned);
+        Ok(ProfileInfo {
+            display_name: string("PayloadDisplayName"),
+            identifier: string("PayloadIdentifier"),
+            is_signed,
+        })
+    }
+    fn parse_plist(bytes: &[u8]) -> Option<plist::Value> {
+        plist::from_bytes::<plist::Value>(bytes).ok()
+    }
+    pub fn validate_certificate(bytes: &[u8]) -> Result<(), String> {
+        let text = std::str::from_utf8(bytes);
+        let text = text.map_err(|_| "certificate must be UTF-8 PEM text".to_owned())?;
+        let certs = apple_certs::Certificate::parse_pem_chain(text)
+            .map_err(|error| format!("invalid certificate: {error}"))?;
+        if certs.len() != 1 {
+            let message = format!(
+                "certificate must contain exactly one PEM certificate, found {}",
+                certs.len()
             );
-            let asset_payload = serde_json::json!({
-                "Reference": {
-                    "DataURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
-                    "ContentType": "application/pem",
-                    "Hash-SHA-256": Sha256::from_bytes(bytes).as_hex(),
-                    "Size": bytes.len(),
-                }
-            });
-            let asset = CompiledAsset {
-                identifier: asset_id.clone(),
-                data: bytes.to_vec(),
-                content_type: "application/pem".to_owned(),
-                declaration: Some(make_declaration(
-                    asset_id,
+            return Err(message);
+        }
+        Ok(())
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DeclarationSource {
+        pub ty: String,
+        pub payload: serde_json::Value,
+    }
+    pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
+        let value: serde_json::Value = match serde_json::from_slice(bytes) {
+            Ok(value) => value,
+            Err(json_error) => match serde_norway::from_slice::<serde_json::Value>(bytes) {
+                Ok(value) => value,
+                Err(_) => return Err(format!("declaration must be JSON or YAML: {json_error}")),
+            },
+        };
+        let object = value.as_object();
+        let object = object.ok_or_else(|| "declaration must be an object".to_owned())?;
+        let ty = object.get("Type").or_else(|| object.get("type"));
+        let ty = ty.and_then(serde_json::Value::as_str);
+        let ty = ty.filter(|value| !value.trim().is_empty());
+        let ty = ty.ok_or_else(|| "declaration requires a non-empty Type string".to_owned())?;
+        let payload = object.get("Payload").or_else(|| object.get("payload"));
+        let payload = payload.cloned();
+        let payload = payload.ok_or_else(|| "declaration requires a Payload".to_owned())?;
+        Ok(DeclarationSource {
+            ty: ty.to_owned(),
+            payload,
+        })
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct CompiledDeclaration {
+        pub identifier: String,
+        pub server_token: String,
+        #[serde(rename = "Type")]
+        pub ty: String,
+        #[serde(rename = "Payload")]
+        pub payload: serde_json::Value,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct CompiledAsset {
+        pub identifier: String,
+        pub data: Vec<u8>,
+        pub content_type: String,
+        pub declaration: Option<CompiledDeclaration>,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct CompiledPolicy {
+        pub source: String,
+        pub kind: ApplePolicyKind,
+        pub declaration: CompiledDeclaration,
+        pub asset: Option<CompiledAsset>,
+    }
+    pub fn declaration_identifier(source: &str) -> String {
+        let hash = Sha256::from_bytes(source.as_bytes());
+        format!("app.mattrax.policy.{}", &hash.as_hex()[..32])
+    }
+    pub fn asset_identifier(source: &str) -> String {
+        format!("{}.asset", declaration_identifier(source))
+    }
+    fn canonical_json(value: &serde_json::Value) -> String {
+        // serde_json's map is a BTreeMap, so keys are already in canonical sorted order.
+        serde_json::to_string(value).unwrap_or_default()
+    }
+    fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String {
+        let payload = canonical_json(payload);
+        let bytes = [ty.as_bytes(), &[0], payload.as_bytes(), &[0], extra].concat();
+        Sha256::from_bytes(&bytes).as_hex().to_owned()
+    }
+    fn make_declaration(
+        identifier: String,
+        ty: &str,
+        payload: serde_json::Value,
+        extra: &[u8],
+    ) -> CompiledDeclaration {
+        CompiledDeclaration {
+            identifier,
+            server_token: content_token(ty, &payload, extra),
+            ty: ty.to_owned(),
+            payload,
+        }
+    }
+    pub fn compile_policy(
+        source: &str,
+        kind: ApplePolicyKind,
+        bytes: &[u8],
+        origin: &str,
+    ) -> Result<CompiledPolicy, String> {
+        let identifier = declaration_identifier(source);
+        let asset_id = asset_identifier(source);
+        let origin = origin.trim_end_matches('/');
+        let make_asset = |identifier: String, content_type: &str, declaration| CompiledAsset {
+            identifier,
+            data: bytes.to_vec(),
+            content_type: content_type.to_owned(),
+            declaration,
+        };
+        let (declaration, asset) = match kind {
+            ApplePolicyKind::Profile => {
+                validate_profile(bytes).map_err(|issues| {
+                    let messages: Vec<_> = issues.into_iter().map(|issue| issue.message).collect();
+                    messages.join("; ")
+                })?;
+                let payload = serde_json::json!({
+                    "ProfileURL": format!("{origin}/mdm/apple/assets/{asset_id}"), "Authentication": { "Type": "MDM" },
+                });
+                let declaration =
+                    make_declaration(identifier, "com.apple.configuration.legacy", payload, bytes);
+                let asset = make_asset(asset_id, "application/x-apple-aspen-config", None);
+                (declaration, Some(asset))
+            }
+            ApplePolicyKind::Certificate => {
+                validate_certificate(bytes)?;
+                let payload = serde_json::json!({ "CredentialAssetReference": asset_id });
+                let declaration = make_declaration(
+                    identifier,
+                    "com.apple.configuration.security.certificate",
+                    payload,
+                    bytes,
+                );
+                let asset_payload = serde_json::json!({
+                    "Reference": {
+                        "DataURL": format!("{origin}/mdm/apple/assets/{asset_id}"), "ContentType": "application/pem",
+                        "Hash-SHA-256": Sha256::from_bytes(bytes).as_hex(), "Size": bytes.len(),
+                    }
+                });
+                let asset_declaration = make_declaration(
+                    asset_id.clone(),
                     "com.apple.asset.credential.certificate",
                     asset_payload,
                     bytes,
-                )),
-            };
-            (declaration, Some(asset))
-        }
-        ApplePolicyKind::Declaration => {
-            let source_doc = validate_declaration(bytes)?;
-            let declaration = make_declaration(identifier, &source_doc.ty, source_doc.payload, &[]);
-            (declaration, None)
-        }
-    };
-    Ok(CompiledPolicy {
-        source: source.to_owned(),
-        kind,
-        declaration,
-        asset,
-    })
-}
-#[cfg(feature = "validation")]
-pub fn manifest_token(declarations: &[(String, String)]) -> String {
-    let mut entries: Vec<String> = declarations
-        .iter()
-        .map(|(identifier, token)| format!("{identifier}:{token}"))
-        .collect();
-    entries.sort();
-    let joined = entries.join("|");
-    Sha256::from_bytes(joined.as_bytes()).as_hex().to_owned()
+                );
+                let asset = make_asset(asset_id, "application/pem", Some(asset_declaration));
+                (declaration, Some(asset))
+            }
+            ApplePolicyKind::Declaration => {
+                let source_doc = validate_declaration(bytes)?;
+                let declaration =
+                    make_declaration(identifier, &source_doc.ty, source_doc.payload, &[]);
+                (declaration, None)
+            }
+        };
+        Ok(CompiledPolicy {
+            source: source.to_owned(),
+            kind,
+            declaration,
+            asset,
+        })
+    }
+    pub fn manifest_token(declarations: &[(String, String)]) -> String {
+        let mut entries: Vec<_> = declarations
+            .iter()
+            .map(|(identifier, token)| format!("{identifier}:{token}"))
+            .collect();
+        entries.sort();
+        let joined = entries.join("|");
+        Sha256::from_bytes(joined.as_bytes()).as_hex().to_owned()
+    }
 }
 #[cfg(all(test, feature = "validation"))]
 mod tests {

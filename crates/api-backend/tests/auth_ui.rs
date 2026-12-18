@@ -2,169 +2,151 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::{Email, SessionPrincipal};
-use mttx_testkit::{OAuthClient, Pkce, StatusCode, TestServer};
-use serde_json::json;
+use mttx_domain::{Email, LoginId, SessionPrincipal};
+use mttx_testkit::{OAuthClient, Pkce, StatusCode as Code, TestServer, unique_email};
+use serde_json::{Value, json};
 
 fn email(tag: &str) -> Email {
-    Email::parse(format!(
-        "{tag}-{}@example.test",
-        ulid::Ulid::generate().to_string().to_lowercase()
-    ))
-    .unwrap()
+    unique_email(tag)
 }
 
 #[tokio::test]
 async fn email_code_sign_in_creates_a_locked_down_session_cookie() {
-    let server = TestServer::new().await;
+    let s = TestServer::new().await;
     let alice = email("alice");
-    let mut browser = server.browser().await;
-    let login_id = browser.start_email_login(alice.as_str()).await;
-    let code = server.wait_for_code(alice.as_str()).await;
+    let mut b = s.browser().await;
+    let login = b.start_email_login(alice.as_str()).await;
+    let code = s.wait_for_code(alice.as_str()).await;
     assert_eq!(code.len(), 6);
-
-    let response = browser.verify_email_code(&login_id, &code).await.ok();
-    assert_eq!(response.json_value()["account"]["email"], alice.as_str());
-    let set_cookie = response
+    let r = b.verify_email_code(&login, &code).await.ok();
+    assert_eq!(r.json_value()["account"]["email"], alice.as_str());
+    let mut cookie = r
         .headers
         .get_all("set-cookie")
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("mttx_session="))
+        .filter_map(|v| v.to_str().ok());
+    let cookie = cookie
+        .find(|v| v.starts_with("mttx_session="))
         .unwrap()
         .to_ascii_lowercase();
-    for attribute in ["httponly", "secure", "samesite=lax", "path=/"] {
-        assert!(set_cookie.contains(attribute), "{set_cookie}");
+    for attr in ["httponly", "secure", "samesite=lax", "path=/"] {
+        assert!(cookie.contains(attr), "{cookie}");
     }
-    let session = browser
-        .get("/auth/session")
-        .value_status(StatusCode::OK)
-        .await;
+    let session = b.get("/auth/session").value_status(Code::OK).await;
     assert_eq!(session["account"]["email"], alice.as_str());
-    assert_eq!(
-        session["csrf_token"], browser.csrf,
-        "the CSRF cookie is kept"
-    );
-
+    assert_eq!(session["csrf_token"], b.csrf, "the CSRF cookie is kept");
     // The sign-in code works only once.
-    browser
-        .verify_email_code(&login_id, &code)
+    b.verify_email_code(&login, &code)
         .await
-        .assert_error(StatusCode::GONE, "login-gone");
+        .assert_error(Code::GONE, "login-gone");
 }
 
 #[tokio::test]
 async fn wrong_codes_count_down_and_then_lock_the_login() {
-    let server = TestServer::new().await;
+    let s = TestServer::new().await;
     let alice = email("alice");
-    let mut browser = server.browser().await;
-    let login_id = browser.start_email_login(alice.as_str()).await;
-    let code = server.wait_for_code(alice.as_str()).await;
+    let mut b = s.browser().await;
+    let login = b.start_email_login(alice.as_str()).await;
+    let code = s.wait_for_code(alice.as_str()).await;
     let wrong = if code == "000000" { "000001" } else { "000000" };
-    for attempts_left in (0..5).rev() {
-        let body = browser
-            .verify_email_code(&login_id, wrong)
+    for left in (0..5).rev() {
+        let body = b
+            .verify_email_code(&login, wrong)
             .await
-            .assert_error(StatusCode::UNAUTHORIZED, "wrong-code")
+            .assert_error(Code::UNAUTHORIZED, "wrong-code")
             .json_value();
-        assert_eq!(body["attempts_left"], attempts_left, "{body}");
+        assert_eq!(body["attempts_left"], left, "{body}");
     }
-    browser
-        .verify_email_code(&login_id, &code)
+    b.verify_email_code(&login, &code)
         .await
-        .assert_error(StatusCode::GONE, "login-gone");
-    assert_eq!(browser.session, None);
+        .assert_error(Code::GONE, "login-gone");
+    assert_eq!(b.session, None);
 }
 
 #[tokio::test]
 async fn a_code_only_works_for_the_login_it_was_sent_for() {
-    let server = TestServer::new().await;
+    let s = TestServer::new().await;
     let alice = email("alice");
     let mallory = email("mallory");
-    let mut browser = server.browser().await;
-    let alice_login = browser.start_email_login(alice.as_str()).await;
-    browser.start_email_login(mallory.as_str()).await;
-    let mallory_code = server.wait_for_code(mallory.as_str()).await;
-    let response = browser.verify_email_code(&alice_login, &mallory_code).await;
-    assert_ne!(response.status, StatusCode::OK, "{}", response.text());
-    assert_eq!(browser.session, None);
-
+    let mut b = s.browser().await;
+    let alice_login = b.start_email_login(alice.as_str()).await;
+    b.start_email_login(mallory.as_str()).await;
+    let mallory_code = s.wait_for_code(mallory.as_str()).await;
+    let r = b.verify_email_code(&alice_login, &mallory_code).await;
+    assert_ne!(r.status, Code::OK, "{}", r.text());
+    assert_eq!(b.session, None);
     // A login id that was never issued is gone.
-    let unknown = mttx_domain::LoginId::generate();
-    browser
-        .verify_email_code(unknown.as_str(), "123456")
+    let unknown = LoginId::generate();
+    b.verify_email_code(unknown.as_str(), "123456")
         .await
-        .assert_error(StatusCode::GONE, "login-gone");
+        .assert_error(Code::GONE, "login-gone");
 }
 
 #[tokio::test]
 async fn sign_in_endpoints_require_a_matching_csrf_token() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
+    let s = TestServer::new().await;
+    let b = s.browser().await;
     let body = json!({ "email": "alice@example.test" });
-    server
-        .post("/auth/email/start")
+    s.post("/auth/email/start")
         .json(&body)
-        .error(StatusCode::FORBIDDEN, "csrf-failed")
+        .error(Code::FORBIDDEN, "csrf-failed")
         .await;
     // A header without the cookie, as a cross-site form could send.
-    server
-        .post("/auth/email/start")
-        .header("x-csrf-token", &browser.csrf)
+    s.post("/auth/email/start")
+        .header("x-csrf-token", &b.csrf)
         .json(&body)
-        .error(StatusCode::FORBIDDEN, "csrf-failed")
+        .error(Code::FORBIDDEN, "csrf-failed")
         .await;
-    server
-        .post("/auth/email/start")
-        .header("cookie", browser.cookie_header())
-        .header("x-csrf-token", format!("{}x", browser.csrf))
+    s.post("/auth/email/start")
+        .header("cookie", b.cookie_header())
+        .header("x-csrf-token", format!("{}x", b.csrf))
         .json(&body)
-        .error(StatusCode::FORBIDDEN, "csrf-failed")
+        .error(Code::FORBIDDEN, "csrf-failed")
         .await;
-    let login_id = mttx_domain::LoginId::generate();
-    for (path, body) in [
+    let login_id = LoginId::generate();
+    let cases = [
         (
             "/auth/email/verify",
             json!({ "login_id": login_id.as_str(), "code": "123456" }),
         ),
         ("/auth/passkey/options", json!({ "mode": "register" })),
         ("/auth/passkey/verify", json!({ "challenge_id": "x" })),
-    ] {
-        server
-            .post(path)
-            .header("cookie", browser.cookie_header())
+    ];
+    for (path, body) in cases {
+        s.post(path)
+            .header("cookie", b.cookie_header())
             .json(&body)
-            .error(StatusCode::FORBIDDEN, "csrf-failed")
+            .error(Code::FORBIDDEN, "csrf-failed")
             .await;
     }
-    assert!(server.mail.all().is_empty());
+    assert!(s.mail.all().is_empty());
 }
 
 #[tokio::test]
 async fn sign_in_emails_are_rate_limited_per_address_in_any_case() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
+    let s = TestServer::new().await;
+    let b = s.browser().await;
     let alice = email("alice");
     for _ in 0..5 {
-        browser.start_email_login(alice.as_str()).await;
+        b.start_email_login(alice.as_str()).await;
     }
-    let limited = browser
+    let body = json!({ "email": alice.as_str().to_uppercase() });
+    let lim = b
         .post("/auth/email/start")
-        .json(&json!({ "email": alice.as_str().to_uppercase() }))
-        .error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests")
+        .json(&body)
+        .error(Code::TOO_MANY_REQUESTS, "too-many-requests")
         .await;
-    assert!(limited.header("retry-after").is_some());
+    assert!(lim.header("retry-after").is_some());
     // Another address is unaffected.
-    browser.start_email_login(email("bob").as_str()).await;
+    b.start_email_login(email("bob").as_str()).await;
 }
 
 #[tokio::test]
 async fn sign_in_emails_are_rate_limited_per_client_address() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
+    let s = TestServer::new().await;
+    let b = s.browser().await;
     let start = |address: Email, ip: &'static str| {
-        browser
-            .post("/auth/email/start")
+        b.post("/auth/email/start")
             .header("x-forwarded-for", ip)
             .json(&json!({ "email": address.as_str() }))
             .send()
@@ -172,128 +154,114 @@ async fn sign_in_emails_are_rate_limited_per_client_address() {
     for _ in 0..20 {
         start(email("user"), "192.0.2.10")
             .await
-            .assert_status(StatusCode::ACCEPTED);
+            .assert_status(Code::ACCEPTED);
     }
     start(email("user"), "192.0.2.10")
         .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
+        .assert_error(Code::TOO_MANY_REQUESTS, "too-many-requests");
     start(email("user"), "192.0.2.11")
         .await
-        .assert_status(StatusCode::ACCEPTED);
+        .assert_status(Code::ACCEPTED);
 }
 
 #[tokio::test]
 async fn email_sign_in_is_refused_without_a_mailer() {
-    let server = TestServer::builder().without_mail().build().await;
-    let browser = server.browser().await;
-    browser
-        .post("/auth/email/start")
-        .json(&json!({ "email": "alice@example.test" }))
-        .error(StatusCode::FORBIDDEN, "email-login-disabled")
+    let s = TestServer::builder().without_mail().build().await;
+    let b = s.browser().await;
+    let body = json!({ "email": "alice@example.test" });
+    b.post("/auth/email/start")
+        .json(&body)
+        .error(Code::FORBIDDEN, "email-login-disabled")
         .await;
 }
 
 #[tokio::test]
 async fn signing_out_revokes_the_session() {
-    let server = TestServer::new().await;
-    let browser = server.signed_in_browser(&email("alice")).await;
+    let s = TestServer::new().await;
+    let b = s.signed_in_browser(&email("alice")).await;
     // Signing out needs the CSRF token.
-    server
-        .delete("/auth/session")
-        .header("cookie", browser.cookie_header())
-        .error(StatusCode::FORBIDDEN, "csrf-failed")
+    s.delete("/auth/session")
+        .header("cookie", b.cookie_header())
+        .error(Code::FORBIDDEN, "csrf-failed")
         .await;
-    let session = browser.get("/auth/session").send().await.json_value();
+    let session: Value = b.get("/auth/session").send().await.json_value();
     assert!(session["account"].is_object(), "still signed in: {session}");
 
-    let response = browser
-        .delete("/auth/session")
-        .status(StatusCode::NO_CONTENT)
-        .await;
-    let cleared = response.header("set-cookie").unwrap().to_ascii_lowercase();
-    assert!(cleared.starts_with("mttx_session=;"), "{cleared}");
-    assert!(cleared.contains("max-age=0"), "{cleared}");
-
+    let r = b.delete("/auth/session").status(Code::NO_CONTENT).await;
+    let clr = r.header("set-cookie").unwrap().to_ascii_lowercase();
+    assert!(clr.starts_with("mttx_session=;"), "{clr}");
+    assert!(clr.contains("max-age=0"), "{clr}");
     // The old cookie no longer signs anything in.
-    let session = browser
-        .get("/auth/session")
-        .value_status(StatusCode::OK)
-        .await;
-    assert_eq!(session["account"], serde_json::Value::Null);
-    let request_id = server
+    let session = b.get("/auth/session").value_status(Code::OK).await;
+    assert_eq!(session["account"], Value::Null);
+    let id = s
         .authorize_request(&OAuthClient::cli(), "account:read", &Pkce::generate())
         .await;
-    browser
-        .decide(&request_id, "approve")
+    b.decide(&id, "approve")
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
+        .assert_error(Code::UNAUTHORIZED, "not-signed-in");
 }
 
 #[tokio::test]
 async fn malformed_session_cookie_is_treated_as_signed_out() {
-    let server = TestServer::new().await;
-    let mut browser = server.browser().await;
-    browser.session = Some("not-a-session-id".to_owned());
-    let session = browser
-        .get("/auth/session")
-        .value_status(StatusCode::OK)
-        .await;
-    assert_eq!(session["account"], serde_json::Value::Null);
-    let request_id = server
+    let s = TestServer::new().await;
+    let mut b = s.browser().await;
+    b.session = Some("not-a-session-id".to_owned());
+    let session = b.get("/auth/session").value_status(Code::OK).await;
+    assert_eq!(session["account"], Value::Null);
+    let id = s
         .authorize_request(&OAuthClient::cli(), "account:read", &Pkce::generate())
         .await;
-    browser
-        .decide(&request_id, "approve")
+    b.decide(&id, "approve")
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
-
+        .assert_error(Code::UNAUTHORIZED, "not-signed-in");
     // Signing in again replaces the bad cookie.
-    browser.sign_in(email("alice").as_str()).await;
-    browser.decide(&request_id, "approve").await.ok();
+    b.sign_in(email("alice").as_str()).await;
+    b.decide(&id, "approve").await.ok();
 }
 
 #[tokio::test]
 async fn organisation_users_cannot_approve_oauth_requests() {
-    let server = TestServer::new().await;
-    let user = server
+    let s = TestServer::new().await;
+    let user = s
         .browser_with_session(&email("user"), SessionPrincipal::User, Some("env~saml"))
         .await;
-    let request_id = server
+    let id = s
         .authorize_request(&OAuthClient::cli(), "account:read", &Pkce::generate())
         .await;
-    user.decide(&request_id, "approve")
+    user.decide(&id, "approve")
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
+        .assert_error(Code::UNAUTHORIZED, "not-signed-in");
 }
 
 #[tokio::test]
 async fn passkey_options_need_an_eligible_account() {
-    let server = TestServer::new().await;
-    let anonymous = server.browser().await;
-    anonymous
-        .post("/auth/passkey/options")
-        .json(&json!({ "mode": "login" }))
-        .error(StatusCode::BAD_REQUEST, "email-required")
+    let s = TestServer::new().await;
+    let anon = s.browser().await;
+    let login = json!({ "mode": "login" });
+    anon.post("/auth/passkey/options")
+        .json(&login)
+        .error(Code::BAD_REQUEST, "email-required")
         .await;
-    anonymous
-        .post("/auth/passkey/options")
-        .json(&json!({ "mode": "login", "email": "alice@example.test" }))
-        .error(StatusCode::BAD_REQUEST, "no-passkeys")
+    let login_email = json!({ "mode": "login", "email": "alice@example.test" });
+    anon.post("/auth/passkey/options")
+        .json(&login_email)
+        .error(Code::BAD_REQUEST, "no-passkeys")
         .await;
-    anonymous
-        .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
-        .error(StatusCode::UNAUTHORIZED, "not-signed-in")
+    let register = json!({ "mode": "register" });
+    anon.post("/auth/passkey/options")
+        .json(&register)
+        .error(Code::UNAUTHORIZED, "not-signed-in")
         .await;
 
-    let browser = server.signed_in_browser(&email("alice")).await;
-    let options = browser
+    let b = s.signed_in_browser(&email("alice")).await;
+    let opt = b
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
-        .value_status(StatusCode::OK)
+        .json(&register)
+        .value_status(Code::OK)
         .await;
-    assert!(options["challenge_id"].is_string());
-    assert!(options["publicKey"].is_object());
+    assert!(opt["challenge_id"].is_string());
+    assert!(opt["publicKey"].is_object());
 }
 
 /// A tenant's administrators control its identity provider, which can assert
@@ -301,62 +269,59 @@ async fn passkey_options_need_an_eligible_account() {
 /// as that address everywhere.
 #[tokio::test]
 async fn passkeys_cannot_be_added_from_a_tenant_identity_provider_session() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
+    let s = TestServer::new().await;
+    let t = s.tenant().await;
     let victim = email("victim");
-    let idp = format!("{}~okta", tenant.id);
-    let browser = server
+    let idp = format!("{}~okta", t.id);
+    let b = s
         .browser_with_session(&victim, SessionPrincipal::Account, Some(&idp))
         .await;
-    browser
-        .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
-        .error(StatusCode::FORBIDDEN, "passkey-not-allowed")
+    let register = json!({ "mode": "register" });
+    b.post("/auth/passkey/options")
+        .json(&register)
+        .error(Code::FORBIDDEN, "passkey-not-allowed")
         .await;
-
     // A server-wide provider is configured by the operator and is trusted.
-    let operator_sso = server
+    let operator = s
         .browser_with_session(&victim, SessionPrincipal::Account, Some("env~oidc"))
         .await;
-    operator_sso
+    operator
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
-        .status(StatusCode::OK)
+        .json(&register)
+        .status(Code::OK)
         .await;
 }
 
 #[tokio::test]
 async fn passkey_challenges_are_single_use() {
-    let server = TestServer::new().await;
-    let browser = server.signed_in_browser(&email("alice")).await;
-    let options = browser
+    let s = TestServer::new().await;
+    let b = s.signed_in_browser(&email("alice")).await;
+    let register = json!({ "mode": "register" });
+    let opt = b
         .post("/auth/passkey/options")
-        .json(&json!({ "mode": "register" }))
-        .value_status(StatusCode::OK)
+        .json(&register)
+        .value_status(Code::OK)
         .await;
-    let challenge_id = options["challenge_id"].as_str().unwrap();
-
+    let id = opt["challenge_id"].as_str().unwrap();
     // A bogus response uses up the challenge.
-    browser
-        .post("/auth/passkey/verify")
-        .json(&json!({ "challenge_id": challenge_id, "id": "x" }))
-        .status(StatusCode::BAD_REQUEST)
+    let verify = json!({ "challenge_id": id, "id": "x" });
+    b.post("/auth/passkey/verify")
+        .json(&verify)
+        .status(Code::BAD_REQUEST)
         .await;
-    browser
-        .post("/auth/passkey/verify")
-        .json(&json!({ "challenge_id": challenge_id, "id": "x" }))
-        .error(StatusCode::BAD_REQUEST, "invalid-challenge")
+    b.post("/auth/passkey/verify")
+        .json(&verify)
+        .error(Code::BAD_REQUEST, "invalid-challenge")
         .await;
 }
 
 #[tokio::test]
 async fn unknown_authorization_request_is_not_found() {
-    let server = TestServer::new().await;
-    let browser = server.signed_in_browser(&email("alice")).await;
+    let s = TestServer::new().await;
+    let b = s.signed_in_browser(&email("alice")).await;
     for id in ["oar_01ARZ3NDEKTSV4RRFFQ69G5FAV", "ABCD-EFGH", "nope"] {
-        browser
-            .get(format!("/auth/requests/{id}"))
-            .error(StatusCode::NOT_FOUND, "request-not-found")
+        b.get(format!("/auth/requests/{id}"))
+            .error(Code::NOT_FOUND, "request-not-found")
             .await;
     }
 }

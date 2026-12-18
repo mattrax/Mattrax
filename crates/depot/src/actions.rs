@@ -3,28 +3,39 @@
 use mttx_domain::{Actor, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// The platform a device belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DevicePlatform {
-    Android,
-    Apple,
+/// Define a string-backed enum with lossless parsing and serialization.
+macro_rules! string_enum {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        $vis enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $value),+
+                }
+            }
+
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($value => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
+pub(crate) use string_enum;
 
-impl DevicePlatform {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Android => "android",
-            Self::Apple => "apple",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "android" => Some(Self::Android),
-            "apple" => Some(Self::Apple),
-            _ => None,
-        }
+string_enum! {
+    /// The platform a device belongs to.
+    pub enum DevicePlatform {
+        Android => "android",
+        Apple => "apple",
     }
 }
 

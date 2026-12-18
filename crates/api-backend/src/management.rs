@@ -14,8 +14,8 @@ use android_dm_protocol::{
     ConfirmCertificateRequest, ConfirmCertificateResponse, DeviceId, EnrollmentCompleteRequest,
     EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
     EnrollmentStartResponse, MDM_PREFIX, ManifestChange, RenewCertificateRequest,
-    RenewCertificateResponse, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
-    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, pem_b64,
+    RenewCertificateResponse, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollResponse,
+    UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, pem_b64,
 };
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -28,14 +28,18 @@ use mttx_depot::{
     IssuedCertificateRecord, NewEnrollmentSession,
 };
 use mttx_domain::Timestamp;
-use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use crate::android_deploy::{DiscoveryError, build_discovery_document};
 use crate::crypto::{self, constant_time_eq};
 use crate::enrollment::{enrollment_code, verify_browser_code};
-use crate::http_util::{json_bytes, problem_bytes, query_param};
+use crate::http_util::MapToString as _;
+use crate::http_util::MapWireError as _;
+use crate::http_util::{
+    JsonWire, bad_request, conflict, created, forbidden, gone, internal as internal_error,
+    not_found, ok, problem, query_param, unauthorized,
+};
 use crate::pki::{EXPIRED_GRACE_DAYS, certificate_identity};
 use crate::state::ApiState;
 
@@ -79,57 +83,19 @@ fn full_body(bytes: impl Into<Bytes>) -> RespBody {
         .boxed_unsync()
 }
 
-fn json_body_response(status: StatusCode, body: Vec<u8>) -> Response<RespBody> {
-    Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(full_body(body))
-        .unwrap_or_else(|_| Response::new(full_body(Vec::new())))
-}
-
-fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response<RespBody> {
-    json_body_response(status, json_bytes(value))
-}
-
-fn ok<T: Serialize>(value: &T) -> Response<RespBody> {
-    json_response(StatusCode::OK, value)
-}
-fn created<T: Serialize>(value: &T) -> Response<RespBody> {
-    json_response(StatusCode::CREATED, value)
-}
-
-fn problem(status: StatusCode, code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    json_body_response(status, problem_bytes(status, code, detail))
+impl JsonWire for RespBody {
+    fn write_json(status: StatusCode, body: Vec<u8>) -> Response<RespBody> {
+        Response::builder()
+            .status(status)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(full_body(body))
+            .unwrap_or_else(|_| Response::new(full_body(Vec::new())))
+    }
 }
 
 type ApiResult = Result<Response<RespBody>, Response<RespBody>>;
-fn bad_request(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::BAD_REQUEST, code, detail)
-}
-fn unauthorized(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::UNAUTHORIZED, code, detail)
-}
-fn forbidden(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::FORBIDDEN, code, detail)
-}
-fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::CONFLICT, code, detail)
-}
-fn gone(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::GONE, code, detail)
-}
-fn not_found(code: &str, detail: impl Into<String>) -> Response<RespBody> {
-    problem(StatusCode::NOT_FOUND, code, detail)
-}
 fn route_not_found() -> Response<RespBody> {
     not_found("not-found", "route not found")
-}
-fn internal_error(error: impl std::fmt::Display) -> Response<RespBody> {
-    problem(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal-error",
-        error.to_string(),
-    )
 }
 
 fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Response<RespBody>> {
@@ -144,26 +110,26 @@ struct DeviceAuth {
 
 #[derive(Clone, Copy)]
 struct AuthOptions {
-    allow_pending: bool,
-    allow_expired_grace: bool,
-    allow_unenrolling: bool,
+    pending: bool,
+    grace: bool,
+    unenrolling: bool,
 }
 
 impl AuthOptions {
     const ACTIVE: Self = Self {
-        allow_pending: false,
-        allow_expired_grace: false,
-        allow_unenrolling: true,
+        pending: false,
+        grace: false,
+        unenrolling: true,
     };
     const RENEW: Self = Self {
-        allow_pending: false,
-        allow_expired_grace: true,
-        allow_unenrolling: false,
+        pending: false,
+        grace: true,
+        unenrolling: false,
     };
     const CONFIRM: Self = Self {
-        allow_pending: true,
-        allow_expired_grace: false,
-        allow_unenrolling: false,
+        pending: true,
+        grace: false,
+        unenrolling: false,
     };
 }
 
@@ -184,7 +150,7 @@ async fn authenticate_device(
         .depot
         .certificate_lookup(&identity.issuer_cn, &identity.serial)
         .await
-        .map_err(internal_error)?
+        .rdb()?
     {
         mttx_depot::CertificateLookup::Found(record) => record,
         mttx_depot::CertificateLookup::NotFound => {
@@ -210,7 +176,7 @@ async fn authenticate_device(
         .depot
         .device_get(&record.tenant_id, &device_id)
         .await
-        .map_err(internal_error)?
+        .rdb()?
     else {
         return Err(forbidden("device-not-found", "the device does not exist"));
     };
@@ -220,7 +186,7 @@ async fn authenticate_device(
             "the device is no longer enrolled",
         ));
     }
-    if !options.allow_unenrolling && device.state != DeviceState::Enrolled {
+    if !options.unenrolling && device.state != DeviceState::Enrolled {
         return Err(forbidden(
             "device-not-active",
             "the device is not actively enrolled",
@@ -233,7 +199,7 @@ async fn authenticate_device(
     let active_match = record.kind == mttx_depot::CertificateKind::Device
         && record.retired_at.is_none()
         && device.current_certificate_id.as_ref() == Some(&record.id);
-    if pending_match && options.allow_pending {
+    if pending_match && options.pending {
         // Pending certificates are only accepted for the confirm exchange;
         // they must also be unexpired.
         if expired {
@@ -243,22 +209,7 @@ async fn authenticate_device(
             ));
         }
     } else if active_match {
-        if expired
-            && !(options.allow_expired_grace
-                && now <= record.expires_at.add_days(EXPIRED_GRACE_DAYS))
-        {
-            return Err(forbidden(
-                "certificate-expired",
-                "the device certificate has expired",
-            ));
-        }
-    } else if options.allow_pending
-        && record.kind == mttx_depot::CertificateKind::Device
-        && device.current_certificate_id.as_ref() == Some(&record.id)
-        && record.retired_at.is_none()
-    {
-        // Idempotent confirm using the now-active certificate.
-        if expired {
+        if expired && !(options.grace && now <= record.expires_at.add_days(EXPIRED_GRACE_DAYS)) {
             return Err(forbidden(
                 "certificate-expired",
                 "the device certificate has expired",
@@ -281,21 +232,11 @@ async fn load_manifest(
     tenant: &mttx_domain::TenantId,
     token: &mttx_domain::Sha256,
 ) -> Result<Option<Manifest>, String> {
-    if let Some(manifest) = state
-        .depot
-        .manifest_get(tenant, token)
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    if let Some(manifest) = state.depot.manifest_get(tenant, token).await.string()? {
         return Ok(Some(manifest));
     }
     let key = format!("tenants/{tenant}/android/manifests/{}.json", token.as_hex());
-    match state
-        .storage
-        .get(&key)
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    match state.storage.get(&key).await.string()? {
         Some(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| format!("stored manifest is invalid: {error}")),
@@ -312,7 +253,7 @@ async fn load_declaration(
         .depot
         .declarations_get(tenant, std::slice::from_ref(reference))
         .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
     if let Some(declaration) = loaded.into_iter().next() {
         return Ok(Some(declaration));
     }
@@ -320,12 +261,7 @@ async fn load_declaration(
         "tenants/{tenant}/android/declarations/{}.json",
         reference.token.as_hex()
     );
-    match state
-        .storage
-        .get(&key)
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    match state.storage.get(&key).await.string()? {
         Some(bytes) => {
             let declaration: Declaration = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("stored declaration is invalid: {error}"))?;
@@ -342,12 +278,7 @@ async fn desired_manifest(
     state: &ApiState,
     tenant: &mttx_domain::TenantId,
 ) -> Result<Manifest, String> {
-    let Some(record) = state
-        .depot
-        .tenant_get(tenant)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let Some(record) = state.depot.tenant_get(tenant).await.string()? else {
         return Err("tenant not found".to_owned());
     };
     let Some(version) = record.active_deployment else {
@@ -357,7 +288,7 @@ async fn desired_manifest(
         .depot
         .deployment_manifest_get(tenant, version)
         .await
-        .map_err(|error| error.to_string())?
+        .string()?
     else {
         return Ok(Manifest::new(Vec::new()));
     };
@@ -395,9 +326,7 @@ pub async fn handle_request(
     body: Bytes,
 ) -> Response<RespBody> {
     let path = uri.path();
-    let finish = |result: ApiResult| match result {
-        Ok(response) | Err(response) => response,
-    };
+    let finish = crate::http_util::finish;
     if kind == ListenerKind::Normal && method.as_str() == "GET" && path == WELL_KNOWN_ENROLLMENT {
         let Some(domain) = query_param(uri.query(), "domain") else {
             return bad_request("missing-domain", "the domain query parameter is required");
@@ -427,10 +356,8 @@ pub async fn handle_request(
         ("POST", "/certificates/confirm") => {
             finish(confirm_certificate(state, peer_certs, &body).await)
         }
-        ("POST", "/unenroll/request") => {
-            finish(user_unenroll_request(state, peer_certs, &body).await)
-        }
-        ("POST", "/unenroll/report") => finish(unenroll_report(state, peer_certs, &body).await),
+        ("POST", "/unenroll/request") => finish(unenroll(state, peer_certs, &body, false).await),
+        ("POST", "/unenroll/report") => finish(unenroll(state, peer_certs, &body, true).await),
         ("GET", "/events") => finish(events(state, peer_certs, headers).await),
         _ => route_not_found(),
     }
@@ -453,17 +380,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
             "enrollment session parameters are invalid",
         ));
     }
-    let csr_der =
-        pem_b64::decode(&request.csr_der_b64).map_err(|error| bad_request("invalid-csr", error))?;
-    let Some(csr) = verify_csr(&csr_der)? else {
-        return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
-    };
-    if !constant_time_eq(csr.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
-        return Err(bad_request(
-            "csr-key-mismatch",
-            "the CSR public key does not match the declared hash",
-        ));
-    }
+    let (csr_der, csr) = checked_csr(&request.csr_der_b64, &request.csr_public_key_sha256)?;
     let now = Timestamp::now();
     let (tenant_id, token_sha256, email, issue_code) =
         match (request.token.as_deref(), request.email.as_ref()) {
@@ -475,7 +392,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                     .depot
                     .enrollment_session_find_by_token_key(&token_hash, &csr)
                     .await
-                    .map_err(internal_error)?
+                    .rdb()?
                 {
                     if existing.mode != request.mode {
                         return Err(bad_request(
@@ -491,11 +408,8 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                         code: Some(enrollment_code(state, &existing.id)),
                     }));
                 }
-                let Some(token_record) = state
-                    .depot
-                    .enrollment_token_get(&token_hash)
-                    .await
-                    .map_err(internal_error)?
+                let Some(token_record) =
+                    state.depot.enrollment_token_get(&token_hash).await.rdb()?
                 else {
                     return Err(unauthorized(
                         "invalid-enrollment-token",
@@ -520,7 +434,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                     .depot
                     .tenant_get(&token_record.tenant_id)
                     .await
-                    .map_err(internal_error)?
+                    .rdb()?
                     .is_none()
                 {
                     return Err(not_found("tenant-not-found", "tenant not found"));
@@ -534,12 +448,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                 let Some(domain) = crate::android_deploy::valid_discovery_domain(domain) else {
                     return Err(bad_request("invalid-email", "email domain is invalid"));
                 };
-                let Some(tenant) = state
-                    .depot
-                    .tenant_find_by_domain(&domain)
-                    .await
-                    .map_err(internal_error)?
-                else {
+                let Some(tenant) = state.depot.tenant_find_by_domain(&domain).await.rdb()? else {
                     return Err(not_found(
                         "tenant-not-found",
                         "no tenant is configured for this email domain",
@@ -572,7 +481,7 @@ async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
             created_at: now,
         })
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     let (authorization_url, code) = if issue_code {
         (None, Some(enrollment_code(state, &session_id)))
     } else {
@@ -603,10 +512,26 @@ fn verify_csr(csr_der: &[u8]) -> Result<Option<String>, Response<RespBody>> {
     if rcgen::CertificateSigningRequestParams::from_der(&der).is_err() {
         return Ok(None);
     }
-    match crate::pki::csr_spki_pin(csr_der) {
-        Ok(pin) => Ok(Some(pin)),
-        Err(error) => Err(bad_request("invalid-csr", error.to_string())),
+    crate::pki::csr_spki_pin(csr_der)
+        .map(Some)
+        .map_err(|error| bad_request("invalid-csr", error.to_string()))
+}
+
+fn checked_csr(
+    encoded: &str,
+    expected_sha256: &str,
+) -> Result<(Vec<u8>, String), Response<RespBody>> {
+    let csr_der = pem_b64::decode(encoded).map_err(|error| bad_request("invalid-csr", error))?;
+    let Some(pin) = verify_csr(&csr_der)? else {
+        return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
+    };
+    if !constant_time_eq(pin.as_bytes(), expected_sha256.as_bytes()) {
+        return Err(bad_request(
+            "csr-key-mismatch",
+            "the CSR public key does not match the declared hash",
+        ));
     }
+    Ok((csr_der, pin))
 }
 
 fn csr_key(tenant: &mttx_domain::TenantId, session: &EnrollmentSessionId) -> String {
@@ -635,7 +560,7 @@ async fn load_csr(
         .storage
         .get(&csr_key(tenant, session))
         .await
-        .map_err(internal_error)?
+        .rdb()?
         .ok_or_else(|| internal_error("the enrollment session CSR is missing"))
 }
 
@@ -656,7 +581,7 @@ async fn enrollment_response(
     device: &DeviceRecord,
     certificate: &IssuedCertificateRecord,
 ) -> Result<EnrollmentCompleteResponse, Response<RespBody>> {
-    let root = state.pki.ensure_root().await.map_err(internal_error)?;
+    let root = state.pki.ensure_root().await.rdb()?;
     Ok(EnrollmentCompleteResponse {
         device_id: device.id.clone(),
         tenant_id: device.tenant_id.clone(),
@@ -680,7 +605,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
         .depot
         .enrollment_session_get(&session_id)
         .await
-        .map_err(internal_error)?
+        .rdb()?
     else {
         return Err(not_found(
             "session-not-found",
@@ -708,7 +633,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
                 .depot
                 .device_get(&session.tenant_id, &device_id)
                 .await
-                .map_err(internal_error)?,
+                .rdb()?,
             None => None,
         };
         let certificate = match (&device, session.certificate_id.as_ref()) {
@@ -716,7 +641,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
                 .depot
                 .certificate_get(&session.tenant_id, id)
                 .await
-                .map_err(internal_error)?,
+                .rdb()?,
             _ => None,
         };
         return match (device, certificate) {
@@ -741,7 +666,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
         .pki
         .issue_device_certificate(&session.tenant_id, &device_id, &csr_der, false)
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     let token_sha256 = match &session.token_sha256 {
         Some(bytes) => Some(
             bytes
@@ -764,7 +689,7 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
             now,
         })
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     match outcome {
         EnrollmentCompleteOutcome::Enrolled {
             device,
@@ -805,22 +730,15 @@ async fn sync_device(state: &ApiState, peer_certs: Option<&[Vec<u8>]>, body: &[u
     let auth = authenticate_device(state, peer_certs, AuthOptions::ACTIVE).await?;
     let request: SyncRequest = decode_json(body)?;
     let tenant = auth.device.tenant_id.clone();
-    let desired = desired_manifest(state, &tenant)
-        .await
-        .map_err(internal_error)?;
+    let desired = desired_manifest(state, &tenant).await.rdb()?;
     let old_manifest = match &request.manifest_token {
-        Some(token) => load_manifest(state, &tenant, token)
-            .await
-            .map_err(internal_error)?,
+        Some(token) => load_manifest(state, &tenant, token).await.rdb()?,
         None => None,
     };
     let full_resync = request.manifest_token.is_some() && old_manifest.is_none();
     let mut available = std::collections::BTreeMap::new();
     for reference in &desired.declarations {
-        let Some(declaration) = load_declaration(state, &tenant, reference)
-            .await
-            .map_err(internal_error)?
-        else {
+        let Some(declaration) = load_declaration(state, &tenant, reference).await.rdb()? else {
             return Err(internal_error(format!(
                 "declaration {} at token {} is missing",
                 reference.id, reference.token
@@ -857,7 +775,7 @@ async fn sync_device(state: &ApiState, peer_certs: Option<&[Vec<u8>]>, body: &[u
             now,
         })
         .await
-        .map_err(internal_error)?
+        .rdb()?
     else {
         return Err(forbidden("device-not-found", "the device does not exist"));
     };
@@ -911,29 +829,19 @@ async fn renew_certificate(
         return Err(response);
     }
     let request: RenewCertificateRequest = decode_json(body)?;
-    let csr_der =
-        pem_b64::decode(&request.csr_der_b64).map_err(|error| bad_request("invalid-csr", error))?;
-    let Some(csr_pin) = verify_csr(&csr_der)? else {
-        return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
-    };
-    if !constant_time_eq(csr_pin.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
-        return Err(bad_request(
-            "csr-key-mismatch",
-            "the CSR public key does not match the declared hash",
-        ));
-    }
+    let (csr_der, _) = checked_csr(&request.csr_der_b64, &request.csr_public_key_sha256)?;
     let now = Timestamp::now();
     let certificate = state
         .pki
         .issue_device_certificate(&auth.device.tenant_id, &auth.device.id, &csr_der, true)
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     let certificate_id = certificate.id.clone();
     let outcome = state
         .depot
         .certificate_set_pending(&auth.device.tenant_id, &auth.device.id, certificate, now)
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     match outcome {
         mttx_depot::CertificatePending::Set(certificate) => Ok(ok(&RenewCertificateResponse {
             certificate_id,
@@ -974,7 +882,7 @@ async fn confirm_certificate(
             now,
         )
         .await
-        .map_err(internal_error)?;
+        .rdb()?;
     match outcome {
         mttx_depot::CertificateActivate::Activated(certificate)
         | mttx_depot::CertificateActivate::AlreadyActive(certificate) => {
@@ -1003,10 +911,11 @@ fn response_after_unenroll(device: DeviceRecord) -> Response<RespBody> {
     })
 }
 
-async fn user_unenroll_request(
+async fn unenroll(
     state: &ApiState,
     peer_certs: Option<&[Vec<u8>]>,
     body: &[u8],
+    report: bool,
 ) -> ApiResult {
     let auth = authenticate_device(state, peer_certs, AuthOptions::ACTIVE).await?;
     let request: UserUnenrollRequest = if body.is_empty() {
@@ -1014,44 +923,29 @@ async fn user_unenroll_request(
     } else {
         decode_json(body)?
     };
-    let Some(device) = state
-        .depot
-        .device_user_unenroll(
-            &auth.device.tenant_id,
-            &auth.device.id,
-            request.reason.as_deref(),
-            Timestamp::now(),
-        )
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(not_found("device-not-found", "device not found"));
-    };
-    Ok(response_after_unenroll(device))
-}
-
-async fn unenroll_report(
-    state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
-    body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::ACTIVE).await?;
-    let request: UnenrollReportRequest = if body.is_empty() {
-        UnenrollReportRequest { reason: None }
+    let now = Timestamp::now();
+    let outcome = if report {
+        state
+            .depot
+            .device_report_unenrolled(
+                &auth.device.tenant_id,
+                &auth.device.id,
+                request.reason.as_deref(),
+                now,
+            )
+            .await
     } else {
-        decode_json(body)?
+        state
+            .depot
+            .device_user_unenroll(
+                &auth.device.tenant_id,
+                &auth.device.id,
+                request.reason.as_deref(),
+                now,
+            )
+            .await
     };
-    let Some(device) = state
-        .depot
-        .device_report_unenrolled(
-            &auth.device.tenant_id,
-            &auth.device.id,
-            request.reason.as_deref(),
-            Timestamp::now(),
-        )
-        .await
-        .map_err(internal_error)?
-    else {
+    let Some(device) = outcome.rdb()? else {
         return Err(not_found("device-not-found", "device not found"));
     };
     Ok(response_after_unenroll(device))
@@ -1075,7 +969,7 @@ async fn events(
         depot: Arc::clone(&state.depot),
     });
     let device = auth.device.id.clone();
-    let initial = state.depot.wake_latest_id().await.map_err(internal_error)?;
+    let initial = state.depot.wake_latest_id().await.rdb()?;
     let stream_state = (state, device, initial, tokio::time::Instant::now());
     let stream = futures_util::stream::unfold(
         stream_state,
@@ -1087,19 +981,20 @@ async fn events(
                     .await
                     .unwrap_or_default();
                 if !rows.is_empty() {
-                    let mut frames = Vec::new();
-                    let mut next_id = last_id;
-                    for row in rows {
-                        next_id = row.id;
-                        let event = WakeEvent {
-                            id: row.id.to_string(),
-                            reason: row.reason,
-                            occurred_at: row.created_at,
-                        };
-                        frames.push(event.to_sse_frame());
-                    }
+                    let next_id = rows.last().map(|row| row.id).unwrap_or(last_id);
+                    let frames: String = rows
+                        .into_iter()
+                        .map(|row| {
+                            WakeEvent {
+                                id: row.id.to_string(),
+                                reason: row.reason,
+                                occurred_at: row.created_at,
+                            }
+                            .to_sse_frame()
+                        })
+                        .collect();
                     return Some((
-                        Ok::<_, std::io::Error>(Frame::data(Bytes::from(frames.concat()))),
+                        Ok::<_, std::io::Error>(Frame::data(Bytes::from(frames))),
                         (state, device, next_id, tokio::time::Instant::now()),
                     ));
                 }
@@ -1128,37 +1023,26 @@ async fn events(
 // ---------------------------------------------------------------------------
 
 pub async fn build_tls(state: &ApiState) -> Result<ManagementTls, String> {
-    let (normal, renewal) = state
-        .pki
-        .server_tls_configs()
-        .await
-        .map_err(|error| error.to_string())?;
+    let (normal, renewal) = state.pki.server_tls_configs().await.string()?;
     Ok(ManagementTls::new(normal, renewal))
 }
 
 pub async fn reload_tls(state: &ApiState, tls: &ManagementTls) -> Result<(), String> {
-    let (normal, renewal) = state
-        .pki
-        .server_tls_configs()
-        .await
-        .map_err(|error| error.to_string())?;
+    let (normal, renewal) = state.pki.server_tls_configs().await.string()?;
     tls.replace(normal, renewal);
     Ok(())
 }
 
 /// Bind and serve both management listeners until cancellation.
+async fn bind_listener(address: &str) -> Result<TcpListener, String> {
+    TcpListener::bind(address)
+        .await
+        .map_err(|error| format!("could not listen on '{address}': {error}"))
+}
+
 pub async fn serve(state: Arc<ApiState>, tls: ManagementTls) -> Result<(), String> {
-    let normal_listener = TcpListener::bind(&state.mdm.listen)
-        .await
-        .map_err(|error| format!("could not listen on '{}': {error}", state.mdm.listen))?;
-    let renewal_listener = TcpListener::bind(&state.mdm.renewal_listen)
-        .await
-        .map_err(|error| {
-            format!(
-                "could not listen on '{}': {error}",
-                state.mdm.renewal_listen
-            )
-        })?;
+    let normal_listener = bind_listener(&state.mdm.listen).await?;
+    let renewal_listener = bind_listener(&state.mdm.renewal_listen).await?;
     println!(
         "Android management listener at {} (renewal at {})",
         state.mdm.server_url, state.mdm.renewal_url
@@ -1214,8 +1098,7 @@ async fn accept_loop(
                     let bytes = match body.collect().await {
                         Ok(collected) => collected.to_bytes(),
                         Err(error) => {
-                            return Ok::<_, Infallible>(problem(
-                                StatusCode::BAD_REQUEST,
+                            return Ok::<_, Infallible>(bad_request(
                                 "invalid-body",
                                 error.to_string(),
                             ));

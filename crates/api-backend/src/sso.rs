@@ -12,9 +12,9 @@ use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_PROVIDERS, GET_SSO_START, POST_SSO_ACS, Sso, SsoCallbackQuery,
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
-use mttx_config_schema::{SsoProtocol, Text};
-use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
-use ruse::{Body, Group, Handled, Responses, StatusCode};
+use mttx_config_schema::SsoProtocol;
+use mttx_domain::{Email, SessionPrincipal, TenantId, Timestamp};
+use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
     Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, NameIdFormat,
@@ -27,10 +27,13 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::auth::append_query;
-use crate::auth::internal;
 use crate::auth_ui::{create_browser_session_with, session_cookie};
-use crate::http_util::{build, with_state};
-use crate::oauth::{parse_form, redirect_response};
+use crate::deployment_secrets::{resolve_opt, resolve_text};
+use crate::http_util::MapDbError as _;
+use crate::http_util::MapToString as _;
+use crate::http_util::bare_route;
+use crate::http_util::{env_trimmed, text_response};
+use crate::oauth::{parse_form, redirect_response, redirect_with_cookie};
 use crate::state::ApiState;
 
 const STATE_TTL_SECONDS: i64 = 600;
@@ -103,31 +106,6 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-fn resolve_text(text: &Text, secrets: &HashMap<SecretRef, String>) -> Result<String, String> {
-    match text {
-        Text::Plain(value) => Ok(value.clone()),
-        Text::Secret { name, version } => {
-            let reference = SecretRef {
-                name: name.clone(),
-                version: *version,
-            };
-            secrets
-                .get(&reference)
-                .cloned()
-                .ok_or_else(|| format!("SSO secret '{reference}' is missing"))
-        }
-    }
-}
-
-fn resolve_opt(
-    text: &Option<Text>,
-    secrets: &HashMap<SecretRef, String>,
-) -> Result<Option<String>, String> {
-    text.as_ref()
-        .map(|text| resolve_text(text, secrets))
-        .transpose()
-}
-
 fn default_scopes() -> Vec<String> {
     ["openid", "email", "profile"]
         .into_iter()
@@ -149,12 +127,7 @@ async fn tenant_providers(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Vec<ResolvedProvider>, String> {
-    let Some(record) = state
-        .depot
-        .tenant_get(tenant)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(record) = state.depot.tenant_get(tenant).await.string()? else {
         return Ok(Vec::new());
     };
     let Some(version) = record.active_deployment else {
@@ -173,7 +146,7 @@ async fn tenant_providers(
             continue;
         }
         let name = match &provider.name {
-            Some(text) => resolve_text(text, &secrets)?,
+            Some(text) => resolve_text(text, &secrets, "SSO secret")?,
             None => provider.id.clone(),
         };
         let (saml, oidc) = match provider.protocol {
@@ -183,11 +156,11 @@ async fn tenant_providers(
                 };
                 (
                     Some(ResolvedSaml {
-                        metadata_xml: resolve_opt(&cfg.metadata, &secrets)?,
-                        metadata_url: resolve_opt(&cfg.metadata_url, &secrets)?,
-                        issuer: resolve_opt(&cfg.issuer, &secrets)?,
-                        sso_url: resolve_opt(&cfg.sso_url, &secrets)?,
-                        certificate: resolve_opt(&cfg.certificate, &secrets)?,
+                        metadata_xml: resolve_opt(&cfg.metadata, &secrets, "SSO secret")?,
+                        metadata_url: resolve_opt(&cfg.metadata_url, &secrets, "SSO secret")?,
+                        issuer: resolve_opt(&cfg.issuer, &secrets, "SSO secret")?,
+                        sso_url: resolve_opt(&cfg.sso_url, &secrets, "SSO secret")?,
+                        certificate: resolve_opt(&cfg.certificate, &secrets, "SSO secret")?,
                         email_attribute: cfg
                             .email_attribute
                             .clone()
@@ -203,9 +176,9 @@ async fn tenant_providers(
                 (
                     None,
                     Some(ResolvedOidc {
-                        issuer: resolve_text(&cfg.issuer, &secrets)?,
-                        client_id: resolve_text(&cfg.client_id, &secrets)?,
-                        client_secret: resolve_opt(&cfg.client_secret, &secrets)?,
+                        issuer: resolve_text(&cfg.issuer, &secrets, "SSO secret")?,
+                        client_id: resolve_text(&cfg.client_id, &secrets, "SSO secret")?,
+                        client_secret: resolve_opt(&cfg.client_secret, &secrets, "SSO secret")?,
                         scopes: if cfg.scopes.is_empty() {
                             default_scopes()
                         } else {
@@ -235,28 +208,23 @@ async fn tenant_providers(
 }
 
 fn env_providers() -> Vec<ResolvedProvider> {
-    let env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
     let domains = |name: &str| {
         parse_domains(
-            std::env::var(name)
+            env_trimmed(name)
                 .unwrap_or_default()
                 .split(',')
                 .map(str::to_owned),
         )
     };
     let mut providers = Vec::new();
-    if let (Some(issuer), Some(client_id)) =
-        (env("MATTRAX_OIDC_ISSUER"), env("MATTRAX_OIDC_CLIENT_ID"))
-    {
+    if let (Some(issuer), Some(client_id)) = (
+        env_trimmed("MATTRAX_OIDC_ISSUER"),
+        env_trimmed("MATTRAX_OIDC_CLIENT_ID"),
+    ) {
         providers.push(ResolvedProvider {
             key: "env~oidc".to_owned(),
             id: "oidc".to_owned(),
-            name: env("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: env_trimmed("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
             tenant_name: None,
@@ -265,30 +233,30 @@ fn env_providers() -> Vec<ResolvedProvider> {
             oidc: Some(ResolvedOidc {
                 issuer,
                 client_id,
-                client_secret: env("MATTRAX_OIDC_CLIENT_SECRET"),
+                client_secret: env_trimmed("MATTRAX_OIDC_CLIENT_SECRET"),
                 scopes: default_scopes(),
                 email_claim: "email".to_owned(),
             }),
         });
     }
-    if env("MATTRAX_SAML_METADATA").is_some()
-        || env("MATTRAX_SAML_METADATA_URL").is_some()
-        || env("MATTRAX_SAML_SSO_URL").is_some()
+    if env_trimmed("MATTRAX_SAML_METADATA").is_some()
+        || env_trimmed("MATTRAX_SAML_METADATA_URL").is_some()
+        || env_trimmed("MATTRAX_SAML_SSO_URL").is_some()
     {
         providers.push(ResolvedProvider {
             key: "env~saml".to_owned(),
             id: "saml".to_owned(),
-            name: env("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: env_trimmed("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Saml,
             tenant_id: None,
             tenant_name: None,
             allowed_domains: domains("MATTRAX_SAML_ALLOWED_DOMAINS"),
             saml: Some(ResolvedSaml {
-                metadata_xml: env("MATTRAX_SAML_METADATA"),
-                metadata_url: env("MATTRAX_SAML_METADATA_URL"),
-                issuer: env("MATTRAX_SAML_ISSUER"),
-                sso_url: env("MATTRAX_SAML_SSO_URL"),
-                certificate: env("MATTRAX_SAML_CERTIFICATE"),
+                metadata_xml: env_trimmed("MATTRAX_SAML_METADATA"),
+                metadata_url: env_trimmed("MATTRAX_SAML_METADATA_URL"),
+                issuer: env_trimmed("MATTRAX_SAML_ISSUER"),
+                sso_url: env_trimmed("MATTRAX_SAML_SSO_URL"),
+                certificate: env_trimmed("MATTRAX_SAML_CERTIFICATE"),
                 email_attribute: "email".to_owned(),
             }),
             oidc: None,
@@ -320,7 +288,7 @@ async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedP
     let Some((tenant_raw, provider_id)) = key.split_once('~') else {
         return Ok(None);
     };
-    let tenant = TenantId::parse(tenant_raw).map_err(|error| error.to_string())?;
+    let tenant = TenantId::parse(tenant_raw).string()?;
     let providers = tenant_providers(state, &tenant).await?;
     Ok(providers
         .into_iter()
@@ -363,55 +331,38 @@ pub fn sso(state: Arc<ApiState>) -> Group<Sso> {
         .with(callback(state))
 }
 
-fn providers(state: Arc<ApiState>) -> Handled<Sso> {
-    GET_SSO_PROVIDERS.handle(with_state!(state, |state, req| {
-        let Some(email) = req
-            .query
-            .email
-            .as_deref()
-            .and_then(|value| Email::parse(value.trim()).ok())
-        else {
-            return Ok(Responses::new(SsoProvidersResponse {
-                providers: Vec::new(),
-            }));
-        };
-        let tenants = state
-            .depot
-            .tenant_list_for(&email, false)
-            .await
-            .map_err(internal)?;
-        let mut found = Vec::new();
-        for tenant in tenants {
-            found.extend(
-                tenant_providers(&state, &tenant.id)
-                    .await
-                    .unwrap_or_default(),
-            );
-        }
-        found.extend(env_providers());
-        let providers = found
-            .into_iter()
-            .filter(|provider| domain_matches(provider, &email))
-            .map(|provider| provider_info(&provider))
-            .collect();
-        Ok(Responses::new(SsoProvidersResponse { providers }))
-    }))
-}
-
-fn raw_html(status: StatusCode, html: String) -> http::Response<Body> {
-    build(
-        status,
-        &[
-            ("content-type", "text/html; charset=utf-8"),
-            ("cache-control", "no-store"),
-        ],
-        html,
-    )
-}
-
+bare_route!(providers => GET_SSO_PROVIDERS, Sso, |state, req| {
+    let Some(email) = req
+        .query
+        .email
+        .as_deref()
+        .and_then(|value| Email::parse(value.trim()).ok())
+    else {
+        return Ok(Responses::new(SsoProvidersResponse {
+            providers: Vec::new(),
+        }));
+    };
+    let tenants = state.depot.tenant_list_for(&email, false).await.db()?;
+    let mut found = Vec::new();
+    for tenant in tenants {
+        found.extend(
+            tenant_providers(&state, &tenant.id)
+                .await
+                .unwrap_or_default(),
+        );
+    }
+    found.extend(env_providers());
+    let providers = found
+        .into_iter()
+        .filter(|provider| domain_matches(provider, &email))
+        .map(|provider| provider_info(&provider))
+        .collect();
+    Ok(Responses::new(SsoProvidersResponse { providers }))
+});
 fn error_page(message: &str) -> http::Response<Body> {
-    raw_html(
+    text_response(
         StatusCode::BAD_REQUEST,
+        "text/html; charset=utf-8",
         format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in failed</title></head><body><h1>Sign-in failed</h1><p>{}</p></body></html>",
             xml_escape(message)
@@ -433,7 +384,7 @@ fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|error| error.to_string())
+        .string()
 }
 
 async fn idp_descriptor(saml: &ResolvedSaml) -> Result<IdpDescriptor, String> {
@@ -448,7 +399,7 @@ async fn idp_descriptor(saml: &ResolvedSaml) -> Result<IdpDescriptor, String> {
         if !response.status().is_success() {
             return Err("SAML metadata endpoint returned an error".to_owned());
         }
-        response.text().await.map_err(|error| error.to_string())?
+        response.text().await.string()?
     } else {
         let issuer = saml
             .issuer
@@ -473,7 +424,7 @@ async fn idp_descriptor(saml: &ResolvedSaml) -> Result<IdpDescriptor, String> {
             xml_escape(&sso_url)
         )
     };
-    IdpDescriptor::from_metadata_xml(metadata.as_bytes()).map_err(|error| error.to_string())
+    IdpDescriptor::from_metadata_xml(metadata.as_bytes()).string()
 }
 
 fn service_provider(base: &str, key: &str) -> Result<ServiceProvider, String> {
@@ -507,7 +458,7 @@ fn service_provider(base: &str, key: &str) -> Result<ServiceProvider, String> {
         outbound_signature_algorithm: SignatureAlgorithm::RsaSha256,
         outbound_digest_algorithm: DigestAlgorithm::Sha256,
     })
-    .map_err(|error| error.to_string())
+    .string()
 }
 
 async fn discovery(oidc: &ResolvedOidc) -> Result<Value, String> {
@@ -523,7 +474,7 @@ async fn discovery(oidc: &ResolvedOidc) -> Result<Value, String> {
     if !response.status().is_success() {
         return Err("OIDC discovery returned an error".to_owned());
     }
-    response.json().await.map_err(|error| error.to_string())
+    response.json().await.string()
 }
 
 fn hidden_input(name: &str, value: Option<String>) -> String {
@@ -584,14 +535,15 @@ async fn start_inner(
                         response_binding: None,
                     },
                 )
-                .map_err(|error| error.to_string())?;
+                .string()?;
             Ok(match result.dispatch {
                 Dispatch::Redirect(url) => redirect_response(url.as_str()),
                 Dispatch::Post(form) => {
                     let input = hidden_input("SAMLRequest", form.saml_request);
                     let relay = hidden_input("RelayState", form.relay_state);
-                    raw_html(
+                    text_response(
                         StatusCode::OK,
+                        "text/html; charset=utf-8",
                         format!(
                             "<!doctype html><html><body onload=\"document.forms[0].submit()\"><form method=\"post\" action=\"{}\">{input}{relay}<noscript><button type=\"submit\">Continue</button></noscript></form></body></html>",
                             xml_escape(form.action.as_str())
@@ -630,21 +582,18 @@ async fn start_inner(
     }
 }
 
-fn start(state: Arc<ApiState>) -> Handled<Sso> {
-    GET_SSO_START.handle(with_state!(state, |state, req| {
-        let key = req.path.provider.clone();
-        let base = state
-            .base_url(&req.raw().headers)
-            .trim_end_matches('/')
-            .to_owned();
-        let response = match start_inner(&state, &key, &req.query, &base).await {
-            Ok(response) => response,
-            Err(message) => error_page(&message),
-        };
-        Ok(Responses::raw(response))
-    }))
-}
-
+bare_route!(start => GET_SSO_START, Sso, |state, req| {
+    let key = req.path.provider.clone();
+    let base = state
+        .base_url(&req.raw().headers)
+        .trim_end_matches('/')
+        .to_owned();
+    let response = match start_inner(&state, &key, &req.query, &base).await {
+        Ok(response) => response,
+        Err(message) => error_page(&message),
+    };
+    Ok(Responses::raw(response))
+});
 async fn principal_for_email(
     state: &ApiState,
     tenant: &Option<TenantId>,
@@ -698,16 +647,7 @@ async fn finish_login(
         Some(id) if !id.contains('/') => format!("/enroll/{}", id.trim_start_matches("/enroll/")),
         _ => sso_state.next.clone(),
     };
-    Ok(http::Response::builder()
-        .status(StatusCode::FOUND)
-        .header(http::header::LOCATION, target)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header(
-            http::header::SET_COOKIE,
-            session_cookie(&session.id).to_header_value(),
-        )
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty())))
+    Ok(redirect_with_cookie(&target, &session_cookie(&session.id)))
 }
 
 async fn acs_inner(
@@ -755,14 +695,10 @@ async fn acs_inner(
             replay_mode: ReplayMode::All,
             holder_of_key_cert: None,
         })
-        .map_err(|error| error.to_string())?;
+        .string()?;
     {
         let assertion_id = identity.assertion_id().to_owned();
-        let mut replays = state
-            .oauth
-            .sso_replays
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut replays = crate::oauth::lock(&state.oauth.sso_replays);
         if replays.contains_key(&assertion_id) {
             return Err("SAML assertion replay detected".to_owned());
         }
@@ -799,27 +735,24 @@ async fn acs_inner(
     finish_login(state, &provider, &email, &sso_state).await
 }
 
-fn acs(state: Arc<ApiState>) -> Handled<Sso> {
-    POST_SSO_ACS.handle(with_state!(state, |state, req| {
-        let key = req.path.provider.clone();
-        let base = state
-            .base_url(&req.raw().headers)
-            .trim_end_matches('/')
-            .to_owned();
-        let response = match req.payload.collect().await {
-            Err(_) => error_page("could not read SAML response"),
-            Ok(bytes) => match parse_form(&bytes) {
-                Ok(form) => match acs_inner(&state, &key, &form, &base).await {
-                    Ok(response) => response,
-                    Err(message) => error_page(&message),
-                },
+bare_route!(acs => POST_SSO_ACS, Sso, |state, req| {
+    let key = req.path.provider.clone();
+    let base = state
+        .base_url(&req.raw().headers)
+        .trim_end_matches('/')
+        .to_owned();
+    let response = match req.payload.collect().await {
+        Err(_) => error_page("could not read SAML response"),
+        Ok(bytes) => match parse_form(&bytes) {
+            Ok(form) => match acs_inner(&state, &key, &form, &base).await {
+                Ok(response) => response,
                 Err(message) => error_page(&message),
             },
-        };
-        Ok(Responses::raw(response))
-    }))
-}
-
+            Err(message) => error_page(&message),
+        },
+    };
+    Ok(Responses::raw(response))
+});
 async fn callback_inner(
     state: &ApiState,
     key: &str,
@@ -907,7 +840,7 @@ async fn callback_inner(
     validation.set_issuer(&[oidc.issuer.as_str()]);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     let claims = decode::<HashMap<String, Value>>(id_token, &key, &validation)
-        .map_err(|error| error.to_string())?
+        .string()?
         .claims;
     if claims
         .get("nonce")
@@ -927,21 +860,18 @@ async fn callback_inner(
     finish_login(state, &provider, email, &sso_state).await
 }
 
-fn callback(state: Arc<ApiState>) -> Handled<Sso> {
-    GET_SSO_CALLBACK.handle(with_state!(state, |state, req| {
-        let key = req.path.provider.clone();
-        let base = state
-            .base_url(&req.raw().headers)
-            .trim_end_matches('/')
-            .to_owned();
-        let response = match callback_inner(&state, &key, &req.query, &base).await {
-            Ok(response) => response,
-            Err(message) => error_page(&message),
-        };
-        Ok(Responses::raw(response))
-    }))
-}
-
+bare_route!(callback => GET_SSO_CALLBACK, Sso, |state, req| {
+    let key = req.path.provider.clone();
+    let base = state
+        .base_url(&req.raw().headers)
+        .trim_end_matches('/')
+        .to_owned();
+    let response = match callback_inner(&state, &key, &req.query, &base).await {
+        Ok(response) => response,
+        Err(message) => error_page(&message),
+    };
+    Ok(Responses::raw(response))
+});
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

@@ -3,13 +3,10 @@ use crate::error::Error;
 use crate::transfer;
 use mttx_api::DeploymentList;
 use mttx_config::{AssetFile, Diagnostics, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
+use mttx_domain::{Deployment, DeploymentStatus, DeploymentVersion, Sha256, TenantId};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-fn other(message: impl Into<String>) -> Error {
-    Error::Other(message.into())
-}
 pub async fn check_secrets(
     client: &mut Client,
     tenant: &TenantId,
@@ -27,7 +24,7 @@ pub async fn create(
 ) -> Result<Deployment, Error> {
     let diagnostics = check_secrets(client, tenant, resolved).await?;
     if !diagnostics.is_empty() {
-        return Err(Error::Config(diagnostics));
+        fail_error!(Config; diagnostics);
     }
     transfer::upload_assets(client, tenant, &resolved.asset_paths, jobs).await?;
     client
@@ -62,12 +59,11 @@ pub async fn latest_pending(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
-    Ok(list(client, tenant)
-        .await?
-        .items
+    let items = list(client, tenant).await?.items;
+    Ok(items
         .into_iter()
-        .filter(|d| d.status == mttx_domain::DeploymentStatus::Pending)
-        .map(|d| d.version)
+        .filter(|deployment| deployment.status == DeploymentStatus::Pending)
+        .map(|deployment| deployment.version)
         .max())
 }
 pub async fn export(
@@ -78,11 +74,11 @@ pub async fn export(
 ) -> Result<PathBuf, Error> {
     let config = client.get_deployment_config(tenant, version).await?;
     let value = serde_json::to_value(&config)
-        .map_err(|e| other(format!("could not encode config: {e}")))?;
+        .map_err(|e| other_error!(fmt "could not encode config: {e}"))?;
     let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
     collect_assets(&value, &mut assets);
-    fs::create_dir_all(directory)
-        .map_err(|e| other(format!("could not create '{}': {e}", directory.display())))?;
+    let io_error = |action: &str, path: &Path, error: &std::io::Error| other_error!(fmt "could not {action} '{}': {error}", path.display());
+    fs::create_dir_all(directory).map_err(|e| io_error("create", directory, &e))?;
     let hashes: Vec<Sha256> = assets.keys().cloned().collect();
     let downloads = if hashes.is_empty() {
         BTreeMap::new()
@@ -109,16 +105,16 @@ pub async fn export(
         let relative = format!("files/{filename}");
         let url = downloads
             .get(sha)
-            .ok_or_else(|| other(format!("server did not return a download URL for {sha}")))?;
+            .ok_or_else(|| other_error!(fmt "server did not return a download URL for {sha}"))?;
         transfer::download_file(&http, url, &directory.join(&relative), sha).await?;
         relative_paths.insert(sha.clone(), relative);
     }
     let rewritten = rewrite_asset_refs(value, &relative_paths);
     let config_path = directory.join("mattrax.json");
     let text = serde_json::to_string_pretty(&rewritten)
-        .map_err(|e| other(format!("could not encode config: {e}")))?;
+        .map_err(|e| other_error!(fmt "could not encode config: {e}"))?;
     fs::write(&config_path, format!("{text}\n"))
-        .map_err(|e| other(format!("could not write '{}': {e}", config_path.display())))?;
+        .map_err(|e| io_error("write", &config_path, &e))?;
     Ok(config_path)
 }
 fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, AssetFile>) {
@@ -130,14 +126,10 @@ fn collect_assets(value: &serde_json::Value, assets: &mut BTreeMap<Sha256, Asset
             {
                 assets.entry(asset.sha256.clone()).or_insert(asset);
             }
-            for child in map.values() {
-                collect_assets(child, assets);
-            }
+            map.values().for_each(|child| collect_assets(child, assets));
         }
         serde_json::Value::Array(items) => {
-            for item in items {
-                collect_assets(item, assets);
-            }
+            items.iter().for_each(|item| collect_assets(item, assets))
         }
         _ => {}
     }

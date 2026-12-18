@@ -44,12 +44,8 @@ impl SqlDatabase for MysqlBackend {
         "`key`"
     }
 
-    fn upsert_update(_conflict_cols: &str, update_cols: &[&str]) -> String {
-        let updates = update_cols
-            .iter()
-            .map(|column| format!("{column} = VALUES({column})"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    fn upsert_update(_conflict_cols: &str, update_cols: &str) -> String {
+        let updates = mttx_depot_sql::upsert_set(update_cols, |column| format!("VALUES({column})"));
         format!("ON DUPLICATE KEY UPDATE {updates}")
     }
 

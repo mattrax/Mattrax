@@ -1,45 +1,57 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-#[derive(Debug, Deserialize)]
-#[serde(tag = "MessageType")]
-pub enum CheckinRequest {
-    #[serde(rename = "Authenticate")]
-    Authenticate(CheckinRequestAuthenticate),
-    #[serde(rename = "UserAuthenticate")]
-    UserAuthenticate(CheckinRequestUserAuthenticate),
-    #[serde(rename = "CheckOut")]
-    CheckOut(CheckinRequestCheckOut),
-    #[serde(rename = "GetToken")]
-    GetToken(CheckinRequestGetToken),
-    #[serde(rename = "TokenUpdate")]
-    TokenUpdate(CheckinRequestTokenUpdate),
-    #[serde(rename = "DeclarativeManagement")]
-    DeclarativeManagement(CheckinRequestDeclarativeManagement),
-    #[serde(rename = "GetBootstrapToken")]
-    GetBootstrapToken(CheckinRequestGetBootstrapToken),
-    #[serde(rename = "SetBootstrapToken")]
-    SetBootstrapToken(CheckinRequestSetBootstrapToken),
-    #[serde(untagged)]
-    Unknown(serde_json::Value),
-}
-impl CheckinRequest {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Authenticate(_) => "Authenticate",
-            Self::UserAuthenticate(_) => "UserAuthenticate",
-            Self::CheckOut(_) => "CheckOut",
-            Self::GetToken(_) => "GetToken",
-            Self::TokenUpdate(_) => "TokenUpdate",
-            Self::DeclarativeManagement(_) => "DeclarativeManagement",
-            Self::GetBootstrapToken(_) => "GetBootstrapToken",
-            Self::SetBootstrapToken(_) => "SetBootstrapToken",
-            Self::Unknown(_) => "Unknown",
+macro_rules! wire {
+    ($name:ident { $($(#[$meta:meta])* pub $field:ident: $ty:ty $(,)?)* }) => {
+        #[derive(Debug, Clone, Default, Deserialize)]
+        #[serde(rename_all = "PascalCase", default)]
+        pub struct $name {
+            $(
+                $(#[$meta])*
+                pub $field: $ty,
+            )*
         }
-    }
+    };
+    ($($derive:ident),+ ; $name:ident { $($(#[$meta:meta])* pub $field:ident: $ty:ty $(,)?)* }) => {
+        #[derive($($derive),+)]
+        #[serde(rename_all = "PascalCase")]
+        pub struct $name {
+            $(
+                $(#[$meta])*
+                pub $field: $ty,
+            )*
+        }
+    };
 }
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestAuthenticate {
+macro_rules! checkin_request {
+    ($($variant:ident($ty:ty) => $name:literal),+ $(,)?) => {
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "MessageType")]
+        pub enum CheckinRequest {
+            $(#[serde(rename = $name)] $variant($ty),)+
+            #[serde(untagged)]
+            Unknown(serde_json::Value),
+        }
+        impl CheckinRequest {
+            pub fn kind(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => $name,)+
+                    Self::Unknown(_) => "Unknown",
+                }
+            }
+        }
+    };
+}
+checkin_request! {
+    Authenticate(CheckinRequestAuthenticate) => "Authenticate",
+    UserAuthenticate(CheckinRequestUserAuthenticate) => "UserAuthenticate",
+    CheckOut(CheckinRequestCheckOut) => "CheckOut",
+    GetToken(CheckinRequestGetToken) => "GetToken",
+    TokenUpdate(CheckinRequestTokenUpdate) => "TokenUpdate",
+    DeclarativeManagement(CheckinRequestDeclarativeManagement) => "DeclarativeManagement",
+    GetBootstrapToken(CheckinRequestGetBootstrapToken) => "GetBootstrapToken",
+    SetBootstrapToken(CheckinRequestSetBootstrapToken) => "SetBootstrapToken",
+}
+wire! { CheckinRequestAuthenticate {
     pub device_name: Option<String>,
     pub model_name: Option<String>,
     pub model: Option<String>,
@@ -57,28 +69,22 @@ pub struct CheckinRequestAuthenticate {
     pub imei: Option<String>,
     #[serde(rename = "MEID")]
     pub meid: Option<String>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestUserAuthenticate {
+} }
+wire! { CheckinRequestUserAuthenticate {
     #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "UserID")]
     pub user_id: String,
     pub digest_response: String,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestCheckOut {
+} }
+wire! { CheckinRequestCheckOut {
     pub topic: String,
     #[serde(rename = "UDID")]
     pub udid: String,
     #[serde(rename = "EnrollmentID")]
     pub enrollment_id: Option<String>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestGetToken {
+} }
+wire! { CheckinRequestGetToken {
     pub token_service_type: String,
     pub token_parameters: Option<serde_json::Value>,
     #[serde(rename = "UDID")]
@@ -91,37 +97,30 @@ pub struct CheckinRequestGetToken {
     #[serde(rename = "UserID")]
     pub user_id: Option<String>,
     pub user_long_name: Option<String>,
-}
+} }
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 pub struct CheckinRequestTokenUpdate {
-    #[serde(rename = "NotOnConsole", default)]
     pub not_on_console: Option<bool>,
-    #[serde(rename = "Topic", default)]
+    #[serde(default)]
     pub topic: String,
     #[serde(rename = "UDID", default)]
     pub udid: String,
-    #[serde(rename = "EnrollmentID", default)]
+    #[serde(rename = "EnrollmentID")]
     pub enrollment_id: Option<String>,
-    #[serde(rename = "EnrollmentUserID", default)]
+    #[serde(rename = "EnrollmentUserID")]
     pub enrollment_user_id: Option<String>,
-    #[serde(rename = "UserShortName", default)]
     pub user_short_name: Option<String>,
-    #[serde(rename = "UserID", default)]
+    #[serde(rename = "UserID")]
     pub user_id: Option<String>,
-    #[serde(rename = "UserLongName", default)]
     pub user_long_name: Option<String>,
-    #[serde(rename = "Token")]
     pub token: plist::Data,
-    #[serde(rename = "PushMagic", default)]
+    #[serde(default)]
     pub push_magic: String,
-    #[serde(rename = "UnlockToken", default)]
     pub unlock_token: Option<plist::Data>,
-    #[serde(rename = "AwaitingConfiguration", default)]
     pub awaiting_configuration: Option<bool>,
 }
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestDeclarativeManagement {
+wire! { CheckinRequestDeclarativeManagement {
     pub endpoint: String,
     pub data: Option<plist::Data>,
     #[serde(rename = "UDID")]
@@ -134,21 +133,15 @@ pub struct CheckinRequestDeclarativeManagement {
     #[serde(rename = "UserID")]
     pub user_id: Option<String>,
     pub user_long_name: Option<String>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestGetBootstrapToken {
+} }
+wire! { CheckinRequestGetBootstrapToken {
     pub awaiting_configuration: Option<bool>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CheckinRequestSetBootstrapToken {
+} }
+wire! { CheckinRequestSetBootstrapToken {
     pub bootstrap_token: Option<plist::Data>,
     pub awaiting_configuration: Option<bool>,
-}
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct CommandResults {
+} }
+wire! { CommandResults {
     #[serde(rename = "UDID")]
     pub udid: Option<String>,
     #[serde(rename = "UserID")]
@@ -164,7 +157,7 @@ pub struct CommandResults {
     pub status: String,
     pub error_chain: Vec<ErrorChain>,
     pub query_responses: Option<HashMap<String, plist::Value>>,
-}
+} }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ErrorChain {
@@ -174,27 +167,22 @@ pub struct ErrorChain {
     #[serde(rename = "USEnglishDescription")]
     pub us_english_description: Option<String>,
 }
-#[derive(Debug, Clone, Serialize)]
-pub struct Command {
+wire! { Clone, Debug, Serialize; Command {
     #[serde(rename = "CommandUUID")]
     pub command_uuid: String,
     #[serde(rename = "Command")]
     pub command: CommandCommand,
-}
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct CommandCommand {
+} }
+wire! { Clone, Debug, Serialize; CommandCommand {
     pub request_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<plist::Data>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, plist::Value>,
-}
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct BootstrapToken {
+} }
+wire! { Clone, Debug, Serialize; BootstrapToken {
     pub bootstrap_token: plist::Data,
-}
+} }
 pub const EMPTY_DIGEST_CHALLENGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -203,66 +191,48 @@ pub const EMPTY_DIGEST_CHALLENGE: &str = r#"<?xml version="1.0" encoding="UTF-8"
 	<string></string>
 </dict>
 </plist>"#;
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct ManifestDeclaration {
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq, Eq; ManifestDeclaration {
     pub identifier: String,
     pub server_token: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct TokensResponse {
+} }
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq, Eq; TokensResponse {
     pub sync_tokens: SynchronizationTokens,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct SynchronizationTokens {
+} }
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq, Eq; SynchronizationTokens {
     pub declarations_token: String,
     pub timestamp: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "PascalCase")]
-pub struct DeclarationResponse {
+} }
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq; DeclarationResponse {
     pub identifier: String,
     pub server_token: String,
     #[serde(rename = "Type")]
     pub ty: String,
     pub payload: serde_json::Value,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct DeclarationItemsResponse {
+} }
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq, Eq; DeclarationItemsResponse {
     pub declarations_token: String,
     pub declarations: ManifestDeclarationItems,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct ManifestDeclarationItems {
+} }
+wire! { Clone, Debug, Serialize, Deserialize, PartialEq, Eq; ManifestDeclarationItems {
     pub activations: Vec<ManifestDeclaration>,
     pub assets: Vec<ManifestDeclaration>,
     pub configurations: Vec<ManifestDeclaration>,
     pub management: Vec<ManifestDeclaration>,
-}
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct StatusReport {
+} }
+wire! { StatusReport {
     pub errors: Vec<StatusReportError>,
     pub full_report: Option<bool>,
     pub status_items: HashMap<String, plist::Value>,
-}
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct StatusReportError {
+} }
+wire! { StatusReportError {
     pub reasons: Vec<StatusReason>,
     pub status_item: String,
-}
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "PascalCase", default)]
-pub struct StatusReason {
+} }
+wire! { StatusReason {
     pub code: String,
     pub description: Option<String>,
     pub details: Option<plist::Value>,
-}
+} }
 pub const ENROLLMENT_SCEP_PAYLOAD_UUID: &str = "37F7D025-54D5-450C-8B57-B983C775B8BD";
 #[derive(Debug, Clone)]
 pub struct EnrollmentProfileParams {
@@ -274,41 +244,23 @@ pub struct EnrollmentProfileParams {
 }
 pub fn enrollment_profile_plist(params: &EnrollmentProfileParams) -> Result<Vec<u8>, String> {
     let scep = serde_json::json!({
-        "PayloadType": "com.apple.security.scep",
-        "PayloadIdentifier": "app.mattrax.scep",
-        "PayloadUUID": ENROLLMENT_SCEP_PAYLOAD_UUID,
-        "PayloadVersion": 1,
-        "Key Type": "RSA",
-        "Challenge": params.scep_challenge,
-        "Key Usage": 5,
-        "Keysize": 2048,
-        "URL": params.scep_url,
+        "PayloadType": "com.apple.security.scep", "PayloadIdentifier": "app.mattrax.scep",
+        "PayloadUUID": ENROLLMENT_SCEP_PAYLOAD_UUID, "PayloadVersion": 1, "Key Type": "RSA",
+        "Challenge": params.scep_challenge, "Key Usage": 5, "Keysize": 2048, "URL": params.scep_url,
         "Subject": [[["C", "mattrax.app"]]],
     });
     let mdm = serde_json::json!({
-        "PayloadType": "com.apple.mdm",
-        "PayloadIdentifier": "app.mattrax.mdm",
-        "PayloadUUID": "277F369E-0E62-49C7-8337-D124773E035A",
-        "PayloadVersion": 1,
-        "AccessRights": 8191,
-        "CheckOutWhenRemoved": true,
-        "IdentityCertificateUUID": ENROLLMENT_SCEP_PAYLOAD_UUID,
-        "ServerCapabilities": [
-            "com.apple.mdm.per-user-connections",
-            "com.apple.mdm.bootstraptoken",
-            "com.apple.mdm.token",
-        ],
-        "ServerURL": params.server_url,
-        "SignMessage": true,
-        "Topic": params.topic,
+        "PayloadType": "com.apple.mdm", "PayloadIdentifier": "app.mattrax.mdm",
+        "PayloadUUID": "277F369E-0E62-49C7-8337-D124773E035A", "PayloadVersion": 1,
+        "AccessRights": 8191, "CheckOutWhenRemoved": true, "IdentityCertificateUUID": ENROLLMENT_SCEP_PAYLOAD_UUID,
+        "ServerCapabilities": ["com.apple.mdm.per-user-connections", "com.apple.mdm.bootstraptoken",
+            "com.apple.mdm.token"],
+        "ServerURL": params.server_url, "SignMessage": true, "Topic": params.topic,
     });
     let profile = serde_json::json!({
-        "PayloadDisplayName": params.organization,
-        "PayloadIdentifier": "app.mattrax.profile",
-        "PayloadType": "Configuration",
-        "PayloadUUID": "0B4C979A-B8B6-449B-BD64-E58EF7EF12C2",
-        "PayloadVersion": 1,
-        "PayloadContent": [scep, mdm],
+        "PayloadDisplayName": params.organization, "PayloadIdentifier": "app.mattrax.profile",
+        "PayloadType": "Configuration", "PayloadUUID": "0B4C979A-B8B6-449B-BD64-E58EF7EF12C2",
+        "PayloadVersion": 1, "PayloadContent": [scep, mdm],
     });
     let mut plist = Vec::new();
     plist::to_writer_xml(&mut plist, &profile)

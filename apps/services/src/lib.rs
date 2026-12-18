@@ -27,15 +27,49 @@ pub async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<
         .collect();
     match (method, segments.as_slice()) {
         (Method::Get, ["health"]) => Ok(health(&env)),
-        (Method::Post, ["v1", "apns", "links"]) => create_link(&mut req, &env).await,
+        (Method::Post, ["v1", "apns", "links"]) => {
+            json_endpoint(
+                &mut req,
+                &env,
+                true,
+                async |service: &Service, request: &CreateLinkRequest, ip: Option<&str>| {
+                    service.create_link(request, ip).await
+                },
+            )
+            .await
+        }
         (Method::Post, ["v1", "apns", "links", link_id, "email"]) => {
-            send_email(link_id, &mut req, &env).await
+            json_endpoint(
+                &mut req,
+                &env,
+                true,
+                async |service: &Service, request: &SendEmailRequest, ip: Option<&str>| {
+                    service.send_email(link_id, request, ip).await
+                },
+            )
+            .await
         }
         (Method::Post, ["v1", "apns", "links", link_id, "verify"]) => {
-            verify_code(link_id, &mut req, &env).await
+            json_endpoint(
+                &mut req,
+                &env,
+                true,
+                async |service: &Service, request: &VerifyCodeRequest, ip: Option<&str>| {
+                    service.verify_code(link_id, request, ip).await
+                },
+            )
+            .await
         }
         (Method::Post, ["v1", "apns", "links", link_id, "approve"]) => {
-            approve(link_id, &mut req, &env).await
+            json_endpoint(
+                &mut req,
+                &env,
+                false,
+                async |service: &Service, request: &ApproveRequest, _: Option<&str>| {
+                    service.approve(link_id, request).await
+                },
+            )
+            .await
         }
         (Method::Get, ["v1", "apns", "links", link_id]) => get_link(link_id, &req, &env).await,
         (Method::Get, ["link", link_id]) => link_page(link_id, &env).await,
@@ -113,50 +147,6 @@ async fn json_endpoint<Req: DeserializeOwned, Res: Serialize>(
         Ok(response) => json_response(200, &response),
         Err(error) => service_error_response(error),
     })
-}
-async fn create_link(req: &mut Request, env: &Env) -> worker::Result<Response> {
-    json_endpoint(
-        req,
-        env,
-        true,
-        async |service: &Service, request: &CreateLinkRequest, ip: Option<&str>| {
-            service.create_link(request, ip).await
-        },
-    )
-    .await
-}
-async fn send_email(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<Response> {
-    json_endpoint(
-        req,
-        env,
-        true,
-        async |service: &Service, request: &SendEmailRequest, ip: Option<&str>| {
-            service.send_email(link_id, request, ip).await
-        },
-    )
-    .await
-}
-async fn verify_code(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<Response> {
-    json_endpoint(
-        req,
-        env,
-        true,
-        async |service: &Service, request: &VerifyCodeRequest, ip: Option<&str>| {
-            service.verify_code(link_id, request, ip).await
-        },
-    )
-    .await
-}
-async fn approve(link_id: &str, req: &mut Request, env: &Env) -> worker::Result<Response> {
-    json_endpoint(
-        req,
-        env,
-        false,
-        async |service: &Service, request: &ApproveRequest, _: Option<&str>| {
-            service.approve(link_id, request).await
-        },
-    )
-    .await
 }
 async fn get_link(link_id: &str, req: &Request, env: &Env) -> worker::Result<Response> {
     let Ok(url) = req.url() else {

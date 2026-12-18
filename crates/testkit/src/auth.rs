@@ -257,23 +257,17 @@ impl TestServer {
         let mut browser = self.browser().await;
         let session_id = SessionId::generate();
         let now = Timestamp::now();
+        let session = NewSession {
+            session_id: session_id.clone(),
+            kind: SessionKind::Browser,
+            principal,
+            client_id: "mttx-web".to_owned(),
+            idp: idp.map(str::to_owned),
+            access_expires_at: None,
+            ..crate::basic_session(email, now)
+        };
         self.depot()
-            .session_create(NewSession {
-                email: email.clone(),
-                session_id: session_id.clone(),
-                kind: SessionKind::Browser,
-                principal,
-                client_id: "mttx-web".to_owned(),
-                scopes: String::new(),
-                idp: idp.map(str::to_owned),
-                refresh_id: None,
-                refresh_secret_sha256: None,
-                access_id: None,
-                access_secret_sha256: None,
-                created_at: now,
-                session_expires_at: now.add_days(1),
-                access_expires_at: None,
-            })
+            .session_create(session)
             .await
             .expect("create browser session");
         browser.session = Some(session_id.as_str().to_owned());

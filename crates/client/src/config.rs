@@ -3,6 +3,7 @@ use mttx_domain::TenantId;
 use std::fs;
 use std::path::{Path, PathBuf};
 pub const CONFIG_NAMES: &[&str] = &["mattrax.yaml", "mattrax.yml", "mattrax.json"];
+const NO_CONFIG: &str = "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)";
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
     pub path: PathBuf,
@@ -38,9 +39,7 @@ pub fn find() -> Option<PathBuf> {
     }
 }
 pub fn load_metadata() -> Result<Metadata, String> {
-    let path = find().ok_or(
-        "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)",
-    )?;
+    let path = find().ok_or(NO_CONFIG.to_owned())?;
     read_metadata(&path)
 }
 pub fn read_metadata(path: &Path) -> Result<Metadata, String> {
@@ -59,13 +58,14 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
         .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let value: serde_json::Value = parse_config_value(path, &text)?;
     if let Some(tenant) = value.get("tenant") {
+        let field = |key: &str| tenant.get(key).and_then(serde_json::Value::as_str);
         if metadata.server.is_none()
-            && let Some(server) = tenant.get("server").and_then(serde_json::Value::as_str)
+            && let Some(server) = field("server")
         {
             metadata.server = Some(server.trim_end_matches('/').to_owned());
         }
         if metadata.tenant_id.is_none()
-            && let Some(id) = tenant.get("id").and_then(serde_json::Value::as_str)
+            && let Some(id) = field("id")
         {
             metadata.tenant_id =
                 Some(TenantId::parse(id).map_err(|error| {
@@ -73,7 +73,7 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
                 })?);
         }
         if metadata.tenant_name.is_none()
-            && let Some(name) = tenant.get("name").and_then(serde_json::Value::as_str)
+            && let Some(name) = field("name")
         {
             metadata.tenant_name = Some(name.to_owned());
         }
@@ -100,14 +100,8 @@ fn parse_config_value(path: &Path, text: &str) -> Result<serde_json::Value, Stri
     }
     let value: serde_norway::Value = serde_norway::from_str(text)
         .map_err(|error| format!("could not parse '{}': {error}", path.display()))?;
-    Ok(yaml_to_json(value))
-}
-fn yaml_to_json(value: serde_norway::Value) -> serde_json::Value {
-    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+    Ok(serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
 }
 pub fn load_path() -> Result<PathBuf, String> {
-    find().ok_or_else(|| {
-        "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)"
-            .to_owned()
-    })
+    find().ok_or_else(|| NO_CONFIG.to_owned())
 }

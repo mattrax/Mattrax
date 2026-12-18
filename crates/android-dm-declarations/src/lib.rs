@@ -1,6 +1,6 @@
 use android_dm_policy::{
     ActivationResult, Conditions, DeviceFacts, MergeError, PolicyConflict, SettingValue,
-    ValidatedPolicy, audit_policy_set, merge_settings,
+    ValidatedPolicy, audit_policy_set, merge_settings, table_enums, table_structs,
 };
 use mttx_domain::Sha256;
 use serde::{Deserialize, Serialize};
@@ -63,70 +63,31 @@ impl fmt::Display for PolicyId {
     }
 }
 pub type ContentToken = Sha256;
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Declaration {
-    Configuration {
-        id: DeclarationId,
-        token: ContentToken,
-        settings: BTreeMap<String, SettingValue>,
-    },
-    Activation {
-        id: DeclarationId,
-        token: ContentToken,
-        #[serde(default)]
-        conditions: Option<Conditions>,
-        targets: Vec<DeclarationId>,
-    },
-    Management {
-        id: DeclarationId,
-        token: ContentToken,
-        #[serde(default)]
-        conditions: Option<Conditions>,
-        settings: BTreeMap<String, SettingValue>,
-    },
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum Declaration {
+        Configuration { id: DeclarationId, token: ContentToken, settings: BTreeMap<String, SettingValue> },
+        Activation { id: DeclarationId, token: ContentToken, #[serde(default)] conditions: Option<Conditions>, targets: Vec<DeclarationId> },
+        Management { id: DeclarationId, token: ContentToken, #[serde(default)] conditions: Option<Conditions>, settings: BTreeMap<String, SettingValue> }
+    }
+}
+macro_rules! declaration_constructor {
+    ($name:ident, $variant:ident, $kind:literal, $($field:ident: $ty:ty),+) => {
+        pub fn $name(id: DeclarationId, $($field: $ty),+) -> Self {
+            let mut content = serde_json::Map::new();
+            content.insert("kind".to_owned(), $kind.into());
+            content.insert("id".to_owned(), serde_json::json!(&id));
+            $(content.insert(stringify!($field).to_owned(), serde_json::json!(&$field));)+
+            let token = hash_json(&content);
+            Self::$variant { id, token, $($field),+ }
+        }
+    };
 }
 impl Declaration {
-    pub fn configuration(id: DeclarationId, settings: BTreeMap<String, SettingValue>) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
-            "kind": "configuration", "id": id, "settings": settings,
-        }));
-        Self::Configuration {
-            id,
-            token,
-            settings,
-        }
-    }
-    pub fn activation(
-        id: DeclarationId,
-        conditions: Option<Conditions>,
-        targets: Vec<DeclarationId>,
-    ) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
-            "kind": "activation", "id": id, "conditions": conditions, "targets": targets,
-        }));
-        Self::Activation {
-            id,
-            token,
-            conditions,
-            targets,
-        }
-    }
-    pub fn management(
-        id: DeclarationId,
-        conditions: Option<Conditions>,
-        settings: BTreeMap<String, SettingValue>,
-    ) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
-            "kind": "management", "id": id, "conditions": conditions, "settings": settings,
-        }));
-        Self::Management {
-            id,
-            token,
-            conditions,
-            settings,
-        }
-    }
+    declaration_constructor!(configuration, Configuration, "configuration", settings: BTreeMap<String, SettingValue>);
+    declaration_constructor!(activation, Activation, "activation", conditions: Option<Conditions>, targets: Vec<DeclarationId>);
+    declaration_constructor!(management, Management, "management", conditions: Option<Conditions>, settings: BTreeMap<String, SettingValue>);
     pub fn id(&self) -> &DeclarationId {
         match self {
             Self::Configuration { id, .. }
@@ -148,18 +109,15 @@ impl Declaration {
         }
     }
 }
-fn hash_declaration_content(content: &serde_json::Value) -> ContentToken {
-    let bytes = serde_json::to_vec(content).unwrap_or_default();
+fn hash_json<T: Serialize + ?Sized>(value: &T) -> ContentToken {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
     Sha256::from_bytes(&bytes)
 }
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DeclarationRef {
-    pub id: DeclarationId,
-    pub token: ContentToken,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyRevision {
-    pub tokens: Vec<ContentToken>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub struct DeclarationRef { pub id: DeclarationId, pub token: ContentToken }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PolicyRevision { pub tokens: Vec<ContentToken> }
 }
 impl PolicyRevision {
     pub fn new(mut tokens: Vec<ContentToken>) -> Self {
@@ -175,13 +133,9 @@ impl PolicyRevision {
             .join(",")
     }
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompiledPolicy {
-    pub policy_id: PolicyId,
-    pub source_key: String,
-    pub revision: PolicyRevision,
-    pub declarations: Vec<Declaration>,
-    pub activation: Option<DeclarationId>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CompiledPolicy { pub policy_id: PolicyId, pub source_key: String, pub revision: PolicyRevision, pub declarations: Vec<Declaration>, pub activation: Option<DeclarationId> }
 }
 pub fn compile_policy(
     policy_id: PolicyId,
@@ -192,39 +146,34 @@ pub fn compile_policy(
     let conditions = validated.document.conditions.clone();
     let (management_settings, configuration_settings): (BTreeMap<_, _>, BTreeMap<_, _>) = validated
         .settings
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .clone()
+        .into_iter()
         .partition(|(key, _)| key.starts_with("management."));
+    let declaration_id =
+        |kind: &str| DeclarationId::new(format!("{policy_id}:{kind}")).expect("valid identifier");
     let mut declarations = Vec::new();
     let mut targets = Vec::new();
     if !configuration_settings.is_empty() {
-        let config_id =
-            DeclarationId::new(format!("{policy_id}:configuration")).expect("valid identifier");
+        let id = declaration_id("configuration");
         declarations.push(Declaration::configuration(
-            config_id.clone(),
+            id.clone(),
             configuration_settings,
         ));
-        targets.push(config_id);
+        targets.push(id);
     }
     let mut activation = None;
     if !targets.is_empty() {
-        let activation_id =
-            DeclarationId::new(format!("{policy_id}:activation")).expect("valid identifier");
+        let id = declaration_id("activation");
         declarations.push(Declaration::activation(
-            activation_id.clone(),
+            id.clone(),
             conditions.clone(),
             targets,
         ));
-        activation = Some(activation_id);
+        activation = Some(id);
     }
     if !management_settings.is_empty() {
-        let management_id =
-            DeclarationId::new(format!("{policy_id}:management")).expect("valid identifier");
-        declarations.push(Declaration::management(
-            management_id,
-            conditions,
-            management_settings,
-        ));
+        let id = declaration_id("management");
+        declarations.push(Declaration::management(id, conditions, management_settings));
     }
     let revision = PolicyRevision::new(
         declarations
@@ -240,15 +189,11 @@ pub fn compile_policy(
         activation,
     }
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompiledPolicySet {
-    pub policies: Vec<CompiledPolicy>,
-    pub declarations: Vec<Declaration>,
-    pub manifest: Manifest,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompileError {
-    pub conflicts: Vec<PolicyConflict>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CompiledPolicySet { pub policies: Vec<CompiledPolicy>, pub declarations: Vec<Declaration>, pub manifest: Manifest }
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct CompileError { pub conflicts: Vec<PolicyConflict> }
 }
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -293,16 +238,15 @@ impl CompiledPolicySet {
             .find(|declaration| declaration.id() == id)
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Manifest {
-    pub token: ContentToken,
-    pub declarations: Vec<DeclarationRef>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Manifest { pub token: ContentToken, pub declarations: Vec<DeclarationRef> }
 }
 impl Manifest {
     pub fn new(mut declarations: Vec<DeclarationRef>) -> Self {
         declarations.sort();
-        declarations.dedup_by(|a, b| a.id == b.id && a.token == b.token);
-        let token = hash_manifest(&declarations);
+        declarations.dedup();
+        let token = hash_json(&declarations);
         Self {
             token,
             declarations,
@@ -315,20 +259,10 @@ impl Manifest {
         self.declarations.binary_search(reference).is_ok()
     }
 }
-fn hash_manifest(declarations: &[DeclarationRef]) -> ContentToken {
-    let bytes = serde_json::to_vec(declarations).unwrap_or_default();
-    Sha256::from_bytes(&bytes)
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ManifestSync {
-    Unchanged {
-        token: ContentToken,
-    },
-    Changed {
-        manifest: Manifest,
-        declarations: Vec<Declaration>,
-    },
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum ManifestSync { Unchanged { token: ContentToken }, Changed { manifest: Manifest, declarations: Vec<Declaration> } }
 }
 pub fn diff_manifest(
     device_manifest: Option<&Manifest>,
@@ -357,53 +291,32 @@ pub fn diff_manifest(
         declarations,
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum DeclarationState {
-    Inactive,
-    Active,
-    Applied,
-    Failed { code: String },
-    Unsupported { reason: String },
-    Released,
+table_enums! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "state", rename_all = "snake_case")]
+    pub enum DeclarationState { Inactive, Active, Applied, Failed { code: String }, Unsupported { reason: String }, Released }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeclarationStatus {
-    pub id: DeclarationId,
-    pub token: ContentToken,
-    #[serde(flatten)]
-    pub state: DeclarationState,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusReport {
-    pub token: ContentToken,
-    pub statuses: Vec<DeclarationStatus>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DeclarationStatus { pub id: DeclarationId, pub token: ContentToken, #[serde(flatten)] pub state: DeclarationState }
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct StatusReport { pub token: ContentToken, pub statuses: Vec<DeclarationStatus> }
 }
 impl StatusReport {
     pub fn new(mut statuses: Vec<DeclarationStatus>) -> Self {
         statuses.sort_by(|a, b| a.id.cmp(&b.id));
-        let token = hash_statuses(&statuses);
+        let token = hash_json(&statuses);
         Self { token, statuses }
     }
     pub fn empty() -> Self {
         Self::new(Vec::new())
     }
 }
-fn hash_statuses(statuses: &[DeclarationStatus]) -> ContentToken {
-    let bytes = serde_json::to_vec(statuses).unwrap_or_default();
-    Sha256::from_bytes(&bytes)
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EvaluationConflict {
-    pub setting: String,
-    pub message: String,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Evaluation {
-    pub statuses: Vec<DeclarationStatus>,
-    pub settings: BTreeMap<String, SettingValue>,
-    pub conflicts: Vec<EvaluationConflict>,
-    pub unsupported: Vec<(DeclarationId, String)>,
+table_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct EvaluationConflict { pub setting: String, pub message: String }
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Evaluation { pub statuses: Vec<DeclarationStatus>, pub settings: BTreeMap<String, SettingValue>, pub conflicts: Vec<EvaluationConflict>, pub unsupported: Vec<(DeclarationId, String)> }
 }
 impl Evaluation {
     pub fn status_report(&self) -> StatusReport {
@@ -422,10 +335,9 @@ fn declaration_status(
     }
 }
 fn evaluate_conditions(conditions: Option<&Conditions>, facts: &DeviceFacts) -> ActivationResult {
-    match conditions {
-        Some(conditions) => conditions.evaluate(facts),
-        None => ActivationResult::Active,
-    }
+    conditions.map_or(ActivationResult::Active, |conditions| {
+        conditions.evaluate(facts)
+    })
 }
 fn result_state(
     evaluation: &mut Evaluation,
@@ -456,8 +368,8 @@ pub fn evaluate_declarations(declarations: &[Declaration], facts: &DeviceFacts) 
                 token,
                 conditions,
                 ..
-            } => (id, token, conditions),
-            Declaration::Activation {
+            }
+            | Declaration::Activation {
                 id,
                 token,
                 conditions,
@@ -475,17 +387,18 @@ pub fn evaluate_declarations(declarations: &[Declaration], facts: &DeviceFacts) 
                     active_management.insert(id, declaration);
                 }
                 Declaration::Activation { targets, .. } => {
-                    for target in targets {
-                        if let Some(found) = by_id.get(target) {
-                            match found {
-                                Declaration::Configuration { .. } => {
-                                    active_configs.insert(found.id(), found);
-                                }
-                                Declaration::Management { .. } => {
-                                    active_management.insert(found.id(), found);
-                                }
-                                Declaration::Activation { .. } => {}
+                    for found in targets
+                        .iter()
+                        .filter_map(|target| by_id.get(target).copied())
+                    {
+                        match found {
+                            Declaration::Configuration { .. } => {
+                                active_configs.insert(found.id(), found);
                             }
+                            Declaration::Management { .. } => {
+                                active_management.insert(found.id(), found);
+                            }
+                            Declaration::Activation { .. } => {}
                         }
                     }
                 }

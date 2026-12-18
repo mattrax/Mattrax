@@ -3,6 +3,8 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::process::ExitCode;
 pub type Error = Box<dyn StdError + Send + Sync + 'static>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+#[allow(dead_code)]
 pub fn msg(message: impl Into<String>) -> Error {
     Box::new(Reported(message.into()))
 }
@@ -35,12 +37,7 @@ impl fmt::Display for Reported {
     }
 }
 impl StdError for Reported {}
-pub fn client(error: mttx_client::Error) -> Error {
-    match error {
-        mttx_client::Error::Config(diagnostics) => Reported(diagnostics.render()).into(),
-        other => other.into(),
-    }
-}
+#[allow(dead_code)]
 pub fn not_implemented(command: &str) -> Error {
     format!("'{command}' is not implemented yet").into()
 }

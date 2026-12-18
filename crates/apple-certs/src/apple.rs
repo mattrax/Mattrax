@@ -1,5 +1,5 @@
 use crate::{Certificate, Error, PrivateKey, Result};
-use plist::{Dictionary, Value};
+use plist::Value;
 pub static APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY: &str =
     include_str!("../assets/apple-application-integration-2-certification-authority.pem");
 pub static APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY: &str =
@@ -13,36 +13,26 @@ pub fn sign_apple_push_csr(
     let cert = Certificate::from_pem(vendor_cert_pem)?;
     let key = PrivateKey::from_pem(vendor_key_pem)?;
     if !cert.matches_private_key(&key) {
-        return Err(Error::Key(
-            "vendor private key does not match vendor certificate".into(),
-        ));
+        let message = "vendor private key does not match vendor certificate";
+        return Err(Error::Key(message.into()));
     }
     key.sign_pkcs1v15_sha256(csr_der)
 }
 pub fn apple_push_certificate_chain(vendor_cert_pem: &str) -> Result<String> {
     let vendor = Certificate::from_pem(vendor_cert_pem)?;
-    let vendor_pem = vendor.to_pem();
-    let vendor_pem = vendor_pem.trim_end_matches('\n');
+    let vendor = vendor.to_pem();
+    let vendor = vendor.trim_end_matches('\n');
     let wwdr = APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY.trim();
     let root = APPLE_ROOT_CA.trim();
-    Ok(format!("{vendor_pem}\n{wwdr}\n{root}"))
+    Ok(format!("{vendor}\n{wwdr}\n{root}"))
 }
 pub fn apple_push_csr_plist(chain_pem: &str, csr_der: &[u8], signature: &[u8]) -> Result<Vec<u8>> {
-    let mut dict = Dictionary::new();
-    dict.insert(
-        "PushCertCertificateChain".to_string(),
-        Value::String(chain_pem.to_string()),
-    );
-    dict.insert(
-        "PushCertRequestCSR".to_string(),
-        Value::Data(csr_der.to_vec()),
-    );
-    dict.insert(
-        "PushCertSignature".to_string(),
-        Value::Data(signature.to_vec()),
-    );
+    let value = plist::plist!({
+        "PushCertCertificateChain": chain_pem, "PushCertRequestCSR": Value::Data(csr_der.to_vec()),
+        "PushCertSignature": Value::Data(signature.to_vec()),
+    });
     let mut out = Vec::new();
-    Value::Dictionary(dict)
+    value
         .to_writer_xml(&mut out)
         .map_err(|err| Error::Apple(format!("failed to encode plist: {err}")))?;
     Ok(out)
@@ -68,40 +58,34 @@ pub fn validate_apns_certificate(
     let not_before = leaf.not_before();
     let not_after = leaf.not_after();
     if now_unix < not_before {
-        return Err(Error::Certificate(format!(
-            "APNs certificate is not valid before {not_before}"
-        )));
+        let message = format!("APNs certificate is not valid before {not_before}");
+        return Err(Error::Certificate(message));
     }
     if now_unix >= not_after {
-        return Err(Error::Certificate(format!(
-            "APNs certificate expired at {not_after}"
-        )));
+        let message = format!("APNs certificate expired at {not_after}");
+        return Err(Error::Certificate(message));
     }
     if !leaf.matches_private_key(key) {
-        return Err(Error::Key(
-            "APNs private key does not match certificate".into(),
-        ));
+        let message = "APNs private key does not match certificate";
+        return Err(Error::Key(message.into()));
     }
     let aia = Certificate::from_pem(APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY)?;
     let wwdr = Certificate::from_pem(APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY)?;
     let root = Certificate::from_pem(APPLE_ROOT_CA)?;
     if leaf == aia || leaf == wwdr || leaf == root {
-        return Err(Error::Certificate(
-            "certificate is a CA certificate, not an APNs leaf certificate".into(),
-        ));
+        let message = "certificate is a CA certificate, not an APNs leaf certificate";
+        return Err(Error::Certificate(message.into()));
     }
-    leaf.verify_chain(&[aia, wwdr], &[root], now_unix)
-        .map_err(|err| {
-            Error::Certificate(format!("APNs certificate chain verification failed: {err}"))
-        })?;
+    let context = "APNs certificate chain verification failed";
+    let chain = leaf.verify_chain(&[aia, wwdr], &[root], now_unix);
+    chain.map_err(|err| Error::Certificate(format!("{context}: {err}")))?;
     let subject = leaf.subject();
     let topic = subject
         .user_id
         .ok_or_else(|| Error::Certificate("APNs certificate has no subject UID (topic)".into()))?;
     if !topic.starts_with("com.apple.mgmt.") {
-        return Err(Error::Certificate(format!(
-            "APNs topic {topic:?} does not start with com.apple.mgmt."
-        )));
+        let message = format!("APNs topic {topic:?} does not start with com.apple.mgmt.");
+        return Err(Error::Certificate(message));
     }
     Ok(ApnsCertificateInfo {
         topic,

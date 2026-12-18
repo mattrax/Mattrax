@@ -8,10 +8,10 @@ use mttx_testkit::{
 };
 use serde_json::{Value, json};
 
-async fn deploy_sso(server: &TestServer, tenant: &TestTenant, providers: Value) {
+async fn deploy_sso(s: &TestServer, tenant: &TestTenant, ps: Value) {
     let mut config = config_json(tenant);
-    config["tenant"]["sso"] = json!({ "providers": providers });
-    server.deploy(tenant, &config).await;
+    config["tenant"]["sso"] = json!({ "providers": ps });
+    s.deploy(tenant, &config).await;
 }
 
 fn oidc_provider(id: &str, issuer: &str, allowed_domains: &[&str]) -> Value {
@@ -24,14 +24,13 @@ fn oidc_provider(id: &str, issuer: &str, allowed_domains: &[&str]) -> Value {
     })
 }
 
-async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
-    server
-        .get(format!(
-            "/auth/sso/providers?email={}",
-            email.replace('+', "%2B")
-        ))
-        .value_status(StatusCode::OK)
-        .await["providers"]
+async fn providers_for(s: &TestServer, email: &str) -> Vec<Value> {
+    s.get(format!(
+        "/auth/sso/providers?email={}",
+        email.replace('+', "%2B")
+    ))
+    .value_status(StatusCode::OK)
+    .await["providers"]
         .as_array()
         .unwrap()
         .clone()
@@ -39,10 +38,10 @@ async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
 
 #[tokio::test]
 async fn providers_are_listed_for_tenants_the_email_administers_and_matching_domains() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
+    let s = TestServer::new().await;
+    let acme = s.tenant().await;
     deploy_sso(
-        &server,
+        &s,
         &acme,
         json!([
             oidc_provider("okta", "https://okta.example", &["Example.Test"]),
@@ -51,42 +50,35 @@ async fn providers_are_listed_for_tenants_the_email_administers_and_matching_dom
     )
     .await;
 
-    let providers = providers_for(&server, &acme.owner.as_str().to_uppercase()).await;
-    let keys: Vec<&str> = providers.iter().filter_map(|p| p["key"].as_str()).collect();
+    let ps = providers_for(&s, &acme.owner.as_str().to_uppercase()).await;
+    let keys: Vec<&str> = ps.iter().filter_map(|p| p["key"].as_str()).collect();
     assert_eq!(keys, vec![format!("{}~okta", acme.id).as_str()]);
-    assert_eq!(providers[0]["name"], "okta sign-in");
-    assert_eq!(providers[0]["tenant_id"], acme.id.as_str());
+    assert_eq!(ps[0]["name"], "okta sign-in");
+    assert_eq!(ps[0]["tenant_id"], acme.id.as_str());
 
-    assert!(
-        providers_for(&server, "stranger@example.test")
-            .await
-            .is_empty()
-    );
-    assert!(providers_for(&server, "not-an-email").await.is_empty());
+    assert!(providers_for(&s, "stranger@example.test").await.is_empty());
+    assert!(providers_for(&s, "not-an-email").await.is_empty());
 }
 
 #[tokio::test]
 async fn starting_sign_in_with_an_unknown_provider_shows_an_error_page() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
+    let s = TestServer::new().await;
+    let acme = s.tenant().await;
     for key in [
         format!("{}~nope", acme.id),
         "not-a-key".to_owned(),
         "bad~tenant".to_owned(),
         "env~nope".to_owned(),
     ] {
-        let response = server
+        let r = s
             .get(format!("/auth/sso/{key}/start"))
             .status(StatusCode::BAD_REQUEST)
             .await;
         assert!(
-            response
-                .header("content-type")
-                .unwrap()
-                .starts_with("text/html"),
+            r.header("content-type").unwrap().starts_with("text/html"),
             "{key}"
         );
-        assert!(response.text().contains("Sign-in failed"), "{key}");
+        assert!(r.text().contains("Sign-in failed"), "{key}");
     }
 }
 
@@ -108,42 +100,31 @@ async fn fake_issuer() -> FakeHttp {
 
 #[tokio::test]
 async fn oidc_start_redirects_with_pkce_nonce_and_signed_state() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
+    let s = TestServer::new().await;
+    let acme = s.tenant().await;
     let issuer = fake_issuer().await;
-    deploy_sso(
-        &server,
-        &acme,
-        json!([oidc_provider("okta", issuer.url(), &[])]),
-    )
-    .await;
+    deploy_sso(&s, &acme, json!([oidc_provider("okta", issuer.url(), &[])])).await;
     let key = format!("{}~okta", acme.id);
 
-    let response = server
+    let r = s
         .get(format!("/auth/sso/{key}/start?next=%2F%5Cevil.example"))
         .status(StatusCode::FOUND)
         .await;
-    let location = response.header("location").unwrap();
+    let location = r.header("location").unwrap();
     assert!(
         location.starts_with(&format!("{}/authorize?", issuer.url())),
         "{location}"
     );
-    assert_eq!(
-        query_param(location, "client_id").as_deref(),
-        Some("mattrax-client")
-    );
+    let r0 = query_param(location, "client_id");
+    assert_eq!(r0.as_deref(), Some("mattrax-client"));
     assert_eq!(
         query_param(location, "redirect_uri"),
         Some(format!("http://mattrax.test/auth/sso/{key}/callback"))
     );
-    assert_eq!(
-        query_param(location, "code_challenge_method").as_deref(),
-        Some("S256")
-    );
-    assert_eq!(
-        query_param(location, "scope").as_deref(),
-        Some("openid email profile")
-    );
+    let r2 = query_param(location, "code_challenge_method");
+    assert_eq!(r2.as_deref(), Some("S256"));
+    let r3 = query_param(location, "scope");
+    assert_eq!(r3.as_deref(), Some("openid email profile"));
     assert!(query_param(location, "nonce").is_some_and(|nonce| !nonce.is_empty()));
     let state = query_param(location, "state").unwrap();
     let payload: Value = serde_json::from_slice(
@@ -158,7 +139,7 @@ async fn oidc_start_redirects_with_pkce_nonce_and_signed_state() {
 
     // The state is bound to this provider.
     let other = format!("{}~other", acme.id);
-    let page = server
+    let page = s
         .get(format!("/auth/sso/{other}/callback?code=x&state={state}"))
         .status(StatusCode::BAD_REQUEST)
         .await
@@ -168,15 +149,15 @@ async fn oidc_start_redirects_with_pkce_nonce_and_signed_state() {
 
 #[tokio::test]
 async fn oidc_callback_rejects_missing_or_forged_state() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
+    let s = TestServer::new().await;
+    let acme = s.tenant().await;
     let key = format!("{}~okta", acme.id);
     for (query, message) in [
         ("code=x", "missing OIDC state"),
         ("code=x&state=forged", "invalid or expired SSO state"),
         ("code=x&state=e30.AAAA", "invalid or expired SSO state"),
     ] {
-        let page = server
+        let page = s
             .get(format!("/auth/sso/{key}/callback?{query}"))
             .status(StatusCode::BAD_REQUEST)
             .await
@@ -188,8 +169,8 @@ async fn oidc_callback_rejects_missing_or_forged_state() {
 
 #[tokio::test]
 async fn identity_provider_errors_are_shown_escaped() {
-    let server = TestServer::new().await;
-    let page = server
+    let s = TestServer::new().await;
+    let page = s
         .get("/auth/sso/env~oidc/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E")
         .status(StatusCode::BAD_REQUEST)
         .await
@@ -200,8 +181,8 @@ async fn identity_provider_errors_are_shown_escaped() {
 
 #[tokio::test]
 async fn saml_acs_rejects_missing_or_forged_relay_state() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
+    let s = TestServer::new().await;
+    let acme = s.tenant().await;
     let key = format!("{}~saml", acme.id);
     for (form, message) in [
         (vec![("SAMLResponse", "PHg+")], "missing SAML RelayState"),
@@ -210,7 +191,7 @@ async fn saml_acs_rejects_missing_or_forged_relay_state() {
             "invalid or expired SSO state",
         ),
     ] {
-        let page = server
+        let page = s
             .post(format!("/auth/sso/{key}/acs"))
             .form(&form)
             .status(StatusCode::BAD_REQUEST)

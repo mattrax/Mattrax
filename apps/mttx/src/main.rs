@@ -1,8 +1,9 @@
+#[path = "../../mattrax/src/cli.rs"]
 mod cli;
 mod commands;
 mod error;
-mod prompt;
-mod signin;
+pub mod prompt;
+pub mod signin;
 use std::process::ExitCode;
 fn main() -> ExitCode {
     match cli::run() {

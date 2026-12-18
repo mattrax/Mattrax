@@ -53,17 +53,12 @@ fn cert_error(message: impl Into<String>) -> Error {
     Error::Certificate(message.into())
 }
 fn decode_name(name: &Name) -> CertificateName {
-    let value = |oid| {
-        name.by_oid::<DirectoryString>(oid)
-            .ok()
-            .flatten()
-            .map(String::from)
-    };
+    let value = |oid| name.by_oid::<DirectoryString>(oid).ok().flatten();
     CertificateName {
-        common_name: value(OID_CN),
-        organization: value(OID_ORGANIZATION),
-        organizational_unit: value(OID_OU),
-        user_id: value(OID_UID),
+        common_name: value(OID_CN).map(String::from),
+        organization: value(OID_ORGANIZATION).map(String::from),
+        organizational_unit: value(OID_OU).map(String::from),
+        user_id: value(OID_UID).map(String::from),
     }
 }
 impl Certificate {
@@ -136,14 +131,13 @@ impl Certificate {
             .unwrap_or_default()
     }
     pub fn rsa_public_key(&self) -> Result<rsa::PublicKey> {
-        let spki = self
-            .x509()?
-            .tbs_certificate()
-            .subject_public_key_info()
+        let cert = self.x509()?;
+        let spki = cert.tbs_certificate().subject_public_key_info();
+        let spki = spki
             .to_der()
             .map_err(|err| Error::Key(format!("invalid public key: {err}")))?;
-        rsa::PublicKey::from_public_key_der(&spki)
-            .map_err(|err| Error::Key(format!("invalid RSA public key in certificate: {err}")))
+        let key = rsa::PublicKey::from_public_key_der(&spki);
+        key.map_err(|err| Error::Key(format!("invalid RSA public key in certificate: {err}")))
     }
     pub fn matches_private_key(&self, key: &PrivateKey) -> bool {
         self.rsa_public_key()
@@ -163,22 +157,15 @@ impl Certificate {
         let ca = issuer.x509()?;
         let tbs = cert.tbs_certificate();
         if tbs.issuer() != ca.tbs_certificate().subject() {
-            return Err(cert_error(
-                "certificate issuer does not match issuer subject",
-            ));
+            let message = "certificate issuer does not match issuer subject";
+            return Err(cert_error(message));
         }
         let alg_oid = cert.signature_algorithm().oid;
-        let arcs: Vec<u64> = alg_oid
-            .to_string()
-            .split('.')
-            .filter_map(|p| p.parse().ok())
-            .collect();
-        let digest = DigestAlg::from_signature_oid(&arcs)
+        let digest = DigestAlg::from_signature_oid(alg_oid)
             .ok_or_else(|| cert_error(format!("unsupported signature algorithm {alg_oid}")))?;
-        let signature = cert
-            .signature()
-            .as_bytes()
-            .ok_or_else(|| cert_error("invalid signature BIT STRING"))?;
+        let signature = cert.signature();
+        let signature = signature.as_bytes();
+        let signature = signature.ok_or_else(|| cert_error("invalid signature BIT STRING"))?;
         let tbs_der = tbs.to_der()?;
         digest.verify_rsa(&issuer.rsa_public_key()?, &tbs_der, signature)
     }
@@ -196,16 +183,15 @@ impl Certificate {
             return Err(cert_error("no trust roots provided"));
         }
         let mut current = self.clone();
-        let mut visited: Vec<Vec<u8>> = Vec::new();
+        let mut visited: Vec<Certificate> = Vec::new();
         for _ in 0..12 {
-            if visited.iter().any(|der| der.as_slice() == current.to_der()) {
+            if visited.contains(&current) {
                 return Err(cert_error("certificate chain loop detected"));
             }
-            visited.push(current.to_der().to_vec());
+            visited.push(current.clone());
             if !current.valid_at(now_unix)? {
-                return Err(cert_error(format!(
-                    "certificate is not valid at time {now_unix}"
-                )));
+                let message = format!("certificate is not valid at time {now_unix}");
+                return Err(cert_error(message));
             }
             if roots.contains(&current) {
                 return Ok(());
@@ -217,15 +203,12 @@ impl Certificate {
             if roots.iter().any(signed_by) {
                 return Ok(());
             }
-            let Some(next) = intermediates.iter().find(|candidate| {
-                !visited
-                    .iter()
-                    .any(|der| der.as_slice() == candidate.to_der())
-                    && signed_by(candidate)
-            }) else {
-                return Err(cert_error(
-                    "unable to build certificate chain to trust root",
-                ));
+            let Some(next) = intermediates
+                .iter()
+                .find(|candidate| !visited.contains(*candidate) && signed_by(candidate))
+            else {
+                let message = "unable to build certificate chain to trust root";
+                return Err(cert_error(message));
             };
             current = next.clone();
         }
@@ -267,21 +250,17 @@ impl Certificate {
             return Err(cert_error("issuer certificate is not a CA"));
         }
         if !ca_cert.matches_private_key(ca_key) {
-            return Err(Error::Key(
-                "CA private key does not match CA certificate".into(),
-            ));
+            let message = "CA private key does not match CA certificate";
+            return Err(Error::Key(message.into()));
         }
         let parts = csr::parse_csr(csr_der)?;
         let subject = rewrite_subject(&parts.subject_raw, common_name, organizational_unit)?;
         let issuer = ca_cert.x509()?.tbs_certificate().subject().clone();
+        let eku = ExtendedKeyUsage(vec![OID_SERVER_AUTH]);
         let exts = vec![
             basic_constraints_extension(false)?,
             key_usage_extension(&[0, 2])?,
-            extension(
-                OID_EXT_KEY_USAGE,
-                false,
-                &ExtendedKeyUsage(vec![OID_SERVER_AUTH]),
-            )?,
+            extension(OID_EXT_KEY_USAGE, false, &eku)?,
             subject_key_identifier_extension(&parts.spki_raw)?,
         ];
         sign_certificate(
@@ -322,14 +301,13 @@ fn cert_time(unix: i64) -> Result<Time> {
     if unix < 0 {
         return Err(cert_error("negative certificate time"));
     }
-    let system = std::time::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(unix as u64))
-        .ok_or_else(|| cert_error("certificate year out of range"))?;
+    let system = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(unix as u64));
+    let system = system.ok_or_else(|| cert_error("certificate year out of range"))?;
     Ok(Time::try_from(system).map_err(|_| cert_error("certificate year out of range"))?)
 }
 pub(crate) fn utf8_attr(oid: ObjectIdentifier, value: &str) -> Result<AttributeTypeAndValue> {
-    let value = Any::new(Tag::Utf8String, value.as_bytes())
-        .map_err(|err| cert_error(format!("invalid name value: {err}")))?;
+    let value = Any::new(Tag::Utf8String, value.as_bytes());
+    let value = value.map_err(|err| cert_error(format!("invalid name value: {err}")))?;
     Ok(AttributeTypeAndValue { oid, value })
 }
 pub(crate) fn rdn(attrs: Vec<AttributeTypeAndValue>) -> Result<RelativeDistinguishedName> {
@@ -353,10 +331,6 @@ struct LocalTbs {
     validity: Validity,
     subject: Name,
     subject_public_key_info: SubjectPublicKeyInfo,
-    #[asn1(context_specific = "1", tag_mode = "IMPLICIT", optional = "true")]
-    issuer_unique_id: Option<BitString>,
-    #[asn1(context_specific = "2", tag_mode = "IMPLICIT", optional = "true")]
-    subject_unique_id: Option<BitString>,
     #[asn1(context_specific = "3", tag_mode = "EXPLICIT", optional = "true")]
     extensions: Option<Vec<Extension>>,
 }
@@ -387,8 +361,6 @@ fn sign_certificate(
         validity: Validity::new(cert_time(not_before)?, cert_time(not_after)?),
         subject,
         subject_public_key_info: SubjectPublicKeyInfo::from_der(spki)?,
-        issuer_unique_id: None,
-        subject_unique_id: None,
         extensions: Some(extensions.to_vec()),
     };
     let signature = signer.sign_pkcs1v15_sha256(&tbs.to_der()?)?;
@@ -403,10 +375,9 @@ fn random_serial() -> Result<SerialNumber> {
     loop {
         let mut bytes = crate::key::random_array::<16>()?;
         bytes[0] &= 0x7f;
-        let Some(start) = bytes.iter().position(|&byte| byte != 0) else {
-            continue;
-        };
-        return Ok(SerialNumber::new(&bytes[start..])?);
+        if let Some(start) = bytes.iter().position(|&byte| byte != 0) {
+            return Ok(SerialNumber::new(&bytes[start..])?);
+        }
     }
 }
 fn extension(oid: ObjectIdentifier, critical: bool, value: &impl der::Encode) -> Result<Extension> {
@@ -417,14 +388,11 @@ fn extension(oid: ObjectIdentifier, critical: bool, value: &impl der::Encode) ->
     })
 }
 fn basic_constraints_extension(ca: bool) -> Result<Extension> {
-    extension(
-        OID_BASIC_CONSTRAINTS,
-        true,
-        &BasicConstraints {
-            ca,
-            path_len_constraint: None,
-        },
-    )
+    let constraints = BasicConstraints {
+        ca,
+        path_len_constraint: None,
+    };
+    extension(OID_BASIC_CONSTRAINTS, true, &constraints)
 }
 fn key_usage_extension(bits: &[u8]) -> Result<Extension> {
     let max_bit = bits.iter().copied().max().unwrap_or(0);
@@ -441,7 +409,7 @@ fn subject_key_identifier_extension(spki_der: &[u8]) -> Result<Extension> {
     if spki.subject_public_key.unused_bits() != 0 {
         return Err(cert_error("invalid subject public key encoding"));
     }
-    let hash = crypto::sha1(spki.subject_public_key.raw_bytes());
+    let hash = DigestAlg::Sha1.digest(spki.subject_public_key.raw_bytes());
     extension(OID_SKI, false, &OctetString::new(hash)?)
 }
 fn rewrite_subject(
@@ -449,22 +417,21 @@ fn rewrite_subject(
     common_name: Option<&str>,
     organizational_unit: Option<&str>,
 ) -> Result<Name> {
+    let replacements = [(OID_CN, common_name), (OID_OU, organizational_unit)];
     let name = Name::from_der(subject_raw)?;
     let mut out = Vec::new();
-    let mut cn_found = false;
-    let mut ou_found = false;
+    let mut found = [false; 2];
     for name_rdn in name.iter_rdn() {
         let mut attrs = Vec::new();
         for attr in name_rdn.iter() {
-            let replacement = if attr.oid == OID_CN {
-                cn_found |= common_name.is_some();
-                common_name
-            } else if attr.oid == OID_OU {
-                ou_found |= organizational_unit.is_some();
-                organizational_unit
-            } else {
-                None
-            };
+            let replacement = replacements
+                .iter()
+                .enumerate()
+                .find(|(_, (oid, _))| attr.oid == *oid)
+                .and_then(|(index, (_, value))| {
+                    found[index] |= value.is_some();
+                    *value
+                });
             attrs.push(match replacement {
                 Some(value) => utf8_attr(attr.oid, value)?,
                 None => attr.clone(),
@@ -472,12 +439,9 @@ fn rewrite_subject(
         }
         out.push(rdn(attrs)?);
     }
-    for (oid, value, found) in [
-        (OID_CN, common_name, cn_found),
-        (OID_OU, organizational_unit, ou_found),
-    ] {
+    for (index, (oid, value)) in replacements.into_iter().enumerate() {
         if let Some(value) = value
-            && !found
+            && !found[index]
         {
             out.push(rdn(vec![utf8_attr(oid, value)?])?);
         }

@@ -9,6 +9,7 @@ use mttx_api::Issue;
 use mttx_config_schema::{AndroidPolicy, PolicyEntry, ResolvedConfig};
 use mttx_domain::{Sha256, TenantId};
 
+use crate::http_util::MapToString as _;
 use crate::http_util::issue;
 use crate::state::ApiState;
 
@@ -135,7 +136,7 @@ pub async fn store_android_compilation(
             .depot
             .policy_mapping_put(tenant, source_key, policy_id, revision)
             .await
-            .map_err(|error| error.to_string())?;
+            .string()?;
     }
     for declaration in &prepared.compilation.declarations {
         let token = declaration.token();
@@ -143,39 +144,31 @@ pub async fn store_android_compilation(
             "tenants/{tenant}/android/declarations/{}.json",
             token.as_hex()
         );
-        let bytes = serde_json::to_vec(declaration).map_err(|error| error.to_string())?;
-        state
-            .storage
-            .put(&key, &bytes)
-            .await
-            .map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(declaration).string()?;
+        state.storage.put(&key, &bytes).await.string()?;
         state
             .depot
             .declaration_put(tenant, declaration)
             .await
-            .map_err(|error| error.to_string())?;
+            .string()?;
     }
     let manifest = &prepared.compilation.manifest;
     let manifest_key = format!(
         "tenants/{tenant}/android/manifests/{}.json",
         manifest.token.as_hex()
     );
-    let manifest_bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
+    let manifest_bytes = serde_json::to_vec(manifest).string()?;
     state
         .storage
         .put(&manifest_key, &manifest_bytes)
         .await
-        .map_err(|error| error.to_string())?;
-    state
-        .depot
-        .manifest_put(tenant, manifest)
-        .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
+    state.depot.manifest_put(tenant, manifest).await.string()?;
     state
         .depot
         .deployment_manifest_set(tenant, version, &manifest.token)
         .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
     Ok(())
 }
 
@@ -195,7 +188,7 @@ pub async fn sync_tenant_domain(
         .depot
         .tenant_domain_set(tenant, domain.as_deref())
         .await
-        .map_err(|error| error.to_string())
+        .string()
 }
 
 /// Normalise a configured domain or URL to a lowercase host name.

@@ -1,18 +1,17 @@
-use super::{Action, Command, action, command, print_action_help, with_tenant};
-use crate::error::{Error, Usage};
-use crate::prompt;
-use lexopt::prelude::*;
+use super::*;
+use crate::signin::open_browser;
 use mttx_api::{AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest};
 use mttx_config::{PolicyEntry, ResolvedConfig};
 use std::path::PathBuf;
 use std::time::Duration;
 pub const COMMAND: Command = command("apple", "Apple device management", &[APNS]);
-const APNS: Action = action(
-    "apns",
-    "Set up, renew, import and inspect the Apple APNs certificate",
-    "mttx apple apns <setup|import|status>",
-    apns,
-);
+actions! {
+    APNS = ("apns", "Set up, renew, import and inspect the Apple APNs certificate", "mttx apple apns <setup|import|status>", apns),
+    SETUP_HELP = ("setup", "Creates or renews the tenant's APNs certificate. Run it again to renew.", "mttx apple apns setup [--apple-id <id>] [--no-open]", setup),
+    IMPORT_HELP = ("import", "Imports the certificate from Apple and makes it active immediately.\nWithout --key the certificate must match the request from `mttx apple apns setup`.\nPass --key to import a certificate and key created elsewhere.", "mttx apple apns import <certificate.pem> [--key <key.pem> --apple-id <id>] [--force]", import),
+}
+const IMPORT_USAGE: &str =
+    "Usage: mttx apple apns import <certificate.pem> [--key <key.pem> --apple-id <id>] [--force]";
 pub fn uses_apple(config: &ResolvedConfig) -> bool {
     config
         .policies
@@ -24,15 +23,21 @@ pub fn uses_apple(config: &ResolvedConfig) -> bool {
             .as_ref()
             .is_some_and(|apple| apple.enrollment.is_some())
 }
-fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    match parser.next()? {
+fn apns(cli: Cli<'_>) -> Result<()> {
+    match cli.parser.next()? {
         Some(Short('h') | Long("help")) => {
-            print_action_help(action);
+            print_action_help(cli.action);
             Ok(())
         }
-        Some(Value(value)) if value == "setup" => setup(parser),
-        Some(Value(value)) if value == "import" => import(parser),
-        Some(Value(value)) if value == "status" => status(parser),
+        Some(Value(value)) if value == "setup" => setup(Cli {
+            parser: cli.parser,
+            action: &SETUP_HELP,
+        }),
+        Some(Value(value)) if value == "import" => import(Cli {
+            parser: cli.parser,
+            action: &IMPORT_HELP,
+        }),
+        Some(Value(value)) if value == "status" => status(cli),
         Some(Value(value)) => Err(Usage::new(format!(
             "unknown apple apns subcommand '{}'; expected setup, import or status",
             value.to_string_lossy()
@@ -42,22 +47,19 @@ fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         None => Err(Usage::new("apple apns requires a subcommand: setup, import or status").into()),
     }
 }
-fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let mut apple_id_arg = None;
-    let mut no_open = false;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                println!(
-                    "Usage: mttx apple apns setup [--apple-id <id>] [--no-open]\n\nCreates or renews the tenant's APNs certificate. Run it again to renew."
-                );
-                return Ok(());
-            }
-            Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
-            Long("no-open") => no_open = true,
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+fn setup(mut cli: Cli<'_>) -> Result<()> {
+    #[derive(Default)]
+    struct Args {
+        apple_id: Option<String>,
+        no_open: bool,
     }
+    let options: &[OptionSpec<Args>] = &[
+        option(None, "apple-id", |o, v| Ok(o.apple_id = Some(v))),
+        flag(None, "no-open", |o| o.no_open = true),
+    ];
+    let Some(args) = cli.args(options, None)? else {
+        return Ok(());
+    };
     let output_path = PathBuf::from("apple-apns-csr.plist");
     with_tenant(async |client, tenant| {
         let active = client.get_apple_apns(tenant).await?.active;
@@ -67,12 +69,14 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 active.topic, active.not_after
             );
         }
-        let apple_id =
-            match apple_id_arg.or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
-                Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-                _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")
-                    .map_err(crate::error::msg)?,
-            };
+        let apple_id = match args
+            .apple_id
+            .or_else(|| active.as_ref().map(|active| active.apple_id.clone()))
+        {
+            Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")
+                .map_err(crate::error::msg)?,
+        };
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }
@@ -81,8 +85,8 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             "Request: {}\nCSR fingerprint: {}\nOpen this URL to verify your email and approve the CSR:\n  {}",
             created.id, created.csr_fingerprint, created.verification_url
         );
-        if !no_open {
-            let _ = open_browser(&created.verification_url);
+        if !args.no_open {
+            open_browser(&created.verification_url);
         }
         println!("Waiting for approval...");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
@@ -139,55 +143,36 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     })
 }
-fn open_browser(url: &str) -> Result<(), std::io::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-}
-fn read(path: &PathBuf) -> Result<String, Error> {
+fn read(path: &PathBuf) -> Result<String> {
     std::fs::read_to_string(path)
         .map_err(|error| format!("could not read '{}': {error}", path.display()).into())
 }
-fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    const USAGE: &str = "Usage: mttx apple apns import <certificate.pem> [--key <key.pem> --apple-id <id>] [--force]";
-    let mut file_arg = None;
-    let mut key_arg = None;
-    let mut apple_id_arg = None;
-    let mut force = false;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                println!(
-                    "{USAGE}\n\nImports the certificate from Apple and makes it active immediately.\nWithout --key the certificate must match the request from `mttx apple apns setup`.\nPass --key to import a certificate and key created elsewhere."
-                );
-                return Ok(());
-            }
-            Long("key") => key_arg = Some(PathBuf::from(parser.value()?.string()?)),
-            Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
-            Long("force") => force = true,
-            Value(value) => {
-                if file_arg.is_some() {
-                    return Err(Usage::new("unexpected extra argument").into());
-                }
-                file_arg = Some(PathBuf::from(value.string()?));
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+fn import(mut cli: Cli<'_>) -> Result<()> {
+    #[derive(Default)]
+    struct Args {
+        file: Option<PathBuf>,
+        key: Option<PathBuf>,
+        apple_id: Option<String>,
+        force: bool,
     }
-    let file = file_arg.ok_or_else(|| Usage::new(USAGE))?;
-    let private_key = key_arg.as_ref().map(read).transpose()?;
-    let apple_id = match (&private_key, apple_id_arg) {
+    let options: &[OptionSpec<Args>] = &[
+        option(None, "key", |o, v| Ok(o.key = Some(PathBuf::from(v)))),
+        option(None, "apple-id", |o, v| Ok(o.apple_id = Some(v))),
+        flag(None, "force", |o| o.force = true),
+    ];
+    let positional = |o: &mut Args, value: String| {
+        if o.file.is_some() {
+            return Err(Usage::new("unexpected extra argument").into());
+        }
+        o.file = Some(PathBuf::from(value));
+        Ok(())
+    };
+    let Some(args) = cli.args(options, Some(positional))? else {
+        return Ok(());
+    };
+    let file = args.file.ok_or_else(|| Usage::new(IMPORT_USAGE))?;
+    let private_key = args.key.as_ref().map(read).transpose()?;
+    let apple_id = match (&private_key, args.apple_id) {
         (Some(_), None) => Some(prompt::ask("Apple ID the certificate was created with: ")?),
         (_, apple_id) => apple_id,
     };
@@ -195,7 +180,7 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         certificate: read(&file)?,
         private_key,
         apple_id,
-        force,
+        force: args.force,
     };
     with_tenant(async |client, tenant| {
         let imported = match client.import_apple_apns(tenant, &request).await {
@@ -214,20 +199,16 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         Ok(())
     })
 }
-fn print_certificate(indent: &str, certificate: &AppleApnsCertificateSummary) {
+fn print_certificate(indent: &str, c: &AppleApnsCertificateSummary) {
+    let (topic, fingerprint, apple_id) = (&c.topic, &c.fingerprint, &c.apple_id);
+    let (from, until, imported) = (&c.not_before, &c.not_after, &c.imported_at);
+    let by = &c.imported_by;
     println!(
-        "{indent}Topic: {}\n{indent}Fingerprint: {}\n{indent}Apple ID: {}\n{indent}Valid from: {}\n{indent}Valid until: {}\n{indent}Imported: {} by {}",
-        certificate.topic,
-        certificate.fingerprint,
-        certificate.apple_id,
-        certificate.not_before,
-        certificate.not_after,
-        certificate.imported_at,
-        certificate.imported_by
+        "{indent}Topic: {topic}\n{indent}Fingerprint: {fingerprint}\n{indent}Apple ID: {apple_id}\n{indent}Valid from: {from}\n{indent}Valid until: {until}\n{indent}Imported: {imported} by {by}"
     );
 }
-fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    if let Some(arg) = parser.next()? {
+fn status(cli: Cli<'_>) -> Result<()> {
+    if let Some(arg) = cli.parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 println!("Usage: mttx apple apns status");
@@ -246,12 +227,10 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             None => println!("No APNs certificate. Run `mttx apple apns setup` to create one."),
         }
         if let Some(pending) = status.pending {
+            let state = pending.state.as_str();
             println!(
-                "Pending request:\n  Id: {}\n  State: {}\n  Apple ID: {}\n  Verification URL: {}",
-                pending.id,
-                pending.state.as_str(),
-                pending.apple_id,
-                pending.verification_url
+                "Pending request:\n  Id: {}\n  State: {state}\n  Apple ID: {}\n  Verification URL: {}",
+                pending.id, pending.apple_id, pending.verification_url
             );
             if let Some(error) = pending.error {
                 println!("  Error: {error}");
@@ -260,14 +239,11 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
         if status.history.len() > 1 {
             println!("Certificate history:");
             for item in &status.history {
+                let (topic, fingerprint) = (&item.topic, &item.fingerprint);
+                let (from, to) = (&item.not_before, &item.not_after);
                 println!(
-                    "  {} {} (valid {} to {}, imported {} by {})",
-                    item.topic,
-                    item.fingerprint,
-                    item.not_before,
-                    item.not_after,
-                    item.imported_at,
-                    item.imported_by
+                    "  {topic} {fingerprint} (valid {from} to {to}, imported {} by {})",
+                    item.imported_at, item.imported_by
                 );
             }
         }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -19,7 +19,6 @@ use mttx_domain::{
     NewOAuthClient, NewOAuthRequest, OAuthClientRecord, OAuthClientSource, OAuthRequestRecord,
     OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId,
 };
-use rand::Rng as _;
 use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -27,9 +26,12 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::auth::{PublicLayer, append_query, client_ip, percent_encode};
+use crate::auth::{append_query, client_ip, percent_encode};
 use crate::crypto::{self, TokenPrefix};
-use crate::http_util::{build, finish, json_bytes, problem_bytes, with_state};
+use crate::http_util::MapToString as _;
+use crate::http_util::match_map;
+use crate::http_util::public_route;
+use crate::http_util::{build, finish, json_bytes, problem_bytes};
 use crate::state::{ApiState, RATE_WINDOW};
 
 const CLIENT_WEB: &str = "mttx-web";
@@ -44,6 +46,10 @@ const DEVICE_CODE_TTL_MINUTES: i64 = 10;
 const DEVICE_POLL_INTERVAL: i64 = 5;
 const ACCESS_TOKEN_MINUTES: i64 = 15;
 const SESSION_DAYS: i64 = 30;
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 pub struct OAuthService {
     pub(crate) public_client: reqwest::Client,
@@ -65,15 +71,10 @@ pub(crate) enum PasskeyChallenge {
 
 impl OAuthService {
     pub fn from_env() -> Self {
-        let allow_private = std::env::var("MATTRAX_ALLOW_PRIVATE_CIMD")
-            .ok()
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes"
-                )
-            })
-            .unwrap_or(false);
+        let allow_private = crate::http_util::env_trimmed("MATTRAX_ALLOW_PRIVATE_CIMD")
+            .is_some_and(|value| {
+                matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
         Self {
             public_client: build_client(allow_private),
             cache: Mutex::new(HashMap::new()),
@@ -102,33 +103,27 @@ impl reqwest::dns::Resolve for SafeResolver {
         let host = name.as_str().to_owned();
         let allow_private = self.allow_private;
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await
-                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
-            let filtered: Vec<SocketAddr> = addrs
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
                 .filter(|addr| allow_private || is_public_ip(addr.ip()))
                 .collect();
-            if filtered.is_empty() {
-                return Err(Box::new(std::io::Error::new(
+            if addrs.is_empty() {
+                return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "no public address for host",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
+                )
+                .into());
             }
-            Ok(Box::new(filtered.into_iter()) as reqwest::dns::Addrs)
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => is_public_v6(v6),
-    }
-}
+match_map!(pub fn is_public_ip(ip: IpAddr) -> bool { IpAddr::V4(v4) => is_public_v4(v4), IpAddr::V6(v6) => is_public_v6(v6) });
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
+    let [a, b, c, _] = ip.octets();
     !(ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -136,18 +131,20 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_documentation()
         || ip.is_multicast()
         || ip.is_unspecified()
-        || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        || octets[0] >= 240)
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || a >= 240)
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
-        return false;
-    }
-    let segments = ip.segments();
-    if (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80 {
+    let s = ip.segments();
+    if ip.is_loopback()
+        || ip.is_multicast()
+        || ip.is_unspecified()
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+    {
         return false;
     }
     if let Some(v4) = ip.to_ipv4_mapped() {
@@ -155,11 +152,9 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     }
     // NAT64 (64:ff9b::/96) and the deprecated IPv4-compatible form (::/96)
     // embed an IPv4 address that may be private.
-    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || segments[..6] == [0, 0, 0, 0, 0, 0] {
-        let octets = ip.octets();
-        return is_public_v4(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || s[..6] == [0, 0, 0, 0, 0, 0] {
+        let o = ip.octets();
+        return is_public_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
     }
     true
 }
@@ -202,16 +197,15 @@ impl ClientInfo {
 }
 
 fn builtin_client(client_id: &str, base_url: &str) -> Option<ClientInfo> {
-    let (name, redirect_uris, native_loopback) = match client_id {
-        CLIENT_CLI => ("Mattrax CLI", Vec::new(), true),
-        CLIENT_DESKTOP => ("Mattrax Desktop", Vec::new(), true),
-        CLIENT_WEB => (
-            "Mattrax Web",
-            vec![format!("{}/oauth/callback", base_url.trim_end_matches('/'))],
-            false,
-        ),
+    let (name, native_loopback) = match client_id {
+        CLIENT_CLI => ("Mattrax CLI", true),
+        CLIENT_DESKTOP => ("Mattrax Desktop", true),
+        CLIENT_WEB => ("Mattrax Web", false),
         _ => return None,
     };
+    let redirect_uris = (client_id == CLIENT_WEB)
+        .then(|| vec![format!("{}/oauth/callback", base_url.trim_end_matches('/'))])
+        .unwrap_or_default();
     Some(ClientInfo {
         client_id: client_id.to_owned(),
         source: OAuthClientSource::BuiltIn,
@@ -222,7 +216,7 @@ fn builtin_client(client_id: &str, base_url: &str) -> Option<ClientInfo> {
     })
 }
 
-fn loopback_uri_parts(uri: &str) -> Option<(&'static str, u16, String)> {
+fn loopback_uri_parts(uri: &str) -> Option<(&'static str, String)> {
     let url = Url::parse(uri).ok()?;
     if url.scheme() != "http"
         || !url.username().is_empty()
@@ -236,20 +230,12 @@ fn loopback_uri_parts(uri: &str) -> Option<(&'static str, u16, String)> {
         "[::1]" | "::1" => "[::1]",
         _ => return None,
     };
-    let port = url.port()?;
-    if port == 0 {
-        return None;
-    }
-    let mut path = url.path().to_owned();
-    if let Some(query) = url.query() {
-        path.push('?');
-        path.push_str(query);
-    }
-    Some((host, port, path))
+    url.port().filter(|port| *port != 0)?;
+    Some((host, url[url::Position::BeforePath..].to_owned()))
 }
 
 fn loopback_redirect_matches(registered: &str, requested: &str) -> bool {
-    let (Some((rhost, _, rpath)), Some((qhost, _, qpath))) = (
+    let (Some((rhost, rpath)), Some((qhost, qpath))) = (
         loopback_uri_parts(registered),
         loopback_uri_parts(requested),
     ) else {
@@ -260,7 +246,7 @@ fn loopback_redirect_matches(registered: &str, requested: &str) -> bool {
 
 fn redirect_uri_matches(client: &ClientInfo, redirect_uri: &str) -> bool {
     if client.native_loopback {
-        return loopback_uri_parts(redirect_uri).is_some_and(|(_, _, path)| path == "/callback");
+        return loopback_uri_parts(redirect_uri).is_some_and(|(_, path)| path == "/callback");
     }
     client.redirect_uris.iter().any(|registered| {
         registered == redirect_uri || loopback_redirect_matches(registered, redirect_uri)
@@ -278,33 +264,32 @@ fn validate_redirect_uri(value: &str) -> Result<(), String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("redirect_uri must not contain userinfo".to_owned());
     }
+    let host = url.host_str();
     match url.scheme() {
         "https" => {
-            url.host_str()
-                .ok_or_else(|| "redirect_uri needs a host".to_owned())?;
-        }
-        "http" => {
-            let Some(host) = url.host_str() else {
+            if host.is_none() {
                 return Err("redirect_uri needs a host".to_owned());
-            };
-            if !matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost") {
-                return Err("http redirect_uri must use loopback".to_owned());
             }
         }
+        "http" => match host {
+            Some("127.0.0.1" | "[::1]" | "::1" | "localhost") => {}
+            Some(_) => return Err("http redirect_uri must use loopback".to_owned()),
+            None => return Err("redirect_uri needs a host".to_owned()),
+        },
         // The consent screen sends the browser to the redirect URI, so these
         // would run script or load content in the server's origin.
         "javascript" | "data" | "vbscript" | "file" | "blob" | "about" | "filesystem" => {
             return Err("redirect_uri uses a forbidden scheme".to_owned());
         }
         scheme => {
-            if scheme.len() > 64
-                || !scheme
+            let valid = scheme.len() <= 64
+                && scheme
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-' | '_'))
-            {
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-' | '_'));
+            if !valid {
                 return Err("redirect_uri has an invalid scheme".to_owned());
             }
-            if url.host_str().is_none() && url.path().is_empty() {
+            if host.is_none() && url.path().is_empty() {
                 return Err("native redirect_uri needs a target".to_owned());
             }
         }
@@ -313,18 +298,18 @@ fn validate_redirect_uri(value: &str) -> Result<(), String> {
 }
 
 fn validate_public_client_metadata(object: &serde_json::Map<String, Value>) -> Result<(), String> {
-    if let Some(method) = object
+    if object
         .get("token_endpoint_auth_method")
         .and_then(Value::as_str)
-        && method != "none"
+        .is_some_and(|m| m != "none")
     {
         return Err("only public clients are supported".to_owned());
     }
     if let Some(grants) = object.get("grant_types").and_then(Value::as_array) {
         for grant in grants {
-            let Some(grant) = grant.as_str() else {
-                return Err("grant_types must be strings".to_owned());
-            };
+            let grant = grant
+                .as_str()
+                .ok_or_else(|| "grant_types must be strings".to_owned())?;
             if !matches!(
                 grant,
                 "authorization_code"
@@ -335,30 +320,28 @@ fn validate_public_client_metadata(object: &serde_json::Map<String, Value>) -> R
             }
         }
     }
-    if let Some(responses) = object.get("response_types").and_then(Value::as_array) {
-        for response_type in responses {
-            if response_type.as_str() != Some("code") {
-                return Err("only the authorization code response type is supported".to_owned());
-            }
-        }
+    if let Some(responses) = object.get("response_types").and_then(Value::as_array)
+        && responses.iter().any(|r| r.as_str() != Some("code"))
+    {
+        return Err("only the authorization code response type is supported".to_owned());
     }
     Ok(())
 }
 
 fn validate_redirect_uris(value: Option<&Value>) -> Result<Vec<String>, String> {
-    let redirect_uris = value
+    let entries = value
         .and_then(Value::as_array)
         .ok_or_else(|| "redirect_uris is required".to_owned())?;
-    if redirect_uris.is_empty() || redirect_uris.len() > 20 {
+    if entries.is_empty() || entries.len() > 20 {
         return Err("redirect_uris must contain between 1 and 20 entries".to_owned());
     }
     let mut uris = Vec::new();
-    for entry in redirect_uris {
+    for entry in entries {
         let uri = entry
             .as_str()
             .ok_or_else(|| "redirect_uris must be strings".to_owned())?;
         validate_redirect_uri(uri)?;
-        if !uris.iter().any(|existing: &String| existing == uri) {
+        if !uris.iter().any(|existing| existing == uri) {
             uris.push(uri.to_owned());
         }
     }
@@ -367,22 +350,20 @@ fn validate_redirect_uris(value: Option<&Value>) -> Result<Vec<String>, String> 
 
 fn validate_client_id_cimd(client_id: &str) -> Result<Url, String> {
     let url = Url::parse(client_id).map_err(|_| "client_id is not a URL".to_owned())?;
-    if url.scheme() != "https" {
-        return Err("CIMD client_id must use https".to_owned());
-    }
-    if url.host_str().is_none() {
-        return Err("CIMD client_id needs a host".to_owned());
-    }
-    if url.path().is_empty() || url.path() == "/" {
-        return Err("CIMD client_id must have a path".to_owned());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("CIMD client_id must not contain userinfo".to_owned());
-    }
-    if url.fragment().is_some() {
-        return Err("CIMD client_id must not contain a fragment".to_owned());
-    }
-    Ok(url)
+    let invalid = if url.scheme() != "https" {
+        "CIMD client_id must use https"
+    } else if url.host_str().is_none() {
+        "CIMD client_id needs a host"
+    } else if url.path().is_empty() || url.path() == "/" {
+        "CIMD client_id must have a path"
+    } else if !url.username().is_empty() || url.password().is_some() {
+        "CIMD client_id must not contain userinfo"
+    } else if url.fragment().is_some() {
+        "CIMD client_id must not contain a fragment"
+    } else {
+        return Ok(url);
+    };
+    Err(invalid.to_owned())
 }
 
 fn configured_base(state: &ApiState) -> String {
@@ -412,15 +393,10 @@ async fn resolve_client(state: &ApiState, client_id: &str) -> Result<ClientInfo,
     if client_id.starts_with("https://") {
         return fetch_cimd(state, client_id).await;
     }
-    if let Some(record) = state
-        .depot
-        .oauth_client_get(client_id)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return client_from_record(&record);
+    match state.depot.oauth_client_get(client_id).await.string()? {
+        Some(record) => client_from_record(&record),
+        None => Err("unknown client_id".to_owned()),
     }
-    Err("unknown client_id".to_owned())
 }
 
 fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> {
@@ -431,9 +407,8 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
         #[serde(default)]
         logo_uri: Option<String>,
     }
-    let metadata: Metadata = serde_json::from_str(&record.metadata).map_err(|e| e.to_string())?;
-    let redirect_uris: Vec<String> =
-        serde_json::from_str(&record.redirect_uris).map_err(|e| e.to_string())?;
+    let metadata: Metadata = serde_json::from_str(&record.metadata).string()?;
+    let redirect_uris: Vec<String> = serde_json::from_str(&record.redirect_uris).string()?;
     Ok(ClientInfo {
         client_id: record.client_id.clone(),
         source: OAuthClientSource::Dcr,
@@ -449,11 +424,7 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
 async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, String> {
     let url = validate_client_id_cimd(client_id)?;
     {
-        let cache = state
-            .oauth
-            .cache
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let cache = lock(&state.oauth.cache);
         if let Some((stored_at, info)) = cache.get(client_id)
             && stored_at.elapsed() < CIMD_CACHE_TTL
         {
@@ -471,16 +442,17 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
     if !response.status().is_success() {
         return Err("client metadata endpoint returned an error".to_owned());
     }
-    let content_type = response
+    let json_content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if !content_type
-        .split(';')
-        .next()
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-    {
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+        });
+    if !json_content_type {
         return Err("client metadata must be application/json".to_owned());
     }
     let mut bytes = Vec::new();
@@ -526,11 +498,7 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
         redirect_uris,
         native_loopback: false,
     };
-    let mut cache = state
-        .oauth
-        .cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let mut cache = lock(&state.oauth.cache);
     cache.insert(client_id.to_owned(), (Instant::now(), info.clone()));
     Ok(info)
 }
@@ -540,15 +508,13 @@ pub(crate) fn parse_form(body: &[u8]) -> Result<HashMap<String, String>, String>
     if text.len() > 128 * 1024 {
         return Err("form body is too large".to_owned());
     }
-    let mut map = HashMap::new();
-    for pair in text.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(form_decode(key)?, form_decode(value)?);
-    }
-    Ok(map)
+    text.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Ok((form_decode(key)?, form_decode(value)?))
+        })
+        .collect()
 }
 
 fn form_decode(input: &str) -> Result<String, String> {
@@ -584,6 +550,18 @@ fn bad(error: &str, description: &str) -> http::Response<Body> {
     oauth_error(StatusCode::BAD_REQUEST, error, description)
 }
 
+macro_rules! bad_errors {
+    ($($name:ident => $error:literal),+ $(,)?) => {
+        $(
+            fn $name(description: &str) -> http::Response<Body> {
+                bad($error, description)
+            }
+        )+
+    };
+}
+bad_errors!(invalid_grant => "invalid_grant", invalid_request => "invalid_request", invalid_client => "invalid_client",
+    invalid_meta => "invalid_client_metadata", invalid_scope => "invalid_scope", invalid_redirect_uri => "invalid_redirect_uri");
+
 fn server_error(message: &str) -> http::Response<Body> {
     oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
 }
@@ -596,13 +574,21 @@ pub(crate) fn redirect_response(location: &str) -> http::Response<Body> {
     )
 }
 
+pub(crate) fn redirect_with_cookie(location: &str, cookie: &ruse::Cookie) -> http::Response<Body> {
+    let mut response = redirect_response(location);
+    let _ = response
+        .headers_mut()
+        .insert(http::header::SET_COOKIE, cookie.to_header_value());
+    response
+}
+
 fn normalize_scopes(scope: &str) -> Result<Vec<String>, String> {
     let mut scopes = Vec::new();
     for item in scope.split_whitespace() {
         if !ALL_SCOPES.iter().any(|candidate| candidate.name == item) {
             return Err(format!("unknown scope '{item}'"));
         }
-        if !scopes.iter().any(|existing: &String| existing == item) {
+        if !scopes.iter().any(|existing| existing == item) {
             scopes.push(item.to_owned());
         }
     }
@@ -623,18 +609,16 @@ fn valid_pkce_challenge(value: &str) -> bool {
 
 fn issue_user_code() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut bytes = [0u8; 8];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
-        .iter()
-        .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
+    crypto::random_bytes::<8>()
+        .into_iter()
+        .map(|byte| ALPHABET[usize::from(byte) % ALPHABET.len()] as char)
         .collect()
 }
 
 pub fn normalize_user_code(input: &str) -> String {
     input
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
@@ -728,7 +712,7 @@ pub(crate) async fn create_oauth_session(
             access_expires_at: Some(access_expires_at),
         })
         .await
-        .map_err(|error| error.to_string())?;
+        .string()?;
     Ok(IssuedTokens {
         access_token,
         refresh_token,
@@ -750,43 +734,37 @@ pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
         .with(register(state))
 }
 
-fn authorization_server_metadata(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    GET_OAUTH_AUTHORIZATION_SERVER_METADATA.handle_with((PublicLayer,), with_state!(state, |state, req| {
-        let base = state.base_url(&req.raw().headers);
-        let base = base.trim_end_matches('/').to_owned();
-        let value = json!({
-            "issuer": base, "authorization_endpoint": format!("{base}/oauth/authorize"),
-            "token_endpoint": format!("{base}/oauth/token"), "revocation_endpoint": format!("{base}/oauth/revoke"),
-            "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),
-            "registration_endpoint": format!("{base}/oauth/register"), "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", "refresh_token",
-                "urn:ietf:params:oauth:grant-type:device_code"],
-            "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
-            "revocation_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": ALL_SCOPES.iter().map(|scope| scope.name).collect::<Vec<_>>(),
-            "client_id_metadata_document_supported": true, "response_modes_supported": ["query"],
-        }); Ok(Responses::raw(json_response(StatusCode::OK, &value)))
-    }))
-}
+public_route!(authorization_server_metadata => GET_OAUTH_AUTHORIZATION_SERVER_METADATA, OAuth, |state, req| {
+    let base = state.base_url(&req.raw().headers);
+    let base = base.trim_end_matches('/').to_owned();
+    let value = json!({
+        "issuer": base, "authorization_endpoint": format!("{base}/oauth/authorize"),
+        "token_endpoint": format!("{base}/oauth/token"), "revocation_endpoint": format!("{base}/oauth/revoke"),
+        "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),
+        "registration_endpoint": format!("{base}/oauth/register"), "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token",
+            "urn:ietf:params:oauth:grant-type:device_code"],
+        "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint_auth_methods_supported": ["none"],
+        "scopes_supported": ALL_SCOPES.iter().map(|scope| scope.name).collect::<Vec<_>>(),
+        "client_id_metadata_document_supported": true, "response_modes_supported": ["query"],
+    });
+    Ok(Responses::raw(json_response(StatusCode::OK, &value)))
+});
 
-fn protected_resource_metadata(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    GET_OAUTH_PROTECTED_RESOURCE_METADATA.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            let base = state.base_url(&req.raw().headers);
-            let base = base.trim_end_matches('/').to_owned();
-            let value = json!({
-                "resource": format!("{base}/api/v1"), "authorization_servers": [base],
-                "bearer_methods_supported": ["header"],
-                "scopes_supported": ALL_SCOPES.iter().map(|scope| scope.name).collect::<Vec<_>>(),
-            });
-            Ok(Responses::raw(json_response(StatusCode::OK, &value)))
-        }),
-    )
-}
+public_route!(protected_resource_metadata => GET_OAUTH_PROTECTED_RESOURCE_METADATA, OAuth, |state, req| {
+    let base = state.base_url(&req.raw().headers);
+    let base = base.trim_end_matches('/').to_owned();
+    let value = json!({
+        "resource": format!("{base}/api/v1"), "authorization_servers": [base],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ALL_SCOPES.iter().map(|scope| scope.name).collect::<Vec<_>>(),
+    });
+    Ok(Responses::raw(json_response(StatusCode::OK, &value)))
+});
 
 fn invalid_redirect() -> http::Response<Body> {
-    bad("invalid_request", "invalid client or redirect_uri")
+    invalid_request("invalid client or redirect_uri")
 }
 
 type ApiResult = Result<http::Response<Body>, http::Response<Body>>;
@@ -819,7 +797,7 @@ async fn authorize_response(
     };
     let client = resolve_client(state, client_id)
         .await
-        .map_err(|message| bad("invalid_client", &message))?;
+        .map_err(|message| invalid_client(&message))?;
     let Some(redirect_uri) = query
         .redirect_uri
         .as_deref()
@@ -896,23 +874,18 @@ async fn authorize_response(
     Ok(redirect_response(&target))
 }
 
-fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    GET_OAUTH_AUTHORIZE.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            Ok(Responses::raw(finish(
-                authorize_response(&state, &req.query, &req.raw().headers).await,
-            )))
-        }),
-    )
-}
+public_route!(authorize => GET_OAUTH_AUTHORIZE, OAuth, |state, req| {
+    Ok(Responses::raw(finish(
+        authorize_response(&state, &req.query, &req.raw().headers).await,
+    )))
+});
 
 async fn read_form(body: Body) -> Result<HashMap<String, String>, http::Response<Body>> {
     let bytes = body
         .collect()
         .await
-        .map_err(|_| bad("invalid_request", "could not read request body"))?;
-    parse_form(&bytes).map_err(|message| bad("invalid_request", &message))
+        .map_err(|_| invalid_request("could not read request body"))?;
+    parse_form(&bytes).map_err(|message| invalid_request(&message))
 }
 
 fn require_param<'a>(
@@ -922,7 +895,7 @@ fn require_param<'a>(
     form.get(key)
         .map(String::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| bad("invalid_request", &format!("{key} is required")))
+        .ok_or_else(|| invalid_request(&format!("{key} is required")))
 }
 
 macro_rules! require {
@@ -934,27 +907,22 @@ macro_rules! require {
     };
 }
 
-fn token(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    POST_OAUTH_TOKEN.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            let form = match read_form(req.payload).await {
-                Ok(form) => form,
-                Err(response) => return Ok(Responses::raw(response)),
-            };
-            let response = match form.get("grant_type").map(String::as_str) {
-                Some("authorization_code") => exchange_authorization_code(&state, &form).await,
-                Some("refresh_token") => exchange_refresh_token(&state, &form).await,
-                Some("urn:ietf:params:oauth:grant-type:device_code") => {
-                    exchange_device_code(&state, &form).await
-                }
-                Some(_) => bad("unsupported_grant_type", "this grant type is not supported"),
-                None => bad("invalid_request", "grant_type is required"),
-            };
-            Ok(Responses::raw(response))
-        }),
-    )
-}
+public_route!(token => POST_OAUTH_TOKEN, OAuth, |state, req| {
+    let form = match read_form(req.payload).await {
+        Ok(form) => form,
+        Err(response) => return Ok(Responses::raw(response)),
+    };
+    let response = match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => exchange_authorization_code(&state, &form).await,
+        Some("refresh_token") => exchange_refresh_token(&state, &form).await,
+        Some("urn:ietf:params:oauth:grant-type:device_code") => {
+            exchange_device_code(&state, &form).await
+        }
+        Some(_) => bad("unsupported_grant_type", "this grant type is not supported"),
+        None => invalid_request("grant_type is required"),
+    };
+    Ok(Responses::raw(response))
+});
 
 async fn exchange_authorization_code(
     state: &ApiState,
@@ -972,7 +940,7 @@ async fn exchange_authorization_code(
         .ok()
         .flatten()
     else {
-        return bad("invalid_grant", "invalid authorization code");
+        return invalid_grant("invalid authorization code");
     };
     if request.status == OAuthRequestStatus::Consumed {
         if let Some(session_id) = request.issued_session_id.clone() {
@@ -981,20 +949,20 @@ async fn exchange_authorization_code(
                 .session_revoke_by_id(&session_id, Timestamp::now())
                 .await;
         }
-        return bad("invalid_grant", "authorization code was already used");
+        return invalid_grant("authorization code was already used");
     }
     if request.status != OAuthRequestStatus::CodeIssued {
-        return bad("invalid_grant", "authorization code is not valid");
+        return invalid_grant("authorization code is not valid");
     }
     let now = Timestamp::now();
     if request.code_expires_at.is_none_or(|expires| expires <= now) || request.expires_at <= now {
-        return bad("invalid_grant", "authorization code has expired");
+        return invalid_grant("authorization code has expired");
     }
     if request.client_id != *client_id || request.redirect_uri.as_deref() != Some(redirect_uri) {
-        return bad("invalid_grant", "grant does not match the request");
+        return invalid_grant("grant does not match the request");
     }
     if request.pkce_challenge.as_deref() != Some(pkce_challenge(verifier).as_str()) {
-        return bad("invalid_grant", "PKCE verification failed");
+        return invalid_grant("PKCE verification failed");
     }
     complete_approved_request(state, &request, now).await
 }
@@ -1005,10 +973,10 @@ async fn complete_approved_request(
     now: Timestamp,
 ) -> http::Response<Body> {
     let Some(email) = request.approved_by.clone() else {
-        return bad("invalid_grant", "request was not approved");
+        return invalid_grant("request was not approved");
     };
     let Ok(client) = resolve_client(state, &request.client_id).await else {
-        return bad("invalid_client", "client no longer exists");
+        return invalid_client("client no longer exists");
     };
     let scopes = normalize_granted_scopes(request.scope_list());
     let idp = state.session_idp(request.session_id.as_ref()).await;
@@ -1035,7 +1003,7 @@ async fn complete_approved_request(
                 .depot
                 .session_revoke_by_id(&issued.session_id, now)
                 .await;
-            bad("invalid_grant", already_used)
+            invalid_grant(already_used)
         }
         Err(error) => {
             let _ = state
@@ -1055,7 +1023,7 @@ async fn exchange_refresh_token(
     let Some(parsed) =
         crypto::parse_token(refresh_token).filter(|parsed| parsed.kind == TokenPrefix::Refresh)
     else {
-        return bad("invalid_grant", "invalid refresh token");
+        return invalid_grant("invalid refresh token");
     };
     let secret_hash = crypto::hash_secret(&parsed.secret);
     let Some(session) = state
@@ -1065,7 +1033,7 @@ async fn exchange_refresh_token(
         .ok()
         .flatten()
     else {
-        return bad("invalid_grant", "invalid refresh token");
+        return invalid_grant("invalid refresh token");
     };
     if let Some(client_id) = form.get("client_id").filter(|value| !value.is_empty())
         && session.client_id != *client_id
@@ -1110,7 +1078,7 @@ async fn exchange_refresh_token(
             "invalid_grant",
             "refresh token was already used; sign in again",
         ),
-        Ok(SessionRefresh::Invalid) | Err(_) => bad("invalid_grant", "invalid refresh token"),
+        Ok(SessionRefresh::Invalid) | Err(_) => invalid_grant("invalid refresh token"),
     }
 }
 
@@ -1128,7 +1096,7 @@ async fn exchange_device_code(
         .ok()
         .flatten()
     else {
-        return bad("invalid_grant", "invalid device code");
+        return invalid_grant("invalid device code");
     };
     let now = Timestamp::now();
     if request.expires_at <= now {
@@ -1156,24 +1124,19 @@ async fn exchange_device_code(
             )
         }
         OAuthRequestStatus::Denied => bad("access_denied", "the user denied the request"),
-        OAuthRequestStatus::Consumed => bad("invalid_grant", "device code was already used"),
-        OAuthRequestStatus::CodeIssued => bad("invalid_grant", "invalid device code state"),
+        OAuthRequestStatus::Consumed => invalid_grant("device code was already used"),
+        OAuthRequestStatus::CodeIssued => invalid_grant("invalid device code state"),
         OAuthRequestStatus::Approved => complete_approved_request(state, &request, now).await,
     }
 }
 
-fn revoke(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    POST_OAUTH_REVOKE.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            let form = match read_form(req.payload).await {
-                Ok(form) => form,
-                Err(response) => return Ok(Responses::raw(response)),
-            };
-            Ok(Responses::raw(revoke_token(&state, &form).await))
-        }),
-    )
-}
+public_route!(revoke => POST_OAUTH_REVOKE, OAuth, |state, req| {
+    let form = match read_form(req.payload).await {
+        Ok(form) => form,
+        Err(response) => return Ok(Responses::raw(response)),
+    };
+    Ok(Responses::raw(revoke_token(&state, &form).await))
+});
 
 async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http::Response<Body> {
     let token = require!(form, "token");
@@ -1223,9 +1186,9 @@ async fn device_authorization_response(
     let client_id = require_param(&form, "client_id")?;
     let client = resolve_client(state, client_id)
         .await
-        .map_err(|message| bad("invalid_client", &message))?;
+        .map_err(|message| invalid_client(&message))?;
     let scopes = normalize_scopes(form.get("scope").map(String::as_str).unwrap_or(""))
-        .map_err(|message| bad("invalid_scope", &message))?;
+        .map_err(|message| invalid_scope(&message))?;
     let now = Timestamp::now();
     let device_code = crypto::generate_secret();
     let device_hash = crypto::hash_secret(&device_code);
@@ -1262,17 +1225,12 @@ async fn device_authorization_response(
     ))
 }
 
-fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    POST_OAUTH_DEVICE_AUTHORIZATION.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            let headers = req.raw().headers.clone();
-            Ok(Responses::raw(finish(
-                device_authorization_response(&state, &headers, req.payload).await,
-            )))
-        }),
-    )
-}
+public_route!(device_authorization => POST_OAUTH_DEVICE_AUTHORIZATION, OAuth, |state, req| {
+    let headers = req.raw().headers.clone();
+    Ok(Responses::raw(finish(
+        device_authorization_response(&state, &headers, req.payload).await,
+    )))
+});
 
 async fn register_response(state: &ApiState, headers: &HeaderMap, payload: Body) -> ApiResult {
     let ip = client_ip(headers);
@@ -1291,21 +1249,16 @@ async fn register_response(state: &ApiState, headers: &HeaderMap, payload: Body)
     let bytes = payload
         .collect()
         .await
-        .map_err(|_| bad("invalid_client_metadata", "could not read request body"))?;
+        .map_err(|_| invalid_meta("could not read request body"))?;
     Ok(register_client(state, &bytes, &ip).await)
 }
 
-fn register(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    POST_OAUTH_REGISTER.handle_with(
-        (PublicLayer,),
-        with_state!(state, |state, req| {
-            let headers = req.raw().headers.clone();
-            Ok(Responses::raw(finish(
-                register_response(&state, &headers, req.payload).await,
-            )))
-        }),
-    )
-}
+public_route!(register => POST_OAUTH_REGISTER, OAuth, |state, req| {
+    let headers = req.raw().headers.clone();
+    Ok(Responses::raw(finish(
+        register_response(&state, &headers, req.payload).await,
+    )))
+});
 
 fn problem_response_with_retry(
     status: StatusCode,
@@ -1326,33 +1279,24 @@ fn problem_response_with_retry(
 async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Response<Body> {
     let value: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return bad("invalid_client_metadata", "request body must be JSON"),
+        Err(_) => return invalid_meta("request body must be JSON"),
     };
     let Some(object) = value.as_object() else {
-        return bad(
-            "invalid_client_metadata",
-            "registration must be a JSON object",
-        );
+        return invalid_meta("registration must be a JSON object");
     };
     if object.contains_key("client_secret") || object.contains_key("jwks_uri") {
-        return bad(
-            "invalid_client_metadata",
-            "confidential clients are not supported",
-        );
+        return invalid_meta("confidential clients are not supported");
     }
     if let Err(message) = validate_public_client_metadata(object) {
-        return bad("invalid_client_metadata", &message);
+        return invalid_meta(&message);
     }
     let uris = match validate_redirect_uris(object.get("redirect_uris")) {
         Ok(uris) => uris,
-        Err(message) => return bad("invalid_redirect_uri", &message),
+        Err(message) => return invalid_redirect_uri(&message),
     };
     match state.depot.oauth_client_count().await {
         Ok(count) if count >= DCR_MAX_CLIENTS => {
-            return bad(
-                "invalid_client_metadata",
-                "the dynamic client registration limit has been reached",
-            );
+            return invalid_meta("the dynamic client registration limit has been reached");
         }
         Err(error) => return server_error(&error.to_string()),
         _ => {}
@@ -1374,8 +1318,8 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
         "grant_types",
         "response_types",
     ] {
-        if let Some(v) = object.get(key) {
-            metadata.insert(key.into(), v.clone());
+        if let Some(value) = object.get(key) {
+            metadata.insert(key.into(), value.clone());
         }
     }
     let now = Timestamp::now();

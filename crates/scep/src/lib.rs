@@ -1,9 +1,11 @@
 use apple_certs::{Certificate, PrivateKey};
+use base64::Engine as _;
 use der::Decode as _;
 use der::Encode as _;
 use der::Tag;
 use der::asn1::Any;
 use std::fmt;
+use x509_parser::cri_attributes::ParsedCriAttribute;
 use x509_parser::prelude::FromDer;
 pub const OID_SCEP_MESSAGE_TYPE: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 2];
 pub const OID_SCEP_PKI_STATUS: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 3];
@@ -60,33 +62,27 @@ pub enum Operation {
     PkiOperation { body: Vec<u8> },
 }
 pub fn parse_operation(query: &str, body: &[u8]) -> Result<Operation> {
-    let mut operation = None;
-    let mut message = None;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match key {
-            "operation" => operation = Some(value),
-            "message" => message = Some(value),
-            _ => {}
-        }
-    }
-    let operation = operation.ok_or_else(|| ScepError::new("missing operation parameter"))?;
+    let param = |name: &str| {
+        query.rsplit('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (key == name).then_some(value)
+        })
+    };
+    let operation =
+        param("operation").ok_or_else(|| ScepError::new("missing operation parameter"))?;
     match operation {
         "GetCACert" => Ok(Operation::GetCACert),
         "GetCACaps" => Ok(Operation::GetCACaps),
         "GetNextCACert" => Ok(Operation::GetNextCACert),
         "PKIOperation" => {
-            let body = if !body.is_empty() {
-                body.to_vec()
-            } else {
-                let message =
-                    message.ok_or_else(|| ScepError::new("missing PKIOperation message"))?;
+            let body = if body.is_empty() {
+                let message = param("message")
+                    .ok_or_else(|| ScepError::new("missing PKIOperation message"))?;
                 let decoded = mttx_domain::percent_decode(message).map_err(ScepError::new)?;
-                base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    decoded.as_bytes(),
-                )
-                .map_err(|error| ScepError::new(format!("invalid SCEP message: {error}")))?
+                let decoded = base64::engine::general_purpose::STANDARD.decode(decoded.as_bytes());
+                decoded.map_err(|error| ScepError::new(format!("invalid SCEP message: {error}")))?
+            } else {
+                body.to_vec()
             };
             Ok(Operation::PkiOperation { body })
         }
@@ -121,9 +117,7 @@ fn attribute_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<S
     let content = attribute_content(attributes, oid)?;
     Some(String::from_utf8_lossy(&content).into_owned())
 }
-fn attribute_bytes(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<Vec<u8>> {
-    attribute_content(attributes, oid)
-}
+use attribute_content as attribute_bytes;
 pub fn parse_request(body: &[u8]) -> Result<ScepRequest> {
     let parsed = apple_certs::cms_parse_signed_data(body)
         .map_err(|error| ScepError::new(format!("invalid SCEP message: {error}")))?;
@@ -155,12 +149,10 @@ pub fn decrypt_csr(
     if x509_parser::certification_request::X509CertificationRequest::from_der(&csr).is_ok() {
         return Ok(csr);
     }
-    if let Ok(parsed) = apple_certs::cms_parse_signed_data(&csr)
-        && let Some(content) = parsed.content
-    {
-        return Ok(content);
+    match apple_certs::cms_parse_signed_data(&csr) {
+        Ok(parsed) => Ok(parsed.content.unwrap_or(csr)),
+        Err(_) => Ok(csr),
     }
-    Ok(csr)
 }
 pub fn csr_challenge_password(csr_der: &[u8]) -> Option<String> {
     let (_, csr) =
@@ -168,16 +160,13 @@ pub fn csr_challenge_password(csr_der: &[u8]) -> Option<String> {
     csr.certification_request_info
         .iter_attributes()
         .find_map(|attribute| match attribute.parsed_attribute() {
-            x509_parser::cri_attributes::ParsedCriAttribute::ChallengePassword(password) => {
-                Some(password.0.clone())
-            }
+            ParsedCriAttribute::ChallengePassword(password) => Some(password.0.clone()),
             _ => None,
         })
 }
 fn der_any(tag: Tag, content: &[u8]) -> Vec<u8> {
-    Any::new(tag, content)
-        .and_then(|value| value.to_der())
-        .unwrap_or_default()
+    let value = Any::new(tag, content).and_then(|value| value.to_der());
+    value.unwrap_or_default()
 }
 fn der_utf8(value: &str) -> Vec<u8> {
     der_any(Tag::Utf8String, value.as_bytes())
@@ -188,73 +177,70 @@ fn der_printable(value: &str) -> Vec<u8> {
 fn der_octet(value: &[u8]) -> Vec<u8> {
     der_any(Tag::OctetString, value)
 }
+struct CertRep<'a> {
+    ca: &'a Certificate,
+    key: &'a PrivateKey,
+    recipient: &'a Certificate,
+    tx_id: &'a str,
+    nonce: &'a [u8],
+}
 fn cert_rep(
-    ca_cert: &Certificate,
-    ca_key: &PrivateKey,
-    recipient_cert: &Certificate,
-    transaction_id: &str,
-    sender_nonce: &[u8],
+    rep: CertRep<'_>,
     pki_status: &str,
     fail_info: Option<&str>,
     inner_content: &[u8],
 ) -> Result<Vec<u8>> {
-    let mut server_nonce = [0u8; 16];
-    use rand::Rng as _;
-    rand::rng().fill_bytes(&mut server_nonce);
-    let encrypted = apple_certs::cms_enveloped_encrypt(inner_content, recipient_cert)
+    let server_nonce: [u8; 16] = rand::random();
+    let encrypted = apple_certs::cms_enveloped_encrypt(inner_content, rep.recipient)
         .map_err(|error| ScepError::new(format!("could not encrypt SCEP response: {error}")))?;
     let mut attributes = vec![
-        (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(transaction_id)),
+        (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(rep.tx_id)),
         (OID_SCEP_PKI_STATUS.to_vec(), der_printable(pki_status)),
         (OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("3")),
         (OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&server_nonce)),
-        (OID_SCEP_RECIPIENT_NONCE.to_vec(), der_octet(sender_nonce)),
+        (OID_SCEP_RECIPIENT_NONCE.to_vec(), der_octet(rep.nonce)),
     ];
     if let Some(fail_info) = fail_info {
         attributes.push((OID_SCEP_FAIL_INFO.to_vec(), der_printable(fail_info)));
     }
-    apple_certs::cms_sign_with_attributes(&encrypted, ca_cert, ca_key, &attributes, true)
+    apple_certs::cms_sign_with_attributes(&encrypted, rep.ca, rep.key, &attributes, true)
         .map_err(|error| ScepError::new(format!("could not sign SCEP response: {error}")))
 }
 pub fn build_cert_rep_success(
-    ca_cert: &Certificate,
-    ca_key: &PrivateKey,
-    issued_cert: &Certificate,
-    recipient_cert: &Certificate,
-    transaction_id: &str,
-    request_sender_nonce: &[u8],
+    ca: &Certificate,
+    key: &PrivateKey,
+    issued: &Certificate,
+    recipient: &Certificate,
+    tx_id: &str,
+    nonce: &[u8],
 ) -> Result<Vec<u8>> {
-    let degenerate = apple_certs::cms_degenerate_certificates(std::slice::from_ref(issued_cert))
+    let degenerate = apple_certs::cms_degenerate_certificates(std::slice::from_ref(issued))
         .map_err(|error| ScepError::new(format!("could not build SCEP response: {error}")))?;
-    cert_rep(
-        ca_cert,
-        ca_key,
-        recipient_cert,
-        transaction_id,
-        request_sender_nonce,
-        "0",
-        None,
-        &degenerate,
-    )
+    let rep = CertRep {
+        ca,
+        key,
+        recipient,
+        tx_id,
+        nonce,
+    };
+    cert_rep(rep, "0", None, &degenerate)
 }
 pub fn build_cert_rep_failure(
-    ca_cert: &Certificate,
-    ca_key: &PrivateKey,
-    recipient_cert: &Certificate,
-    transaction_id: &str,
-    request_sender_nonce: &[u8],
+    ca: &Certificate,
+    key: &PrivateKey,
+    recipient: &Certificate,
+    tx_id: &str,
+    nonce: &[u8],
     fail_info: &str,
 ) -> Result<Vec<u8>> {
-    cert_rep(
-        ca_cert,
-        ca_key,
-        recipient_cert,
-        transaction_id,
-        request_sender_nonce,
-        "2",
-        Some(fail_info),
-        &[],
-    )
+    let rep = CertRep {
+        ca,
+        key,
+        recipient,
+        tx_id,
+        nonce,
+    };
+    cert_rep(rep, "2", Some(fail_info), &[])
 }
 #[cfg(test)]
 mod tests {

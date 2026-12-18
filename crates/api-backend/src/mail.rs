@@ -1,6 +1,6 @@
 //! Sign-in email delivery.
 
-use std::fmt;
+use crate::http_util::{MapToString as _, env_trimmed};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -19,16 +19,10 @@ use url::Url;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Anything that can go wrong sending a sign-in code.
-#[derive(Debug)]
-pub struct MailError(String);
-
-impl fmt::Display for MailError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for MailError {}
+crate::http_util::string_error!(
+    /// Anything that can go wrong sending a sign-in code.
+    MailError
+);
 
 /// Delivers sign-in codes.
 #[async_trait]
@@ -69,23 +63,16 @@ impl Mailer for SmtpMailer {
 ///
 /// `MATTRAX_SMTP_URL=log:` logs codes. Returns `None` when email login is disabled.
 pub fn from_env() -> Result<Option<Arc<dyn Mailer>>, MailError> {
-    let url = std::env::var("MATTRAX_SMTP_URL")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
+    let url = env_trimmed("MATTRAX_SMTP_URL");
     let Some(url) = url else {
         return Ok(None);
     };
     if url == "log:" || url == "log" {
         return Ok(Some(Arc::new(LogMailer)));
     }
-    let from = std::env::var("MATTRAX_EMAIL_FROM")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
-        })?;
+    let from = env_trimmed("MATTRAX_EMAIL_FROM").ok_or_else(|| {
+        MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
+    })?;
     let from = Mailbox::parse(&from)
         .map_err(|error| MailError(format!("invalid MATTRAX_EMAIL_FROM: {error}")))?;
     let config = SmtpConfig::parse(&url)
@@ -128,7 +115,7 @@ impl Mailbox {
         {
             return Err("mailbox contains a line break".to_owned());
         }
-        let email = Email::parse(&address).map_err(|error| error.to_string())?;
+        let email = Email::parse(&address).string()?;
         Ok(Self {
             address: email.as_str().to_owned(),
             name,
@@ -162,7 +149,7 @@ struct SmtpConfig {
 
 impl SmtpConfig {
     fn parse(input: &str) -> Result<Self, String> {
-        let url = Url::parse(input).map_err(|error| error.to_string())?;
+        let url = Url::parse(input).string()?;
         if url.fragment().is_some() {
             return Err(
                 "a fragment (`#`) isn't supported, a `#` in a password has to be encoded as %23"
@@ -312,18 +299,19 @@ struct SmtpResponse {
 }
 
 impl SmtpResponse {
-    fn summary(&self) -> String {
+    fn content(&self) -> impl Iterator<Item = &str> {
         self.lines
             .iter()
-            .map(|line| line.get(4..).unwrap_or(line).trim())
-            .collect::<Vec<_>>()
-            .join(" ")
+            .map(|line| line.get(4..).unwrap_or("").trim())
+    }
+
+    fn summary(&self) -> String {
+        self.content().collect::<Vec<_>>().join(" ")
     }
 
     fn has_capability(&self, capability: &str) -> bool {
-        self.lines.iter().skip(1).any(|line| {
-            line.get(4..)
-                .unwrap_or("")
+        self.content().skip(1).any(|content| {
+            content
                 .split_whitespace()
                 .next()
                 .is_some_and(|name| name.eq_ignore_ascii_case(capability))
@@ -332,8 +320,7 @@ impl SmtpResponse {
 
     fn auth_mechanisms(&self) -> Vec<String> {
         let mut mechanisms = Vec::new();
-        for line in self.lines.iter().skip(1) {
-            let content = line.get(4..).unwrap_or("").trim();
+        for content in self.content().skip(1) {
             let mut tokens = content.split_whitespace();
             let Some(first) = tokens.next() else {
                 continue;
@@ -406,18 +393,17 @@ impl SmtpConnection {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let config = rustls::ClientConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
-            .map_err(|error| error.to_string())?
+            .string()?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let server_name =
-            ServerName::try_from(host.to_owned()).map_err(|error| error.to_string())?;
-        let stream = timeout(
+        let server_name = ServerName::try_from(host.to_owned()).string()?;
+        let tcp = timeout(
             IO_TIMEOUT,
             TlsConnector::from(Arc::new(config)).connect(server_name, tcp),
         )
         .await
-        .map_err(|_| "SMTP TLS handshake timed out".to_owned())?
-        .map_err(|error| format!("TLS handshake failed: {error}"))?;
+        .map_err(|_| "SMTP TLS handshake timed out".to_owned())?;
+        let stream = tcp.map_err(|error| format!("TLS handshake failed: {error}"))?;
         Ok(Self::new(Stream::Tls(Box::new(stream))))
     }
 
@@ -430,26 +416,24 @@ impl SmtpConnection {
     }
 
     async fn write_raw(&mut self, data: &[u8]) -> Result<(), String> {
-        timeout(IO_TIMEOUT, self.reader.get_mut().write_all(data))
+        let stream = self.reader.get_mut();
+        timeout(IO_TIMEOUT, stream.write_all(data))
             .await
             .map_err(|_| "SMTP write timed out".to_owned())?
             .map_err(|error| format!("SMTP write failed: {error}"))?;
-        timeout(IO_TIMEOUT, self.reader.get_mut().flush())
+        timeout(IO_TIMEOUT, stream.flush())
             .await
             .map_err(|_| "SMTP flush timed out".to_owned())?
             .map_err(|error| format!("SMTP flush failed: {error}"))
     }
 
     async fn write_line(&mut self, line: &str) -> Result<(), String> {
-        let mut data = Vec::with_capacity(line.len() + 2);
-        data.extend_from_slice(line.as_bytes());
-        data.extend_from_slice(b"\r\n");
-        self.write_raw(&data).await
+        self.write_raw(format!("{line}\r\n").as_bytes()).await
     }
 
     async fn read_response(&mut self) -> Result<SmtpResponse, String> {
         let mut lines = Vec::new();
-        let mut code = None;
+        let mut code = 0;
         loop {
             let mut line = String::new();
             let read = timeout(IO_TIMEOUT, self.reader.read_line(&mut line))
@@ -459,22 +443,22 @@ impl SmtpConnection {
             if read == 0 {
                 return Err("SMTP connection closed".to_owned());
             }
-            if line.len() < 3 || !line.as_bytes()[..3].iter().all(u8::is_ascii_digit) {
+            let bytes = line.as_bytes();
+            if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
                 return Err(format!("invalid SMTP response: {line:?}"));
             }
             let response_code: u16 = line[..3]
                 .parse()
                 .map_err(|_| format!("invalid SMTP response code: {line:?}"))?;
-            code.get_or_insert(response_code);
+            if code == 0 {
+                code = response_code;
+            }
             lines.push(line.trim_end_matches(['\r', '\n']).to_owned());
-            if line.as_bytes().get(3) != Some(&b'-') {
+            if bytes.get(3) != Some(&b'-') {
                 break;
             }
         }
-        Ok(SmtpResponse {
-            code: code.unwrap_or(0),
-            lines,
-        })
+        Ok(SmtpResponse { code, lines })
     }
 
     async fn command(&mut self, line: &str, expected: &[u16]) -> Result<SmtpResponse, String> {

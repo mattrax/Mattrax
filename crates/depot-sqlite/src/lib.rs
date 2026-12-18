@@ -48,12 +48,9 @@ impl SqlDatabase for SqliteBackend {
         "\"key\""
     }
 
-    fn upsert_update(conflict_cols: &str, update_cols: &[&str]) -> String {
-        let updates = update_cols
-            .iter()
-            .map(|column| format!("{column} = excluded.{column}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+    fn upsert_update(conflict_cols: &str, update_cols: &str) -> String {
+        let updates =
+            mttx_depot_sql::upsert_set(update_cols, |column| format!("excluded.{column}"));
         format!("ON CONFLICT ({conflict_cols}) DO UPDATE SET {updates}")
     }
 

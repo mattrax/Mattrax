@@ -12,9 +12,9 @@ async fn create_with(
     h: &Harness,
     mutate: impl FnOnce(&mut CreateLinkRequest),
 ) -> Result<CreateLinkResponse, ServiceError> {
-    let mut request = create_request();
-    mutate(&mut request);
-    h.service.create_link(&request, Some(TEST_IP)).await
+    let mut req = create_request();
+    mutate(&mut req);
+    h.service.create_link(&req, Some(TEST_IP)).await
 }
 
 async fn send_with(
@@ -38,23 +38,23 @@ async fn send_with(
 #[tokio::test]
 async fn create_link_validates_and_stores_only_token_hashes() {
     let h = harness();
-    let response = create_link(&h).await;
-    assert!(!response.link_id.is_empty());
-    assert!(!response.poll_token.is_empty());
+    let r = create_link(&h).await;
+    assert!(!r.link_id.is_empty());
+    assert!(!r.poll_token.is_empty());
     assert_eq!(
-        response.verification_url,
-        format!("https://services.example/link/{}", response.link_id)
+        r.verification_url,
+        format!("https://services.example/link/{}", r.link_id)
     );
-    assert_eq!(response.expires_at, START_TIME + LINK_TTL_SECONDS);
+    assert_eq!(r.expires_at, START_TIME + LINK_TTL_SECONDS);
 
-    let link = h.store.link(&response.link_id).expect("stored link");
+    let link = h.store.link(&r.link_id).expect("stored link");
     assert_eq!(link.state, LINK_STATE_PENDING);
     assert_eq!(link.csr_der, test_csr_der());
     assert_eq!(link.csr_sha256, sha256_hex(test_csr_der()));
     assert_eq!(link.tenant_name, "Acme School");
     assert_eq!(link.server_origin, "https://mdm.acme.example");
-    assert_eq!(link.poll_token_hash, hash_token(&response.poll_token));
-    assert_ne!(link.poll_token_hash, response.poll_token);
+    assert_eq!(link.poll_token_hash, hash_token(&r.poll_token));
+    assert_ne!(link.poll_token_hash, r.poll_token);
     assert_eq!(link.created_at, START_TIME);
     assert_eq!(link.expires_at, START_TIME + LINK_TTL_SECONDS);
     assert!(link.plist.is_none());
@@ -157,31 +157,31 @@ async fn send_email_validates_input_turnstile_and_hashes_code() {
     assert!(h.email.sent().is_empty());
     h.turnstile.set_fail(false);
 
-    let response = send_email(&h, &link.link_id, " Admin@Example.COM ")
+    let r = send_email(&h, &link.link_id, " Admin@Example.COM ")
         .await
         .expect("send email");
-    assert!(response.ok);
-    assert_eq!(response.expires_at, START_TIME + CODE_TTL_SECONDS);
-    let sent = h.email.latest().expect("email sent");
-    assert_eq!(sent.to, "admin@example.com");
-    assert_eq!(sent.code.len(), 6);
-    assert!(sent.code.bytes().all(|byte| byte.is_ascii_digit()));
-    assert_eq!(sent.tenant_name, "Acme School");
+    assert!(r.ok);
+    assert_eq!(r.expires_at, START_TIME + CODE_TTL_SECONDS);
+    let se = h.email.latest().expect("email sent");
+    assert_eq!(se.to, "admin@example.com");
+    assert_eq!(se.code.len(), 6);
+    assert!(se.code.bytes().all(|byte| byte.is_ascii_digit()));
+    assert_eq!(se.tenant_name, "Acme School");
     assert_eq!(
-        sent.verification_url,
+        se.verification_url,
         format!("https://services.example/link/{}", link.link_id)
     );
 
-    let codes = h.store.codes();
-    assert_eq!(codes.len(), 1);
-    assert_eq!(codes[0].email, "admin@example.com");
-    assert_eq!(codes[0].attempts, 0);
-    assert_eq!(codes[0].expires_at, START_TIME + CODE_TTL_SECONDS);
-    assert!(codes[0].consumed_at.is_none());
-    assert_ne!(codes[0].code_hash, sent.code);
+    let cs = h.store.codes();
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].email, "admin@example.com");
+    assert_eq!(cs[0].attempts, 0);
+    assert_eq!(cs[0].expires_at, START_TIME + CODE_TTL_SECONDS);
+    assert!(cs[0].consumed_at.is_none());
+    assert_ne!(cs[0].code_hash, se.code);
     assert_eq!(
-        codes[0].code_hash,
-        hash_code(&link.link_id, "admin@example.com", &sent.code)
+        cs[0].code_hash,
+        hash_code(&link.link_id, "admin@example.com", &se.code)
     );
 
     h.email.set_fail(true);
@@ -274,11 +274,11 @@ async fn verify_code_counts_attempts_and_creates_hashed_session() {
     assert!(err.message.contains('3'));
     assert_eq!(h.store.codes()[0].attempts, 2);
 
-    let session = verify(&h, &link.link_id, "ADMIN@Example.com", &code)
+    let sess = verify(&h, &link.link_id, "ADMIN@Example.com", &code)
         .await
         .expect("correct code");
-    assert!(!session.session_token.is_empty());
-    assert_eq!(session.expires_at, START_TIME + SESSION_TTL_SECONDS);
+    assert!(!sess.session_token.is_empty());
+    assert_eq!(sess.expires_at, START_TIME + SESSION_TTL_SECONDS);
     assert_eq!(h.store.session_count(), 1);
     assert_eq!(
         h.store
@@ -289,7 +289,7 @@ async fn verify_code_counts_attempts_and_creates_hashed_session() {
         Some("admin@example.com")
     );
     assert_eq!(h.store.codes()[0].consumed_at, Some(START_TIME));
-    assert_ne!(h.store.codes()[0].code_hash, session.session_token);
+    assert_ne!(h.store.codes()[0].code_hash, sess.session_token);
     let err = verify(&h, &link.link_id, "admin@example.com", &code)
         .await
         .expect_err("reused code");
@@ -319,8 +319,8 @@ async fn verify_code_locks_out_and_new_codes_reset_it() {
     assert_error(&err, 400, "invalid_code");
     assert_eq!(h.store.session_count(), 0);
 
-    let fresh = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    verify(&h, &link.link_id, "admin@example.com", &fresh)
+    let fr = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    verify(&h, &link.link_id, "admin@example.com", &fr)
         .await
         .expect("new code after lockout");
 }
@@ -329,35 +329,35 @@ async fn verify_code_locks_out_and_new_codes_reset_it() {
 async fn new_code_invalidates_previous_code() {
     let h = harness();
     let link = create_link(&h).await;
-    let first = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    let second = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    if first != second {
-        let err = verify(&h, &link.link_id, "admin@example.com", &first)
+    let f1 = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    let f2 = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    if f1 != f2 {
+        let err = verify(&h, &link.link_id, "admin@example.com", &f1)
             .await
             .expect_err("old code rejected");
         assert_eq!(err.status, 400);
     }
-    verify(&h, &link.link_id, "admin@example.com", &second)
+    verify(&h, &link.link_id, "admin@example.com", &f2)
         .await
         .expect("new code works");
-    let codes = h.store.codes();
-    assert_eq!(codes.len(), 2);
-    assert_eq!(codes[0].consumed_at, Some(START_TIME));
-    assert_eq!(codes[1].consumed_at, Some(START_TIME));
+    let cs = h.store.codes();
+    assert_eq!(cs.len(), 2);
+    assert_eq!(cs[0].consumed_at, Some(START_TIME));
+    assert_eq!(cs[1].consumed_at, Some(START_TIME));
 }
 
 #[tokio::test]
 async fn approve_signs_once_and_status_requires_poll_token() {
     let h = harness();
     let link = create_link(&h).await;
-    let pending = h
+    let pd = h
         .service
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("pending status");
-    assert_eq!(pending.state, LINK_STATE_PENDING);
-    assert!(pending.plist.is_none());
-    assert!(pending.verified_email.is_none());
+    assert_eq!(pd.state, LINK_STATE_PENDING);
+    assert!(pd.plist.is_none());
+    assert!(pd.verified_email.is_none());
     let err = h
         .service
         .get_status(&link.link_id, "wrong-token")
@@ -372,7 +372,7 @@ async fn approve_signs_once_and_status_requires_poll_token() {
     assert_eq!(err.status, 403);
 
     let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    let session = verify(&h, &link.link_id, "admin@example.com", &code)
+    let sess = verify(&h, &link.link_id, "admin@example.com", &code)
         .await
         .expect("verified");
     assert_eq!(h.signer.calls(), 0);
@@ -385,44 +385,42 @@ async fn approve_signs_once_and_status_requires_poll_token() {
     }
     assert_eq!(h.signer.calls(), 0);
 
-    let approved = h
-        .approve(&link.link_id, &session.session_token)
+    let ap = h
+        .approve(&link.link_id, &sess.session_token)
         .await
         .expect("approve");
-    assert_eq!(approved.state, LINK_STATE_SIGNED);
+    assert_eq!(ap.state, LINK_STATE_SIGNED);
     assert_eq!(h.signer.calls(), 1);
-    let stored = h.store.link(&link.link_id).expect("link");
-    assert_eq!(stored.state, LINK_STATE_SIGNED);
-    assert_eq!(stored.signed_at, Some(START_TIME));
-    assert_eq!(stored.verified_email.as_deref(), Some("admin@example.com"));
-    let expected_plist =
+    let st = h.store.link(&link.link_id).expect("link");
+    assert_eq!(st.state, LINK_STATE_SIGNED);
+    assert_eq!(st.signed_at, Some(START_TIME));
+    assert_eq!(st.verified_email.as_deref(), Some("admin@example.com"));
+    let plist =
         apple_certs::apple_push_csr_plist(h.signer.chain(), test_csr_der(), h.signer.signature())
             .expect("expected plist");
-    assert_eq!(stored.plist.as_deref(), Some(expected_plist.as_slice()));
-    let again = h
-        .approve(&link.link_id, &session.session_token)
+    assert_eq!(st.plist.as_deref(), Some(plist.as_slice()));
+    let ag = h
+        .approve(&link.link_id, &sess.session_token)
         .await
         .expect("approve idempotent");
-    assert_eq!(again.state, LINK_STATE_SIGNED);
+    assert_eq!(ag.state, LINK_STATE_SIGNED);
     assert_eq!(h.signer.calls(), 1);
-    assert_eq!(
-        h.store.link(&link.link_id).expect("link").plist,
-        stored.plist
-    );
+    let r3 = h.store.link(&link.link_id).expect("link").plist;
+    assert_eq!(r3, st.plist);
 
-    let status = h
+    let st = h
         .service
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("signed status");
-    assert_eq!(status.id, link.link_id);
-    assert_eq!(status.state, LINK_STATE_SIGNED);
-    assert_eq!(status.tenant_name, "Acme School");
-    assert_eq!(status.server_origin, "https://mdm.acme.example");
-    assert_eq!(status.csr_fingerprint, sha256_hex(test_csr_der()));
-    assert_eq!(status.verified_email.as_deref(), Some("admin@example.com"));
-    assert_eq!(status.expires_at, link.expires_at);
-    assert_eq!(status.plist, Some(STANDARD.encode(&expected_plist)));
+    assert_eq!(st.id, link.link_id);
+    assert_eq!(st.state, LINK_STATE_SIGNED);
+    assert_eq!(st.tenant_name, "Acme School");
+    assert_eq!(st.server_origin, "https://mdm.acme.example");
+    assert_eq!(st.csr_fingerprint, sha256_hex(test_csr_der()));
+    assert_eq!(st.verified_email.as_deref(), Some("admin@example.com"));
+    assert_eq!(st.expires_at, link.expires_at);
+    assert_eq!(st.plist, Some(STANDARD.encode(&plist)));
 }
 
 #[tokio::test]
@@ -431,18 +429,18 @@ async fn approve_checks_session_link_and_expiry_and_link_expiry() {
     let link = create_link(&h).await;
     let other = create_link(&h).await;
     let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    let session = verify(&h, &link.link_id, "admin@example.com", &code)
+    let sess = verify(&h, &link.link_id, "admin@example.com", &code)
         .await
         .expect("verified");
     let err = h
-        .approve(&other.link_id, &session.session_token)
+        .approve(&other.link_id, &sess.session_token)
         .await
         .expect_err("session for other link");
     assert_eq!(err.status, 401);
     assert_eq!(h.signer.calls(), 0);
     h.clock.advance(SESSION_TTL_SECONDS);
     let err = h
-        .approve(&link.link_id, &session.session_token)
+        .approve(&link.link_id, &sess.session_token)
         .await
         .expect_err("expired session");
     assert_error(&err, 401, "session_expired");
@@ -452,21 +450,19 @@ async fn approve_checks_session_link_and_expiry_and_link_expiry() {
     let link = create_link(&h).await;
     h.clock.advance(LINK_TTL_SECONDS - 10);
     let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    let session = verify(&h, &link.link_id, "admin@example.com", &code)
+    let sess = verify(&h, &link.link_id, "admin@example.com", &code)
         .await
         .expect("verified");
     h.clock.advance(20);
     assert!(h.clock.now() >= link.expires_at);
     let err = h
-        .approve(&link.link_id, &session.session_token)
+        .approve(&link.link_id, &sess.session_token)
         .await
         .expect_err("expired link");
     assert_error(&err, 410, "link_expired");
     assert_eq!(h.signer.calls(), 0);
-    assert_eq!(
-        h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
-    );
+    let r4 = h.store.link(&link.link_id).expect("link").state;
+    assert_eq!(r4, LINK_STATE_EXPIRED);
 }
 
 #[tokio::test]
@@ -478,32 +474,28 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
         .await
         .expect_err("expired link");
     assert_error(&err, 410, "link_expired");
-    assert_eq!(
-        h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
-    );
+    let r5 = h.store.link(&link.link_id).expect("link").state;
+    assert_eq!(r5, LINK_STATE_EXPIRED);
     assert!(h.email.sent().is_empty());
-    let status = h
+    let st = h
         .service
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("expired status");
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
-    assert!(status.plist.is_none());
+    assert_eq!(st.state, LINK_STATE_EXPIRED);
+    assert!(st.plist.is_none());
 
     let h = harness();
     let link = create_link(&h).await;
     h.clock.advance(LINK_TTL_SECONDS);
-    let status = h
+    let st = h
         .service
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("status marks expired");
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
-    assert_eq!(
-        h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
-    );
+    assert_eq!(st.state, LINK_STATE_EXPIRED);
+    let r6 = h.store.link(&link.link_id).expect("link").state;
+    assert_eq!(r6, LINK_STATE_EXPIRED);
 }
 
 #[tokio::test]
@@ -511,19 +503,17 @@ async fn approve_propagates_signer_failure_without_signing() {
     let h = harness();
     let link = create_link(&h).await;
     let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
-    let session = verify(&h, &link.link_id, "admin@example.com", &code)
+    let sess = verify(&h, &link.link_id, "admin@example.com", &code)
         .await
         .expect("verified");
     h.signer.set_fail(true);
     let err = h
-        .approve(&link.link_id, &session.session_token)
+        .approve(&link.link_id, &sess.session_token)
         .await
         .expect_err("signing failure");
     assert_error(&err, 502, "signing_failed");
-    assert_eq!(
-        h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_PENDING
-    );
+    let r7 = h.store.link(&link.link_id).expect("link").state;
+    assert_eq!(r7, LINK_STATE_PENDING);
 }
 
 #[tokio::test]

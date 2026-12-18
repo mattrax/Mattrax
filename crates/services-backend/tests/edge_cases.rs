@@ -10,17 +10,17 @@ use services_backend::*;
 use support::*;
 
 async fn create_with_origin(h: &Harness, origin: &str) -> Result<String, ServiceError> {
-    let mut request = create_request();
-    request.server_origin = origin.into();
-    let link = h.create_link_from(&request, Some(&unique_ip())).await?;
-    Ok(h.store.link(&link.link_id).unwrap().server_origin)
+    let mut req = create_request();
+    req.server_origin = origin.into();
+    let l = h.create_link_from(&req, Some(&unique_ip())).await?;
+    Ok(h.store.link(&l.link_id).unwrap().server_origin)
 }
 
 async fn create_with_tenant(h: &Harness, tenant: &str) -> Result<String, ServiceError> {
-    let mut request = create_request();
-    request.tenant_name = tenant.into();
-    let link = h.create_link_from(&request, Some(&unique_ip())).await?;
-    Ok(h.store.link(&link.link_id).unwrap().tenant_name)
+    let mut req = create_request();
+    req.tenant_name = tenant.into();
+    let l = h.create_link_from(&req, Some(&unique_ip())).await?;
+    Ok(h.store.link(&l.link_id).unwrap().tenant_name)
 }
 
 #[tokio::test]
@@ -36,11 +36,8 @@ async fn server_origin_is_normalised_and_validated() {
         ("http://[::1]:8443", "http://[::1]:8443"),
         ("https://192.0.2.1", "https://192.0.2.1"),
     ] {
-        assert_eq!(
-            create_with_origin(&h, input).await.unwrap(),
-            stored,
-            "{input}"
-        );
+        let r2 = create_with_origin(&h, input).await.unwrap();
+        assert_eq!(r2, stored, "{input}");
     }
     for origin in [
         "",
@@ -70,11 +67,8 @@ async fn server_origin_is_normalised_and_validated() {
         "https://mdm.example.com//",
     ] {
         let err = create_with_origin(&h, origin).await.unwrap_err();
-        assert_eq!(
-            (err.status, err.code),
-            (400, "invalid_request"),
-            "{origin:?}"
-        );
+        let r3 = (err.status, err.code);
+        assert_eq!(r3, (400, "invalid_request"), "{origin:?}");
     }
     let too_long = format!(
         "https://{}.example.com",
@@ -92,10 +86,8 @@ async fn tenant_name_limits_chars_not_bytes_and_rejects_injection() {
     let over = "é".repeat(MAX_TENANT_NAME_CHARS + 1);
     let err = create_with_tenant(&h, &over).await.unwrap_err();
     assert_error(&err, 400, "invalid_request");
-    assert_eq!(
-        create_with_tenant(&h, "  Acme School  ").await.unwrap(),
-        "Acme School"
-    );
+    let r0 = create_with_tenant(&h, "  Acme School  ").await.unwrap();
+    assert_eq!(r0, "Acme School");
     for name in [
         "Acme\r\nBcc: attacker@example.com",
         "Acme\nSchool",
@@ -110,9 +102,9 @@ async fn tenant_name_limits_chars_not_bytes_and_rejects_injection() {
 #[tokio::test]
 async fn csr_must_be_a_valid_csr_in_unwrapped_standard_base64() {
     let h = harness();
-    let mut request = create_request();
-    request.csr_der = format!("\n  {}  \n", test_csr_b64());
-    h.create_link_from(&request, Some(TEST_IP))
+    let mut req = create_request();
+    req.csr_der = format!("\n  {}  \n", test_csr_b64());
+    h.create_link_from(&req, Some(TEST_IP))
         .await
         .expect("surrounding whitespace is trimmed");
     let b64 = test_csr_b64();
@@ -126,12 +118,9 @@ async fn csr_must_be_a_valid_csr_in_unwrapped_standard_base64() {
             .replace('/', "_"),
         "A".repeat(24 * 1024 + 4),
     ] {
-        let mut request = create_request();
-        request.csr_der = csr;
-        let err = h
-            .create_link_from(&request, Some(TEST_IP))
-            .await
-            .unwrap_err();
+        let mut req = create_request();
+        req.csr_der = csr;
+        let err = h.create_link_from(&req, Some(TEST_IP)).await.unwrap_err();
         assert_error(&err, 400, "invalid_csr");
     }
 }
@@ -168,7 +157,7 @@ async fn tokens_are_scoped_to_their_link_and_unknown_links_are_not_found() {
 #[tokio::test]
 async fn email_validation_and_length_limits() {
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     for email in [
         "",
         "admin",
@@ -191,28 +180,20 @@ async fn email_validation_and_length_limits() {
         "admïn@example.com",
         "admin\"@example.com",
     ] {
-        let err = send_email(&h, &link.link_id, email).await.unwrap_err();
+        let err = send_email(&h, &l.link_id, email).await.unwrap_err();
         assert_eq!((err.status, err.code), (400, "invalid_email"), "{email:?}");
     }
     assert!(h.email.sent().is_empty());
     assert_eq!(h.turnstile.calls(), 0);
 
-    send_email(
-        &h,
-        &link.link_id,
-        &format!("{}@example.com", "a".repeat(64)),
-    )
-    .await
-    .expect("64 character local part");
-    let err = send_email(
-        &h,
-        &link.link_id,
-        &format!("{}@example.com", "a".repeat(65)),
-    )
-    .await
-    .unwrap_err();
+    send_email(&h, &l.link_id, &format!("{}@example.com", "a".repeat(64)))
+        .await
+        .expect("64 character local part");
+    let err = send_email(&h, &l.link_id, &format!("{}@example.com", "a".repeat(65)))
+        .await
+        .unwrap_err();
     assert_error(&err, 400, "invalid_email");
-    let err = send_email(&h, &link.link_id, &format!("admin@{}.com", "a".repeat(64)))
+    let err = send_email(&h, &l.link_id, &format!("admin@{}.com", "a".repeat(64)))
         .await
         .unwrap_err();
     assert_error(&err, 400, "invalid_email");
@@ -221,9 +202,9 @@ async fn email_validation_and_length_limits() {
 #[tokio::test]
 async fn codes_are_bound_to_email_and_link_and_independent_across_emails() {
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     let other = create_link(&h).await;
-    let alice = send_and_code(&h, &link.link_id, "alice@example.com").await;
+    let alice = send_and_code(&h, &l.link_id, "alice@example.com").await;
     let err = verify(&h, &other.link_id, "alice@example.com", &alice)
         .await
         .unwrap_err();
@@ -235,28 +216,28 @@ async fn codes_are_bound_to_email_and_link_and_independent_across_emails() {
             .verified_email
             .is_none()
     );
-    let err = verify(&h, &link.link_id, "mallory@example.com", &alice)
+    let err = verify(&h, &l.link_id, "mallory@example.com", &alice)
         .await
         .unwrap_err();
     assert_error(&err, 400, "invalid_code");
     assert_eq!(h.store.session_count(), 0);
+    let r4 = h.store.codes()[0].attempts;
     assert_eq!(
-        h.store.codes()[0].attempts,
-        0,
+        r4, 0,
         "guessing for another address must not burn alice's attempts"
     );
-    verify(&h, &link.link_id, "alice@example.com", &alice)
+    verify(&h, &l.link_id, "alice@example.com", &alice)
         .await
         .expect("alice can still verify");
 
     let h = harness();
-    let link = create_link(&h).await;
-    let alice = send_and_code(&h, &link.link_id, "alice@example.com").await;
-    let bob = send_and_code(&h, &link.link_id, "bob@example.com").await;
-    verify(&h, &link.link_id, "alice@example.com", &alice)
+    let l = create_link(&h).await;
+    let alice = send_and_code(&h, &l.link_id, "alice@example.com").await;
+    let bob = send_and_code(&h, &l.link_id, "bob@example.com").await;
+    verify(&h, &l.link_id, "alice@example.com", &alice)
         .await
         .expect("sending bob a code must not invalidate alice's");
-    verify(&h, &link.link_id, "bob@example.com", &bob)
+    verify(&h, &l.link_id, "bob@example.com", &bob)
         .await
         .expect("bob's code");
 }
@@ -264,23 +245,23 @@ async fn codes_are_bound_to_email_and_link_and_independent_across_emails() {
 #[tokio::test]
 async fn code_expiry_and_format_boundaries() {
     let h = harness();
-    let link = create_link(&h).await;
-    let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    let l = create_link(&h).await;
+    let code = send_and_code(&h, &l.link_id, "admin@example.com").await;
     h.clock.advance(CODE_TTL_SECONDS - 1);
-    verify(&h, &link.link_id, "admin@example.com", &code)
+    verify(&h, &l.link_id, "admin@example.com", &code)
         .await
         .expect("one second before expiry");
-    let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    let code = send_and_code(&h, &l.link_id, "admin@example.com").await;
     h.clock.advance(CODE_TTL_SECONDS);
-    let err = verify(&h, &link.link_id, "admin@example.com", &code)
+    let err = verify(&h, &l.link_id, "admin@example.com", &code)
         .await
         .unwrap_err();
     assert_error(&err, 400, "invalid_code");
     assert_eq!(h.store.session_count(), 1);
 
     let h = harness();
-    let link = create_link(&h).await;
-    let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    let l = create_link(&h).await;
+    let code = send_and_code(&h, &l.link_id, "admin@example.com").await;
     for malformed in [
         "",
         "12345",
@@ -290,40 +271,29 @@ async fn code_expiry_and_format_boundaries() {
         "+12345",
         "-12345",
     ] {
-        let err = verify(&h, &link.link_id, "admin@example.com", malformed)
+        let err = verify(&h, &l.link_id, "admin@example.com", malformed)
             .await
             .unwrap_err();
-        assert_eq!(
-            (err.status, err.code),
-            (400, "invalid_code"),
-            "{malformed:?}"
-        );
+        let r5 = (err.status, err.code);
+        assert_eq!(r5, (400, "invalid_code"), "{malformed:?}");
     }
-    assert_eq!(
-        h.store.codes()[0].attempts,
-        0,
-        "malformed codes are not counted"
-    );
-    verify(
-        &h,
-        &link.link_id,
-        "admin@example.com",
-        &format!(" {code}\n"),
-    )
-    .await
-    .expect("trimmed code");
+    let r6 = h.store.codes()[0].attempts;
+    assert_eq!(r6, 0, "malformed codes are not counted");
+    verify(&h, &l.link_id, "admin@example.com", &format!(" {code}\n"))
+        .await
+        .expect("trimmed code");
 }
 
 #[tokio::test]
 async fn failed_turnstile_does_not_consume_email_quota() {
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     h.turnstile.set_allow(false);
     for _ in 0..EMAIL_LIMIT_PER_LINK_PER_HOUR * 2 {
         let err = h
             .service
             .send_email(
-                &link.link_id,
+                &l.link_id,
                 &SendEmailRequest {
                     email: "admin@example.com".into(),
                     turnstile_token: "forged".into(),
@@ -334,7 +304,7 @@ async fn failed_turnstile_does_not_consume_email_quota() {
             .unwrap_err();
         assert_error(&err, 403, "turnstile_failed");
     }
-    send_email(&h, &link.link_id, "admin@example.com")
+    send_email(&h, &l.link_id, "admin@example.com")
         .await
         .expect("a human can still request a code");
 }
@@ -342,18 +312,18 @@ async fn failed_turnstile_does_not_consume_email_quota() {
 #[tokio::test]
 async fn rate_limit_quotas_are_case_insensitive_cross_scope_and_reset() {
     let h = harness();
-    let links = [create_link(&h).await, create_link(&h).await];
+    let ls = [create_link(&h).await, create_link(&h).await];
     for i in 0..EMAIL_LIMIT_PER_ADDRESS_PER_HOUR as usize {
         let email = if i % 2 == 0 {
             "Shared@Example.com"
         } else {
             "shared@example.COM"
         };
-        send_email(&h, &links[i % 2].link_id, email)
+        send_email(&h, &ls[i % 2].link_id, email)
             .await
             .expect("within address limit");
     }
-    let err = send_email(&h, &links[1].link_id, "SHARED@EXAMPLE.COM")
+    let err = send_email(&h, &ls[1].link_id, "SHARED@EXAMPLE.COM")
         .await
         .unwrap_err();
     assert_error(&err, 429, "rate_limited");
@@ -361,22 +331,22 @@ async fn rate_limit_quotas_are_case_insensitive_cross_scope_and_reset() {
     let h = harness();
     let per_link = EMAIL_LIMIT_PER_LINK_PER_HOUR;
     let links_needed = EMAIL_LIMIT_PER_IP_PER_HOUR.div_ceil(per_link) + 1;
-    let mut links = Vec::new();
+    let mut ls = Vec::new();
     for i in 0..links_needed {
         let ip = format!("198.51.100.{i}");
-        links.push(
+        ls.push(
             h.create_link_from(&create_request(), Some(&ip))
                 .await
                 .unwrap(),
         );
     }
     for i in 0..EMAIL_LIMIT_PER_IP_PER_HOUR {
-        let link = &links[(i / per_link) as usize];
-        h.send_email_from(&link.link_id, &format!("user{i}@example.com"), TEST_IP)
+        let l = &ls[(i / per_link) as usize];
+        h.send_email_from(&l.link_id, &format!("user{i}@example.com"), TEST_IP)
             .await
             .expect("within ip limit");
     }
-    let unused = links.last().unwrap();
+    let unused = ls.last().unwrap();
     let err = h
         .send_email_from(&unused.link_id, "fresh@example.com", TEST_IP)
         .await
@@ -421,78 +391,72 @@ async fn rate_limit_quotas_are_case_insensitive_cross_scope_and_reset() {
 #[tokio::test]
 async fn signed_link_lifecycle_and_rejection_of_further_codes() {
     let h = harness();
-    let link = create_link(&h).await;
-    let code = send_and_code(&h, &link.link_id, "other@example.com").await;
-    let session = h.verified_session(&link.link_id, "admin@example.com").await;
-    h.approve(&link.link_id, &session).await.unwrap();
-    let err = send_email(&h, &link.link_id, "admin@example.com")
+    let l = create_link(&h).await;
+    let code = send_and_code(&h, &l.link_id, "other@example.com").await;
+    let sess = h.verified_session(&l.link_id, "admin@example.com").await;
+    h.approve(&l.link_id, &sess).await.unwrap();
+    let err = send_email(&h, &l.link_id, "admin@example.com")
         .await
         .unwrap_err();
     assert_error(&err, 409, "link_not_pending");
-    let err = verify(&h, &link.link_id, "other@example.com", &code)
+    let err = verify(&h, &l.link_id, "other@example.com", &code)
         .await
         .unwrap_err();
     assert_error(&err, 409, "link_not_pending");
     assert_eq!(
-        h.store
-            .link(&link.link_id)
-            .unwrap()
-            .verified_email
-            .as_deref(),
+        h.store.link(&l.link_id).unwrap().verified_email.as_deref(),
         Some("admin@example.com")
     );
 
     h.clock.advance(LINK_TTL_SECONDS * 2);
-    let status = h
+    let st = h
         .service
-        .get_status(&link.link_id, &link.poll_token)
+        .get_status(&l.link_id, &l.poll_token)
         .await
         .unwrap();
-    assert_eq!(status.state, LINK_STATE_SIGNED);
-    assert!(status.plist.is_some());
-    assert_eq!(
-        h.store.link(&link.link_id).unwrap().state,
-        LINK_STATE_SIGNED
-    );
+    assert_eq!(st.state, LINK_STATE_SIGNED);
+    assert!(st.plist.is_some());
+    let r1 = h.store.link(&l.link_id).unwrap().state;
+    assert_eq!(r1, LINK_STATE_SIGNED);
 }
 
 #[tokio::test]
 async fn link_and_session_expiry_boundaries() {
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     h.clock.advance(LINK_TTL_SECONDS - 1);
-    send_email(&h, &link.link_id, "admin@example.com")
+    send_email(&h, &l.link_id, "admin@example.com")
         .await
         .expect("one second before expiry");
     h.clock.advance(1);
-    let err = send_email(&h, &link.link_id, "admin@example.com")
+    let err = send_email(&h, &l.link_id, "admin@example.com")
         .await
         .unwrap_err();
     assert_error(&err, 410, "link_expired");
 
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     h.clock.advance(LINK_TTL_SECONDS - 60);
-    let code = send_and_code(&h, &link.link_id, "admin@example.com").await;
+    let code = send_and_code(&h, &l.link_id, "admin@example.com").await;
     h.clock.advance(60);
-    let err = verify(&h, &link.link_id, "admin@example.com", &code)
+    let err = verify(&h, &l.link_id, "admin@example.com", &code)
         .await
         .unwrap_err();
     assert_error(&err, 410, "link_expired");
     assert_eq!(h.store.session_count(), 0);
 
     let h = harness();
-    let link = create_link(&h).await;
+    let l = create_link(&h).await;
     h.clock.advance(LINK_TTL_SECONDS - 60);
-    let session = h.verified_session(&link.link_id, "admin@example.com").await;
+    let sess = h.verified_session(&l.link_id, "admin@example.com").await;
     h.clock.advance(60);
-    let status = h
+    let st = h
         .service
-        .get_status(&link.link_id, &link.poll_token)
+        .get_status(&l.link_id, &l.poll_token)
         .await
         .unwrap();
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
-    let err = h.approve(&link.link_id, &session).await.unwrap_err();
+    assert_eq!(st.state, LINK_STATE_EXPIRED);
+    let err = h.approve(&l.link_id, &sess).await.unwrap_err();
     assert_error(&err, 410, "link_expired");
     assert_eq!(h.signer.calls(), 0);
 }
@@ -500,38 +464,31 @@ async fn link_and_session_expiry_boundaries() {
 #[tokio::test]
 async fn session_and_poll_tokens_are_scoped_and_sessions_expire_at_ttl() {
     let h = harness();
-    let link = create_link(&h).await;
-    let session = h.verified_session(&link.link_id, "admin@example.com").await;
+    let l = create_link(&h).await;
+    let sess = h.verified_session(&l.link_id, "admin@example.com").await;
     for token in [
-        session.to_uppercase(),
-        session[..session.len() - 1].to_string(),
-        format!("{session}x"),
+        sess.to_uppercase(),
+        sess[..sess.len() - 1].to_string(),
+        format!("{sess}x"),
         "   ".into(),
     ] {
-        let err = h.approve(&link.link_id, &token).await.unwrap_err();
+        let err = h.approve(&l.link_id, &token).await.unwrap_err();
         assert_error(&err, 401, "unauthorized");
     }
     assert_eq!(h.signer.calls(), 0);
-    h.approve(&link.link_id, &format!(" {session} "))
+    h.approve(&l.link_id, &format!(" {sess} "))
         .await
         .expect("whitespace is trimmed");
 
     let h = harness();
-    let link = create_link(&h).await;
-    let session = h.verified_session(&link.link_id, "admin@example.com").await;
-    let err = h
-        .approve(&link.link_id, &link.poll_token)
-        .await
-        .unwrap_err();
+    let l = create_link(&h).await;
+    let sess = h.verified_session(&l.link_id, "admin@example.com").await;
+    let err = h.approve(&l.link_id, &l.poll_token).await.unwrap_err();
     assert_error(&err, 401, "unauthorized");
-    let err = h
-        .service
-        .get_status(&link.link_id, &session)
-        .await
-        .unwrap_err();
+    let err = h.service.get_status(&l.link_id, &sess).await.unwrap_err();
     assert_error(&err, 403, "forbidden");
     h.clock.advance(SESSION_TTL_SECONDS - 1);
-    h.approve(&link.link_id, &session)
+    h.approve(&l.link_id, &sess)
         .await
         .expect("one second before session expiry");
 }
@@ -539,23 +496,23 @@ async fn session_and_poll_tokens_are_scoped_and_sessions_expire_at_ttl() {
 #[tokio::test]
 async fn approval_records_session_email_and_can_be_retried_after_signing_failure() {
     let h = harness();
-    let link = create_link(&h).await;
-    let alice = h.verified_session(&link.link_id, "alice@example.com").await;
-    let _bob = h.verified_session(&link.link_id, "bob@example.com").await;
+    let l = create_link(&h).await;
+    let alice = h.verified_session(&l.link_id, "alice@example.com").await;
+    let _bob = h.verified_session(&l.link_id, "bob@example.com").await;
     h.signer.set_fail(true);
-    let err = h.approve(&link.link_id, &alice).await.unwrap_err();
+    let err = h.approve(&l.link_id, &alice).await.unwrap_err();
     assert_error(&err, 502, "signing_failed");
-    assert!(h.store.link(&link.link_id).unwrap().plist.is_none());
+    assert!(h.store.link(&l.link_id).unwrap().plist.is_none());
     h.signer.set_fail(false);
-    let approved = h.approve(&link.link_id, &alice).await.unwrap();
-    assert_eq!(approved.state, LINK_STATE_SIGNED);
-    assert!(h.store.link(&link.link_id).unwrap().plist.is_some());
-    let status = h
+    let ap = h.approve(&l.link_id, &alice).await.unwrap();
+    assert_eq!(ap.state, LINK_STATE_SIGNED);
+    assert!(h.store.link(&l.link_id).unwrap().plist.is_some());
+    let st = h
         .service
-        .get_status(&link.link_id, &link.poll_token)
+        .get_status(&l.link_id, &l.poll_token)
         .await
         .unwrap();
-    assert_eq!(status.verified_email.as_deref(), Some("alice@example.com"));
+    assert_eq!(st.verified_email.as_deref(), Some("alice@example.com"));
 }
 
 #[tokio::test]
@@ -574,13 +531,14 @@ async fn verification_url_uses_the_configured_public_url() {
             TestSigner::new(),
             public_url,
         );
-        let link = service
+        let l = service
             .create_link(&create_request(), Some("192.0.2.50"))
             .await
             .unwrap();
+        let r7 = l.verification_url;
         assert_eq!(
-            link.verification_url,
-            format!("{expected_prefix}{}", link.link_id),
+            r7,
+            format!("{expected_prefix}{}", l.link_id),
             "{public_url:?}"
         );
     }

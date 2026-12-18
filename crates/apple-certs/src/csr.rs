@@ -21,52 +21,25 @@ const OID_SHA256_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.
 fn csr_error(message: impl Into<String>) -> Error {
     Error::Csr(message.into())
 }
-fn oid_arcs(oid: ObjectIdentifier) -> Vec<u64> {
-    oid.to_string()
-        .split('.')
-        .filter_map(|part| part.parse().ok())
-        .collect()
-}
-
 pub(crate) struct CsrParts {
     pub cri_raw: Vec<u8>,
     pub subject_raw: Vec<u8>,
     pub spki_raw: Vec<u8>,
-    pub sig_alg_oids: Vec<u64>,
+    pub sig_alg_oid: ObjectIdentifier,
     pub signature: Vec<u8>,
 }
 
 pub(crate) fn parse_csr(csr_der: &[u8]) -> Result<CsrParts> {
     let req = CertReq::from_der(csr_der)?;
-    let signature = req
-        .signature
-        .as_bytes()
-        .ok_or_else(|| csr_error("CSR signature has padding bits"))?
-        .to_vec();
-    let cri_raw = req.info.to_der()?;
-    let subject_raw = req.info.subject.to_der()?;
-    let spki_raw = req.info.public_key.to_der()?;
-    let sig_alg_oids = oid_arcs(req.algorithm.oid);
+    let signature = req.signature.as_bytes();
+    let signature = signature.ok_or_else(|| csr_error("CSR signature has padding bits"))?;
+    let signature = signature.to_vec();
     Ok(CsrParts {
-        cri_raw,
-        subject_raw,
-        spki_raw,
-        sig_alg_oids,
+        cri_raw: req.info.to_der()?,
+        subject_raw: req.info.subject.to_der()?,
+        spki_raw: req.info.public_key.to_der()?,
+        sig_alg_oid: req.algorithm.oid,
         signature,
-    })
-}
-
-pub(crate) struct RsaSpkiInfo {
-    pub public_key: rsa::PublicKey,
-    pub modulus_bits: usize,
-}
-
-pub(crate) fn parse_rsa_spki(spki_der: &[u8]) -> Result<RsaSpkiInfo> {
-    let public_key = rsa::PublicKey::from_public_key_der(spki_der)?;
-    let modulus_bits = public_key.n().bit_width() as usize;
-    Ok(RsaSpkiInfo {
-        public_key,
-        modulus_bits,
     })
 }
 
@@ -85,24 +58,22 @@ pub fn generate_csr_with_challenge(
     challenge: Option<&str>,
 ) -> Result<Vec<u8>> {
     let spki_der = key.public_key_spki_der()?;
-    let mut rdns = Vec::new();
-    for (oid, value) in [
+    let rdns = [
         (OID_ORGANIZATION, organization),
         (OID_ORGANIZATIONAL_UNIT, organizational_unit),
-    ] {
-        if let Some(value) = value {
-            rdns.push(rdn(vec![utf8_attr(oid, value)?])?);
-        }
-    }
+    ]
+    .into_iter()
+    .filter_map(|(oid, value)| value.map(|value| (oid, value)))
+    .map(|(oid, value)| rdn(vec![utf8_attr(oid, value)?]))
+    .collect::<Result<Vec<_>>>()?;
     let subject = raw_name(rdns)?;
     let mut attributes = Attributes::new();
     if let Some(challenge) = challenge {
-        let value = Any::new(Tag::Utf8String, challenge.as_bytes())?;
-        let attr = Attribute {
+        let values = SetOfVec::try_from(vec![Any::new(Tag::Utf8String, challenge.as_bytes())?])?;
+        attributes.insert(Attribute {
             oid: OID_CHALLENGE_PASSWORD,
-            values: SetOfVec::try_from(vec![value])?,
-        };
-        attributes.insert(attr)?;
+            values,
+        })?;
     }
     let info = CertReqInfo {
         version: Version::V1,
@@ -133,14 +104,14 @@ pub fn validate_rsa_csr(csr_der: &[u8], min_bits: usize) -> Result<()> {
         return Err(csr_error("CSR exceeds 16 KiB limit"));
     }
     let parts = parse_csr(csr_der)?;
-    let info = parse_rsa_spki(&parts.spki_raw)?;
-    if info.modulus_bits < min_bits {
+    let public_key = rsa::PublicKey::from_public_key_der(&parts.spki_raw)?;
+    let modulus_bits = public_key.n().bit_width() as usize;
+    if modulus_bits < min_bits {
         return Err(csr_error(format!(
-            "RSA modulus is {} bits, minimum is {min_bits}",
-            info.modulus_bits
+            "RSA modulus is {modulus_bits} bits, minimum is {min_bits}"
         )));
     }
-    let digest = DigestAlg::from_signature_oid(&parts.sig_alg_oids)
+    let digest = DigestAlg::from_signature_oid(parts.sig_alg_oid)
         .ok_or_else(|| csr_error("unsupported CSR signature algorithm"))?;
-    digest.verify_rsa(&info.public_key, &parts.cri_raw, &parts.signature)
+    digest.verify_rsa(&public_key, &parts.cri_raw, &parts.signature)
 }

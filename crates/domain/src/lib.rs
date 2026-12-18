@@ -44,24 +44,48 @@ fn parse_prefixed_ulid(value: &str, prefix: &str, name: &str) -> Result<String, 
         .map_err(|error| ParseError::new(format!("invalid {name}: {error}")))?;
     Ok(format!("{prefix}{ulid}"))
 }
+macro_rules! string_type {
+    ($($name:ident),* $(,)?) => {$(
+        impl Type for $name {
+            fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
+                specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
+            }
+        }
+    )*};
+}
+macro_rules! string_serde {
+    ($name:ident, $parse:ident) => {
+        string_type!($name);
+        impl FromStr for $name {
+            type Err = ParseError;
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                Self::$parse(value)
+            }
+        }
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.to_string())
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = String::deserialize(deserializer)?;
+                Self::$parse(&value).map_err(DeError::custom)
+            }
+        }
+    };
+}
 macro_rules! id_type {
     ($name:ident, $prefix:literal, $doc:literal) => {
         #[doc = $doc]
         #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(String);
-        impl Type for $name {
-            fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-                specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-            }
-        }
         impl $name {
             pub fn generate() -> Self {
-                let id = ulid::Ulid::generate().to_string();
-                Self(format!("{}{}", $prefix, id))
+                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
             pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
-                let value = value.as_ref();
-                parse_prefixed_ulid(value, $prefix, stringify!($name)).map(|value| Self(value))
+                parse_prefixed_ulid(value.as_ref(), $prefix, stringify!($name)).map(Self)
             }
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -72,23 +96,7 @@ macro_rules! id_type {
                 f.write_str(&self.0)
             }
         }
-        impl FromStr for $name {
-            type Err = ParseError;
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                Self::parse(value)
-            }
-        }
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.0)
-            }
-        }
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let value = String::deserialize(deserializer)?;
-                Self::parse(value).map_err(DeError::custom)
-            }
-        }
+        string_serde!($name, parse);
     };
 }
 id_type!(
@@ -111,32 +119,6 @@ id_type!(
     "lgn_",
     "A login identifier: `lgn_` followed by a ULID."
 );
-macro_rules! string_serde {
-    ($name:ident, $parse:ident) => {
-        impl Type for $name {
-            fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
-                specta::datatype::DataType::Primitive(specta::datatype::Primitive::str)
-            }
-        }
-        impl FromStr for $name {
-            type Err = ParseError;
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                Self::$parse(value)
-            }
-        }
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(&self.to_string())
-            }
-        }
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let value = String::deserialize(deserializer)?;
-                Self::$parse(&value).map_err(DeError::custom)
-            }
-        }
-    };
-}
 macro_rules! string_newtype {
     ($name:ident, $parse:ident, $doc:literal) => {
         #[doc = $doc]
@@ -158,7 +140,7 @@ macro_rules! string_newtype {
 macro_rules! u32_serde {
     ($name:ident, $what:literal) => {
         impl Type for $name {
-            fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+            fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
                 specta::datatype::DataType::Primitive(specta::datatype::Primitive::u32)
             }
         }
@@ -386,21 +368,18 @@ pub fn percent_decode(input: &str) -> Result<String, &'static str> {
     String::from_utf8(out).map_err(|_| "not UTF-8")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Tenant {
-    pub id: TenantId,
-    pub name: String,
-    pub created_at: Timestamp,
-    pub active_deployment: Option<DeploymentVersion>,
-    pub deleted_at: Option<Timestamp>,
-    pub restore_by: Option<Timestamp>,
+macro_rules! records {
+    ($($name:ident; $($(#[$meta:meta])* $field:ident: $ty:ty),*;)*) => {
+        $(
+            #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+            pub struct $name { $($(#[$meta])* pub $field: $ty),* }
+        )*
+    };
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Issue {
-    pub code: String,
-    pub pointer: String,
-    pub message: String,
-}
+records!(
+    Tenant; id: TenantId, name: String, created_at: Timestamp, active_deployment: Option<DeploymentVersion>, deleted_at: Option<Timestamp>, restore_by: Option<Timestamp>;
+    Issue; code: String, pointer: String, message: String;
+);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeploymentStatus {
@@ -453,41 +432,20 @@ impl fmt::Display for Actor {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Deployment {
-    pub version: DeploymentVersion,
-    pub status: DeploymentStatus,
-    pub active: bool,
-    pub base: Option<DeploymentVersion>,
-    pub message: Option<String>,
-    pub created_at: Timestamp,
-    pub created_by: Actor,
-    pub approved_at: Option<Timestamp>,
-    pub approved_by: Option<Actor>,
-    #[serde(default)]
-    pub warnings: Vec<Issue>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DeploymentDetail {
-    #[serde(flatten)]
-    pub deployment: Deployment,
-    pub secrets: Vec<SecretRef>,
-    pub files: Vec<FileInfo>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SecretInfo {
-    pub name: SecretName,
-    pub latest_version: u32,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub deleted_at: Option<Timestamp>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SecretVersionInfo {
-    pub name: SecretName,
-    pub version: u32,
-    pub created_at: Timestamp,
-}
+records!(
+    Deployment; version: DeploymentVersion, status: DeploymentStatus, active: bool, base: Option<DeploymentVersion>, message: Option<String>, created_at: Timestamp, created_by: Actor, approved_at: Option<Timestamp>, approved_by: Option<Actor>, #[serde(default)] warnings: Vec<Issue>;
+    DeploymentDetail; #[serde(flatten)] deployment: Deployment, secrets: Vec<SecretRef>, files: Vec<FileInfo>;
+    SecretInfo; name: SecretName, latest_version: u32, created_at: Timestamp, updated_at: Timestamp, deleted_at: Option<Timestamp>;
+    SecretVersionInfo; name: SecretName, version: u32, created_at: Timestamp;
+    FileInfo; sha256: Sha256, size: u64;
+    Account; email: Email;
+    TokenInfo; id: TokenId, expires_at: Timestamp, last_used_at: Option<Timestamp>;
+    Envelope; v: u8, kid: String, nonce: String, ciphertext: String;
+    DownloadTarget; sha256: Sha256, url: String, expires_at: Timestamp;
+    SingleUpload; sha256: Sha256, url: String, headers: std::collections::BTreeMap<String, String>, expires_at: Timestamp;
+    MultipartUpload; sha256: Sha256, size: u64, upload_id: String, part_size: u64, part_count: u32, expires_at: Timestamp;
+    PartUpload; part_number: u32, url: String, headers: std::collections::BTreeMap<String, String>, expires_at: Timestamp;
+);
 impl SecretVersionInfo {
     pub fn reference(&self) -> SecretRef {
         SecretRef {
@@ -495,50 +453,6 @@ impl SecretVersionInfo {
             version: self.version,
         }
     }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct FileInfo {
-    pub sha256: Sha256,
-    pub size: u64,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Account {
-    pub email: Email,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TokenInfo {
-    pub id: TokenId,
-    pub expires_at: Timestamp,
-    pub last_used_at: Option<Timestamp>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Envelope {
-    pub v: u8,
-    pub kid: String,
-    pub nonce: String,
-    pub ciphertext: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DownloadTarget {
-    pub sha256: Sha256,
-    pub url: String,
-    pub expires_at: Timestamp,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SingleUpload {
-    pub sha256: Sha256,
-    pub url: String,
-    pub headers: std::collections::BTreeMap<String, String>,
-    pub expires_at: Timestamp,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct MultipartUpload {
-    pub sha256: Sha256,
-    pub size: u64,
-    pub upload_id: String,
-    pub part_size: u64,
-    pub part_count: u32,
-    pub expires_at: Timestamp,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -553,11 +467,4 @@ impl UploadTarget {
             UploadTarget::Multipart(multipart) => &multipart.sha256,
         }
     }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct PartUpload {
-    pub part_number: u32,
-    pub url: String,
-    pub headers: std::collections::BTreeMap<String, String>,
-    pub expires_at: Timestamp,
 }

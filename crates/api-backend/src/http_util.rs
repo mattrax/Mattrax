@@ -4,6 +4,31 @@ use mttx_api::{Issue, Problem};
 use ruse::{Body, StatusCode};
 use serde::Serialize;
 
+/// Define a simple string-wrapping error type.
+macro_rules! string_error {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug)]
+        pub struct $name(String);
+
+        impl $name {
+            #[allow(dead_code)]
+            fn new(message: impl Into<String>) -> Self {
+                Self(message.into())
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl std::error::Error for $name {}
+    };
+}
+pub(crate) use string_error;
+
 /// Wrap a handler body that needs shared server state.
 macro_rules! with_state {
     ($state:expr, |$st:ident, $req:ident| $body:block) => {{
@@ -11,6 +36,80 @@ macro_rules! with_state {
         move |$req| { let $st = ::std::sync::Arc::clone(&__state);
             async move $body } }}; }
 pub(crate) use with_state;
+
+macro_rules! scoped_route {
+    ($name:ident => $endpoint:ident, $tag:ty, $layer:ident, $scope:ty, |$st:ident, $req:ident| $body:block) => {
+        fn $name(state: ::std::sync::Arc<crate::state::ApiState>) -> ruse::Handled<$tag> {
+            let layer = $layer::<$scope>::new(&state);
+            $endpoint.handle_with(
+                (layer,),
+                $crate::http_util::with_state!(state, |$st, $req| $body),
+            )
+        }
+    };
+}
+pub(crate) use scoped_route;
+
+macro_rules! public_route {
+    ($name:ident => $endpoint:ident, $tag:ty, |$st:ident, $req:ident| $body:block) => {
+        fn $name(state: ::std::sync::Arc<crate::state::ApiState>) -> ruse::Handled<$tag> {
+            $endpoint.handle_with(
+                ($crate::auth::PublicLayer,),
+                $crate::http_util::with_state!(state, |$st, $req| $body),
+            )
+        }
+    };
+}
+pub(crate) use public_route;
+
+macro_rules! bare_route {
+    ($name:ident => $endpoint:ident, $tag:ty, |$st:ident, $req:ident| $body:block) => {
+        fn $name(state: ::std::sync::Arc<crate::state::ApiState>) -> ruse::Handled<$tag> {
+            $endpoint.handle($crate::http_util::with_state!(state, |$st, $req| $body))
+        }
+    };
+}
+pub(crate) use bare_route;
+
+macro_rules! match_map {
+    ($(#[$meta:meta])* $vis:vis fn $name:ident($arg:ident: $from:ty) -> $to:ty { $($pat:pat => $out:expr),+ $(,)? }) => {
+        $(#[$meta])*
+        $vis fn $name($arg: $from) -> $to {
+            match $arg {
+                $($pat => $out,)+
+            }
+        }
+    };
+}
+pub(crate) use match_map;
+
+macro_rules! impl_string_enum {
+    ($ty:ident { $($variant:ident => $name:literal $(| $alias:literal)*),+ $(,)? }) => {
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($name $(| $alias)* => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+pub(crate) use impl_string_enum;
+
+/// Read a trimmed, non-empty environment variable.
+pub(crate) fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
 
 /// Collapse an internal result that already carries its response on both sides.
 pub(crate) fn finish<T>(result: Result<T, T>) -> T {
@@ -56,12 +155,66 @@ pub(crate) fn text_response(
     )
 }
 
+pub(crate) fn ok_text(content_type: &str, body: impl Into<Body>) -> http::Response<Body> {
+    text_response(StatusCode::OK, content_type, body)
+}
+
+/// A response body builder shared by raw HTTP handlers.
+pub(crate) trait JsonWire: Sized {
+    fn write_json(status: StatusCode, body: Vec<u8>) -> http::Response<Self>;
+}
+
+impl JsonWire for Body {
+    fn write_json(status: StatusCode, body: Vec<u8>) -> http::Response<Body> {
+        text_response(status, "application/json", body)
+    }
+}
+
 /// A JSON response that must not be cached.
-pub(crate) fn json_response<T: ?Sized + Serialize>(
+pub(crate) fn json_response<B: JsonWire, T: ?Sized + Serialize>(
     status: StatusCode,
     value: &T,
-) -> http::Response<Body> {
-    text_response(status, "application/json", json_bytes(value))
+) -> http::Response<B> {
+    B::write_json(status, json_bytes(value))
+}
+
+pub(crate) fn ok<B: JsonWire, T: ?Sized + Serialize>(value: &T) -> http::Response<B> {
+    json_response(StatusCode::OK, value)
+}
+
+pub(crate) fn created<B: JsonWire, T: ?Sized + Serialize>(value: &T) -> http::Response<B> {
+    json_response(StatusCode::CREATED, value)
+}
+
+pub(crate) fn problem<B: JsonWire>(
+    status: StatusCode,
+    code: &str,
+    detail: impl Into<String>,
+) -> http::Response<B> {
+    json_response(status, &Problem::new(status, code, detail))
+}
+
+macro_rules! problem_helpers {
+    ($($name:ident => $status:ident),+ $(,)?) => {
+        $(
+            pub(crate) fn $name<B: JsonWire>(
+                code: &str,
+                detail: impl Into<String>,
+            ) -> http::Response<B> {
+                problem(StatusCode::$status, code, detail)
+            }
+        )+
+    };
+}
+problem_helpers!(bad_request => BAD_REQUEST, unauthorized => UNAUTHORIZED, forbidden => FORBIDDEN, conflict => CONFLICT,
+    gone => GONE, internal_code => INTERNAL_SERVER_ERROR, not_found => NOT_FOUND);
+
+pub(crate) fn internal<B: JsonWire>(error: impl std::fmt::Display) -> http::Response<B> {
+    problem(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal-error",
+        error.to_string(),
+    )
 }
 
 pub(crate) fn empty(status: StatusCode) -> http::Response<Body> {
@@ -149,5 +302,38 @@ pub(crate) fn issue(
         code: code.into(),
         pointer: pointer.into(),
         message: message.into(),
+    }
+}
+
+/// Map an infrastructure error into a handler problem.
+pub(crate) trait MapDbError<T> {
+    fn db<L: ruse::ResponseSet>(self) -> Result<T, ruse::Errors<L>>;
+}
+
+impl<T, E: std::fmt::Display> MapDbError<T> for Result<T, E> {
+    fn db<L: ruse::ResponseSet>(self) -> Result<T, ruse::Errors<L>> {
+        self.map_err(crate::auth::internal)
+    }
+}
+
+/// Map an infrastructure error into a raw wire problem response.
+pub(crate) trait MapWireError<T> {
+    fn rdb<B: JsonWire>(self) -> Result<T, http::Response<B>>;
+}
+
+impl<T, E: std::fmt::Display> MapWireError<T> for Result<T, E> {
+    fn rdb<B: JsonWire>(self) -> Result<T, http::Response<B>> {
+        self.map_err(internal)
+    }
+}
+
+/// Convert an error value to its display string.
+pub(crate) trait MapToString<T> {
+    fn string(self) -> Result<T, String>;
+}
+
+impl<T, E: std::fmt::Display> MapToString<T> for Result<T, E> {
+    fn string(self) -> Result<T, String> {
+        self.map_err(|error| error.to_string())
     }
 }

@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+#[path = "../../mttx/src/error.rs"]
 mod error;
 mod telemetry;
 use std::process::ExitCode;

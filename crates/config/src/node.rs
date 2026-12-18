@@ -2,6 +2,11 @@ use crate::diagnostic::{Diagnostic, Position, Span};
 use saphyr::{LoadableYamlNode, MarkedYamlOwned, ScalarOwned, YamlDataOwned};
 use serde_json::Value;
 use std::path::Path;
+macro_rules! node_diag {
+    ($vec:expr; $code:expr; $message:expr; $span:expr) => {
+        $vec.push(Diagnostic::new($code, $message, $span))
+    };
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub kind: NodeKind,
@@ -49,17 +54,13 @@ impl Node {
             NodeKind::Bool(value) => Some(Value::Bool(*value)),
             NodeKind::Int(value) => Some(Value::Number((*value).into())),
             NodeKind::Uint(value) => Some(Value::Number((*value).into())),
-            NodeKind::Float(value) => match serde_json::Number::from_f64(*value) {
-                Some(number) => Some(Value::Number(number)),
-                None => {
-                    diagnostics.push(Diagnostic::new(
-                        "schema",
-                        format!("number `{value}` cannot be represented in JSON"),
-                        self.span.clone(),
-                    ));
-                    None
+            NodeKind::Float(value) => {
+                let number = serde_json::Number::from_f64(*value);
+                if number.is_none() {
+                    node_diag!(diagnostics; "schema"; format!("number `{value}` cannot be represented in JSON"); self.span.clone());
                 }
-            },
+                number.map(Value::Number)
+            }
             NodeKind::String(value) => Some(Value::String(value.clone())),
             NodeKind::Seq(items) => {
                 let values = items
@@ -139,29 +140,17 @@ pub(crate) fn parse_document(
     let documents = match MarkedYamlOwned::load_from_str(source) {
         Ok(documents) => documents,
         Err(error) => {
-            diagnostics.push(Diagnostic::new(
-                "parse",
-                error.info().to_owned(),
-                map.span_char_at(error.marker().index()),
-            ));
+            node_diag!(diagnostics; "parse"; error.info().to_owned(); map.span_char_at(error.marker().index()));
             return None;
         }
     };
     if documents.is_empty() {
-        diagnostics.push(Diagnostic::new(
-            "parse",
-            "configuration file is empty",
-            Span::at_file_start(file),
-        ));
+        node_diag!(diagnostics; "parse"; "configuration file is empty"; Span::at_file_start(file));
         return None;
     }
     if documents.len() > 1 {
         let index = documents[1].span.start.index();
-        diagnostics.push(Diagnostic::new(
-            "parse",
-            "expected a single YAML document, found multiple documents",
-            map.span_chars(index, index),
-        ));
+        node_diag!(diagnostics; "parse"; "expected a single YAML document, found multiple documents"; map.span_chars(index, index));
         return None;
     }
     let mut converter = Converter { map, diagnostics };
@@ -206,11 +195,7 @@ impl Converter<'_, '_> {
                         _ => None,
                     };
                     let Some(key_text) = key_text else {
-                        self.diagnostics.push(Diagnostic::new(
-                            "schema",
-                            "mapping keys must be strings",
-                            key_span,
-                        ));
+                        node_diag!(self.diagnostics; "schema"; "mapping keys must be strings"; key_span);
                         continue;
                     };
                     entries.push(MapEntry {
@@ -230,19 +215,11 @@ impl Converter<'_, '_> {
                 }
             }
             YamlDataOwned::Alias(_) => {
-                self.diagnostics.push(Diagnostic::new(
-                    "parse",
-                    "unresolved YAML alias",
-                    span.clone(),
-                ));
+                node_diag!(self.diagnostics; "parse"; "unresolved YAML alias"; span.clone());
                 NodeKind::Null
             }
             YamlDataOwned::BadValue => {
-                self.diagnostics.push(Diagnostic::new(
-                    "parse",
-                    "invalid scalar value",
-                    span.clone(),
-                ));
+                node_diag!(self.diagnostics; "parse"; "invalid scalar value"; span.clone());
                 NodeKind::Null
             }
         };

@@ -5,9 +5,7 @@ import { Popover, PopoverContent, PopoverDescription, PopoverTitle, PopoverTrigg
 import { cn } from "./lib/cn";
 import { Check, ChevronDown, Filter as FilterIcon, Plus, Search, X } from "./icons";
 import {
-  formatFilterValues, isMultiFilterValue, normaliseFilterOperatorValues, normaliseFilterValues,
-  normaliseNumericFilterValues, splitFilterValues,
-} from "./filter-values";
+  formatFilterValues, isMultiFilterValue, normaliseFilterOperatorValues, normaliseFilterValues, normaliseNumericFilterValues, splitFilterValues, } from "./filter-values";
 import { FILTER_GROUP_HEIGHT, FILTER_OPTION_HEIGHT, positionFilterRows, visibleFilterRows } from "./filter-windowing";
 import type { FilterPickerRow } from "./filter-windowing";
 export type FilterOption = { value: string; label: string; icon?: Component<{ class?: string }> };
@@ -22,15 +20,11 @@ export type FilterField = {
 export type FilterCondition = { field: string; operator: string; values: string[] };
 const ops = (...pairs: [string, string][]): FilterOperator[] => pairs.map(([value, label]) => ({ value, label }));
 const KIND_OPERATORS: Record<FilterFieldKind, ReadonlyArray<FilterOperator>> = {
-  text: ops(["contains", "contains"], ["is", "is"], ["is not", "is not"], ["starts with", "starts with"]),
-  number: ops(["at least", "at least"], ["more than", "more than"], ["at most", "at most"], ["less than", "less than"], ["exactly", "exactly"]),
-  select: ops(["is", "is"], ["is not", "is not"]),
-  date: ops(["is", "is"], ["on or after", "on or after"], ["on or before", "on or before"]),
-};
+  text: ops(["contains", "contains"], ["is", "is"], ["is not", "is not"], ["starts with", "starts with"]), number: ops(["at least", "at least"], ["more than", "more than"], ["at most", "at most"], ["less than", "less than"], ["exactly", "exactly"]), select: ops(["is", "is"], ["is not", "is not"]),
+  date: ops(["is", "is"], ["on or after", "on or after"], ["on or before", "on or before"]), };
 const KIND_DEFAULT_OPERATOR: Record<FilterFieldKind, string> = { text: "contains", number: "at least", select: "is", date: "is" };
 export const filterOperators = (field: FilterField): ReadonlyArray<FilterOperator> => field.operators ?? KIND_OPERATORS[field.kind];
-export const filterOperatorLabel = (field: FilterField, operator: string): string =>
-  filterOperators(field).find((option) => option.value === operator)?.label ?? operator;
+export const filterOperatorLabel = (field: FilterField, operator: string): string => filterOperators(field).find((option) => option.value === operator)?.label ?? operator;
 export const defaultFilter = (field: FilterField): FilterCondition => {
   let values: string[] = [];
   if (field.defaultValue !== undefined) values = [field.defaultValue];
@@ -38,8 +32,7 @@ export const defaultFilter = (field: FilterField): FilterCondition => {
   return { field: field.id, operator: field.defaultOperator ?? KIND_DEFAULT_OPERATOR[field.kind], values };
 };
 export const filterValueLabel = (field: FilterField, condition: FilterCondition): string => {
-  const labels = condition.values.filter((value) => value !== "")
-    .map((value) => field.options?.find((option) => option.value === value)?.label ?? value);
+  const labels = condition.values.filter((value) => value !== "").map((value) => field.options?.find((option) => option.value === value)?.label ?? value);
   if (labels.length > 0) return labels.join(", ");
   // An empty `in` list matches nothing; an empty single-value condition is unconstrained.
   return condition.operator === "in" ? "None" : "Any";
@@ -56,16 +49,11 @@ function FieldOptionRow(props: {
   onFocus?: () => void; onPointerEnter?: () => void; onClick: () => void;
 }) {
   return (
-    <button id={props.id} type="button" role="option" aria-selected={props.selected ? "true" : "false"}
-      aria-posinset={props.position} aria-setsize={props.setSize} tabindex={-1} class={optionClass}
-      onFocus={props.onFocus} onPointerEnter={props.onPointerEnter}
-      // Pointer selection updates the active descendant without moving DOM focus.
-      onPointerDown={(event) => event.preventDefault()} onClick={props.onClick}>
+    <button id={props.id} type="button" role="option" aria-selected={props.selected ? "true" : "false"} aria-posinset={props.position} aria-setsize={props.setSize} tabindex={-1} class={optionClass} onFocus={props.onFocus} onPointerEnter={props.onPointerEnter} onPointerDown={(event) => event.preventDefault()} onClick={props.onClick}>
       <FieldIcon icon={props.option.icon} class="size-3.5 text-muted-foreground" />
       <span class="min-w-0 flex-1 truncate">{props.option.label}</span>
       <Show when={props.selected}><Check class="size-3 text-foreground" stroke-width={3} /></Show>
-    </button>
-  );
+    </button>);
 }
 type VirtualPickerListProps = {
   id: string; label: string; maxHeight: number; multiselectable?: boolean;
@@ -87,15 +75,12 @@ function VirtualPickerList(props: VirtualPickerListProps) {
     return [...visible, active].sort((left, right) => left.top - right.top);
   });
   createEffect(() => props.rows(), () => { setActiveIndex(0); setScrollTop(0); if (listRef) listRef.scrollTop = 0; });
-  createEffect(
-    () => [positioned().byOption.get(activeIndex()), viewportHeight()] as const,
-    ([active]) => {
+  createEffect(() => [positioned().byOption.get(activeIndex()), viewportHeight()] as const, ([active]) => {
       if (!active || !listRef) return;
       const top = listRef.scrollTop; const bottom = top + viewportHeight();
       if (active.top < top) listRef.scrollTop = active.top;
       else if (active.top + active.row.height > bottom) listRef.scrollTop = active.top + active.row.height - viewportHeight();
-    },
-  );
+    },);
   onSettled(() => {
     if (!listRef) return;
     const measure = () => setViewportHeight(listRef?.clientHeight || props.maxHeight);
@@ -111,8 +96,7 @@ function VirtualPickerList(props: VirtualPickerListProps) {
     setActiveIndex((current) => (current + delta + count) % count);
   };
   const activate = () => { if (hasActive()) props.onActivate(activeIndex()); };
-  return (
-    <div id={props.id} ref={(element) => { listRef = element; }} role="listbox" aria-label={props.label}
+  return (<div id={props.id} ref={(element) => { listRef = element; }} role="listbox" aria-label={props.label}
       aria-multiselectable={props.multiselectable ? "true" : undefined}
       aria-activedescendant={hasActive() ? `${props.id}-option-${activeIndex()}` : undefined}
       tabindex={0} class="max-h-(--list-max-height) overflow-y-auto overscroll-contain py-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/25"
@@ -134,31 +118,24 @@ function VirtualPickerList(props: VirtualPickerListProps) {
           {(entry) => (
             <div class="absolute inset-x-0 top-(--row-top) h-(--row-height)" style={{ "--row-top": `${entry.top}px`, "--row-height": `${entry.row.height}px` }}>
               {props.renderRow(entry.row, (optionIndex) => setActiveIndex(optionIndex))}
-            </div>
-          )}
+            </div>)}
         </For>
       </div>
-    </div>
-  );
+    </div>);
 }
 function PickerSearch(props: {
   value: string; onInput: (value: string) => void; onArrowDown: () => void;
   placeholder: string; ariaLabel: string; listId: string; onClear?: () => void;
 }) {
-  return (
-    <div class="flex items-center gap-2 border-b border-border px-2 pb-1.5 pt-1">
+  return (<div class="flex items-center gap-2 border-b border-border px-2 pb-1.5 pt-1">
       <Search class="size-3.5 text-subtle-foreground" />
-      <input type="text" value={props.value} onInput={(event) => props.onInput(event.currentTarget.value)}
-        onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); props.onArrowDown(); } }}
-        placeholder={props.placeholder} aria-label={props.ariaLabel} aria-controls={props.listId}
-        class="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-subtle-foreground" />
+      <input type="text" value={props.value} onInput={(event) => props.onInput(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); props.onArrowDown(); } }} placeholder={props.placeholder} aria-label={props.ariaLabel} aria-controls={props.listId} class="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-subtle-foreground" />
       <Show when={props.value && props.onClear}>
         <button type="button" class="text-subtle-foreground hover:text-foreground" aria-label="Clear filter search" onClick={() => props.onClear?.()}>
           <X class="size-3" />
         </button>
       </Show>
-    </div>
-  );
+    </div>);
 }
 function FieldPicker(props: { fields: ReadonlyArray<FilterField>; onPick: (field: FilterField) => void }) {
   const [search, setSearch] = createSignal("");
@@ -184,9 +161,7 @@ function FieldPicker(props: { fields: ReadonlyArray<FilterField>; onPick: (field
       if (group) rows.push({ key: `${listId}-group-${groupIndex}`, height: FILTER_GROUP_HEIGHT, group });
       for (const field of groupFields) {
         const row: FilterPickerRow = {
-          key: `${listId}-field-${field.id}`, height: FILTER_OPTION_HEIGHT, optionIndex: optionIndex++,
-          fieldId: field.id, label: field.label, group,
-        };
+          key: `${listId}-field-${field.id}`, height: FILTER_OPTION_HEIGHT, optionIndex: optionIndex++, fieldId: field.id, label: field.label, group, };
         rows.push(row); options.push(row);
       }
       groupIndex++;
@@ -194,8 +169,7 @@ function FieldPicker(props: { fields: ReadonlyArray<FilterField>; onPick: (field
     return { rows, options };
   });
   const focusList = () => document.getElementById(listId)?.focus();
-  return (
-    <div>
+  return (<div>
       <PickerSearch value={search()} onInput={setSearch} onArrowDown={focusList} placeholder="Filter by…" ariaLabel="Search filters" listId={listId} onClear={() => setSearch("")} />
       <Show when={model().options.length > 0}>
         <VirtualPickerList id={listId} label="Filter by" maxHeight={292} rows={() => model().rows} optionCount={() => model().options.length}
@@ -206,17 +180,13 @@ function FieldPicker(props: { fields: ReadonlyArray<FilterField>; onPick: (field
             const field = fieldById().get(row.fieldId);
             if (!field) return null;
             return (
-              <FieldOptionRow id={`${listId}-option-${row.optionIndex}`} option={{ value: field.id, label: field.label, icon: field.icon }}
-                position={row.optionIndex! + 1} setSize={model().options.length}
-                onFocus={() => trackOption(row.optionIndex!)} onPointerEnter={() => trackOption(row.optionIndex!)}
-                onClick={() => props.onPick(field)} />
+              <FieldOptionRow id={`${listId}-option-${row.optionIndex}`} option={{ value: field.id, label: field.label, icon: field.icon }} position={row.optionIndex! + 1} setSize={model().options.length} onFocus={() => trackOption(row.optionIndex!)} onPointerEnter={() => trackOption(row.optionIndex!)} onClick={() => props.onPick(field)} />
             );
           }}
         />
       </Show>
       <Show when={model().options.length === 0}><p class="px-2 py-6 text-center text-xs text-muted-foreground">No fields match.</p></Show>
-    </div>
-  );
+    </div>);
 }
 function ValueEditor(props: { field: FilterField; condition: FilterCondition; onChange: (values: string[]) => void; onDone: (values: string[]) => void }) {
   const [search, setSearch] = createSignal("");
@@ -227,25 +197,19 @@ function ValueEditor(props: { field: FilterField; condition: FilterCondition; on
   });
   const optionById = createMemo(() => new Map(options().map((option) => [option.value, option])));
   const rows = createMemo<ReadonlyArray<FilterPickerRow>>(() =>
-    options().map((option, optionIndex) => ({
-      key: `${listId}-value-${optionIndex}`, height: FILTER_OPTION_HEIGHT, optionIndex, fieldId: option.value, label: option.label,
-    })));
+    options().map((option, optionIndex) => ({ key: `${listId}-value-${optionIndex}`, height: FILTER_OPTION_HEIGHT, optionIndex, fieldId: option.value, label: option.label, })));
   const toggle = (value: string) => {
     if (isMultiFilterValue(props.field, props.condition.operator)) {
-      const next = props.condition.values.includes(value)
-        ? props.condition.values.filter((item) => item !== value)
-        : [...props.condition.values.filter((item) => item !== ""), value];
+      const next = props.condition.values.includes(value) ? props.condition.values.filter((item) => item !== value) : [...props.condition.values.filter((item) => item !== ""), value];
       props.onChange(next);
       return;
     }
     props.onChange([value]); props.onDone([value]);
   };
   const focusList = () => document.getElementById(listId)?.focus();
-  return (
-    <div>
+  return (<div>
       <Show when={(props.field.options?.length ?? 0) > 6}>
-        <PickerSearch value={search()} onInput={setSearch} onArrowDown={focusList}
-          placeholder={`Search ${props.field.label.toLowerCase()}…`} ariaLabel={`Search ${props.field.label} values`} listId={listId} />
+        <PickerSearch value={search()} onInput={setSearch} onArrowDown={focusList} placeholder={`Search ${props.field.label.toLowerCase()}…`} ariaLabel={`Search ${props.field.label} values`} listId={listId} />
       </Show>
       <Show when={options().length > 0}>
         <VirtualPickerList id={listId} label={`${props.field.label} value`} maxHeight={260}
@@ -256,31 +220,23 @@ function ValueEditor(props: { field: FilterField; condition: FilterCondition; on
             const option = optionById().get(row.fieldId!);
             if (!option) return null;
             return (
-              <FieldOptionRow id={`${listId}-option-${row.optionIndex}`} option={option} selected={props.condition.values.includes(option.value)}
-                position={row.optionIndex! + 1} setSize={options().length}
-                onFocus={() => trackOption(row.optionIndex!)} onPointerEnter={() => trackOption(row.optionIndex!)}
-                onClick={() => toggle(option.value)} />
+              <FieldOptionRow id={`${listId}-option-${row.optionIndex}`} option={option} selected={props.condition.values.includes(option.value)} position={row.optionIndex! + 1} setSize={options().length} onFocus={() => trackOption(row.optionIndex!)} onPointerEnter={() => trackOption(row.optionIndex!)} onClick={() => toggle(option.value)} />
             );
           }}
         />
       </Show>
       <Show when={options().length === 0}><p class="px-2 py-6 text-center text-xs text-muted-foreground">No values.</p></Show>
-    </div>
-  );
+    </div>);
 }
 const inputType = (kind: FilterFieldKind): "text" | "number" | "date" => kind === "number" ? "number" : kind === "date" ? "date" : "text";
 function TextValueEditor(props: { field: FilterField; condition: FilterCondition; onChange: (values: string[]) => void }) {
-  return (
-    <Show when={props.condition.operator === "in"} fallback={
+  return (<Show when={props.condition.operator === "in"} fallback={
       <div class="p-1">
-        <input type={inputType(props.field.kind)} value={props.condition.values[0] ?? ""}
-          min={props.field.kind === "number" ? 0 : undefined} placeholder={props.field.placeholder ?? "Value"}
-          aria-label={`${props.field.label} value`} onInput={(event) => props.onChange([event.currentTarget.value])} class={textInputClass} />
+        <input type={inputType(props.field.kind)} value={props.condition.values[0] ?? ""} min={props.field.kind === "number" ? 0 : undefined} placeholder={props.field.placeholder ?? "Value"} aria-label={`${props.field.label} value`} onInput={(event) => props.onChange([event.currentTarget.value])} class={textInputClass} />
       </div>
     }>
       <MultiTextValueEditor {...props} />
-    </Show>
-  );
+    </Show>);
 }
 function MultiTextValueEditor(props: { field: FilterField; condition: FilterCondition; onChange: (values: string[]) => void }) {
   const [draft, setDraft] = createSignal(formatFilterValues(props.condition.values));
@@ -297,70 +253,52 @@ function MultiTextValueEditor(props: { field: FilterField; condition: FilterCond
     setDraft(formatFilterValues(next));
     props.onChange(next);
   };
-  return (
-    <div class="p-1">
-      <input type="text" inputmode={numeric() ? "decimal" : undefined} value={draft()}
-        placeholder={props.field.placeholder ? `${props.field.placeholder}, …` : "Value, value"}
-        aria-label={`${props.field.label} values`} aria-invalid={rejected() ? "true" : undefined}
-        onInput={(event) => update(event.currentTarget.value)} onBlur={commit}
-        onKeyDown={(event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); commit(); } }} class={textInputClass} />
+  return (<div class="p-1">
+      <input type="text" inputmode={numeric() ? "decimal" : undefined} value={draft()} placeholder={props.field.placeholder ? `${props.field.placeholder}, …` : "Value, value"} aria-label={`${props.field.label} values`} aria-invalid={rejected() ? "true" : undefined} onInput={(event) => update(event.currentTarget.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); commit(); } }} class={textInputClass} />
       <p class="px-1 pt-1 text-xs text-muted-foreground">
         {rejected() ? "Only numbers are kept in this filter." : "Separate values with commas."}
       </p>
-    </div>
-  );
+    </div>);
 }
 function EditorHeader(props: { field: FilterField; condition: FilterCondition; onField: () => void; onOperator: (operator: string) => void }) {
-  return (
-    <div class="flex items-center gap-1 border-b border-border px-1 pb-1.5 pt-1">
-      <button type="button" class="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-foreground outline-none hover:bg-hover focus-visible:bg-hover"
-        aria-label={`Change filter field: ${props.field.label}`} onClick={props.onField}>
+  return (<div class="flex items-center gap-1 border-b border-border px-1 pb-1.5 pt-1">
+      <button type="button" class="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-foreground outline-none hover:bg-hover focus-visible:bg-hover" aria-label={`Change filter field: ${props.field.label}`} onClick={props.onField}>
         <FieldIcon icon={props.field.icon} class="size-3.5 text-muted-foreground" />
         <span class="truncate">{props.field.label}</span>
         <ChevronDown class="size-3 text-subtle-foreground" />
       </button>
       <label class="relative min-w-0">
         <span class="sr-only">{props.field.label} operator</span>
-        <select aria-label={`${props.field.label} operator`} value={props.condition.operator}
-          onChange={(event) => props.onOperator(event.currentTarget.value)}
-          class="h-7 max-w-34 appearance-none rounded-md bg-transparent py-0 pl-1.5 pr-5 text-xs text-muted-foreground outline-none hover:bg-hover focus-visible:bg-hover">
+        <select aria-label={`${props.field.label} operator`} value={props.condition.operator} onChange={(event) => props.onOperator(event.currentTarget.value)} class="h-7 max-w-34 appearance-none rounded-md bg-transparent py-0 pl-1.5 pr-5 text-xs text-muted-foreground outline-none hover:bg-hover focus-visible:bg-hover">
           <For each={filterOperators(props.field)}>{(operator) => <option value={operator.value}>{operator.label}</option>}</For>
         </select>
         <ChevronDown class="pointer-events-none absolute right-1.5 top-1/2 size-3 -translate-y-1/2 text-subtle-foreground" />
       </label>
-    </div>
-  );
+    </div>);
 }
 function ConditionPanel(props: {
   field: FilterField; condition: FilterCondition; onChange: (condition: FilterCondition) => void;
   onDone: (condition: FilterCondition) => void; onRemove?: () => void; onField: () => void;
 }) {
-  const operator = (value: string) => props.onChange({
-    ...props.condition, operator: value, values: normaliseFilterOperatorValues(props.field, value, props.condition.values),
-  });
+  const operator = (value: string) => props.onChange({ ...props.condition, operator: value, values: normaliseFilterOperatorValues(props.field, value, props.condition.values), });
   const done = () => props.onDone({ ...props.condition, values: normaliseFilterValues(props.field, props.condition.operator, props.condition.values) });
   const setValues = (values: string[]) => props.onChange({ ...props.condition, values });
-  return (
-    <div>
+  return (<div>
       <EditorHeader field={props.field} condition={props.condition} onField={props.onField} onOperator={operator} />
       <Show when={props.field.kind === "select"} fallback={<TextValueEditor field={props.field} condition={props.condition} onChange={setValues} />}>
         <ValueEditor field={props.field} condition={props.condition} onChange={setValues} onDone={(values) => props.onDone({ ...props.condition, values })} />
       </Show>
       <div class="mt-0.5 flex items-center justify-between gap-1 border-t border-border px-1 pb-0.5 pt-1">
         <Show when={props.onRemove} fallback={<span class="px-1 text-xs text-subtle-foreground">Changes apply as you pick</span>}>
-          <button type="button" class="flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10"
-            onClick={props.onRemove}>
+          <button type="button" class="flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10" onClick={props.onRemove}>
             <X class="size-3" />Remove filter
           </button>
         </Show>
         <Show when={props.field.kind !== "select"}>
-          <button type="button" disabled={!props.condition.values.some((value) => value.trim() !== "")}
-            class="h-6 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground outline-none hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-40"
-            onClick={done}>Apply</button>
+          <button type="button" disabled={!props.condition.values.some((value) => value.trim() !== "")} class="h-6 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground outline-none hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-40" onClick={done}>Apply</button>
         </Show>
       </div>
-    </div>
-  );
+    </div>);
 }
 function FilterChip(props: {
   fields: ReadonlyArray<FilterField>; field: FilterField;
@@ -372,11 +310,9 @@ function FilterChip(props: {
   const condition = () => props.condition();
   const close = () => setOpen(false);
   const changeField = (next: FilterField) => { props.onChange(defaultFilter(next)); setView("condition"); };
-  return (
-    <div class="group inline-flex h-7 max-w-full items-center rounded-full border border-border bg-card pl-1.5 pr-0.5 transition-colors duration-150 ease-out hover:border-border-strong">
+  return (<div class="group inline-flex h-7 max-w-full items-center rounded-full border border-border bg-card pl-1.5 pr-0.5 transition-colors duration-150 ease-out hover:border-border-strong">
       <Popover open={open()} onOpenChange={(next) => { setOpen(next); if (!next) setView("condition"); }} modal={false}>
-        <PopoverTrigger class="flex h-full min-w-0 items-center gap-1 rounded-full pr-1 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/25"
-          aria-label={`${field().label} ${filterOperatorLabel(field(), condition().operator)} ${filterValueLabel(field(), condition())}`}>
+        <PopoverTrigger class="flex h-full min-w-0 items-center gap-1 rounded-full pr-1 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/25" aria-label={`${field().label} ${filterOperatorLabel(field(), condition().operator)} ${filterValueLabel(field(), condition())}`}>
           <FieldIcon icon={field().icon} class="size-3.5 shrink-0 text-subtle-foreground" />
           <span class="truncate text-muted-foreground">{field().label}</span>{" "}
           <span class="shrink-0 text-subtle-foreground">{filterOperatorLabel(field(), condition().operator)}</span>{" "}
@@ -386,19 +322,16 @@ function FilterChip(props: {
           <PopoverTitle class="sr-only">Edit {field().label} filter</PopoverTitle>
           <PopoverDescription class="sr-only">Change the field, operator or value for this filter.</PopoverDescription>
           <Show when={view() === "fields"} fallback={
-            <ConditionPanel field={field()} condition={condition()} onChange={props.onChange} onDone={() => close()}
-              onRemove={() => { props.onRemove(); close(); }} onField={() => setView("fields")} />
+            <ConditionPanel field={field()} condition={condition()} onChange={props.onChange} onDone={() => close()} onRemove={() => { props.onRemove(); close(); }} onField={() => setView("fields")} />
           }>
             <FieldPicker fields={props.fields} onPick={changeField} />
           </Show>
         </PopoverContent>
       </Popover>
-      <button type="button" class="flex size-5 shrink-0 items-center justify-center rounded-full text-subtle-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-        aria-label={`Remove ${field().label} filter`} title={`Remove ${field().label} filter`} onClick={props.onRemove}>
+      <button type="button" class="flex size-5 shrink-0 items-center justify-center rounded-full text-subtle-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40" aria-label={`Remove ${field().label} filter`} title={`Remove ${field().label} filter`} onClick={props.onRemove}>
         <X class="size-3" />
       </button>
-    </div>
-  );
+    </div>);
 }
 function AdvancedFilterPanel(props: { content: () => JSX.Element }) {
   const content = untrack(() => props.content());
@@ -413,15 +346,8 @@ function AddFilter(props: {
   const [draft, setDraft] = createSignal<{ field: FilterField; condition: FilterCondition } | null>(null);
   const reset = () => { setDraft(null); setOpen(false); };
   const advancedLabel = () => props.advanced?.label ?? "Advanced filters";
-  return (
-    <Popover open={open()}
-      onOpenChange={(next) => { setOpen(next); if (next) setAdvancedOpen((props.advanced?.activeCount ?? 0) > 0); else setDraft(null); }}
-      modal={false}>
-      <PopoverTrigger class={cn(
-        "relative flex h-7 items-center gap-1.5 rounded-full border bg-card text-xs text-muted-foreground outline-none transition duration-150 ease-out hover:bg-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/25",
-        props.variant === "compact" ? "w-6 justify-center p-0" : "px-2.5", "border-border")}
-        aria-label={props.advancedCount ? `${props.addLabel} (including ${props.advancedCount} advanced condition${props.advancedCount === 1 ? "" : "s"})` : props.addLabel}
-        title={props.addLabel}>
+  return (<Popover open={open()} onOpenChange={(next) => { setOpen(next); if (next) setAdvancedOpen((props.advanced?.activeCount ?? 0) > 0); else setDraft(null); }} modal={false}>
+      <PopoverTrigger class={cn( "relative flex h-7 items-center gap-1.5 rounded-full border bg-card text-xs text-muted-foreground outline-none transition duration-150 ease-out hover:bg-hover hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/25", props.variant === "compact" ? "w-6 justify-center p-0" : "px-2.5", "border-border")} aria-label={props.advancedCount ? `${props.addLabel} (including ${props.advancedCount} advanced condition${props.advancedCount === 1 ? "" : "s"})` : props.addLabel} title={props.addLabel}>
         <Show when={props.variant === "compact"} fallback={<FilterIcon class="size-3.5" />}>
           <Plus class="size-3.5" />
           <Show when={props.advancedCount}><span data-advanced-dot aria-hidden="true" class="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-primary" /></Show>
@@ -435,22 +361,16 @@ function AddFilter(props: {
         <PopoverTitle class="sr-only">{props.addLabel}</PopoverTitle>
         <PopoverDescription class="sr-only">Choose a field, then its value, to narrow the table.</PopoverDescription>
         <Show when={draft()} fallback={<FieldPicker fields={props.fields} onPick={(field) => setDraft({ field, condition: defaultFilter(field) })} />}>
-          {(current) => (
-            <div>
+          {(current) => (<div>
               <button type="button" class="flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-hover hover:text-foreground" onClick={() => setDraft(null)}>
                 <ChevronDown class="size-3 rotate-90" />All fields
               </button>
-              <ConditionPanel field={current().field} condition={current().condition}
-                onChange={(condition) => setDraft({ ...current(), condition })}
-                onDone={(condition) => { props.onCreate(condition); reset(); }} onField={() => setDraft(null)} />
-            </div>
-          )}
+              <ConditionPanel field={current().field} condition={current().condition} onChange={(condition) => setDraft({ ...current(), condition })} onDone={(condition) => { props.onCreate(condition); reset(); }} onField={() => setDraft(null)} />
+            </div>)}
         </Show>
         <Show when={props.advanced}>
-          {(advanced) => (
-            <div class="mt-1 border-t border-border pt-1">
-              <button type="button" class="flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:bg-hover"
-                aria-expanded={advancedOpen() ? "true" : "false"} onClick={() => setAdvancedOpen((value) => !value)}>
+          {(advanced) => (<div class="mt-1 border-t border-border pt-1">
+              <button type="button" class="flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground focus-visible:bg-hover" aria-expanded={advancedOpen() ? "true" : "false"} onClick={() => setAdvancedOpen((value) => !value)}>
                 <ChevronDown class={cn("size-3 transition-transform duration-150", advancedOpen() && "rotate-180")} />
                 <span class="font-medium">{advancedLabel()}</span>
                 <Show when={advanced().activeCount}>{(count) => <span class={badgeClass}>{count()}</span>}</Show>
@@ -462,19 +382,16 @@ function AddFilter(props: {
                   </Show>
                   <AdvancedFilterPanel content={advanced().content} />
                   <Show when={advanced().activeCount && advanced().onClear}>
-                    <button type="button" class="mt-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10"
-                      onClick={() => advanced().onClear?.()}>
+                    <button type="button" class="mt-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10" onClick={() => advanced().onClear?.()}>
                       <X class="size-3" />Clear {advancedLabel().toLowerCase()}
                     </button>
                   </Show>
                 </div>
               </Show>
-            </div>
-          )}
+            </div>)}
         </Show>
       </PopoverContent>
-    </Popover>
-  );
+    </Popover>);
 }
 export type FilterAdvanced = {
   label?: string; description?: string;  activeCount?: number;
@@ -495,42 +412,27 @@ const clearButtonClass = "flex h-7 items-center gap-1 rounded-full px-2 text-[11
 export function FilterBar(props: FilterBarProps) {
   const fields = () => props.fields;
   const fieldById = (id: string) => fields().find((field) => field.id === id);
-  const update = (index: number, condition: FilterCondition) =>
-    props.onChange(props.conditions.map((current, currentIndex) => (currentIndex === index ? condition : current)));
+  const update = (index: number, condition: FilterCondition) => props.onChange(props.conditions.map((current, currentIndex) => (currentIndex === index ? condition : current)));
   const remove = (index: number) => props.onChange(props.conditions.filter((_, currentIndex) => currentIndex !== index));
-  const chips = () => (
-    <For each={props.conditions} keyed={false}>
-      {(condition, index) => (
-        <div class="flex min-w-0 items-center gap-1.5">
+  const chips = () => (<For each={props.conditions} keyed={false}>
+      {(condition, index) => (<div class="flex min-w-0 items-center gap-1.5">
           <Show when={index > 0}><span class="shrink-0 text-xs text-subtle-foreground">{props.conjunction ?? "and"}</span></Show>
           <Show when={fieldById(condition().field)}>
             {(field) => <FilterChip fields={fields()} field={field()} condition={condition} onChange={(next) => update(index, next)} onRemove={() => remove(index)} />}
           </Show>
-        </div>
-      )}
-    </For>
-  );
+        </div>)}
+    </For>);
   const addFilter = (variant: "default" | "compact") => (
-    <AddFilter fields={fields()} addLabel={props.conditions.length > 0 ? "Add filter" : (props.label ?? "Filter")}
-      variant={variant} advanced={props.advanced} advancedCount={props.advanced?.activeCount}
-      onCreate={(condition) => props.onChange([...props.conditions, condition])} />
-  );
-  const clear = () => (
-    <Show when={props.conditions.length > 0 && !props.hideClear}>
+    <AddFilter fields={fields()} addLabel={props.conditions.length > 0 ? "Add filter" : (props.label ?? "Filter")} variant={variant} advanced={props.advanced} advancedCount={props.advanced?.activeCount} onCreate={(condition) => props.onChange([...props.conditions, condition])} />);
+  const clear = () => (<Show when={props.conditions.length > 0 && !props.hideClear}>
       <button type="button" class={clearButtonClass} aria-label="Clear filters" onClick={() => props.onChange([])}><X class="size-3" />Clear</button>
-    </Show>
-  );
+    </Show>);
   if (props.inline) {
-    return (
-      <div role={props.conditions.length > 0 ? "group" : undefined} aria-label={props.conditions.length > 0 ? "Active filters" : undefined}
-        class={cn("flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto", props.class)}>
+    return (<div role={props.conditions.length > 0 ? "group" : undefined} aria-label={props.conditions.length > 0 ? "Active filters" : undefined} class={cn("flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto", props.class)}>
         {chips()}{addFilter(props.conditions.length > 0 ? "compact" : "default")}{props.filterExtra}{clear()}{props.children}
-      </div>
-    );
+      </div>);
   }
-  return (
-    <div class={cn("flex min-w-0 flex-wrap items-center gap-1.5", props.class)}>
+  return (<div class={cn("flex min-w-0 flex-wrap items-center gap-1.5", props.class)}>
       {chips()}{addFilter(props.conditions.length > 0 ? "compact" : "default")}{props.filterExtra}{clear()}{props.children}
-    </div>
-  );
+    </div>);
 }
