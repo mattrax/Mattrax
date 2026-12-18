@@ -20,11 +20,13 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 
+mod admin;
 mod fake_http;
 mod request;
 mod server;
 mod util;
 
+pub use admin::{config_json, file_ref, secret_ref};
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 pub use request::{TestRequest, TestResponse};
 pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant};

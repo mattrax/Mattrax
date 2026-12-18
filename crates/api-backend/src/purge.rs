@@ -7,7 +7,6 @@ use mttx_domain::Timestamp;
 
 use crate::state::ApiState;
 
-const PURGE_AFTER_DAYS: i64 = 30;
 const CLAIM_LIMIT: u32 = 10;
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
@@ -21,8 +20,14 @@ pub async fn run(state: Arc<ApiState>) {
 
 /// Claim and purge due tenants once.
 pub async fn purge_once(state: &ApiState) {
-    let cutoff = Timestamp::now().add_days(-PURGE_AFTER_DAYS);
-    let tenants = match state.depot.tenant_claim_purge(cutoff, CLAIM_LIMIT).await {
+    purge_due(state, Timestamp::now()).await;
+}
+
+/// Claim and purge the tenants whose restore window has passed at `now`.
+pub async fn purge_due(state: &ApiState, now: Timestamp) {
+    // The depot applies the restore window itself, so it gets the current
+    // time rather than a cutoff.
+    let tenants = match state.depot.tenant_claim_purge(now, CLAIM_LIMIT).await {
         Ok(tenants) => tenants,
         Err(error) => {
             eprintln!("purge: could not claim tenants: {error}");
