@@ -626,6 +626,7 @@ pub async fn active_manifest_for_device(
 pub fn device_facts_report(record: &AppleDeviceRecord) -> mttx_api::DeviceFactsReport {
     let facts = facts_from_record(record);
     mttx_api::DeviceFactsReport {
+        name: record.device_name.clone(),
         os: facts.os.clone(),
         os_version: facts.os_version.clone(),
         sdk_int: None,

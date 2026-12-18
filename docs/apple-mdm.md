@@ -165,8 +165,9 @@ and transient server errors never unenroll a device.
 
 - `GET /api/v1/tenants/:tenant/apple/apns` reports active certificate health,
   expiry warnings and pending requests.
-- `GET /api/v1/tenants/:tenant/devices` shows Apple devices, their enrollment
-  state, push topic, certificate, reported facts and device actions.
+- `GET /api/v1/tenants/:tenant/devices` shows Apple devices alongside Android
+  devices, including their enrollment state, certificate, reported facts and
+  device actions.
 - `POST /api/v1/tenants/:tenant/devices/:device/actions` with
   `{"type":"unenroll"}` queues an unenroll for an Apple device. `wipe` and
   cancelling a queued action are not supported yet and return `409`.

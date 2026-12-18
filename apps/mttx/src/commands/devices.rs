@@ -279,20 +279,17 @@ fn print_detail(device: &DeviceDetail) {
     if let Some(error) = &device.summary.last_error {
         println!("Last error: {error}");
     }
-    if let Some(name) = &device.summary.name {
+    if let Some(name) = &device.facts.name {
         println!("Name: {name}");
     }
-    if let Some(udid) = &device.summary.udid {
+    if let Some(udid) = &device.facts.udid {
         println!("UDID: {udid}");
     }
-    if let Some(serial) = &device.summary.serial_number {
+    if let Some(serial) = &device.facts.serial_number {
         println!("Serial: {serial}");
     }
-    if let Some(model) = &device.summary.model {
+    if let Some(model) = &device.facts.model {
         println!("Model: {model}");
-    }
-    if let Some(topic) = &device.summary.push_topic {
-        println!("Push topic: {topic}");
     }
     if let Some(os) = &device.facts.os {
         println!(

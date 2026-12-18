@@ -701,7 +701,7 @@ impl Client {
         .await
     }
 
-    // ----- Android devices ------------------------------------------------
+    // ----- Devices --------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
     pub async fn list_devices(

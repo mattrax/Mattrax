@@ -1017,3 +1017,162 @@ async fn admin_enrollment_uses_merged_endpoint_and_config() {
     let response = router.handle(request).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
 }
+
+async fn enroll_android_device(state: &ApiState, tenant: &TenantId) -> String {
+    let now = Timestamp::now();
+    let session_id = android_dm_protocol::EnrollmentSessionId::generate();
+    let csr = format!("csr-{session_id}");
+    let mode = android_dm_policy::ManagementMode::DeviceOwner;
+    state
+        .depot
+        .enrollment_session_create(mttx_depot::NewEnrollmentSession {
+            id: session_id.clone(),
+            tenant_id: tenant.clone(),
+            mode,
+            csr_public_key_sha256: csr.clone(),
+            pkce_challenge: "challenge".to_owned(),
+            state: "state".to_owned(),
+            token_sha256: None,
+            email: None,
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let device_id = android_dm_protocol::DeviceId::generate();
+    let certificate = mttx_depot::NewIssuedCertificate {
+        id: android_dm_protocol::CertificateId::generate(),
+        tenant_id: tenant.clone(),
+        device_id: Some(device_id.clone()),
+        serial: format!("serial-{}", android_dm_protocol::CertificateId::generate()),
+        issuer_id: format!("issuer-{tenant}"),
+        kind: mttx_depot::CertificateKind::Device,
+        certificate_chain_pem: "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
+            .to_owned(),
+        csr_public_key_sha256: Some(csr.clone()),
+        issued_at: now,
+        expires_at: now.add_days(90),
+        activated_at: Some(now),
+    };
+    let outcome = state
+        .depot
+        .enrollment_complete(mttx_depot::EnrollmentCompletion {
+            session_id,
+            device_id,
+            mode,
+            csr_public_key_sha256: csr,
+            certificate,
+            approved_by: None,
+            token_sha256: None,
+            now,
+        })
+        .await
+        .unwrap();
+    match outcome {
+        mttx_depot::EnrollmentCompleteOutcome::Enrolled { device, .. } => device.id.to_string(),
+        other => panic!("unexpected enrollment outcome: {other:?}"),
+    }
+}
+
+async fn create_apple_device(state: &ApiState, tenant: &TenantId, id: &str, name: &str) -> String {
+    state
+        .depot
+        .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: id.to_owned(),
+            udid: format!("UDID-{id}"),
+            certificate_id: format!("cert-{id}"),
+            enrollment_id: None,
+            device_name: Some(name.to_owned()),
+            model: Some("iPhone15,2".to_owned()),
+            model_identifier: None,
+            product_name: Some("iPhone".to_owned()),
+            os_version: Some("18.1".to_owned()),
+            build_version: None,
+            serial_number: Some(format!("SER-{id}")),
+            now: Timestamp::now(),
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn list_devices_paginates_and_filters_across_platforms() {
+    let (state, tenant) = setup().await;
+    let android1 = enroll_android_device(&state, &tenant).await;
+    let android2 = enroll_android_device(&state, &tenant).await;
+    let apple_before = create_apple_device(&state, &tenant, "aaa-device", "Before").await;
+    let apple_between = create_apple_device(&state, &tenant, "mmm-device", "Middle").await;
+    let apple_after = create_apple_device(&state, &tenant, "zzz-device", "After").await;
+    state
+        .depot
+        .apple_device_set_state(
+            &tenant,
+            &apple_after,
+            mttx_depot::AppleDeviceState::Unenrolled,
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&state, &owner, "devices:read").await;
+    let router = mttx_api_backend::router(Arc::clone(&state));
+
+    let mut expected = vec![
+        apple_before.clone(),
+        apple_between.clone(),
+        apple_after.clone(),
+        android1,
+        android2,
+    ];
+    expected.sort();
+    let mut got = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let path = match &cursor {
+            Some(cursor) => format!("/tenants/{tenant}/devices?limit=1&cursor={cursor}"),
+            None => format!("/tenants/{tenant}/devices?limit=1"),
+        };
+        let (status, body) = admin_call(&router, Method::GET, &path, &token, None).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let page: mttx_api::DeviceList = serde_json::from_slice(&body).unwrap();
+        got.extend(page.items.into_iter().map(|device| device.id));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(got, expected);
+
+    // Apple reports enrolling and unenrolled; Android has neither of those
+    // states and Apple has no unenroll-unconfirmed state.
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("/tenants/{tenant}/devices?state=enrolling"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page: mttx_api::DeviceList = serde_json::from_slice(&body).unwrap();
+    let mut ids: Vec<_> = page.items.into_iter().map(|device| device.id).collect();
+    ids.sort();
+    let mut enrolling = vec![apple_before, apple_between];
+    enrolling.sort();
+    assert_eq!(ids, enrolling);
+
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("/tenants/{tenant}/devices?state=unenroll_unconfirmed"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page: mttx_api::DeviceList = serde_json::from_slice(&body).unwrap();
+    assert!(page.items.is_empty());
+}

@@ -926,21 +926,9 @@ pub struct DeviceSummary {
     pub actions: Vec<DeviceAction>,
     /// The most recent error the device reported.
     pub last_error: Option<String>,
-    /// Apple device name.
+    /// Display name. Absent when the device has not reported a name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Apple device UDID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub udid: Option<String>,
-    /// Apple device serial number.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serial_number: Option<String>,
-    /// Apple device model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Apple push notification topic.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push_topic: Option<String>,
 }
 
 /// The certificate a device uses to authenticate.
@@ -980,21 +968,28 @@ pub struct DeviceDetail {
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceFactsReport {
-    /// The operating system family, such as `ios` or `macos`.
+    /// The device name, when reported.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The operating system family, such as `android`, `ios` or `macos`.
     #[serde(default)]
     pub os: Option<String>,
-    /// The Android version, such as `15`.
+    /// The operating system version, such as `15` or `18.1`.
+    #[serde(default)]
     pub os_version: Option<String>,
     /// The Android API level.
+    #[serde(default)]
     pub sdk_int: Option<u32>,
     /// The management mode the device reported.
+    #[serde(default)]
     pub management_mode: Option<String>,
     /// Management features the device supports.
+    #[serde(default)]
     pub capabilities: Vec<String>,
-    /// Apple device model.
+    /// Device model.
     #[serde(default)]
     pub model: Option<String>,
-    /// Apple device serial number.
+    /// Device serial number.
     #[serde(default)]
     pub serial_number: Option<String>,
     /// Apple device UDID.

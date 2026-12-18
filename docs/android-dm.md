@@ -89,7 +89,7 @@ server also serves the discovery document for publicly trusted TLS setups.
 
 ## Admin API and CLI
 
-- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable summaries, including each device's actions.
+- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable device summaries across Android and Apple, including each device's actions.
 - `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and actions.
 - `POST /api/v1/tenants/{tenant}/devices/{device}/actions` — queue an action (`{"type": "unenroll"}` or `{"type": "wipe"}`; `wipe` also factory resets where supported).
 - `DELETE /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — cancel an action before delivery (`409` once delivered).

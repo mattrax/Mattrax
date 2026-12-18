@@ -58,14 +58,14 @@ fn state_to_wire(state: DeviceState) -> DeviceStatus {
     }
 }
 
-fn state_from_wire(state: DeviceStatus) -> DeviceState {
+fn state_from_wire(state: DeviceStatus) -> Option<DeviceState> {
     match state {
-        DeviceStatus::Enrolling => DeviceState::Enrolled,
-        DeviceStatus::Enrolled => DeviceState::Enrolled,
-        DeviceStatus::Unenrolling => DeviceState::Unenrolling,
-        DeviceStatus::Unenrolled => DeviceState::Unenrolled,
-        DeviceStatus::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
-        DeviceStatus::Revoked => DeviceState::Revoked,
+        DeviceStatus::Enrolling => None,
+        DeviceStatus::Enrolled => Some(DeviceState::Enrolled),
+        DeviceStatus::Unenrolling => Some(DeviceState::Unenrolling),
+        DeviceStatus::Unenrolled => Some(DeviceState::Unenrolled),
+        DeviceStatus::UnenrollUnconfirmed => Some(DeviceState::UnenrollUnconfirmed),
+        DeviceStatus::Revoked => Some(DeviceState::Revoked),
     }
 }
 
@@ -187,10 +187,6 @@ fn summary(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>
         actions: android_actions(device),
         last_error: device.last_error.clone(),
         name: None,
-        udid: None,
-        serial_number: None,
-        model: None,
-        push_topic: None,
     }
 }
 
@@ -200,6 +196,7 @@ fn detail(
     certificate: Option<mttx_depot::IssuedCertificateRecord>,
 ) -> DeviceDetail {
     let facts = DeviceFactsReport {
+        name: None,
         os: Some("android".to_owned()),
         os_version: device.facts.os_version.clone(),
         sdk_int: device.facts.sdk_int,
@@ -282,9 +279,8 @@ fn apple_state_from_wire(state: DeviceStatus) -> Option<AppleDeviceState> {
         DeviceStatus::Enrolling => Some(AppleDeviceState::Enrolling),
         DeviceStatus::Enrolled => Some(AppleDeviceState::Enrolled),
         DeviceStatus::Unenrolling => Some(AppleDeviceState::Unenrolling),
-        DeviceStatus::Unenrolled | DeviceStatus::UnenrollUnconfirmed => {
-            Some(AppleDeviceState::Unenrolled)
-        }
+        DeviceStatus::Unenrolled => Some(AppleDeviceState::Unenrolled),
+        DeviceStatus::UnenrollUnconfirmed => None,
         DeviceStatus::Revoked => Some(AppleDeviceState::Revoked),
     }
 }
@@ -303,10 +299,6 @@ fn apple_summary(device: &AppleDeviceRecord, commands: &[AppleCommandRecord]) ->
         actions: apple_actions(device, commands),
         last_error: None,
         name: device.device_name.clone(),
-        udid: Some(device.udid.clone()),
-        serial_number: device.serial_number.clone(),
-        model: device.model.clone(),
-        push_topic: device.topic.clone(),
     }
 }
 
@@ -375,69 +367,79 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                     })?),
                     None => None,
                 };
-            if query.platform == Some(mttx_api::DevicePlatform::Apple) {
-                let filter = AppleDeviceFilter {
-                    state: query.state.and_then(apple_state_from_wire),
+            let include_android = query.platform != Some(mttx_api::DevicePlatform::Apple);
+            let include_apple =
+                query.platform != Some(mttx_api::DevicePlatform::Android) && query.mode.is_none();
+            let android_state = query.state.and_then(state_from_wire);
+            let android_matches_state = query.state.is_none() || android_state.is_some();
+            let apple_state = query.state.and_then(apple_state_from_wire);
+            let apple_matches_state = query.state.is_none() || apple_state.is_some();
+            let page_limit = limit.saturating_add(1);
+
+            let android_page = if include_android && android_matches_state {
+                let filter = DeviceFilter {
+                    mode: query.mode.map(mode_from_wire),
+                    state: android_state,
                     search: query.search.clone(),
-                    limit,
+                    limit: page_limit,
+                    cursor: cursor.clone(),
+                };
+                Some(
+                    state
+                        .depot
+                        .device_list(&tenant, filter)
+                        .await
+                        .map_err(internal)?,
+                )
+            } else {
+                None
+            };
+            let apple_page = if include_apple && apple_matches_state {
+                let filter = AppleDeviceFilter {
+                    state: apple_state,
+                    search: query.search.clone(),
+                    limit: page_limit,
                     cursor: query.cursor.clone(),
                 };
-                let page = state
-                    .depot
-                    .apple_device_list(&tenant, filter)
-                    .await
-                    .map_err(internal)?;
-                let mut items = Vec::with_capacity(page.items.len());
+                Some(
+                    state
+                        .depot
+                        .apple_device_list(&tenant, filter)
+                        .await
+                        .map_err(internal)?,
+                )
+            } else {
+                None
+            };
+
+            let mut items: Vec<DeviceSummary> = Vec::new();
+            if let Some(page) = &android_page {
+                let desired = desired_manifest_token(&state, &tenant).await?;
+                items.extend(
+                    page.items
+                        .iter()
+                        .map(|device| summary(device, desired.as_ref())),
+                );
+            }
+            if let Some(page) = &apple_page {
                 for device in &page.items {
                     items.push(apple_summary_with_commands(&state, &tenant, device).await?);
                 }
-                return Ok(Responses::new(DeviceList {
-                    items,
-                    next_cursor: page.next_cursor,
-                }));
             }
-            let filter = DeviceFilter {
-                mode: query.mode.map(mode_from_wire),
-                state: query.state.map(state_from_wire),
-                search: query.search.clone(),
-                limit,
-                cursor: cursor.clone(),
+            items.sort_by(|a, b| a.id.cmp(&b.id));
+            let has_more = items.len() > limit as usize
+                || android_page
+                    .as_ref()
+                    .is_some_and(|page| page.next_cursor.is_some())
+                || apple_page
+                    .as_ref()
+                    .is_some_and(|page| page.next_cursor.is_some());
+            items.truncate(limit as usize);
+            let next_cursor = if has_more {
+                items.last().map(|device| device.id.clone())
+            } else {
+                None
             };
-            let page = state
-                .depot
-                .device_list(&tenant, filter)
-                .await
-                .map_err(internal)?;
-            let desired = desired_manifest_token(&state, &tenant).await?;
-            let mut items: Vec<DeviceSummary> = page
-                .items
-                .iter()
-                .map(|device| summary(device, desired.as_ref()))
-                .collect();
-            let mut next_cursor = page.next_cursor.map(|id| id.to_string());
-            if query.platform.is_none() {
-                let apple_filter = AppleDeviceFilter {
-                    state: query.state.and_then(apple_state_from_wire),
-                    search: query.search.clone(),
-                    limit,
-                    cursor: query.cursor.clone(),
-                };
-                let apple_page = state
-                    .depot
-                    .apple_device_list(&tenant, apple_filter)
-                    .await
-                    .map_err(internal)?;
-                for device in &apple_page.items {
-                    items.push(apple_summary_with_commands(&state, &tenant, device).await?);
-                }
-                items.sort_by(|a, b| a.id.cmp(&b.id));
-                if items.len() > limit as usize {
-                    items.truncate(limit as usize);
-                    next_cursor = items.last().map(|device| device.id.clone());
-                } else if apple_page.next_cursor.is_some() && next_cursor.is_none() {
-                    next_cursor = items.last().map(|device| device.id.clone());
-                }
-            }
             Ok(Responses::new(DeviceList { items, next_cursor }))
         }
     })
