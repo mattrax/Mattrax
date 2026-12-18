@@ -1,0 +1,377 @@
+//! Secret versioning, soft deletion and how deployments reference secrets.
+
+#![allow(clippy::unwrap_used)]
+
+use mttx_api_backend::deployment_secrets::load_secret_map;
+use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef};
+use mttx_testkit::{StatusCode, TestServer, TestTenant, config_json, secret_ref};
+use serde_json::{Value, json};
+
+fn secret_path(tenant: &TestTenant, name: &str) -> String {
+    format!("/api/v1/tenants/{}/secrets/{name}", tenant.id)
+}
+
+fn name(value: &str) -> SecretName {
+    SecretName::parse(value).unwrap()
+}
+
+async fn list_secrets(
+    server: &TestServer,
+    tenant: &TestTenant,
+    include_deleted: bool,
+) -> Vec<SecretInfo> {
+    let list = server
+        .get(format!(
+            "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+            tenant.id
+        ))
+        .bearer(&tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    serde_json::from_value(list["items"].clone()).unwrap()
+}
+
+async fn delete_secret(
+    server: &TestServer,
+    tenant: &TestTenant,
+    name: &str,
+) -> mttx_testkit::TestResponse {
+    server
+        .delete(secret_path(tenant, name))
+        .bearer(&tenant.token)
+        .send()
+        .await
+}
+
+/// A configuration that references `reference` as the tenant domain.
+fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
+    let mut config = config_json(tenant);
+    config["tenant"]["domain"] = reference;
+    config
+}
+
+#[tokio::test]
+async fn each_put_appends_the_next_version() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+
+    let versions: Vec<u32> = [
+        server.put_secret(&tenant, "db", "one").await,
+        server.put_secret(&tenant, "db", "two").await,
+        server.put_secret(&tenant, "db", "two").await,
+    ]
+    .iter()
+    .map(|info| info.version)
+    .collect();
+    assert_eq!(versions, [1, 2, 3]);
+
+    let secrets = list_secrets(&server, &tenant, false).await;
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].name, name("db"));
+    assert_eq!(secrets[0].latest_version, 3);
+    assert!(secrets[0].updated_at >= secrets[0].created_at);
+    assert_eq!(secrets[0].deleted_at, None);
+}
+
+#[tokio::test]
+async fn list_never_returns_secret_values() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "db", "very-secret-value").await;
+
+    for include_deleted in [false, true] {
+        let body = server
+            .get(format!(
+                "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+                tenant.id
+            ))
+            .bearer(&tenant.token)
+            .send()
+            .await
+            .assert_status(StatusCode::OK)
+            .text();
+        assert!(!body.contains("very-secret-value"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn secret_values_are_limited_to_64_kib_of_text_without_nul() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+
+    let largest = "a".repeat(64 * 1024);
+    server.put_secret(&tenant, "large", &largest).await;
+    for value in ["a".repeat(64 * 1024 + 1), "before\0after".to_owned()] {
+        server
+            .put(secret_path(&tenant, "rejected"))
+            .bearer(&tenant.token)
+            .json(&json!({ "value": value }))
+            .send()
+            .await
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secret");
+    }
+    assert_eq!(list_secrets(&server, &tenant, true).await.len(), 1);
+}
+
+#[tokio::test]
+async fn secret_names_must_be_lowercase_slugs() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+
+    for valid in ["a", "0db", "wifi_password-2", &"a".repeat(63)] {
+        server.put_secret(&tenant, valid, "x").await;
+    }
+    for invalid in [
+        "Upper",
+        "-leading",
+        "_leading",
+        "has.dot",
+        "%2E%2E",
+        &"a".repeat(64),
+    ] {
+        let response = server
+            .put(secret_path(&tenant, invalid))
+            .bearer(&tenant.token)
+            .json(&json!({ "value": "x" }))
+            .send()
+            .await;
+        assert!(
+            response.status.is_client_error(),
+            "PUT secret '{invalid}' returned {}: {}",
+            response.status,
+            response.text()
+        );
+    }
+    assert_eq!(list_secrets(&server, &tenant, true).await.len(), 4);
+}
+
+#[tokio::test]
+async fn secrets_with_the_same_name_are_separate_per_tenant() {
+    let server = TestServer::new().await;
+    let acme = server.tenant_named("Acme").await;
+    let globex = server.tenant_named("Globex").await;
+
+    server.put_secret(&acme, "db", "acme-1").await;
+    server.put_secret(&acme, "db", "acme-2").await;
+    assert_eq!(
+        server.put_secret(&globex, "db", "globex-1").await.version,
+        1
+    );
+
+    delete_secret(&server, &globex, "db")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let acme_secrets = list_secrets(&server, &acme, false).await;
+    assert_eq!(acme_secrets.len(), 1);
+    assert_eq!(acme_secrets[0].latest_version, 2);
+
+    // Globex cannot reference Acme's secret.
+    server
+        .post(format!("/api/v1/tenants/{}/deployments", globex.id))
+        .bearer(&globex.token)
+        .json(&json!({ "config": config_with_secret(&globex, secret_ref(&name("db"), 2)) }))
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets");
+}
+
+#[tokio::test]
+async fn deleted_secret_is_hidden_unless_requested() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "db", "one").await;
+    server.put_secret(&tenant, "db", "two").await;
+    // Only versions a deployment references outlive the deletion.
+    server
+        .create_deployment(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("db"), 2)),
+        )
+        .await;
+
+    delete_secret(&server, &tenant, "db")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    assert!(list_secrets(&server, &tenant, false).await.is_empty());
+    let deleted = list_secrets(&server, &tenant, true).await;
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].latest_version, 2);
+    assert!(deleted[0].deleted_at.is_some());
+
+    delete_secret(&server, &tenant, "db")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "secret-not-found");
+    delete_secret(&server, &tenant, "never-existed")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "secret-not-found");
+}
+
+#[tokio::test]
+async fn deployments_must_reference_the_latest_live_version() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "domain", "old.example").await;
+    let latest = server.put_secret(&tenant, "domain", "acme.example").await;
+
+    for stale in [1, 3] {
+        let problem = server
+            .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
+            .bearer(&tenant.token)
+            .json(
+                &json!({ "config": config_with_secret(&tenant, secret_ref(&latest.name, stale)) }),
+            )
+            .send()
+            .await
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
+            .json_value();
+        assert_eq!(problem["issues"][0]["code"], "stale-secret");
+        assert_eq!(problem["issues"][0]["pointer"], "/tenant/domain");
+    }
+
+    let deployment = server
+        .create_deployment(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&latest.name, 2)),
+        )
+        .await;
+    let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
+    assert_eq!(detail.secrets, [latest.reference()]);
+}
+
+#[tokio::test]
+async fn secret_version_zero_is_invalid() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "domain", "acme.example").await;
+
+    let problem = server
+        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .bearer(&tenant.token)
+        .json(&json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 0)) }))
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
+        .json_value();
+    assert_eq!(problem["issues"][0]["pointer"], "/tenant/domain/version");
+}
+
+#[tokio::test]
+async fn deleted_secret_cannot_be_referenced_by_new_deployments() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let secret = server.put_secret(&tenant, "domain", "acme.example").await;
+    delete_secret(&server, &tenant, "domain")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    let problem = server
+        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .bearer(&tenant.token)
+        .json(&json!({ "config": config_with_secret(&tenant, secret_ref(&secret.name, 1)) }))
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
+        .json_value();
+    assert_eq!(problem["issues"][0]["code"], "missing-secret");
+}
+
+#[tokio::test]
+async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let used = server.put_secret(&tenant, "domain", "acme.example").await;
+    let deployment = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&used.name, 1)),
+        )
+        .await;
+
+    delete_secret(&server, &tenant, "domain")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
+    assert_eq!(detail.secrets, [used.reference()]);
+    let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+        .await
+        .unwrap();
+    assert_eq!(
+        values
+            .get(&SecretRef {
+                name: name("domain"),
+                version: 1
+            })
+            .map(String::as_str),
+        Some("acme.example")
+    );
+
+    // The kept version still counts, so the secret's next version is 2.
+    assert_eq!(
+        server
+            .put_secret(&tenant, "domain", "new.example")
+            .await
+            .version,
+        2
+    );
+    let live = list_secrets(&server, &tenant, false).await;
+    assert_eq!(live[0].latest_version, 2);
+    assert_eq!(live[0].deleted_at, None);
+}
+
+#[tokio::test]
+async fn deployment_secrets_decrypt_to_the_referenced_version() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "domain", "first.example").await;
+    let first = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("domain"), 1)),
+        )
+        .await;
+    server.put_secret(&tenant, "domain", "second.example").await;
+    let second = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("domain"), 2)),
+        )
+        .await;
+
+    for (deployment, version, value) in [(first, 1, "first.example"), (second, 2, "second.example")]
+    {
+        let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+            .await
+            .unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!(
+            values
+                .get(&SecretRef {
+                    name: name("domain"),
+                    version
+                })
+                .map(String::as_str),
+            Some(value)
+        );
+    }
+}
+
+async fn get_deployment(
+    server: &TestServer,
+    tenant: &TestTenant,
+    version: u32,
+) -> DeploymentDetail {
+    server
+        .get(format!(
+            "/api/v1/tenants/{}/deployments/{version}",
+            tenant.id
+        ))
+        .bearer(&tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
+}
