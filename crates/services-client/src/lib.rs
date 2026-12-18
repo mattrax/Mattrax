@@ -217,3 +217,164 @@ async fn decode_json<T: DeserializeOwned>(response: reqwest::Response) -> Result
 fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn endpoint(base: &str, segments: &[&str]) -> String {
+        ServicesClient::new(base)
+            .endpoint(segments)
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn endpoint_appends_to_the_base_path() {
+        for base in [
+            "https://svc.example",
+            "https://svc.example/",
+            " https://svc.example// ",
+        ] {
+            assert_eq!(
+                endpoint(base, &["v1", "apns", "links"]),
+                "https://svc.example/v1/apns/links",
+                "{base:?}"
+            );
+        }
+        assert_eq!(
+            endpoint("https://svc.example/prefix/", &["health"]),
+            "https://svc.example/prefix/health"
+        );
+        assert_eq!(
+            endpoint("https://svc.example/prefix?x=1#frag", &["health"]),
+            "https://svc.example/prefix/health"
+        );
+    }
+
+    #[test]
+    fn link_id_cannot_escape_its_path_segment() {
+        assert_eq!(
+            endpoint(
+                "https://svc.example",
+                &["v1", "apns", "links", "a/b?c#d", "approve"]
+            ),
+            "https://svc.example/v1/apns/links/a%2Fb%3Fc%23d/approve"
+        );
+    }
+
+    #[test]
+    fn invalid_base_url_is_reported() {
+        let client = ServicesClient::new("not a url");
+        assert!(matches!(client.endpoint(&["health"]), Err(Error::Url(_))));
+        let client = ServicesClient::new("mailto:x@example.com");
+        assert!(matches!(client.endpoint(&["health"]), Err(Error::Url(_))));
+    }
+
+    #[test]
+    fn api_error_uses_the_service_error_body_when_present() {
+        let error = api_error(429, br#"{"code":"rate_limited","message":"Slow down."}"#);
+        assert!(matches!(
+            error,
+            Error::Api { status: 429, ref code, ref message }
+                if code == "rate_limited" && message == "Slow down."
+        ));
+    }
+
+    #[test]
+    fn api_error_falls_back_to_a_truncated_body() {
+        let body = "é".repeat(300);
+        let Error::Api {
+            status,
+            code,
+            message,
+        } = api_error(502, body.as_bytes())
+        else {
+            panic!("expected api error");
+        };
+        assert_eq!((status, code.as_str()), (502, "http_error"));
+        assert_eq!(message.chars().count(), 200);
+    }
+
+    /// Serve one HTTP response and return the raw request head it received.
+    async fn serve_once(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (base, handle)
+    }
+
+    fn request_line(request: &str) -> &str {
+        request.lines().next().unwrap()
+    }
+
+    #[tokio::test]
+    async fn get_link_encodes_the_poll_token_and_link_id() {
+        let (base, server) =
+            serve_once("403 Forbidden", r#"{"code":"forbidden","message":"No."}"#).await;
+        let client = ServicesClient::new(base);
+        let err = client.get_link("a/b", "tok&en=+/").await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 403, ref code, .. } if code == "forbidden"));
+
+        let request = server.await.unwrap();
+        assert_eq!(
+            request_line(&request),
+            "GET /v1/apns/links/a%2Fb?poll_token=tok%26en%3D%2B%2F HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn success_with_an_unexpected_body_is_a_decode_error() {
+        let (base, server) = serve_once("200 OK", r#"{"unexpected":true}"#).await;
+        let client = ServicesClient::new(base);
+        let err = client
+            .approve(
+                "link",
+                &ApproveRequest {
+                    session_token: "token".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Decode(_)), "{err}");
+        assert_eq!(
+            request_line(&server.await.unwrap()),
+            "POST /v1/apns/links/link/approve HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_non_success_statuses() {
+        let (base, _server) = serve_once(
+            "503 Service Unavailable",
+            r#"{"code":"unhealthy","message":"Vendor identity is missing."}"#,
+        )
+        .await;
+        let err = ServicesClient::new(base).health().await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 503, ref code, .. } if code == "unhealthy"));
+    }
+}
