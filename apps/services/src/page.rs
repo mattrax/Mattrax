@@ -1,10 +1,14 @@
-use services_backend::{LINK_STATE_DENIED, LINK_STATE_EXPIRED, LinkRecord, LINK_STATE_PENDING};
+use services_backend::{LINK_STATE_DENIED, LINK_STATE_EXPIRED, LINK_STATE_PENDING, LinkRecord};
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
-            '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"), '\'' => out.push_str("&#39;"), _ => out.push(ch),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
         }
     }
     out
@@ -31,14 +35,21 @@ button {{ margin-top: 1rem; padding: 0.65rem 1rem; border: 0; border-radius: 8px
     )
 }
 pub fn render_message(title: &str, message: &str) -> String {
-    let body = format!("<main><h1>{}</h1><p class=\"lead\">{}</p></main>", escape_html(title), escape_html(message));
+    let body = format!(
+        "<main><h1>{}</h1><p class=\"lead\">{}</p></main>",
+        escape_html(title),
+        escape_html(message)
+    );
     page_shell(&escape_html(title), &body)
 }
 pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
     let title = "Mattrax Apple Push certificate request";
     let (link_id, tenant, origin, fingerprint, site_key) = (
-        escape_html(&link.id), escape_html(&link.tenant_name), escape_html(&link.server_origin),
-        escape_html(&link.csr_sha256), escape_html(turnstile_site_key),
+        escape_html(&link.id),
+        escape_html(&link.tenant_name),
+        escape_html(&link.server_origin),
+        escape_html(&link.csr_sha256),
+        escape_html(turnstile_site_key),
     );
     let state_section = match link.state.as_str() {
         LINK_STATE_PENDING => {
@@ -117,8 +128,14 @@ pub fn render_link_page(link: &LinkRecord, turnstile_site_key: &str) -> String {
     }});\n\
   }}\n\
 }})();\n</script>\n",
-        link_id = link_id, site_key = site_key, state = escape_html(&link.state), title = escape_html(title),
-        tenant = tenant, origin = origin, fingerprint = fingerprint, state_section = state_section,
+        link_id = link_id,
+        site_key = site_key,
+        state = escape_html(&link.state),
+        title = escape_html(title),
+        tenant = tenant,
+        origin = origin,
+        fingerprint = fingerprint,
+        state_section = state_section,
     );
     page_shell(&escape_html(title), &body)
 }

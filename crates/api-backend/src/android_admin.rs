@@ -6,13 +6,17 @@ use android_dm_declarations::DeclarationState as EngineDeclarationState;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, DiscoveryDocument};
 use mttx_api::{
-    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState, DeviceAction,
-    DeviceActionKind, DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList, DeviceMode, DevicePlatform,
-    DeviceStatus, DeviceSummary, Devices, DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICES,
-}; use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceActionCancelOutcome, DeviceActionCreateOutcome,
-    DeviceActionRecord, DeviceDeleteOutcome, DeviceFilter, DevicePlatform as DepotDevicePlatform, DeviceRecord,
-    DeviceState, NewAppleCommand, NewDeviceAction, };
+    CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState,
+    DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList,
+    DeviceMode, DevicePlatform, DeviceStatus, DeviceSummary, Devices, DevicesManage, DevicesRead,
+    GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICES,
+};
+use mttx_depot::{
+    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceActionCancelOutcome,
+    DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome, DeviceFilter,
+    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState, NewAppleCommand,
+    NewDeviceAction,
+};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -21,36 +25,49 @@ use crate::android_deploy::{DiscoveryError, build_discovery_document};
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantScopeLayer, internal, problem};
 use crate::device_actions::{
-    AppleCommandKind, action_parameters, android_capabilities, android_status, apple_capabilities, apple_status,
-    available_actions, pin_purpose, record_to_api, unsupported_message,
-}; use crate::http_util::{no_content, with_state};
+    AppleCommandKind, action_parameters, android_capabilities, android_status, apple_capabilities,
+    apple_status, available_actions, pin_purpose, record_to_api, unsupported_message,
+};
+use crate::http_util::{no_content, with_state};
 use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
     Group::<Devices>::new()
-        .annotate(OpenAPI::Description("View managed devices and create, inspect or cancel their actions."))
+        .annotate(OpenAPI::Description(
+            "View managed devices and create, inspect or cancel their actions.",
+        ))
         .with(list_devices(Arc::clone(&state)))
         .with(get_device(Arc::clone(&state)))
         .with(delete_device(Arc::clone(&state)))
         .with(create_action(Arc::clone(&state)))
         .with(get_action(Arc::clone(&state)))
-        .with(cancel_action(state)) }
+        .with(cancel_action(state))
+}
 
-pub fn mode_to_wire(mode: ManagementMode) -> DeviceMode { match mode {
+pub fn mode_to_wire(mode: ManagementMode) -> DeviceMode {
+    match mode {
         ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
-        ManagementMode::WorkProfile => DeviceMode::WorkProfile, } }
+        ManagementMode::WorkProfile => DeviceMode::WorkProfile,
+    }
+}
 
-fn mode_from_wire(mode: DeviceMode) -> ManagementMode { match mode {
+fn mode_from_wire(mode: DeviceMode) -> ManagementMode {
+    match mode {
         DeviceMode::DeviceOwner => ManagementMode::DeviceOwner,
-        DeviceMode::WorkProfile => ManagementMode::WorkProfile, } }
+        DeviceMode::WorkProfile => ManagementMode::WorkProfile,
+    }
+}
 
 fn state_from_wire(state: DeviceStatus) -> Option<DeviceState> {
-    match state { DeviceStatus::Enrolling => None,
+    match state {
+        DeviceStatus::Enrolling => None,
         DeviceStatus::Enrolled => Some(DeviceState::Enrolled),
         DeviceStatus::Unenrolling => Some(DeviceState::Unenrolling),
         DeviceStatus::Unenrolled => Some(DeviceState::Unenrolled),
         DeviceStatus::UnenrollUnconfirmed => Some(DeviceState::UnenrollUnconfirmed),
-        DeviceStatus::Revoked => Some(DeviceState::Revoked), } }
+        DeviceStatus::Revoked => Some(DeviceState::Revoked),
+    }
+}
 
 fn apple_state_from_wire(state: DeviceStatus) -> Option<AppleDeviceState> {
     match state {
@@ -59,375 +76,849 @@ fn apple_state_from_wire(state: DeviceStatus) -> Option<AppleDeviceState> {
         DeviceStatus::Unenrolling => Some(AppleDeviceState::Unenrolling),
         DeviceStatus::Unenrolled => Some(AppleDeviceState::Unenrolled),
         DeviceStatus::UnenrollUnconfirmed => None,
-        DeviceStatus::Revoked => Some(AppleDeviceState::Revoked), } }
+        DeviceStatus::Revoked => Some(AppleDeviceState::Revoked),
+    }
+}
 
 fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
-    device.statuses.iter().map(|status| {
-        let (state, error) = match &status.state {
-            EngineDeclarationState::Inactive => (DeclarationState::Inactive, None),
-            EngineDeclarationState::Active => (DeclarationState::Active, None),
-            EngineDeclarationState::Applied => (DeclarationState::Applied, None),
-            EngineDeclarationState::Failed { code } => (DeclarationState::Failed, Some(code.clone())),
-            EngineDeclarationState::Unsupported { reason } => (DeclarationState::Unsupported, Some(reason.clone())),
-            EngineDeclarationState::Released => (DeclarationState::Released, None),
-        };
-        DeclarationReport { id: status.id.to_string(), token: status.token.as_hex().to_owned(), state, error }
-    }).collect() }
+    device
+        .statuses
+        .iter()
+        .map(|status| {
+            let (state, error) = match &status.state {
+                EngineDeclarationState::Inactive => (DeclarationState::Inactive, None),
+                EngineDeclarationState::Active => (DeclarationState::Active, None),
+                EngineDeclarationState::Applied => (DeclarationState::Applied, None),
+                EngineDeclarationState::Failed { code } => {
+                    (DeclarationState::Failed, Some(code.clone()))
+                }
+                EngineDeclarationState::Unsupported { reason } => {
+                    (DeclarationState::Unsupported, Some(reason.clone()))
+                }
+                EngineDeclarationState::Released => (DeclarationState::Released, None),
+            };
+            DeclarationReport {
+                id: status.id.to_string(),
+                token: status.token.as_hex().to_owned(),
+                state,
+                error,
+            }
+        })
+        .collect()
+}
 
 async fn load_actions<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId, device_id: &str,
+    state: &ApiState,
+    tenant: &TenantId,
+    device_id: &str,
 ) -> Result<Vec<DeviceAction>, Errors<L>> {
-    let records = state.depot.device_action_list(tenant, device_id).await.map_err(internal)?;
-    records.iter().map(|record| record_to_api(record, None).map_err(internal)).collect()
+    let records = state
+        .depot
+        .device_action_list(tenant, device_id)
+        .await
+        .map_err(internal)?;
+    records
+        .iter()
+        .map(|record| record_to_api(record, None).map_err(internal))
+        .collect()
 }
 
 fn converged(device: &DeviceRecord, desired_manifest: Option<&Sha256>) -> bool {
     let manifest_ok = match (desired_manifest, device.manifest_token.as_ref()) {
         (Some(desired), Some(reported)) => desired == reported,
-        (None, _) => true, (Some(_), None) => false, };
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
     let statuses_ok = device.statuses.iter().all(|status| {
-        !matches!(status.state, EngineDeclarationState::Failed { .. } | EngineDeclarationState::Unsupported { .. })
-    }); manifest_ok && statuses_ok }
+        !matches!(
+            status.state,
+            EngineDeclarationState::Failed { .. } | EngineDeclarationState::Unsupported { .. }
+        )
+    });
+    manifest_ok && statuses_ok
+}
 
-fn summary(device: &DeviceRecord, desired_manifest: Option<&Sha256>, actions: Vec<DeviceAction>) -> DeviceSummary {
+fn summary(
+    device: &DeviceRecord,
+    desired_manifest: Option<&Sha256>,
+    actions: Vec<DeviceAction>,
+) -> DeviceSummary {
     DeviceSummary {
-        id: device.id.to_string(), platform: DevicePlatform::Android, mode: Some(mode_to_wire(device.mode)),
-        state: android_status(device.state), enrolled_at: device.enrolled_at,
-        last_check_in_at: device.last_check_in_at, manifest_token: device.manifest_token.clone(),
-        desired_manifest_token: desired_manifest.cloned(), converged: converged(device, desired_manifest), actions,
-        last_error: device.last_error.clone(), name: None, } }
+        id: device.id.to_string(),
+        platform: DevicePlatform::Android,
+        mode: Some(mode_to_wire(device.mode)),
+        state: android_status(device.state),
+        enrolled_at: device.enrolled_at,
+        last_check_in_at: device.last_check_in_at,
+        manifest_token: device.manifest_token.clone(),
+        desired_manifest_token: desired_manifest.cloned(),
+        converged: converged(device, desired_manifest),
+        actions,
+        last_error: device.last_error.clone(),
+        name: None,
+    }
+}
 
-fn detail( device: &DeviceRecord, desired_manifest: Option<&Sha256>,
-    certificate: Option<mttx_depot::IssuedCertificateRecord>, actions: Vec<DeviceAction>,
-) -> DeviceDetail { let facts = DeviceFactsReport {
-        name: None, os: Some("android".to_owned()), os_version: device.facts.os_version.clone(),
+fn detail(
+    device: &DeviceRecord,
+    desired_manifest: Option<&Sha256>,
+    certificate: Option<mttx_depot::IssuedCertificateRecord>,
+    actions: Vec<DeviceAction>,
+) -> DeviceDetail {
+    let facts = DeviceFactsReport {
+        name: None,
+        os: Some("android".to_owned()),
+        os_version: device.facts.os_version.clone(),
         sdk_int: device.facts.sdk_int,
-        management_mode: device.facts.management_mode.map(|mode| mode.as_str().to_owned()),
-        capabilities: device.facts.capabilities.iter().cloned().collect(), model: None, serial_number: None,
-        udid: None, supervised: None, };
+        management_mode: device
+            .facts
+            .management_mode
+            .map(|mode| mode.as_str().to_owned()),
+        capabilities: device.facts.capabilities.iter().cloned().collect(),
+        model: None,
+        serial_number: None,
+        udid: None,
+        supervised: None,
+    };
     let certificate = certificate.map(|cert| mttx_api::DeviceCertificateInfo {
-        certificate_id: cert.id.to_string(), serial: cert.serial, issued_at: cert.issued_at,
-        expires_at: cert.expires_at, revoked_at: cert.revoked_at, retired_at: cert.retired_at,
-        pending_certificate_id: device.pending_certificate_id.as_ref().map(ToString::to_string),
-    }); DeviceDetail {
-        summary: summary(device, desired_manifest, actions), facts, declarations: declaration_reports(device),
-        certificate, approved_by: device.approved_by.clone(),
+        certificate_id: cert.id.to_string(),
+        serial: cert.serial,
+        issued_at: cert.issued_at,
+        expires_at: cert.expires_at,
+        revoked_at: cert.revoked_at,
+        retired_at: cert.retired_at,
+        pending_certificate_id: device
+            .pending_certificate_id
+            .as_ref()
+            .map(ToString::to_string),
+    });
+    DeviceDetail {
+        summary: summary(device, desired_manifest, actions),
+        facts,
+        declarations: declaration_reports(device),
+        certificate,
+        approved_by: device.approved_by.clone(),
         available_actions: available_actions(&android_capabilities(device)),
-    } }
+    }
+}
 
 async fn desired_manifest_token<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId,
+    state: &ApiState,
+    tenant: &TenantId,
 ) -> Result<Option<Sha256>, Errors<L>> {
     let Some(record) = state.depot.tenant_get(tenant).await.map_err(internal)? else {
-        return Ok(None); };
+        return Ok(None);
+    };
     let Some(version) = record.active_deployment else {
-        return Ok(None); };
-    state.depot.deployment_manifest_get(tenant, version).await.map_err(internal)
+        return Ok(None);
+    };
+    state
+        .depot
+        .deployment_manifest_get(tenant, version)
+        .await
+        .map_err(internal)
 }
 
 async fn load_detail<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId, device: &DeviceRecord,
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &DeviceRecord,
 ) -> Result<DeviceDetail, Errors<L>> {
     let desired = desired_manifest_token(state, tenant).await?;
     let certificate = match &device.current_certificate_id {
-        Some(id) => state.depot.certificate_get(tenant, id).await.map_err(internal)?,
-        None => None, };
+        Some(id) => state
+            .depot
+            .certificate_get(tenant, id)
+            .await
+            .map_err(internal)?,
+        None => None,
+    };
     let actions = load_actions(state, tenant, device.id.as_str()).await?;
-    Ok(detail(device, desired.as_ref(), certificate, actions)) }
+    Ok(detail(device, desired.as_ref(), certificate, actions))
+}
 
 fn apple_summary(device: &AppleDeviceRecord, actions: Vec<DeviceAction>) -> DeviceSummary {
     DeviceSummary {
-        id: device.id.clone(), platform: DevicePlatform::Apple, mode: None, state: apple_status(device.state),
+        id: device.id.clone(),
+        platform: DevicePlatform::Apple,
+        mode: None,
+        state: apple_status(device.state),
         enrolled_at: device.enrolled_at.unwrap_or(device.created_at),
-        last_check_in_at: device.last_check_in_at, manifest_token: device.manifest_token.clone(),
-        desired_manifest_token: None, converged: device.manifest_token.is_some(), actions, last_error: None,
-        name: device.device_name.clone(), } }
+        last_check_in_at: device.last_check_in_at,
+        manifest_token: device.manifest_token.clone(),
+        desired_manifest_token: None,
+        converged: device.manifest_token.is_some(),
+        actions,
+        last_error: None,
+        name: device.device_name.clone(),
+    }
+}
 
 async fn apple_summary_with_actions<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId, device: &AppleDeviceRecord,
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
 ) -> Result<DeviceSummary, Errors<L>> {
     let actions = load_actions(state, tenant, &device.id).await?;
-    Ok(apple_summary(device, actions)) }
+    Ok(apple_summary(device, actions))
+}
 
 async fn load_apple_detail<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId, device: &AppleDeviceRecord,
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
 ) -> Result<DeviceDetail, Errors<L>> {
     let actions = load_actions(state, tenant, &device.id).await?;
     let summary = apple_summary(device, actions);
     let certificate = match &device.certificate_id {
-        Some(id) => state.depot.apple_certificate_get(tenant, id).await.map_err(internal)?
+        Some(id) => state
+            .depot
+            .apple_certificate_get(tenant, id)
+            .await
+            .map_err(internal)?
             .map(|cert| mttx_api::DeviceCertificateInfo {
-                certificate_id: cert.id, serial: cert.serial, issued_at: cert.issued_at, expires_at: cert.expires_at,
-                revoked_at: cert.revoked_at, retired_at: None, pending_certificate_id: None,
-            }), None => None, }; Ok(DeviceDetail {
-        summary, facts: crate::apple_deploy::device_facts_report(device), declarations: Vec::new(), certificate,
-        approved_by: None, available_actions: available_actions(&apple_capabilities(device)),
-    }) }
+                certificate_id: cert.id,
+                serial: cert.serial,
+                issued_at: cert.issued_at,
+                expires_at: cert.expires_at,
+                revoked_at: cert.revoked_at,
+                retired_at: None,
+                pending_certificate_id: None,
+            }),
+        None => None,
+    };
+    Ok(DeviceDetail {
+        summary,
+        facts: crate::apple_deploy::device_facts_report(device),
+        declarations: Vec::new(),
+        certificate,
+        approved_by: None,
+        available_actions: available_actions(&apple_capabilities(device)),
+    })
+}
 
 fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesRead>::new(&state);
-    LIST_DEVICES.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone(); let query = req.query;
-        let limit = query.limit.unwrap_or(20).clamp(1, 100);
-        let cursor = query.cursor.clone().map(|cursor| cursor.parse::<DeviceId>().map_err(|error| {
-            problem(StatusCode::BAD_REQUEST, "invalid-cursor", error)
-        })).transpose()?;
-        let android_state = query.state.and_then(state_from_wire);
-        let apple_state = query.state.and_then(apple_state_from_wire);
-        let page_limit = limit.saturating_add(1);
-        let android_page = if query.platform != Some(DevicePlatform::Apple)
-            && (query.state.is_none() || android_state.is_some()) {
-            let filter = DeviceFilter {
-                mode: query.mode.map(mode_from_wire), state: android_state, search: query.search.clone(),
-                limit: page_limit, cursor, };
-            Some(state.depot.device_list(&tenant, filter).await.map_err(internal)?)
-        } else { None };
-        let apple_page = if query.platform != Some(DevicePlatform::Android) && query.mode.is_none()
-            && (query.state.is_none() || apple_state.is_some()) {
-            let filter = AppleDeviceFilter {
-                state: apple_state, search: query.search.clone(), limit: page_limit, cursor: query.cursor.clone(),
+    LIST_DEVICES.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            let query = req.query;
+            let limit = query.limit.unwrap_or(20).clamp(1, 100);
+            let cursor = query
+                .cursor
+                .clone()
+                .map(|cursor| {
+                    cursor
+                        .parse::<DeviceId>()
+                        .map_err(|error| problem(StatusCode::BAD_REQUEST, "invalid-cursor", error))
+                })
+                .transpose()?;
+            let android_state = query.state.and_then(state_from_wire);
+            let apple_state = query.state.and_then(apple_state_from_wire);
+            let page_limit = limit.saturating_add(1);
+            let android_page = if query.platform != Some(DevicePlatform::Apple)
+                && (query.state.is_none() || android_state.is_some())
+            {
+                let filter = DeviceFilter {
+                    mode: query.mode.map(mode_from_wire),
+                    state: android_state,
+                    search: query.search.clone(),
+                    limit: page_limit,
+                    cursor,
+                };
+                Some(
+                    state
+                        .depot
+                        .device_list(&tenant, filter)
+                        .await
+                        .map_err(internal)?,
+                )
+            } else {
+                None
             };
-            Some(state.depot.apple_device_list(&tenant, filter).await.map_err(internal)?)
-        } else { None };
-        let mut items: Vec<DeviceSummary> = Vec::new();
-        if let Some(page) = &android_page {
-            let desired = desired_manifest_token(&state, &tenant).await?;
-            for device in &page.items {
-                let actions = load_actions(&state, &tenant, device.id.as_str()).await?;
-                items.push(summary(device, desired.as_ref(), actions));
-            } } if let Some(page) = &apple_page {
-            for device in &page.items {
-                items.push(apple_summary_with_actions(&state, &tenant, device).await?);
-            } } items.sort_by(|a, b| a.id.cmp(&b.id));
-        let has_more = items.len() > limit as usize
-            || android_page.as_ref().is_some_and(|page| page.next_cursor.is_some())
-            || apple_page.as_ref().is_some_and(|page| page.next_cursor.is_some());
-        items.truncate(limit as usize);
-        let next_cursor = has_more.then(|| items.last().map(|device| device.id.clone())).flatten();
-        Ok(Responses::new(DeviceList { items, next_cursor })) })) }
+            let apple_page = if query.platform != Some(DevicePlatform::Android)
+                && query.mode.is_none()
+                && (query.state.is_none() || apple_state.is_some())
+            {
+                let filter = AppleDeviceFilter {
+                    state: apple_state,
+                    search: query.search.clone(),
+                    limit: page_limit,
+                    cursor: query.cursor.clone(),
+                };
+                Some(
+                    state
+                        .depot
+                        .apple_device_list(&tenant, filter)
+                        .await
+                        .map_err(internal)?,
+                )
+            } else {
+                None
+            };
+            let mut items: Vec<DeviceSummary> = Vec::new();
+            if let Some(page) = &android_page {
+                let desired = desired_manifest_token(&state, &tenant).await?;
+                for device in &page.items {
+                    let actions = load_actions(&state, &tenant, device.id.as_str()).await?;
+                    items.push(summary(device, desired.as_ref(), actions));
+                }
+            }
+            if let Some(page) = &apple_page {
+                for device in &page.items {
+                    items.push(apple_summary_with_actions(&state, &tenant, device).await?);
+                }
+            }
+            items.sort_by(|a, b| a.id.cmp(&b.id));
+            let has_more = items.len() > limit as usize
+                || android_page
+                    .as_ref()
+                    .is_some_and(|page| page.next_cursor.is_some())
+                || apple_page
+                    .as_ref()
+                    .is_some_and(|page| page.next_cursor.is_some());
+            items.truncate(limit as usize);
+            let next_cursor = has_more
+                .then(|| items.last().map(|device| device.id.clone()))
+                .flatten();
+            Ok(Responses::new(DeviceList { items, next_cursor }))
+        }),
+    )
+}
 
 fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesRead>::new(&state);
-    GET_DEVICE.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone();
-        if let Some(device) = state.depot.device_get(&tenant, &DeviceId::new(&req.path.device)).await
-            .map_err(internal)? {
-            return Ok(Responses::new(load_detail(&state, &tenant, &device).await?));
-        }
-        let Some(apple) = state.depot.apple_device_get(&tenant, req.path.device.as_str()).await.map_err(internal)?
-        else {
-            return Err(problem(StatusCode::NOT_FOUND, "device-not-found", "device not found"));
-        };
-        Ok(Responses::new(load_apple_detail(&state, &tenant, &apple).await?))
-    })) }
+    GET_DEVICE.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            if let Some(device) = state
+                .depot
+                .device_get(&tenant, &DeviceId::new(&req.path.device))
+                .await
+                .map_err(internal)?
+            {
+                return Ok(Responses::new(load_detail(&state, &tenant, &device).await?));
+            }
+            let Some(apple) = state
+                .depot
+                .apple_device_get(&tenant, req.path.device.as_str())
+                .await
+                .map_err(internal)?
+            else {
+                return Err(problem(
+                    StatusCode::NOT_FOUND,
+                    "device-not-found",
+                    "device not found",
+                ));
+            };
+            Ok(Responses::new(
+                load_apple_detail(&state, &tenant, &apple).await?,
+            ))
+        }),
+    )
+}
 
 fn device_not_found<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(StatusCode::NOT_FOUND, "device-not-found", "device not found")
+    problem(
+        StatusCode::NOT_FOUND,
+        "device-not-found",
+        "device not found",
+    )
 }
 
 fn action_not_found<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(StatusCode::NOT_FOUND, "action-not-found", "device action not found")
+    problem(
+        StatusCode::NOT_FOUND,
+        "action-not-found",
+        "device action not found",
+    )
 }
 
 async fn device_exists<L: ruse::ResponseSet>(
-    state: &ApiState, tenant: &TenantId, device_id: &str,
+    state: &ApiState,
+    tenant: &TenantId,
+    device_id: &str,
 ) -> Result<bool, Errors<L>> {
-    if state.depot.device_get(tenant, &DeviceId::new(device_id)).await.map_err(internal)?.is_some() {
-        return Ok(true); }
-    Ok(state.depot.apple_device_get(tenant, device_id).await.map_err(internal)?.is_some())
+    if state
+        .depot
+        .device_get(tenant, &DeviceId::new(device_id))
+        .await
+        .map_err(internal)?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(state
+        .depot
+        .apple_device_get(tenant, device_id)
+        .await
+        .map_err(internal)?
+        .is_some())
 }
 
 fn action_pending<L: ruse::ResponseSet>(record: &DeviceActionRecord) -> Errors<L> {
-    problem(StatusCode::CONFLICT, "action-pending",
-        format!("an '{}' action is already pending for the device (action {})", record.action_type, record.id))
+    problem(
+        StatusCode::CONFLICT,
+        "action-pending",
+        format!(
+            "an '{}' action is already pending for the device (action {})",
+            record.action_type, record.id
+        ),
+    )
 }
 
 fn ensure_no_pending<L: ruse::ResponseSet>(
-    records: &[DeviceActionRecord], kind: DeviceActionKind,
+    records: &[DeviceActionRecord],
+    kind: DeviceActionKind,
 ) -> Result<(), Errors<L>> {
     if let Some(pending) = records.iter().find(|record| {
-        record.action_type == kind.as_str() && record.completed_at.is_none()
-            && record.cancelled_at.is_none() && record.failed_at.is_none()
-    }) { return Err(action_pending(pending)); } Ok(()) }
+        record.action_type == kind.as_str()
+            && record.completed_at.is_none()
+            && record.cancelled_at.is_none()
+            && record.failed_at.is_none()
+    }) {
+        return Err(action_pending(pending));
+    }
+    Ok(())
+}
 
 async fn create_android_action(
-    state: &ApiState, tenant: &TenantId, device_id: String, device: &DeviceRecord, action_type: &DeviceActionType,
-    kind: DeviceActionKind, parameters: String, actor: mttx_domain::Actor, now: Timestamp,
+    state: &ApiState,
+    tenant: &TenantId,
+    device_id: String,
+    device: &DeviceRecord,
+    action_type: &DeviceActionType,
+    kind: DeviceActionKind,
+    parameters: String,
+    actor: mttx_domain::Actor,
+    now: Timestamp,
 ) -> Result<DeviceAction, Errors<()>> {
-    let existing = state.depot.device_action_list(tenant, &device_id).await.map_err(internal)?;
+    let existing = state
+        .depot
+        .device_action_list(tenant, &device_id)
+        .await
+        .map_err(internal)?;
     ensure_no_pending(&existing, kind)?;
     let caps = android_capabilities(device);
     if !available_actions(&caps).contains(&kind) {
-        return Err(problem(StatusCode::CONFLICT, "action-unsupported", unsupported_message(&caps, kind)));
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "action-unsupported",
+            unsupported_message(&caps, kind),
+        ));
     }
-    if matches!(action_type, DeviceActionType::Lock { message: Some(_), .. } | DeviceActionType::Lock { phone_number: Some(_), .. }) {
-        return Err(problem(StatusCode::CONFLICT, "action-unsupported",
-            "Android devices do not support lock message or phone number"));
-    } let outcome = state.depot.device_action_create(NewDeviceAction {
-        id: format!("act_{}", ulid::Ulid::generate()), tenant_id: tenant.clone(), device_id,
-        platform: DepotDevicePlatform::Android, action_type: kind.as_str().to_owned(), parameters,
-        encrypted_secret: None, requested_at: now, requested_by: actor,
-    }).await.map_err(internal)?; match outcome {
-        DeviceActionCreateOutcome::Created(record) => record_to_api(&record, None).map_err(internal),
+    if matches!(
+        action_type,
+        DeviceActionType::Lock {
+            message: Some(_),
+            ..
+        } | DeviceActionType::Lock {
+            phone_number: Some(_),
+            ..
+        }
+    ) {
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "action-unsupported",
+            "Android devices do not support lock message or phone number",
+        ));
+    }
+    let outcome = state
+        .depot
+        .device_action_create(NewDeviceAction {
+            id: format!("act_{}", ulid::Ulid::generate()),
+            tenant_id: tenant.clone(),
+            device_id,
+            platform: DepotDevicePlatform::Android,
+            action_type: kind.as_str().to_owned(),
+            parameters,
+            encrypted_secret: None,
+            requested_at: now,
+            requested_by: actor,
+        })
+        .await
+        .map_err(internal)?;
+    match outcome {
+        DeviceActionCreateOutcome::Created(record) => {
+            record_to_api(&record, None).map_err(internal)
+        }
         DeviceActionCreateOutcome::AlreadyPending(record) => Err(action_pending(&record)),
         DeviceActionCreateOutcome::DeviceNotFound => Err(device_not_found()),
-    } }
+    }
+}
 
 async fn create_apple_action(
-    state: &Arc<ApiState>, tenant: &TenantId, apple: AppleDeviceRecord, kind: DeviceActionKind, parameters: String,
-    actor: mttx_domain::Actor, now: Timestamp,
+    state: &Arc<ApiState>,
+    tenant: &TenantId,
+    apple: AppleDeviceRecord,
+    kind: DeviceActionKind,
+    parameters: String,
+    actor: mttx_domain::Actor,
+    now: Timestamp,
 ) -> Result<DeviceAction, Errors<()>> {
-    let existing = state.depot.device_action_list(tenant, &apple.id).await.map_err(internal)?;
+    let existing = state
+        .depot
+        .device_action_list(tenant, &apple.id)
+        .await
+        .map_err(internal)?;
     ensure_no_pending(&existing, kind)?;
     let mut refresh_queued = false;
     if apple.state == AppleDeviceState::Enrolled && apple.supervised.is_none() {
-        refresh_queued = ensure_device_information_queued(state, tenant, &apple.id, now).await.map_err(internal)?;
-    } let caps = apple_capabilities(&apple);
-    if !available_actions(&caps).contains(&kind) { if refresh_queued {
-            spawn_push(state, tenant, apple.clone(), None); }
-        return Err(problem(StatusCode::CONFLICT, "action-unsupported", unsupported_message(&caps, kind)));
+        refresh_queued = ensure_device_information_queued(state, tenant, &apple.id, now)
+            .await
+            .map_err(internal)?;
+    }
+    let caps = apple_capabilities(&apple);
+    if !available_actions(&caps).contains(&kind) {
+        if refresh_queued {
+            spawn_push(state, tenant, apple.clone(), None);
+        }
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "action-unsupported",
+            unsupported_message(&caps, kind),
+        ));
     }
     let needs_pin = matches!(kind, DeviceActionKind::Lock | DeviceActionKind::Wipe)
         && caps.os == Some(apple_dm_policy::Os::Macos);
     let pin = needs_pin.then(crate::crypto::generate_login_code);
     let action_id = format!("act_{}", ulid::Ulid::generate());
     let encrypted_secret = match &pin {
-        Some(pin) => Some(state.crypto.encrypt_bytes(&pin_purpose(&action_id), pin.as_bytes()).map_err(internal)?),
-        None => None, };
-    let outcome = state.depot.device_action_create(NewDeviceAction {
-        id: action_id.clone(), tenant_id: tenant.clone(), device_id: apple.id.clone(),
-        platform: DepotDevicePlatform::Apple, action_type: kind.as_str().to_owned(),
-        parameters: parameters.clone(), encrypted_secret, requested_at: now, requested_by: actor,
-    }).await.map_err(internal)?; let record = match outcome {
+        Some(pin) => Some(
+            state
+                .crypto
+                .encrypt_bytes(&pin_purpose(&action_id), pin.as_bytes())
+                .map_err(internal)?,
+        ),
+        None => None,
+    };
+    let outcome = state
+        .depot
+        .device_action_create(NewDeviceAction {
+            id: action_id.clone(),
+            tenant_id: tenant.clone(),
+            device_id: apple.id.clone(),
+            platform: DepotDevicePlatform::Apple,
+            action_type: kind.as_str().to_owned(),
+            parameters: parameters.clone(),
+            encrypted_secret,
+            requested_at: now,
+            requested_by: actor,
+        })
+        .await
+        .map_err(internal)?;
+    let record = match outcome {
         DeviceActionCreateOutcome::Created(record) => record,
         DeviceActionCreateOutcome::AlreadyPending(record) => return Err(action_pending(&record)),
         DeviceActionCreateOutcome::DeviceNotFound => return Err(device_not_found()),
     };
     if let Some(command_kind) = AppleCommandKind::from_action_kind(kind) {
-        state.depot.apple_command_queue(NewAppleCommand {
-            id: action_id, tenant_id: tenant.clone(), device_id: apple.id.clone(), user_id: None,
-            command_type: command_kind.as_str().to_owned(), payload: parameters, created_at: now,
-        }).await.map_err(internal)?; }
+        state
+            .depot
+            .apple_command_queue(NewAppleCommand {
+                id: action_id,
+                tenant_id: tenant.clone(),
+                device_id: apple.id.clone(),
+                user_id: None,
+                command_type: command_kind.as_str().to_owned(),
+                payload: parameters,
+                created_at: now,
+            })
+            .await
+            .map_err(internal)?;
+    }
     if kind == DeviceActionKind::Sync {
-        ensure_device_information_queued(state, tenant, &apple.id, now).await.map_err(internal)?;
-    } let mut updated = apple.clone();
-    if kind == DeviceActionKind::Unenroll && matches!(apple.state, AppleDeviceState::Enrolling | AppleDeviceState::Enrolled)
-        && let Some(changed) = state.depot.apple_device_set_state(tenant, &apple.id, AppleDeviceState::Unenrolling, now)
-            .await.map_err(internal)? { updated = changed; }
-    spawn_push(state, tenant, updated, (kind == DeviceActionKind::Sync).then(|| record.id.clone()));
-    record_to_api(&record, pin).map_err(internal) }
+        ensure_device_information_queued(state, tenant, &apple.id, now)
+            .await
+            .map_err(internal)?;
+    }
+    let mut updated = apple.clone();
+    if kind == DeviceActionKind::Unenroll
+        && matches!(
+            apple.state,
+            AppleDeviceState::Enrolling | AppleDeviceState::Enrolled
+        )
+        && let Some(changed) = state
+            .depot
+            .apple_device_set_state(tenant, &apple.id, AppleDeviceState::Unenrolling, now)
+            .await
+            .map_err(internal)?
+    {
+        updated = changed;
+    }
+    spawn_push(
+        state,
+        tenant,
+        updated,
+        (kind == DeviceActionKind::Sync).then(|| record.id.clone()),
+    );
+    record_to_api(&record, pin).map_err(internal)
+}
 
-fn spawn_push(state: &Arc<ApiState>, tenant: &TenantId, device: AppleDeviceRecord, sync_action: Option<String>) {
+fn spawn_push(
+    state: &Arc<ApiState>,
+    tenant: &TenantId,
+    device: AppleDeviceRecord,
+    sync_action: Option<String>,
+) {
     let push_state = Arc::clone(state);
-    let push_tenant = tenant.clone(); tokio::spawn(async move {
+    let push_tenant = tenant.clone();
+    tokio::spawn(async move {
         match sync_action {
-            Some(action_id) => crate::apple_push::push_sync(&push_state, &push_tenant, &device, &action_id).await,
-            None => { let _ = crate::apple_push::push_device(&push_state, &push_tenant, &device).await; }
-        } }); }
+            Some(action_id) => {
+                crate::apple_push::push_sync(&push_state, &push_tenant, &device, &action_id).await
+            }
+            None => {
+                let _ = crate::apple_push::push_device(&push_state, &push_tenant, &device).await;
+            }
+        }
+    });
+}
 
 fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    CREATE_DEVICE_ACTION.handle_with((layer,), with_state!(state, |state, req| {
-        let caller: &mttx_api::TenantCaller<DevicesManage> = req.provided.get();
-        let actor = caller.actor();
-        let tenant = req.path.tenant.clone();
-        let device_id = req.path.device.clone();
-        let action_type = req.payload; let kind = action_type.kind();
-        let now = Timestamp::now();
-        let parameters = action_parameters(&action_type);
-        let action = if let Some(device) = state.depot.device_get(&tenant, &DeviceId::new(&device_id)).await
-            .map_err(internal)? {
-            create_android_action(&state, &tenant, device_id, &device, &action_type, kind, parameters, actor, now).await?
-        } else {
-            let Some(apple) = state.depot.apple_device_get(&tenant, &device_id).await.map_err(internal)? else {
-                return Err(device_not_found()); };
-            create_apple_action(&state, &tenant, apple, kind, parameters, actor, now).await?
-        }; Ok(Responses::new(action)) })) }
+    CREATE_DEVICE_ACTION.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let caller: &mttx_api::TenantCaller<DevicesManage> = req.provided.get();
+            let actor = caller.actor();
+            let tenant = req.path.tenant.clone();
+            let device_id = req.path.device.clone();
+            let action_type = req.payload;
+            let kind = action_type.kind();
+            let now = Timestamp::now();
+            let parameters = action_parameters(&action_type);
+            let action = if let Some(device) = state
+                .depot
+                .device_get(&tenant, &DeviceId::new(&device_id))
+                .await
+                .map_err(internal)?
+            {
+                create_android_action(
+                    &state,
+                    &tenant,
+                    device_id,
+                    &device,
+                    &action_type,
+                    kind,
+                    parameters,
+                    actor,
+                    now,
+                )
+                .await?
+            } else {
+                let Some(apple) = state
+                    .depot
+                    .apple_device_get(&tenant, &device_id)
+                    .await
+                    .map_err(internal)?
+                else {
+                    return Err(device_not_found());
+                };
+                create_apple_action(&state, &tenant, apple, kind, parameters, actor, now).await?
+            };
+            Ok(Responses::new(action))
+        }),
+    )
+}
 
 fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    GET_DEVICE_ACTION.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone();
-        let device_id = req.path.device.clone();
-        if !device_exists(&state, &tenant, &device_id).await? {
-            return Err(device_not_found()); }
-        let Some(record) = state.depot.device_action_get(&tenant, &device_id, &req.path.action).await
-            .map_err(internal)? else { return Err(action_not_found());
-        }; let pin = match &record.encrypted_secret {
-            Some(secret) => Some(String::from_utf8(
-                state.crypto.decrypt_bytes(&pin_purpose(&record.id), secret).map_err(internal)?).map_err(internal)?),
-            None => None, };
-        Ok(Responses::new(record_to_api(&record, pin).map_err(internal)?))
-    })) }
+    GET_DEVICE_ACTION.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            let device_id = req.path.device.clone();
+            if !device_exists(&state, &tenant, &device_id).await? {
+                return Err(device_not_found());
+            }
+            let Some(record) = state
+                .depot
+                .device_action_get(&tenant, &device_id, &req.path.action)
+                .await
+                .map_err(internal)?
+            else {
+                return Err(action_not_found());
+            };
+            let pin = match &record.encrypted_secret {
+                Some(secret) => Some(
+                    String::from_utf8(
+                        state
+                            .crypto
+                            .decrypt_bytes(&pin_purpose(&record.id), secret)
+                            .map_err(internal)?,
+                    )
+                    .map_err(internal)?,
+                ),
+                None => None,
+            };
+            Ok(Responses::new(
+                record_to_api(&record, pin).map_err(internal)?,
+            ))
+        }),
+    )
+}
 
 fn action_already_delivered<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(StatusCode::CONFLICT, "action-already-delivered", "the action has already been delivered to the device")
+    problem(
+        StatusCode::CONFLICT,
+        "action-already-delivered",
+        "the action has already been delivered to the device",
+    )
 }
 
 fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    CANCEL_DEVICE_ACTION.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone();
-        let device_id = req.path.device.clone();
-        let action_id = req.path.action.clone();
-        let now = Timestamp::now();
-        if !device_exists(&state, &tenant, &device_id).await? {
-            return Err(device_not_found()); }
-        let Some(record) = state.depot.device_action_get(&tenant, &device_id, &action_id).await
-            .map_err(internal)? else { return Err(action_not_found());
-        };
-        if record.delivered_at.is_some() || record.acknowledged_at.is_some() || record.completed_at.is_some() {
-            return Err(action_already_delivered()); }
-        if record.failed_at.is_some() {
-            return Err(problem(StatusCode::CONFLICT, "action-not-cancellable", "the action has already failed"));
-        } if record.cancelled_at.is_some() {
-            return Err(problem(StatusCode::CONFLICT, "action-not-cancellable", "the action has already been cancelled"));
-        }
-        match state.depot.device_action_cancel(&tenant, &device_id, &action_id, now).await.map_err(internal)? {
-            DeviceActionCancelOutcome::Cancelled(record) => {
-                if record.platform == DepotDevicePlatform::Apple
-                    && matches!(crate::device_actions::parse_action_kind(&record.action_type),
-                        Some(DeviceActionKind::Unenroll | DeviceActionKind::Wipe))
-                    && let Some(apple) = state.depot.apple_device_get(&tenant, &device_id).await.map_err(internal)?
-                    && apple.state == AppleDeviceState::Unenrolling {
-                    let next = crate::device_actions::apple_reenroll_state(apple.enrolled_at);
-                    let _ = state.depot.apple_device_set_state(&tenant, &apple.id, next, now).await;
-                }
-                Ok(Responses::new(record_to_api(&record, None).map_err(internal)?))
+    CANCEL_DEVICE_ACTION.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            let device_id = req.path.device.clone();
+            let action_id = req.path.action.clone();
+            let now = Timestamp::now();
+            if !device_exists(&state, &tenant, &device_id).await? {
+                return Err(device_not_found());
             }
-            DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
-            DeviceActionCancelOutcome::InvalidState(record) => {
-                if record.delivered_at.is_some() || record.acknowledged_at.is_some() || record.completed_at.is_some() {
-                    Err(action_already_delivered()) } else {
-                    Err(problem(StatusCode::CONFLICT, "action-not-cancellable", "the action cannot be cancelled"))
-                } } } })) }
+            let Some(record) = state
+                .depot
+                .device_action_get(&tenant, &device_id, &action_id)
+                .await
+                .map_err(internal)?
+            else {
+                return Err(action_not_found());
+            };
+            if record.delivered_at.is_some()
+                || record.acknowledged_at.is_some()
+                || record.completed_at.is_some()
+            {
+                return Err(action_already_delivered());
+            }
+            if record.failed_at.is_some() {
+                return Err(problem(
+                    StatusCode::CONFLICT,
+                    "action-not-cancellable",
+                    "the action has already failed",
+                ));
+            }
+            if record.cancelled_at.is_some() {
+                return Err(problem(
+                    StatusCode::CONFLICT,
+                    "action-not-cancellable",
+                    "the action has already been cancelled",
+                ));
+            }
+            match state
+                .depot
+                .device_action_cancel(&tenant, &device_id, &action_id, now)
+                .await
+                .map_err(internal)?
+            {
+                DeviceActionCancelOutcome::Cancelled(record) => {
+                    if record.platform == DepotDevicePlatform::Apple
+                        && matches!(
+                            crate::device_actions::parse_action_kind(&record.action_type),
+                            Some(DeviceActionKind::Unenroll | DeviceActionKind::Wipe)
+                        )
+                        && let Some(apple) = state
+                            .depot
+                            .apple_device_get(&tenant, &device_id)
+                            .await
+                            .map_err(internal)?
+                        && apple.state == AppleDeviceState::Unenrolling
+                    {
+                        let next = crate::device_actions::apple_reenroll_state(apple.enrolled_at);
+                        let _ = state
+                            .depot
+                            .apple_device_set_state(&tenant, &apple.id, next, now)
+                            .await;
+                    }
+                    Ok(Responses::new(
+                        record_to_api(&record, None).map_err(internal)?,
+                    ))
+                }
+                DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
+                DeviceActionCancelOutcome::InvalidState(record) => {
+                    if record.delivered_at.is_some()
+                        || record.acknowledged_at.is_some()
+                        || record.completed_at.is_some()
+                    {
+                        Err(action_already_delivered())
+                    } else {
+                        Err(problem(
+                            StatusCode::CONFLICT,
+                            "action-not-cancellable",
+                            "the action cannot be cancelled",
+                        ))
+                    }
+                }
+            }
+        }),
+    )
+}
 
 fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
     let layer = TenantScopeLayer::<DevicesManage>::new(&state);
-    DELETE_DEVICE.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone();
-        let device_id = req.path.device.clone();
-        let platform = if state.depot.device_get(&tenant, &DeviceId::new(&device_id)).await
-            .map_err(internal)?.is_some() {
-            DepotDevicePlatform::Android
-        } else if state.depot.apple_device_get(&tenant, &device_id).await.map_err(internal)?.is_some() {
-            DepotDevicePlatform::Apple } else {
-            return Err(device_not_found()); };
-        match state.depot.device_delete(&tenant, platform, &device_id).await.map_err(internal)? {
-            DeviceDeleteOutcome::Deleted => Ok(Responses::raw(no_content())),
-            DeviceDeleteOutcome::NotFound => Err(device_not_found()),
-            DeviceDeleteOutcome::StillManaged => Err(problem(StatusCode::CONFLICT, "device-still-managed",
-                "device is still managed; unenroll it before removing it")),
-        } })) }
+    DELETE_DEVICE.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            let device_id = req.path.device.clone();
+            let platform = if state
+                .depot
+                .device_get(&tenant, &DeviceId::new(&device_id))
+                .await
+                .map_err(internal)?
+                .is_some()
+            {
+                DepotDevicePlatform::Android
+            } else if state
+                .depot
+                .apple_device_get(&tenant, &device_id)
+                .await
+                .map_err(internal)?
+                .is_some()
+            {
+                DepotDevicePlatform::Apple
+            } else {
+                return Err(device_not_found());
+            };
+            match state
+                .depot
+                .device_delete(&tenant, platform, &device_id)
+                .await
+                .map_err(internal)?
+            {
+                DeviceDeleteOutcome::Deleted => Ok(Responses::raw(no_content())),
+                DeviceDeleteOutcome::NotFound => Err(device_not_found()),
+                DeviceDeleteOutcome::StillManaged => Err(problem(
+                    StatusCode::CONFLICT,
+                    "device-still-managed",
+                    "device is still managed; unenroll it before removing it",
+                )),
+            }
+        }),
+    )
+}
 
 /// Build the discovery document for a tenant matching the requested domain.
-pub async fn discovery_document_for(state: &ApiState, domain: &str) -> Result<DiscoveryDocument, Errors<()>> {
+pub async fn discovery_document_for(
+    state: &ApiState,
+    domain: &str,
+) -> Result<DiscoveryDocument, Errors<()>> {
     match build_discovery_document(state, domain).await {
         Ok(document) => Ok(document),
-        Err(DiscoveryError::InvalidDomain) => {
-            Err(problem(StatusCode::BAD_REQUEST, "invalid-domain", "domain must be a valid host name"))
-        } Err(DiscoveryError::TenantNotFound) => {
-            Err(problem(StatusCode::NOT_FOUND, "tenant-not-found", "no tenant is configured for this domain"))
-        }
+        Err(DiscoveryError::InvalidDomain) => Err(problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-domain",
+            "domain must be a valid host name",
+        )),
+        Err(DiscoveryError::TenantNotFound) => Err(problem(
+            StatusCode::NOT_FOUND,
+            "tenant-not-found",
+            "no tenant is configured for this domain",
+        )),
         Err(DiscoveryError::Internal(error)) => Err(internal(error)),
-    } }
+    }
+}

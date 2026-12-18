@@ -1,20 +1,34 @@
-use std::ffi::OsStr;
-use lexopt::prelude::*;
 use crate::commands;
 use crate::error::{Error, Usage};
-pub fn run() -> Result<(), Error> { parse(&mut lexopt::Parser::from_env()) }
+use lexopt::prelude::*;
+use std::ffi::OsStr;
+pub fn run() -> Result<(), Error> {
+    parse(&mut lexopt::Parser::from_env())
+}
 fn parse(parser: &mut lexopt::Parser) -> Result<(), Error> {
     match parser.next()? {
-        None | Some(Short('h') | Long("help")) => { commands::print_root_help(); Ok(()) }
-        Some(Short('V') | Long("version")) => { commands::print_version(); Ok(()) }
+        None | Some(Short('h') | Long("help")) => {
+            commands::print_root_help();
+            Ok(())
+        }
+        Some(Short('V') | Long("version")) => {
+            commands::print_version();
+            Ok(())
+        }
         Some(Value(name)) => dispatch(&name, parser),
         Some(arg) => Err(Usage::unexpected(arg).into()),
     }
 }
 fn dispatch(name: &OsStr, parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let Some(name) = name.to_str() else { return Err(Usage::new(format!("unknown command '{}'", name.to_string_lossy())).into()); };
+    let Some(name) = name.to_str() else {
+        return Err(Usage::new(format!("unknown command '{}'", name.to_string_lossy())).into());
+    };
     let Some(command) = commands::find(name) else {
-        return Err(Usage::new(format!("unknown command '{name}'; expected one of: {}", commands::command_names())).into());
+        return Err(Usage::new(format!(
+            "unknown command '{name}'; expected one of: {}",
+            commands::command_names()
+        ))
+        .into());
     };
     commands::run(command, parser)
 }

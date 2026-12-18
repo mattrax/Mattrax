@@ -10,8 +10,14 @@ async fn health_needs_no_token_and_reports_how_tenants_are_created() {
         (Registration::Admin, "admin"),
         (Registration::Open, "open"),
     ] {
-        let server = TestServer::builder().registration(registration).build().await;
-        let health = server.get("/api/v1/health").value_status(StatusCode::OK).await;
+        let server = TestServer::builder()
+            .registration(registration)
+            .build()
+            .await;
+        let health = server
+            .get("/api/v1/health")
+            .value_status(StatusCode::OK)
+            .await;
         assert_eq!(health["registration"], expected);
         assert_eq!(health["storage"], "ok");
         assert_eq!(health["depot"], "ok");

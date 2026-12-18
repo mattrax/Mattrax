@@ -27,7 +27,8 @@ pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
     }
     match state.pki.ensure_server_certificate().await {
         Ok(_) => {
-            if let Some(tls) = tls && let Err(error) = crate::management::reload_tls(state, tls).await
+            if let Some(tls) = tls
+                && let Err(error) = crate::management::reload_tls(state, tls).await
             {
                 eprintln!("android pki: could not reload listener TLS: {error}");
             }
@@ -42,7 +43,10 @@ pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
         Ok(tenants) => {
             for tenant in tenants {
                 if let Err(error) = state.pki.ensure_tenant_issuer(&tenant.id).await {
-                    eprintln!("android pki: could not ensure issuer for {}: {error}", tenant.id);
+                    eprintln!(
+                        "android pki: could not ensure issuer for {}: {error}",
+                        tenant.id
+                    );
                 }
             }
         }
@@ -52,14 +56,22 @@ pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
     // old manifests and finishes unconfirmed unenrolls.
     let now = Timestamp::now();
     let pending_cutoff = now.add_days(-PENDING_CERT_CUTOFF_DAYS);
-    let unenroll_cutoff = now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
-    match state.depot.android_cleanup(now, pending_cutoff, unenroll_cutoff).await
+    let unenroll_cutoff =
+        now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));
+    match state
+        .depot
+        .android_cleanup(now, pending_cutoff, unenroll_cutoff)
+        .await
     {
         Ok(counts) => {
             if counts != mttx_depot::CleanupCounts::default() {
-                eprintln!("android cleanup: {} sessions, {} tokens, {} pending certificates, {} manifests",
-                    counts.enrollment_sessions, counts.enrollment_tokens, counts.pending_certificates, counts.manifests
-);
+                eprintln!(
+                    "android cleanup: {} sessions, {} tokens, {} pending certificates, {} manifests",
+                    counts.enrollment_sessions,
+                    counts.enrollment_tokens,
+                    counts.pending_certificates,
+                    counts.manifests
+                );
             }
         }
         Err(error) => eprintln!("android cleanup failed: {error}"),

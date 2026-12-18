@@ -1,7 +1,7 @@
-use std::ffi::OsStr;
-use lexopt::prelude::*;
 use crate::commands;
 use crate::error::{Error, Usage};
+use lexopt::prelude::*;
+use std::ffi::OsStr;
 pub fn run() -> Result<(), Error> {
     parse(&mut lexopt::Parser::from_env())
 }

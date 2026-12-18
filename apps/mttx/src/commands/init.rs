@@ -1,36 +1,59 @@
-use std::env;
-use std::fs;
-use std::path::Path;
-use lexopt::prelude::*;
-use mttx_api::Registration;
 use super::{Action, Command, action, block_on, command_run, parse};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
+use lexopt::prelude::*;
+use mttx_api::Registration;
 use mttx_client::config::CONFIG_NAMES;
 use mttx_client::{CLOUD_URL, Client, Credentials, auth};
+use std::env;
+use std::fs;
+use std::path::Path;
 pub const COMMAND: Command = command_run("init", "Create a tenant and initial configuration", run);
-pub const ACTION: Action = action("init", "Create a tenant and initial configuration", "mttx init [path]", run_action);
-fn run(parser: &mut lexopt::Parser) -> Result<(), Error> { run_action(parser, &ACTION) }
+pub const ACTION: Action = action(
+    "init",
+    "Create a tenant and initial configuration",
+    "mttx init [path]",
+    run_action,
+);
+fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
+    run_action(parser, &ACTION)
+}
 fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     #[derive(Default)]
-    struct Args { path: Option<String> }
+    struct Args {
+        path: Option<String>,
+    }
     let Some(args) = parse::<Args>(parser, action, |o: &mut Args, arg| match arg {
         Value(value) => {
-            let value = value.into_string().map_err(|value| Usage::new(format!("path is not UTF-8: {}", value.to_string_lossy())))?;
-            if o.path.is_some() { return Err(Usage::new(format!("unexpected argument '{value}'")).into()); }
-            o.path = Some(value); Ok(None)
+            let value = value.into_string().map_err(|value| {
+                Usage::new(format!("path is not UTF-8: {}", value.to_string_lossy()))
+            })?;
+            if o.path.is_some() {
+                return Err(Usage::new(format!("unexpected argument '{value}'")).into());
+            }
+            o.path = Some(value);
+            Ok(None)
         }
         arg => Err(Usage::unexpected(arg).into()),
-    })? else { return Ok(()); };
+    })?
+    else {
+        return Ok(());
+    };
     let directory = args.path.unwrap_or_else(|| ".".to_owned());
     let directory = Path::new(&directory);
-    if directory.exists() && !directory.is_dir() { return Err(format!("'{}' is not a directory", directory.display()).into()); }
+    if directory.exists() && !directory.is_dir() {
+        return Err(format!("'{}' is not a directory", directory.display()).into());
+    }
     if directory.is_dir() {
         for name in CONFIG_NAMES {
             let candidate = directory.join(name);
             if candidate.exists() {
-                return Err(format!("a configuration already exists at '{}'; run `mttx auth login` to use it", candidate.display()).into());
+                return Err(format!(
+                    "a configuration already exists at '{}'; run `mttx auth login` to use it",
+                    candidate.display()
+                )
+                .into());
             }
         }
     }
@@ -38,12 +61,24 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
 }
 async fn init(directory: &Path) -> Result<(), Error> {
     let answer = prompt::ask("Server URL (leave empty for Mattrax Cloud): ")?;
-    let (server, cloud) = if answer.trim().is_empty() { (CLOUD_URL.to_owned(), true) } else { (answer.trim().trim_end_matches('/').to_owned(), false) };
+    let (server, cloud) = if answer.trim().is_empty() {
+        (CLOUD_URL.to_owned(), true)
+    } else {
+        (answer.trim().trim_end_matches('/').to_owned(), false)
+    };
     let mut probe = Client::new(&server)?;
-    let health = probe.health().await.map_err(|error| crate::error::msg(format!("server '{}' is not usable: {error}", server)))?;
-    if let Some(error) = &health.error { return Err(format!("server '{server}' reported unhealthy: {error}").into()); }
+    let health = probe.health().await.map_err(|error| {
+        crate::error::msg(format!("server '{}' is not usable: {error}", server))
+    })?;
+    if let Some(error) = &health.error {
+        return Err(format!("server '{server}' reported unhealthy: {error}").into());
+    }
     if health.registration == Registration::Disabled {
-        return Err(format!("server '{}' does not allow creating tenants (registration is disabled)", server).into());
+        return Err(format!(
+            "server '{}' does not allow creating tenants (registration is disabled)",
+            server
+        )
+        .into());
     }
     let (tenant, owner_email, owner_name) = match health.registration {
         Registration::Admin => {
@@ -56,39 +91,79 @@ async fn init(directory: &Path) -> Result<(), Error> {
                 Some(email) => prompt::ask(&format!("Owner email [{email}]: "))?,
                 None => prompt::ask("Owner email: ")?,
             };
-            let owner_text = if owner_text.is_empty() { suggested.ok_or_else(|| "an owner email is required".to_owned())? } else { owner_text };
-            let owner_email = mttx_domain::Email::parse(&owner_text).map_err(|error| error.to_string())?;
+            let owner_text = if owner_text.is_empty() {
+                suggested.ok_or_else(|| "an owner email is required".to_owned())?
+            } else {
+                owner_text
+            };
+            let owner_email =
+                mttx_domain::Email::parse(&owner_text).map_err(|error| error.to_string())?;
             let name = ask_tenant_name()?;
             let mut client = Client::with_token(&server, admin_token)?;
-            let response = client.create_tenant(name, Some(owner_email.clone())).await?;
-            let grant = response.owner_grant.ok_or_else(|| crate::error::msg("server did not return an owner OAuth grant".to_owned()))?;
-            auth::save_credential(&server, signin::credential_from_grant(owner_email.clone(), grant)?)?;
-            (response.tenant, owner_email, prompt::git_config("user.name"))
+            let response = client
+                .create_tenant(name, Some(owner_email.clone()))
+                .await?;
+            let grant = response.owner_grant.ok_or_else(|| {
+                crate::error::msg("server did not return an owner OAuth grant".to_owned())
+            })?;
+            auth::save_credential(
+                &server,
+                signin::credential_from_grant(owner_email.clone(), grant)?,
+            )?;
+            (
+                response.tenant,
+                owner_email,
+                prompt::git_config("user.name"),
+            )
         }
         Registration::Open => {
             let credentials = Credentials::load().map_err(crate::error::msg)?;
-            let has_stored = credentials.get(&mttx_client::normalise_server(&server)).is_some();
-            let has_env = env::var("MTTX_TOKEN").map(|token| !token.trim().is_empty()).unwrap_or(false);
-            if !has_stored && !has_env { auth::save_credential(&server, signin::sign_in(&server, false).await?)?; }
+            let has_stored = credentials
+                .get(&mttx_client::normalise_server(&server))
+                .is_some();
+            let has_env = env::var("MTTX_TOKEN")
+                .map(|token| !token.trim().is_empty())
+                .unwrap_or(false);
+            if !has_stored && !has_env {
+                auth::save_credential(&server, signin::sign_in(&server, false).await?)?;
+            }
             let mut client = Client::new(&server)?;
             let owner_email = client.get_me().await?.account.email;
             let name = ask_tenant_name()?;
             let response = client.create_tenant(name, None).await?;
-            (response.tenant, owner_email, prompt::git_config("user.name"))
+            (
+                response.tenant,
+                owner_email,
+                prompt::git_config("user.name"),
+            )
         }
         Registration::Disabled => unreachable!(),
     };
-    fs::create_dir_all(directory).map_err(|error| format!("could not create '{}': {error}", directory.display()))?;
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("could not create '{}': {error}", directory.display()))?;
     let config_path = directory.join("mattrax.yaml");
     let mut yaml = format!("tenant:\n  id: {}\n", tenant.id);
-    if !cloud { yaml.push_str(&format!("  server: {}\n", yaml_string(&server))); }
-    yaml.push_str(&format!("  name: {}\naccounts:\n", yaml_string(&tenant.name)));
-    if let Some(owner_name) = &owner_name {
-        yaml.push_str(&format!("  - name: {}\n    email: {}\n", yaml_string(owner_name), yaml_string(owner_email.as_str())));
-    } else {
-        yaml.push_str(&format!("  - email: {}\n", yaml_string(owner_email.as_str())));
+    if !cloud {
+        yaml.push_str(&format!("  server: {}\n", yaml_string(&server)));
     }
-    fs::write(&config_path, yaml).map_err(|error| format!("could not write '{}': {error}", config_path.display()))?;
+    yaml.push_str(&format!(
+        "  name: {}\naccounts:\n",
+        yaml_string(&tenant.name)
+    ));
+    if let Some(owner_name) = &owner_name {
+        yaml.push_str(&format!(
+            "  - name: {}\n    email: {}\n",
+            yaml_string(owner_name),
+            yaml_string(owner_email.as_str())
+        ));
+    } else {
+        yaml.push_str(&format!(
+            "  - email: {}\n",
+            yaml_string(owner_email.as_str())
+        ));
+    }
+    fs::write(&config_path, yaml)
+        .map_err(|error| format!("could not write '{}': {error}", config_path.display()))?;
     println!("Created tenant {}", tenant.id);
     println!("Wrote {}", config_path.display());
     println!("\nNext steps:");
@@ -99,7 +174,9 @@ async fn init(directory: &Path) -> Result<(), Error> {
 fn ask_tenant_name() -> Result<String, Error> {
     loop {
         let name = prompt::ask("Tenant name: ")?;
-        if !name.trim().is_empty() { return Ok(name.trim().to_owned()); }
+        if !name.trim().is_empty() {
+            return Ok(name.trim().to_owned());
+        }
         eprintln!("Tenant name cannot be empty.");
     }
 }

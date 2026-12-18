@@ -7,7 +7,9 @@ use base64::Engine as _;
 use http::{Method, StatusCode};
 use mttx_api::Scope;
 use mttx_api_backend::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
-use mttx_config_schema::{AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, PolicyEntry};
+use mttx_config_schema::{
+    AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, PolicyEntry,
+};
 use mttx_depot::{
     AppleApnsImport, AppleDeviceFilter, AppleDeviceState, NewAppleApnsRequest, NewAppleCommand,
     NewAppleEnrollment, NewDeployment, NewTenant,
@@ -187,7 +189,11 @@ async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
     store_apple_compilation(state, &tenant_id, version, &prepared)
         .await
         .unwrap();
-    state.depot.deployment_approve(&tenant_id, version, true, &actor).await.unwrap();
+    state
+        .depot
+        .deployment_approve(&tenant_id, version, true, &actor)
+        .await
+        .unwrap();
 
     let enrollment_token = format!("aple_test_{}", ulid::Ulid::generate());
     state
@@ -202,15 +208,31 @@ async fn setup_with_services(apns_url: String, services_url: String) -> Setup {
         })
         .await
         .unwrap();
-    Setup { server, tenant, enrollment_token }
+    Setup {
+        server,
+        tenant,
+        enrollment_token,
+    }
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(setup: &Setup, token: &str, path: &str) -> T {
     setup.server.get(path).bearer(token).ok().await.json()
 }
 
-async fn post_json<T: serde::de::DeserializeOwned>(setup: &Setup, token: &str, path: &str, body: serde_json::Value) -> T {
-    setup.server.post(path).bearer(token).json(&body).created().await.json()
+async fn post_json<T: serde::de::DeserializeOwned>(
+    setup: &Setup,
+    token: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> T {
+    setup
+        .server
+        .post(path)
+        .bearer(token)
+        .json(&body)
+        .created()
+        .await
+        .json()
 }
 
 async fn wait_for_action(
@@ -242,7 +264,9 @@ fn checkin_value(entries: Vec<(&str, plist::Value)>) -> plist::Value {
     plist::Value::Dictionary(dict)
 }
 
-fn string(value: &str) -> plist::Value { plist::Value::String(value.to_owned()) }
+fn string(value: &str) -> plist::Value {
+    plist::Value::String(value.to_owned())
+}
 
 async fn signed_mdm(
     setup: &Setup,
@@ -259,7 +283,10 @@ async fn signed_mdm(
         .server
         .request(method, path)
         .header("content-type", content_type)
-        .header("mdm-signature", base64::engine::general_purpose::STANDARD.encode(signature))
+        .header(
+            "mdm-signature",
+            base64::engine::general_purpose::STANDARD.encode(signature),
+        )
         .body(body)
         .send()
         .await
@@ -273,7 +300,16 @@ async fn mdm_plist(
     entries: Vec<(&str, plist::Value)>,
 ) -> TestResponse {
     let body = plist_body(&checkin_value(entries));
-    signed_mdm(setup, Method::POST, "/mdm/apple/mdm", body, cert, key, content_type).await
+    signed_mdm(
+        setup,
+        Method::POST,
+        "/mdm/apple/mdm",
+        body,
+        cert,
+        key,
+        content_type,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -283,13 +319,21 @@ async fn simulated_apple_client_flow() {
     let tenant = setup.tenant.id.clone();
 
     // 1. Enrollment page and signed profile.
-    let page = setup.server.get(format!("/enroll/apple/{}", setup.enrollment_token)).ok().await;
+    let page = setup
+        .server
+        .get(format!("/enroll/apple/{}", setup.enrollment_token))
+        .ok()
+        .await;
     assert!(page.text().contains("Download enrollment profile"));
     let profile = setup
         .server
         .get(format!("/enroll/apple/{}/profile", setup.enrollment_token))
-        .ok().await;
-    assert_eq!(profile.header("content-type"), Some("application/x-apple-aspen-config"));
+        .ok()
+        .await;
+    assert_eq!(
+        profile.header("content-type"),
+        Some("application/x-apple-aspen-config")
+    );
     let parsed_profile = apple_certs::cms_parse_signed_data(&profile.body).expect("parse profile");
     let enrollment_plist = parsed_profile.content.expect("profile content");
     let profile_value: plist::Value = plist::from_bytes(&enrollment_plist).expect("profile plist");
@@ -300,22 +344,50 @@ async fn simulated_apple_client_flow() {
         .expect("payload content");
     let scep_payload = payload_content[0].as_dictionary().unwrap();
     let mdm_payload = payload_content[1].as_dictionary().unwrap();
-    assert_eq!(scep_payload.get("PayloadType").and_then(|v| v.as_string()), Some("com.apple.security.scep"));
-    let challenge = scep_payload.get("Challenge").and_then(|v| v.as_string()).expect("challenge").to_owned();
-    let scep_url = scep_payload.get("URL").and_then(|v| v.as_string()).expect("scep url").to_owned();
-    assert_eq!(mdm_payload.get("Topic").and_then(|v| v.as_string()), Some("com.apple.mgmt.test"));
+    assert_eq!(
+        scep_payload.get("PayloadType").and_then(|v| v.as_string()),
+        Some("com.apple.security.scep")
+    );
+    let challenge = scep_payload
+        .get("Challenge")
+        .and_then(|v| v.as_string())
+        .expect("challenge")
+        .to_owned();
+    let scep_url = scep_payload
+        .get("URL")
+        .and_then(|v| v.as_string())
+        .expect("scep url")
+        .to_owned();
+    assert_eq!(
+        mdm_payload.get("Topic").and_then(|v| v.as_string()),
+        Some("com.apple.mgmt.test")
+    );
     assert_eq!(
         mdm_payload.get("ServerURL").and_then(|v| v.as_string()),
         Some("http://mattrax.test/mdm/apple/mdm")
     );
-    let scep_path = scep_url.strip_prefix("http://mattrax.test").expect("scep path");
+    let scep_path = scep_url
+        .strip_prefix("http://mattrax.test")
+        .expect("scep path");
     let signer = parsed_profile.signer_certificate.expect("signer");
-    let ca_record = setup.server.state.depot.apple_ca_current(&tenant).await.unwrap().expect("tenant ca");
+    let ca_record = setup
+        .server
+        .state
+        .depot
+        .apple_ca_current(&tenant)
+        .await
+        .unwrap()
+        .expect("tenant ca");
     let ca_cert = apple_certs::Certificate::from_pem(&ca_record.cert_pem).unwrap();
     assert!(signer.verify_signed_by(&ca_cert).is_ok());
 
     // 2. SCEP GetCACert + PKIOperation with the one-time challenge.
-    let ca_body = setup.server.get(format!("{scep_path}?operation=GetCACert")).ok().await.body;
+    let ca_body = setup
+        .server
+        .get(format!("{scep_path}?operation=GetCACert"))
+        .ok()
+        .await
+        .body;
     assert_eq!(ca_body.as_ref(), ca_cert.to_der());
 
     let now = Timestamp::now().unix_timestamp();
@@ -327,9 +399,13 @@ async fn simulated_apple_client_flow() {
         Some(&challenge),
     )
     .expect("csr");
-    assert_eq!(scep::csr_challenge_password(&csr).as_deref(), Some(challenge.as_str()));
-    let temp_cert = apple_certs::Certificate::self_signed_ca(&device_key, "scep-device", now - 60, now + 3600)
-        .expect("temp cert");
+    assert_eq!(
+        scep::csr_challenge_password(&csr).as_deref(),
+        Some(challenge.as_str())
+    );
+    let temp_cert =
+        apple_certs::Certificate::self_signed_ca(&device_key, "scep-device", now - 60, now + 3600)
+            .expect("temp cert");
     let encrypted = apple_certs::cms_enveloped_encrypt(&csr, &ca_cert).expect("encrypt csr");
     let nonce = vec![7u8; 16];
     let attributes = vec![
@@ -337,9 +413,14 @@ async fn simulated_apple_client_flow() {
         (scep::OID_SCEP_MESSAGE_TYPE.to_vec(), der_printable("19")),
         (scep::OID_SCEP_SENDER_NONCE.to_vec(), der_octet(&nonce)),
     ];
-    let scep_request =
-        apple_certs::cms_sign_with_attributes(&encrypted, &temp_cert, &device_key, &attributes, true)
-            .expect("sign scep request");
+    let scep_request = apple_certs::cms_sign_with_attributes(
+        &encrypted,
+        &temp_cert,
+        &device_key,
+        &attributes,
+        true,
+    )
+    .expect("sign scep request");
     let scep_operation = |body: Vec<u8>| {
         setup
             .server
@@ -361,7 +442,11 @@ async fn simulated_apple_client_flow() {
     )
     .expect("decrypt response");
     let degenerate = apple_certs::cms_parse_signed_data(&inner).expect("parse degenerate");
-    let issued_cert = degenerate.certificates.first().cloned().expect("issued certificate");
+    let issued_cert = degenerate
+        .certificates
+        .first()
+        .cloned()
+        .expect("issued certificate");
     assert!(issued_cert.verify_signed_by(&ca_cert).is_ok());
     assert!(issued_cert.matches_private_key(&device_key));
 
@@ -401,7 +486,12 @@ async fn simulated_apple_client_flow() {
         .depot
         .apple_device_list(
             &tenant,
-            AppleDeviceFilter { state: None, search: None, limit: 10, cursor: None },
+            AppleDeviceFilter {
+                state: None,
+                search: None,
+                limit: 10,
+                cursor: None,
+            },
         )
         .await
         .unwrap();
@@ -436,9 +526,16 @@ async fn simulated_apple_client_flow() {
         .expect("device");
     assert_eq!(device.state, AppleDeviceState::Enrolled);
     assert_eq!(device.push_magic.as_deref(), Some("magic-1"));
-    let push = mttx_testkit::eventually("push to fake APNs", || async { apns.requests().into_iter().next() }).await;
+    let push = mttx_testkit::eventually("push to fake APNs", || async {
+        apns.requests().into_iter().next()
+    })
+    .await;
     assert_eq!(push.method, Method::POST);
-    assert!(push.path.starts_with("/3/device/01020304"), "unexpected APNs path: {}", push.path);
+    assert!(
+        push.path.starts_with("/3/device/01020304"),
+        "unexpected APNs path: {}",
+        push.path
+    );
     assert!(
         String::from_utf8_lossy(&push.body).contains(r#"{"mdm":"magic-1"}"#),
         "unexpected APNs body: {}",
@@ -458,7 +555,11 @@ async fn simulated_apple_client_flow() {
         entries
     };
     let tokens1: apple_dm_protocol::TokensResponse = mdm_plist(
-        &setup, &issued_cert, &device_key, CHECKIN_TYPE, dm_message("tokens", None),
+        &setup,
+        &issued_cert,
+        &device_key,
+        CHECKIN_TYPE,
+        dm_message("tokens", None),
     )
     .await
     .ok()
@@ -493,20 +594,29 @@ async fn simulated_apple_client_flow() {
         CHECKIN_TYPE,
         dm_message(
             "status",
-            Some(plist::Value::Data(serde_json::to_vec(&status_report).unwrap())),
+            Some(plist::Value::Data(
+                serde_json::to_vec(&status_report).unwrap(),
+            )),
         ),
     )
     .await
     .ok();
 
     let tokens2: apple_dm_protocol::TokensResponse = mdm_plist(
-        &setup, &issued_cert, &device_key, CHECKIN_TYPE, dm_message("tokens", None),
+        &setup,
+        &issued_cert,
+        &device_key,
+        CHECKIN_TYPE,
+        dm_message("tokens", None),
     )
     .await
     .ok()
     .json();
     let token2 = tokens2.sync_tokens.declarations_token;
-    assert_ne!(token1, token2, "manifest token should change when facts change");
+    assert_ne!(
+        token1, token2,
+        "manifest token should change when facts change"
+    );
 
     let items2: apple_dm_protocol::DeclarationItemsResponse = mdm_plist(
         &setup,
@@ -539,12 +649,25 @@ async fn simulated_apple_client_flow() {
     .ok()
     .json();
     assert_eq!(declaration.ty, "com.apple.configuration.legacy");
-    let profile_url = declaration.payload["ProfileURL"].as_str().expect("profile url").to_owned();
-    assert_eq!(declaration.payload["Authentication"]["Type"].as_str(), Some("MDM"));
+    let profile_url = declaration.payload["ProfileURL"]
+        .as_str()
+        .expect("profile url")
+        .to_owned();
+    assert_eq!(
+        declaration.payload["Authentication"]["Type"].as_str(),
+        Some("MDM")
+    );
 
     // 7. Asset route requires the MDM signature and serves the signed profile.
-    let asset_path = profile_url.strip_prefix("http://mattrax.test").expect("asset path").to_owned();
-    setup.server.get(&asset_path).status(StatusCode::BAD_REQUEST).await;
+    let asset_path = profile_url
+        .strip_prefix("http://mattrax.test")
+        .expect("asset path")
+        .to_owned();
+    setup
+        .server
+        .get(&asset_path)
+        .status(StatusCode::BAD_REQUEST)
+        .await;
     let asset = signed_mdm(
         &setup,
         Method::GET,
@@ -556,9 +679,15 @@ async fn simulated_apple_client_flow() {
     )
     .await
     .ok();
-    assert_eq!(asset.header("content-type"), Some("application/x-apple-aspen-config"));
+    assert_eq!(
+        asset.header("content-type"),
+        Some("application/x-apple-aspen-config")
+    );
     let asset_parsed = apple_certs::cms_parse_signed_data(&asset.body).expect("asset cms");
-    assert_eq!(asset_parsed.content.as_deref(), Some(profile_plist().as_slice()));
+    assert_eq!(
+        asset_parsed.content.as_deref(),
+        Some(profile_plist().as_slice())
+    );
 
     // 8. DeviceInformation queued at TokenUpdate is answered, then the queued
     // unenroll command is delivered once and completes the device.
@@ -583,14 +712,24 @@ async fn simulated_apple_client_flow() {
         .server
         .state
         .depot
-        .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolling, Timestamp::now())
+        .apple_device_set_state(
+            &tenant,
+            &device.id,
+            AppleDeviceState::Unenrolling,
+            Timestamp::now(),
+        )
         .await
         .unwrap();
     let idle = send_apple_idle(&setup, "UDID-1", &issued_cert, &device_key).await;
     let dict = idle.as_dictionary().unwrap();
-    assert_eq!(dict.get("CommandUUID").and_then(|v| v.as_string()), Some(command_id.as_str()));
     assert_eq!(
-        command_of(&idle).get("RequestType").and_then(|v| v.as_string()),
+        dict.get("CommandUUID").and_then(|v| v.as_string()),
+        Some(command_id.as_str())
+    );
+    assert_eq!(
+        command_of(&idle)
+            .get("RequestType")
+            .and_then(|v| v.as_string()),
         Some("RemoveProfile")
     );
     let result = || {
@@ -621,8 +760,7 @@ async fn simulated_apple_client_flow() {
     // Command is delivered only once.
     let idle = send_apple_idle(&setup, "UDID-1", &issued_cert, &device_key).await;
     assert_ne!(
-        idle
-            .as_dictionary()
+        idle.as_dictionary()
             .and_then(|dict| dict.get("Command"))
             .and_then(|v| v.as_dictionary())
             .and_then(|command| command.get("RequestType"))
@@ -631,9 +769,15 @@ async fn simulated_apple_client_flow() {
     );
 }
 
-fn der_utf8(value: &str) -> Vec<u8> { der_tlv(0x0c, value.as_bytes()) }
-fn der_printable(value: &str) -> Vec<u8> { der_tlv(0x13, value.as_bytes()) }
-fn der_octet(value: &[u8]) -> Vec<u8> { der_tlv(0x04, value) }
+fn der_utf8(value: &str) -> Vec<u8> {
+    der_tlv(0x0c, value.as_bytes())
+}
+fn der_printable(value: &str) -> Vec<u8> {
+    der_tlv(0x13, value.as_bytes())
+}
+fn der_octet(value: &[u8]) -> Vec<u8> {
+    der_tlv(0x04, value)
+}
 
 fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
@@ -667,11 +811,15 @@ fn der_tlv_parse(input: &[u8]) -> Option<(u8, &[u8])> {
         }
         offset = 2 + count;
     }
-    input.get(offset..offset + len).map(|content| (tag, content))
+    input
+        .get(offset..offset + len)
+        .map(|content| (tag, content))
 }
 
 fn attr_string(attributes: &[(Vec<u64>, Vec<u8>)], oid: &[u64]) -> Option<String> {
-    let (_, value) = attributes.iter().find(|(found, _)| found.as_slice() == oid)?;
+    let (_, value) = attributes
+        .iter()
+        .find(|(found, _)| found.as_slice() == oid)?;
     let (_, content) = der_tlv_parse(value)?;
     Some(String::from_utf8_lossy(content).into_owned())
 }
@@ -715,8 +863,13 @@ async fn admin_device_actions_for_apple_device() {
         .error(StatusCode::CONFLICT, "action-unsupported")
         .await;
 
-    let action: mttx_api::DeviceAction =
-        post_json(&setup, &token, &actions_path, serde_json::json!({"type":"unenroll"})).await;
+    let action: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &actions_path,
+        serde_json::json!({"type":"unenroll"}),
+    )
+    .await;
     assert_eq!(action.action_type, mttx_api::DeviceActionType::Unenroll);
     assert!(action.requested_at.is_some());
     assert!(action.delivered_at.is_none());
@@ -743,13 +896,23 @@ async fn admin_device_actions_for_apple_device() {
     let action_path = format!("{actions_path}/{}", action.id);
     let fetched: mttx_api::DeviceAction = get_json(&setup, &token, &action_path).await;
     assert_eq!(fetched.id, action.id);
-    let cancelled: mttx_api::DeviceAction =
-        setup.server.delete(&action_path).bearer(&token).ok().await.json();
+    let cancelled: mttx_api::DeviceAction = setup
+        .server
+        .delete(&action_path)
+        .bearer(&token)
+        .ok()
+        .await
+        .json();
     assert_eq!(cancelled.id, action.id);
     assert!(cancelled.cancelled_at.is_some());
 
-    let second: mttx_api::DeviceAction =
-        post_json(&setup, &token, &actions_path, serde_json::json!({"type":"unenroll"})).await;
+    let second: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &actions_path,
+        serde_json::json!({"type":"unenroll"}),
+    )
+    .await;
     assert_ne!(second.id, action.id);
     let next = setup
         .server
@@ -773,7 +936,10 @@ async fn admin_enrollment_creates_apple_link_from_config() {
     let apns = FakeHttp::start().await;
     let setup = setup(apns.url().to_owned()).await;
     let tenant = setup.tenant.id.clone();
-    let token = setup.server.token_for(&setup.tenant.owner, mttx_api::EnrollmentsCreate::NAME).await;
+    let token = setup
+        .server
+        .token_for(&setup.tenant.owner, mttx_api::EnrollmentsCreate::NAME)
+        .await;
     let created: mttx_api::EnrollmentCreated = setup
         .server
         .post(format!("/api/v1/tenants/{tenant}/enrollments"))
@@ -809,7 +975,10 @@ async fn apple_apns_status_polls_signing_service() {
         plist: Some(encoded_plist.clone()),
     };
     let services = FakeHttp::start().await;
-    services.set_fallback(FakeResponse::json(StatusCode::OK, &serde_json::to_value(&response).unwrap()));
+    services.set_fallback(FakeResponse::json(
+        StatusCode::OK,
+        &serde_json::to_value(&response).unwrap(),
+    ));
     let setup = setup_with_services(apns.url().to_owned(), services.url().to_owned()).await;
     let tenant = setup.tenant.id.clone();
     let owner = setup.tenant.owner.clone();
@@ -827,7 +996,9 @@ async fn apple_apns_status_polls_signing_service() {
             link_id: Some("link-test".to_owned()),
             poll_token: Some("poll-test".to_owned()),
             verification_url: Some("https://services.test/link/link-test".to_owned()),
-            created_by: Actor::Account { email: owner.clone() },
+            created_by: Actor::Account {
+                email: owner.clone(),
+            },
             created_at: now,
         })
         .await
@@ -842,7 +1013,10 @@ async fn apple_apns_status_polls_signing_service() {
         .error(StatusCode::FORBIDDEN, "insufficient-scope")
         .await;
 
-    let manage_token = setup.server.token_for(&owner, "devices:read devices:manage").await;
+    let manage_token = setup
+        .server
+        .token_for(&owner, "devices:read devices:manage")
+        .await;
     for (path, payload) in [
         (
             format!("/api/v1/tenants/{tenant}/apple/apns/requests"),
@@ -864,8 +1038,13 @@ async fn apple_apns_status_polls_signing_service() {
     assert!(services.requests().is_empty());
 
     let apns_token = setup.server.token_for(&owner, "apns:read").await;
-    let status: mttx_api::AppleApnsStatus =
-        setup.server.get(&status_path).bearer(&apns_token).ok().await.json();
+    let status: mttx_api::AppleApnsStatus = setup
+        .server
+        .get(&status_path)
+        .bearer(&apns_token)
+        .ok()
+        .await
+        .json();
     let pending = status.pending.expect("pending request");
     assert_eq!(pending.id, "apple-apns-test");
     assert_eq!(pending.state, mttx_api::AppleApnsRequestState::Signed);
@@ -874,7 +1053,10 @@ async fn apple_apns_status_polls_signing_service() {
     let requests = services.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, Method::GET);
-    assert_eq!(requests[0].path, "/v1/apns/links/link-test?poll_token=poll-test");
+    assert_eq!(
+        requests[0].path,
+        "/v1/apns/links/link-test?poll_token=poll-test"
+    );
     let record = setup
         .server
         .state
@@ -893,7 +1075,11 @@ async fn enroll_signed_apple_device(
     product_name: &str,
     unlock_token: Option<Vec<u8>>,
     complete_token_update: bool,
-) -> (mttx_depot::AppleDeviceRecord, apple_certs::Certificate, apple_certs::PrivateKey) {
+) -> (
+    mttx_depot::AppleDeviceRecord,
+    apple_certs::Certificate,
+    apple_certs::PrivateKey,
+) {
     let key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
     let csr = apple_certs::generate_csr(&key, Some("Acme"), Some("Device")).expect("csr");
     let issued = setup
@@ -903,9 +1089,9 @@ async fn enroll_signed_apple_device(
         .issue_certificate(&setup.tenant.id, &csr)
         .await
         .expect("issue certificate");
-    let cert =
-        apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem).expect("chain")[0]
-            .clone();
+    let cert = apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem)
+        .expect("chain")[0]
+        .clone();
     mdm_plist(
         setup,
         &cert,
@@ -937,7 +1123,9 @@ async fn enroll_signed_apple_device(
         if let Some(token) = unlock_token {
             entries.push(("UnlockToken", plist::Value::Data(token)));
         }
-        mdm_plist(setup, &cert, &key, CHECKIN_TYPE, entries).await.ok();
+        mdm_plist(setup, &cert, &key, CHECKIN_TYPE, entries)
+            .await
+            .ok();
     }
     let device = setup
         .server
@@ -1026,20 +1214,32 @@ async fn acknowledge_device_information(
 ) {
     let idle = send_apple_idle(setup, udid, cert, key).await;
     let dict = idle.as_dictionary().expect("command dictionary");
-    let command = dict.get("Command").and_then(|value| value.as_dictionary()).expect("command");
+    let command = dict
+        .get("Command")
+        .and_then(|value| value.as_dictionary())
+        .expect("command");
     assert_eq!(
-        command.get("RequestType").and_then(|value| value.as_string()),
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
         Some("DeviceInformation")
     );
-    let queries = command.get("Queries").and_then(|value| value.as_array()).expect("queries");
+    let queries = command
+        .get("Queries")
+        .and_then(|value| value.as_array())
+        .expect("queries");
     for expected in ["IsSupervised", "OSVersion", "Model", "SerialNumber"] {
         assert!(
-            queries.iter().any(|query| query.as_string() == Some(expected)),
+            queries
+                .iter()
+                .any(|query| query.as_string() == Some(expected)),
             "missing query {expected}"
         );
     }
-    let command_id =
-        dict.get("CommandUUID").and_then(|value| value.as_string()).expect("command uuid");
+    let command_id = dict
+        .get("CommandUUID")
+        .and_then(|value| value.as_string())
+        .expect("command uuid");
     send_apple_device_information_result(setup, udid, cert, key, command_id, supervised).await;
 }
 
@@ -1057,9 +1257,14 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     let tenant = setup.tenant.id.clone();
     let token = setup.tenant.token.clone();
 
-    let (mac, mac_cert, mac_key) =
-        enroll_signed_apple_device(&setup, "UDID-MAC-ACTIONS", "macOS", Some(vec![9, 8, 7]), true)
-            .await;
+    let (mac, mac_cert, mac_key) = enroll_signed_apple_device(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        "macOS",
+        Some(vec![9, 8, 7]),
+        true,
+    )
+    .await;
     acknowledge_device_information(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, true).await;
     let mac_path = format!("/api/v1/tenants/{tenant}/devices/{}", mac.id);
     let mac_actions = format!("{mac_path}/actions");
@@ -1101,49 +1306,131 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
         get_json(&setup, &token, &format!("{mac_actions}/{}", lock.id)).await;
     assert_eq!(fetched.pin, Some(lock_pin.clone()));
     let detail: mttx_api::DeviceDetail = get_json(&setup, &token, &mac_path).await;
-    assert!(detail.summary.actions.iter().all(|action| action.pin.is_none()));
+    assert!(
+        detail
+            .summary
+            .actions
+            .iter()
+            .all(|action| action.pin.is_none())
+    );
 
     let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
     let idle_dict = idle.as_dictionary().unwrap();
-    assert_eq!(idle_dict.get("CommandUUID").and_then(|value| value.as_string()), Some(lock.id.as_str()));
+    assert_eq!(
+        idle_dict
+            .get("CommandUUID")
+            .and_then(|value| value.as_string()),
+        Some(lock.id.as_str())
+    );
     let command = command_of(&idle);
-    assert_eq!(command.get("RequestType").and_then(|value| value.as_string()), Some("DeviceLock"));
-    assert_eq!(command.get("PIN").and_then(|value| value.as_string()), Some(lock_pin.as_str()));
-    assert_eq!(command.get("Message").and_then(|value| value.as_string()), Some("Lost"));
-    assert_eq!(command.get("PhoneNumber").and_then(|value| value.as_string()), Some("123"));
-    send_apple_result(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, &lock.id, "Acknowledged").await;
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("DeviceLock")
+    );
+    assert_eq!(
+        command.get("PIN").and_then(|value| value.as_string()),
+        Some(lock_pin.as_str())
+    );
+    assert_eq!(
+        command.get("Message").and_then(|value| value.as_string()),
+        Some("Lost")
+    );
+    assert_eq!(
+        command
+            .get("PhoneNumber")
+            .and_then(|value| value.as_string()),
+        Some("123")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &lock.id,
+        "Acknowledged",
+    )
+    .await;
     let completed_lock: mttx_api::DeviceAction =
         get_json(&setup, &token, &format!("{mac_actions}/{}", lock.id)).await;
     assert!(completed_lock.acknowledged_at.is_some());
     assert!(completed_lock.completed_at.is_some());
 
     // macOS wipe maps to EraseDevice with its own PIN and records failures.
-    let wipe: mttx_api::DeviceAction =
-        post_json(&setup, &token, &mac_actions, serde_json::json!({"type":"wipe"})).await;
+    let wipe: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &mac_actions,
+        serde_json::json!({"type":"wipe"}),
+    )
+    .await;
     let wipe_pin = wipe.pin.clone().expect("macOS wipe pin");
     assert_ne!(wipe_pin, lock_pin);
     let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
     let command = command_of(&idle);
-    assert_eq!(command.get("RequestType").and_then(|value| value.as_string()), Some("EraseDevice"));
-    assert_eq!(command.get("PIN").and_then(|value| value.as_string()), Some(wipe_pin.as_str()));
-    send_apple_result(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, &wipe.id, "Error").await;
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("EraseDevice")
+    );
+    assert_eq!(
+        command.get("PIN").and_then(|value| value.as_string()),
+        Some(wipe_pin.as_str())
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &wipe.id,
+        "Error",
+    )
+    .await;
     let failed_wipe: mttx_api::DeviceAction =
         get_json(&setup, &token, &format!("{mac_actions}/{}", wipe.id)).await;
     assert!(failed_wipe.failed_at.is_some());
     assert!(failed_wipe.error.is_some());
 
     // ClearPasscode uses the stored unlock token.
-    let clear: mttx_api::DeviceAction =
-        post_json(&setup, &token, &mac_actions, serde_json::json!({"type":"clear_passcode"})).await;
+    let clear: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &mac_actions,
+        serde_json::json!({"type":"clear_passcode"}),
+    )
+    .await;
     let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
     let command = command_of(&idle);
-    assert_eq!(command.get("RequestType").and_then(|value| value.as_string()), Some("ClearPasscode"));
-    assert_eq!(command.get("UnlockToken").and_then(|value| value.as_data()), Some([9u8, 8, 7].as_slice()));
-    send_apple_result(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, &clear.id, "Acknowledged").await;
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("ClearPasscode")
+    );
+    assert_eq!(
+        command.get("UnlockToken").and_then(|value| value.as_data()),
+        Some([9u8, 8, 7].as_slice())
+    );
+    send_apple_result(
+        &setup,
+        "UDID-MAC-ACTIONS",
+        &mac_cert,
+        &mac_key,
+        &clear.id,
+        "Acknowledged",
+    )
+    .await;
 
     // Sync is push-only and completes on the device's next check-in.
-    let sync: mttx_api::DeviceAction =
-        post_json(&setup, &token, &mac_actions, serde_json::json!({"type":"sync"})).await;
+    let sync: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &mac_actions,
+        serde_json::json!({"type":"sync"}),
+    )
+    .await;
     let sync_action: mttx_api::DeviceAction =
         get_json(&setup, &token, &format!("{mac_actions}/{}", sync.id)).await;
     assert!(sync_action.completed_at.is_none());
@@ -1177,15 +1464,29 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
         .into_iter()
         .find(|device| device.udid == "UDID-MAC-ACTIONS")
         .expect("mac device");
-    setup.server.state.depot.apple_device_clear_push(&tenant, &mac_record.id).await.unwrap();
-    let unreachable: mttx_api::DeviceAction =
-        post_json(&setup, &token, &mac_actions, serde_json::json!({"type":"sync"})).await;
+    setup
+        .server
+        .state
+        .depot
+        .apple_device_clear_push(&tenant, &mac_record.id)
+        .await
+        .unwrap();
+    let unreachable: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &mac_actions,
+        serde_json::json!({"type":"sync"}),
+    )
+    .await;
     let failed = wait_for_action(&setup, &token, &mac_actions, &unreachable.id, |action| {
         action.failed_at.is_some()
     })
     .await;
     assert!(
-        failed.error.as_deref().is_some_and(|error| error.contains("push token")),
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("push token")),
         "{:?}",
         failed.error
     );
@@ -1193,12 +1494,27 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     // iOS supports lost mode actions but not ClearPasscode without an unlock token.
     let (iphone, iphone_cert, iphone_key) =
         enroll_signed_apple_device(&setup, "UDID-IPHONE-ACTIONS", "iPhone", None, true).await;
-    acknowledge_device_information(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key, true).await;
+    acknowledge_device_information(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        true,
+    )
+    .await;
     let iphone_path = format!("/api/v1/tenants/{tenant}/devices/{}", iphone.id);
     let iphone_actions = format!("{iphone_path}/actions");
     let detail: mttx_api::DeviceDetail = get_json(&setup, &token, &iphone_path).await;
-    assert!(detail.available_actions.contains(&mttx_api::DeviceActionKind::EnableLostMode));
-    assert!(!detail.available_actions.contains(&mttx_api::DeviceActionKind::ClearPasscode));
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::ClearPasscode)
+    );
 
     let problem: mttx_api::Problem = setup
         .server
@@ -1220,9 +1536,25 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     assert!(lost.pin.is_none());
     let idle = send_apple_idle(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key).await;
     let command = command_of(&idle);
-    assert_eq!(command.get("RequestType").and_then(|value| value.as_string()), Some("EnableLostMode"));
-    assert_eq!(command.get("Footnote").and_then(|value| value.as_string()), Some("Call"));
-    send_apple_result(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key, &lost.id, "Acknowledged").await;
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("EnableLostMode")
+    );
+    assert_eq!(
+        command.get("Footnote").and_then(|value| value.as_string()),
+        Some("Call")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        &lost.id,
+        "Acknowledged",
+    )
+    .await;
 
     // Delete rules: enrolled is still managed; unenrolled can be removed.
     setup
@@ -1231,20 +1563,53 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
         .bearer(&token)
         .error(StatusCode::CONFLICT, "device-still-managed")
         .await;
-    let unenroll: mttx_api::DeviceAction =
-        post_json(&setup, &token, &iphone_actions, serde_json::json!({"type":"unenroll"})).await;
+    let unenroll: mttx_api::DeviceAction = post_json(
+        &setup,
+        &token,
+        &iphone_actions,
+        serde_json::json!({"type":"unenroll"}),
+    )
+    .await;
     let idle = send_apple_idle(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key).await;
     let command = command_of(&idle);
-    assert_eq!(command.get("RequestType").and_then(|value| value.as_string()), Some("RemoveProfile"));
-    send_apple_result(&setup, "UDID-IPHONE-ACTIONS", &iphone_cert, &iphone_key, &unenroll.id, "Acknowledged").await;
-    setup.server.delete(&iphone_path).bearer(&token).no_content().await;
-    setup.server.get(&iphone_path).bearer(&token).status(StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("RemoveProfile")
+    );
+    send_apple_result(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        &unenroll.id,
+        "Acknowledged",
+    )
+    .await;
+    setup
+        .server
+        .delete(&iphone_path)
+        .bearer(&token)
+        .no_content()
+        .await;
+    setup
+        .server
+        .get(&iphone_path)
+        .bearer(&token)
+        .status(StatusCode::NOT_FOUND)
+        .await;
 
     // An Apple device that never finished enrolling can be removed.
     let (enrolling, _cert, _key) =
         enroll_signed_apple_device(&setup, "UDID-ENROLLING-DELETE", "iPhone", None, false).await;
     let enrolling_path = format!("/api/v1/tenants/{tenant}/devices/{}", enrolling.id);
-    setup.server.delete(&enrolling_path).bearer(&token).no_content().await;
+    setup
+        .server
+        .delete(&enrolling_path)
+        .bearer(&token)
+        .no_content()
+        .await;
 }
 
 #[tokio::test]
@@ -1262,7 +1627,11 @@ async fn apple_device_information_records_supervision() {
 
     let detail: mttx_api::DeviceDetail = get_json(&setup, &token, &path).await;
     assert_eq!(detail.facts.supervised, None);
-    assert!(detail.available_actions.contains(&mttx_api::DeviceActionKind::Sync));
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Sync)
+    );
     for kind in [
         mttx_api::DeviceActionKind::Restart,
         mttx_api::DeviceActionKind::Shutdown,
@@ -1290,8 +1659,16 @@ async fn apple_device_information_records_supervision() {
     assert_eq!(device.supervised, Some(true));
     let detail: mttx_api::DeviceDetail = get_json(&setup, &token, &path).await;
     assert_eq!(detail.facts.supervised, Some(true));
-    assert!(detail.available_actions.contains(&mttx_api::DeviceActionKind::Restart));
-    assert!(detail.available_actions.contains(&mttx_api::DeviceActionKind::EnableLostMode));
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Restart)
+    );
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
 
     post_json::<mttx_api::DeviceAction>(
         &setup,

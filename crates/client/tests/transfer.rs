@@ -22,7 +22,13 @@ async fn download(
 ) -> (FakeHttp, Result<(), mttx_client::Error>) {
     let upstream = FakeHttp::start().await;
     upstream.enqueue(response);
-    let result = download_file(&http(), upstream.url(), destination, &Sha256::from_bytes(b"icon bytes")).await;
+    let result = download_file(
+        &http(),
+        upstream.url(),
+        destination,
+        &Sha256::from_bytes(b"icon bytes"),
+    )
+    .await;
     (upstream, result)
 }
 
@@ -51,9 +57,14 @@ async fn download_skips_files_that_are_already_up_to_date() {
     let destination = dir.join("icon.png");
     std::fs::write(&destination, b"icon bytes").unwrap();
     let upstream = FakeHttp::start().await;
-    download_file(&http(), upstream.url(), &destination, &Sha256::from_bytes(b"icon bytes"))
-        .await
-        .unwrap();
+    download_file(
+        &http(),
+        upstream.url(),
+        &destination,
+        &Sha256::from_bytes(b"icon bytes"),
+    )
+    .await
+    .unwrap();
     assert!(upstream.requests().is_empty());
 }
 

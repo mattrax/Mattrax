@@ -16,14 +16,20 @@ async fn account_cannot_read_another_tenants_resources() {
     ] {
         let response = server.get(&path).bearer(&acme.token).send().await;
         assert!(
-            matches!(response.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            matches!(
+                response.status,
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ),
             "GET {path} as another tenant's owner returned {}: {}",
             response.status,
             response.text()
         );
     }
-    server.get(format!("/api/v1/tenants/{}", acme.id)).bearer(&acme.token)
-        .status(StatusCode::OK).await;
+    server
+        .get(format!("/api/v1/tenants/{}", acme.id))
+        .bearer(&acme.token)
+        .status(StatusCode::OK)
+        .await;
 }
 
 #[tokio::test]
@@ -32,11 +38,17 @@ async fn token_without_scope_is_rejected() {
     let tenant = server.tenant().await;
     let read_only = server.token_for(&tenant.owner, "secrets:read").await;
 
-    server.get(format!("/api/v1/tenants/{}/secrets", tenant.id))
-        .bearer(&read_only).status(StatusCode::OK).await;
-    server.put(format!("/api/v1/tenants/{}/secrets/db-password", tenant.id))
-        .bearer(&read_only).json(&serde_json::json!({ "value": "hunter2" }))
-        .status(StatusCode::FORBIDDEN).await;
+    server
+        .get(format!("/api/v1/tenants/{}/secrets", tenant.id))
+        .bearer(&read_only)
+        .status(StatusCode::OK)
+        .await;
+    server
+        .put(format!("/api/v1/tenants/{}/secrets/db-password", tenant.id))
+        .bearer(&read_only)
+        .json(&serde_json::json!({ "value": "hunter2" }))
+        .status(StatusCode::FORBIDDEN)
+        .await;
 }
 
 #[tokio::test]
@@ -46,7 +58,16 @@ async fn missing_or_malformed_bearer_token_is_unauthorized() {
     let path = format!("/api/v1/tenants/{}/devices", tenant.id);
 
     server.get(&path).status(StatusCode::UNAUTHORIZED).await;
-    for token in ["", "garbage", "mttx_at_notreal", &format!("{}x", tenant.token)] {
-        server.get(&path).bearer(token).status(StatusCode::UNAUTHORIZED).await;
+    for token in [
+        "",
+        "garbage",
+        "mttx_at_notreal",
+        &format!("{}x", tenant.token),
+    ] {
+        server
+            .get(&path)
+            .bearer(token)
+            .status(StatusCode::UNAUTHORIZED)
+            .await;
     }
 }

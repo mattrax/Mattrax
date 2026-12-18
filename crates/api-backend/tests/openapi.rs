@@ -21,10 +21,17 @@ async fn internal_endpoints_are_excluded_from_openapi() {
     let paths = document["paths"].as_object().unwrap();
     for path in paths.keys() {
         for prefix in ["/auth/", "/enroll", "/api/v1/blobs"] {
-            assert!(!path.starts_with(prefix), "internal path in OpenAPI: {path}");
+            assert!(
+                !path.starts_with(prefix),
+                "internal path in OpenAPI: {path}"
+            );
         }
     }
-    for path in ["/api/v1/health", "/api/v1/tenants/{tenant}/enrollments", "/oauth/token"] {
+    for path in [
+        "/api/v1/health",
+        "/api/v1/tenants/{tenant}/enrollments",
+        "/oauth/token",
+    ] {
         assert!(paths.contains_key(path), "missing OpenAPI path: {path}");
     }
 }

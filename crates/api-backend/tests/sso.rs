@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, config_json, query_param};
+use mttx_testkit::{
+    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, config_json, query_param,
+};
 use serde_json::{Value, json};
 
 async fn deploy_sso(server: &TestServer, tenant: &TestTenant, providers: Value) {
@@ -24,19 +26,30 @@ fn oidc_provider(id: &str, issuer: &str, allowed_domains: &[&str]) -> Value {
 
 async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
     server
-        .get(format!("/auth/sso/providers?email={}", email.replace('+', "%2B")))
-        .value_status(StatusCode::OK).await["providers"]
-        .as_array().unwrap().clone()
+        .get(format!(
+            "/auth/sso/providers?email={}",
+            email.replace('+', "%2B")
+        ))
+        .value_status(StatusCode::OK)
+        .await["providers"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 #[tokio::test]
 async fn providers_are_listed_for_tenants_the_email_administers_and_matching_domains() {
     let server = TestServer::new().await;
     let acme = server.tenant().await;
-    deploy_sso(&server, &acme, json!([
-        oidc_provider("okta", "https://okta.example", &["Example.Test"]),
-        oidc_provider("partner", "https://partner.example", &["partner.example"]),
-    ])).await;
+    deploy_sso(
+        &server,
+        &acme,
+        json!([
+            oidc_provider("okta", "https://okta.example", &["Example.Test"]),
+            oidc_provider("partner", "https://partner.example", &["partner.example"]),
+        ]),
+    )
+    .await;
 
     let providers = providers_for(&server, &acme.owner.as_str().to_uppercase()).await;
     let keys: Vec<&str> = providers.iter().filter_map(|p| p["key"].as_str()).collect();
@@ -44,7 +57,11 @@ async fn providers_are_listed_for_tenants_the_email_administers_and_matching_dom
     assert_eq!(providers[0]["name"], "okta sign-in");
     assert_eq!(providers[0]["tenant_id"], acme.id.as_str());
 
-    assert!(providers_for(&server, "stranger@example.test").await.is_empty());
+    assert!(
+        providers_for(&server, "stranger@example.test")
+            .await
+            .is_empty()
+    );
     assert!(providers_for(&server, "not-an-email").await.is_empty());
 }
 
@@ -52,9 +69,23 @@ async fn providers_are_listed_for_tenants_the_email_administers_and_matching_dom
 async fn starting_sign_in_with_an_unknown_provider_shows_an_error_page() {
     let server = TestServer::new().await;
     let acme = server.tenant().await;
-    for key in [format!("{}~nope", acme.id), "not-a-key".to_owned(), "bad~tenant".to_owned(), "env~nope".to_owned()] {
-        let response = server.get(format!("/auth/sso/{key}/start")).status(StatusCode::BAD_REQUEST).await;
-        assert!(response.header("content-type").unwrap().starts_with("text/html"), "{key}");
+    for key in [
+        format!("{}~nope", acme.id),
+        "not-a-key".to_owned(),
+        "bad~tenant".to_owned(),
+        "env~nope".to_owned(),
+    ] {
+        let response = server
+            .get(format!("/auth/sso/{key}/start"))
+            .status(StatusCode::BAD_REQUEST)
+            .await;
+        assert!(
+            response
+                .header("content-type")
+                .unwrap()
+                .starts_with("text/html"),
+            "{key}"
+        );
         assert!(response.text().contains("Sign-in failed"), "{key}");
     }
 }
@@ -63,12 +94,15 @@ async fn starting_sign_in_with_an_unknown_provider_shows_an_error_page() {
 async fn fake_issuer() -> FakeHttp {
     let issuer = FakeHttp::start().await;
     let base = issuer.url().to_owned();
-    issuer.set_fallback(FakeResponse::json(StatusCode::OK, &json!({
-        "issuer": base,
-        "authorization_endpoint": format!("{base}/authorize"),
-        "token_endpoint": format!("{base}/token"),
-        "jwks_uri": format!("{base}/jwks"),
-    })));
+    issuer.set_fallback(FakeResponse::json(
+        StatusCode::OK,
+        &json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "jwks_uri": format!("{base}/jwks"),
+        }),
+    ));
     issuer
 }
 
@@ -77,29 +111,58 @@ async fn oidc_start_redirects_with_pkce_nonce_and_signed_state() {
     let server = TestServer::new().await;
     let acme = server.tenant().await;
     let issuer = fake_issuer().await;
-    deploy_sso(&server, &acme, json!([oidc_provider("okta", issuer.url(), &[])])).await;
+    deploy_sso(
+        &server,
+        &acme,
+        json!([oidc_provider("okta", issuer.url(), &[])]),
+    )
+    .await;
     let key = format!("{}~okta", acme.id);
 
-    let response = server.get(format!("/auth/sso/{key}/start?next=%2F%5Cevil.example"))
-        .status(StatusCode::FOUND).await;
+    let response = server
+        .get(format!("/auth/sso/{key}/start?next=%2F%5Cevil.example"))
+        .status(StatusCode::FOUND)
+        .await;
     let location = response.header("location").unwrap();
-    assert!(location.starts_with(&format!("{}/authorize?", issuer.url())), "{location}");
-    assert_eq!(query_param(location, "client_id").as_deref(), Some("mattrax-client"));
-    assert_eq!(query_param(location, "redirect_uri"), Some(format!("http://mattrax.test/auth/sso/{key}/callback")));
-    assert_eq!(query_param(location, "code_challenge_method").as_deref(), Some("S256"));
-    assert_eq!(query_param(location, "scope").as_deref(), Some("openid email profile"));
+    assert!(
+        location.starts_with(&format!("{}/authorize?", issuer.url())),
+        "{location}"
+    );
+    assert_eq!(
+        query_param(location, "client_id").as_deref(),
+        Some("mattrax-client")
+    );
+    assert_eq!(
+        query_param(location, "redirect_uri"),
+        Some(format!("http://mattrax.test/auth/sso/{key}/callback"))
+    );
+    assert_eq!(
+        query_param(location, "code_challenge_method").as_deref(),
+        Some("S256")
+    );
+    assert_eq!(
+        query_param(location, "scope").as_deref(),
+        Some("openid email profile")
+    );
     assert!(query_param(location, "nonce").is_some_and(|nonce| !nonce.is_empty()));
     let state = query_param(location, "state").unwrap();
-    let payload: Value = serde_json::from_slice(&base64::Engine::decode(
-        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        state.split('.').next().unwrap(),
-    ).unwrap()).unwrap();
+    let payload: Value = serde_json::from_slice(
+        &base64::Engine::decode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            state.split('.').next().unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(payload["next"], "/", "a backslash path is not a safe next");
 
     // The state is bound to this provider.
     let other = format!("{}~other", acme.id);
-    let page = server.get(format!("/auth/sso/{other}/callback?code=x&state={state}"))
-        .status(StatusCode::BAD_REQUEST).await.text();
+    let page = server
+        .get(format!("/auth/sso/{other}/callback?code=x&state={state}"))
+        .status(StatusCode::BAD_REQUEST)
+        .await
+        .text();
     assert!(page.contains("SSO state does not match provider"), "{page}");
 }
 
@@ -113,8 +176,11 @@ async fn oidc_callback_rejects_missing_or_forged_state() {
         ("code=x&state=forged", "invalid or expired SSO state"),
         ("code=x&state=e30.AAAA", "invalid or expired SSO state"),
     ] {
-        let page = server.get(format!("/auth/sso/{key}/callback?{query}"))
-            .status(StatusCode::BAD_REQUEST).await.text();
+        let page = server
+            .get(format!("/auth/sso/{key}/callback?{query}"))
+            .status(StatusCode::BAD_REQUEST)
+            .await
+            .text();
         assert!(page.contains(message), "{query}: {page}");
         assert!(page.contains("Sign-in failed"));
     }
@@ -125,7 +191,9 @@ async fn identity_provider_errors_are_shown_escaped() {
     let server = TestServer::new().await;
     let page = server
         .get("/auth/sso/env~oidc/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E")
-        .status(StatusCode::BAD_REQUEST).await.text();
+        .status(StatusCode::BAD_REQUEST)
+        .await
+        .text();
     assert!(!page.contains("<script>"), "{page}");
     assert!(page.contains("&lt;script&gt;"), "{page}");
 }
@@ -137,10 +205,17 @@ async fn saml_acs_rejects_missing_or_forged_relay_state() {
     let key = format!("{}~saml", acme.id);
     for (form, message) in [
         (vec![("SAMLResponse", "PHg+")], "missing SAML RelayState"),
-        (vec![("SAMLResponse", "PHg+"), ("RelayState", "forged.sig")], "invalid or expired SSO state"),
+        (
+            vec![("SAMLResponse", "PHg+"), ("RelayState", "forged.sig")],
+            "invalid or expired SSO state",
+        ),
     ] {
-        let page = server.post(format!("/auth/sso/{key}/acs")).form(&form)
-            .status(StatusCode::BAD_REQUEST).await.text();
+        let page = server
+            .post(format!("/auth/sso/{key}/acs"))
+            .form(&form)
+            .status(StatusCode::BAD_REQUEST)
+            .await
+            .text();
         assert!(page.contains(message), "{form:?}: {page}");
     }
 }

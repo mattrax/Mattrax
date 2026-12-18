@@ -29,7 +29,10 @@ fn identifiers_are_canonicalised_and_validated() {
     ] {
         assert!(TenantId::parse(invalid).is_err(), "{invalid:?}");
     }
-    assert!(TokenId::parse(TENANT).is_err(), "prefixes are not interchangeable");
+    assert!(
+        TokenId::parse(TENANT).is_err(),
+        "prefixes are not interchangeable"
+    );
 }
 
 #[test]
@@ -38,23 +41,47 @@ fn secret_names_enforce_charset_and_length() {
     assert!(SecretName::parse(&longest).is_ok());
     assert!(SecretName::parse(format!("{longest}b")).is_err());
     assert!(SecretName::parse("0-key_1").is_ok());
-    for invalid in ["", "-leading", "_leading", "Upper", "has space", "dot.ted", "é", "slash/name", "at@"] {
-        assert!(SecretName::parse(invalid).is_err(), "{invalid:?} should be rejected");
+    for invalid in [
+        "",
+        "-leading",
+        "_leading",
+        "Upper",
+        "has space",
+        "dot.ted",
+        "é",
+        "slash/name",
+        "at@",
+    ] {
+        assert!(
+            SecretName::parse(invalid).is_err(),
+            "{invalid:?} should be rejected"
+        );
     }
 }
 
 #[test]
 fn secret_refs_require_a_positive_version() {
     let reference = SecretRef::parse("apns-key@12").unwrap();
-    assert_eq!((reference.name.as_str(), reference.version), ("apns-key", 12));
+    assert_eq!(
+        (reference.name.as_str(), reference.version),
+        ("apns-key", 12)
+    );
     assert_eq!(reference.to_string(), "apns-key@12");
     for invalid in [
-        "apns-key", "apns-key@", "apns-key@0", "apns-key@-1", "apns-key@1.0",
-        "apns-key@4294967296", "@1",
+        "apns-key",
+        "apns-key@",
+        "apns-key@0",
+        "apns-key@-1",
+        "apns-key@1.0",
+        "apns-key@4294967296",
+        "@1",
         // The version is split at the last `@`, so the name may not contain one.
         "a@b@1",
     ] {
-        assert!(SecretRef::parse(invalid).is_err(), "{invalid:?} should be rejected");
+        assert!(
+            SecretRef::parse(invalid).is_err(),
+            "{invalid:?} should be rejected"
+        );
     }
 }
 
@@ -73,18 +100,32 @@ fn emails_are_trimmed_and_ascii_case_folded() {
     assert_eq!(email.as_str(), "admin@example.com");
     assert_eq!(email, Email::parse("admin@example.com").unwrap());
     for invalid in [
-        "", "admin", "@example.com", "admin@", "a@b@example.com", "ad min@example.com",
+        "",
+        "admin",
+        "@example.com",
+        "admin@",
+        "a@b@example.com",
+        "ad min@example.com",
         "admin@example.com\r\nBcc: victim@example.com",
     ] {
-        assert!(Email::parse(invalid).is_err(), "{invalid:?} should be rejected");
+        assert!(
+            Email::parse(invalid).is_err(),
+            "{invalid:?} should be rejected"
+        );
     }
 }
 
 #[test]
 fn sha256_matches_known_digests_across_padding_boundaries() {
     let cases: [(&[u8], &str); 3] = [
-        (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-        (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        (
+            b"",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
         (
             b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
@@ -95,12 +136,28 @@ fn sha256_matches_known_digests_across_padding_boundaries() {
     }
     // 55, 56 and 64 bytes straddle the length-padding boundary.
     for (len, digest) in [
-        (55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
-        (56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"),
-        (64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
-        (1000, "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"),
+        (
+            55,
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        ),
+        (
+            56,
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+        ),
+        (
+            64,
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+        ),
+        (
+            1000,
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+        ),
     ] {
-        assert_eq!(Sha256::from_bytes(&vec![b'a'; len]).as_hex(), digest, "{len} bytes");
+        assert_eq!(
+            Sha256::from_bytes(&vec![b'a'; len]).as_hex(),
+            digest,
+            "{len} bytes"
+        );
     }
 }
 
@@ -109,7 +166,11 @@ fn sha256_hex_must_be_lowercase_and_64_characters() {
     let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert!(Sha256::from_hex(digest).is_ok());
     assert!(Sha256::from_hex(digest.to_uppercase()).is_err());
-    for invalid in [digest[..63].to_string(), format!("{digest}0"), format!("{}g", &digest[..63])] {
+    for invalid in [
+        digest[..63].to_string(),
+        format!("{digest}0"),
+        format!("{}g", &digest[..63]),
+    ] {
         assert!(Sha256::from_hex(invalid).is_err());
     }
 }

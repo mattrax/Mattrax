@@ -1,7 +1,7 @@
+use lexopt::Arg;
 use std::error::Error as StdError;
 use std::fmt;
 use std::process::ExitCode;
-use lexopt::Arg;
 pub type Error = Box<dyn StdError + Send + Sync + 'static>;
 pub fn msg(message: impl Into<String>) -> Error {
     Box::new(Reported(message.into()))

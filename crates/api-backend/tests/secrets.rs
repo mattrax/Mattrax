@@ -15,14 +15,29 @@ fn name(value: &str) -> SecretName {
     SecretName::parse(value).unwrap()
 }
 
-async fn list_secrets(server: &TestServer, tenant: &TestTenant, include_deleted: bool) -> Vec<SecretInfo> {
-    let list = tenant.get(server, format!("/api/v1/tenants/{}/secrets?include_deleted={include_deleted}", tenant.id))
-        .value_status(StatusCode::OK).await;
+async fn list_secrets(
+    server: &TestServer,
+    tenant: &TestTenant,
+    include_deleted: bool,
+) -> Vec<SecretInfo> {
+    let list = tenant
+        .get(
+            server,
+            format!(
+                "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+                tenant.id
+            ),
+        )
+        .value_status(StatusCode::OK)
+        .await;
     serde_json::from_value(list["items"].clone()).unwrap()
 }
 
 async fn delete_secret(server: &TestServer, tenant: &TestTenant, name: &str) -> TestResponse {
-    tenant.delete(server, secret_path(tenant, name)).send().await
+    tenant
+        .delete(server, secret_path(tenant, name))
+        .send()
+        .await
 }
 
 fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
@@ -31,18 +46,44 @@ fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
     config
 }
 
-async fn create_deployment(server: &TestServer, tenant: &TestTenant, reference: Value) -> TestResponse {
-    tenant.post(server, format!("/api/v1/tenants/{}/deployments", tenant.id))
-        .json(&json!({ "config": config_with_secret(tenant, reference) })).send().await
+async fn create_deployment(
+    server: &TestServer,
+    tenant: &TestTenant,
+    reference: Value,
+) -> TestResponse {
+    tenant
+        .post(server, format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .json(&json!({ "config": config_with_secret(tenant, reference) }))
+        .send()
+        .await
 }
 
-async fn get_deployment(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
-    tenant.get(server, format!("/api/v1/tenants/{}/deployments/{version}", tenant.id))
-        .json_status(StatusCode::OK).await
+async fn get_deployment(
+    server: &TestServer,
+    tenant: &TestTenant,
+    version: u32,
+) -> DeploymentDetail {
+    tenant
+        .get(
+            server,
+            format!("/api/v1/tenants/{}/deployments/{version}", tenant.id),
+        )
+        .json_status(StatusCode::OK)
+        .await
 }
 
-async fn stored_values(server: &TestServer, tenant: &TestTenant, version: u32) -> std::collections::HashMap<SecretRef, String> {
-    load_secret_map(&server.state, &tenant.id, mttx_domain::DeploymentVersion::new(version).unwrap()).await.unwrap()
+async fn stored_values(
+    server: &TestServer,
+    tenant: &TestTenant,
+    version: u32,
+) -> std::collections::HashMap<SecretRef, String> {
+    load_secret_map(
+        &server.state,
+        &tenant.id,
+        mttx_domain::DeploymentVersion::new(version).unwrap(),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -53,7 +94,10 @@ async fn each_put_appends_the_next_version() {
         server.put_secret(&tenant, "db", "one").await,
         server.put_secret(&tenant, "db", "two").await,
         server.put_secret(&tenant, "db", "two").await,
-    ].iter().map(|info| info.version).collect();
+    ]
+    .iter()
+    .map(|info| info.version)
+    .collect();
     assert_eq!(versions, [1, 2, 3]);
 
     let secrets = list_secrets(&server, &tenant, false).await;
@@ -71,8 +115,16 @@ async fn list_never_returns_secret_values() {
     server.put_secret(&tenant, "db", "very-secret-value").await;
     for include_deleted in [false, true] {
         let body = tenant
-            .get(&server, format!("/api/v1/tenants/{}/secrets?include_deleted={include_deleted}", tenant.id))
-            .status(StatusCode::OK).await.text();
+            .get(
+                &server,
+                format!(
+                    "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+                    tenant.id
+                ),
+            )
+            .status(StatusCode::OK)
+            .await
+            .text();
         assert!(!body.contains("very-secret-value"), "{body}");
     }
 }
@@ -81,10 +133,15 @@ async fn list_never_returns_secret_values() {
 async fn secret_values_are_limited_to_64_kib_of_text_without_nul() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server.put_secret(&tenant, "large", &"a".repeat(64 * 1024)).await;
+    server
+        .put_secret(&tenant, "large", &"a".repeat(64 * 1024))
+        .await;
     for value in ["a".repeat(64 * 1024 + 1), "before\0after".to_owned()] {
-        tenant.put(&server, secret_path(&tenant, "rejected")).json(&json!({ "value": value }))
-            .error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secret").await;
+        tenant
+            .put(&server, secret_path(&tenant, "rejected"))
+            .json(&json!({ "value": value }))
+            .error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secret")
+            .await;
     }
     assert_eq!(list_secrets(&server, &tenant, true).await.len(), 1);
 }
@@ -96,10 +153,25 @@ async fn secret_names_must_be_lowercase_slugs() {
     for valid in ["a", "0db", "wifi_password-2", &"a".repeat(63)] {
         server.put_secret(&tenant, valid, "x").await;
     }
-    for invalid in ["Upper", "-leading", "_leading", "has.dot", "%2E%2E", &"a".repeat(64)] {
-        let response = tenant.put(&server, secret_path(&tenant, invalid)).json(&json!({ "value": "x" })).send().await;
-        assert!(response.status.is_client_error(),
-            "PUT secret '{invalid}' returned {}: {}", response.status, response.text());
+    for invalid in [
+        "Upper",
+        "-leading",
+        "_leading",
+        "has.dot",
+        "%2E%2E",
+        &"a".repeat(64),
+    ] {
+        let response = tenant
+            .put(&server, secret_path(&tenant, invalid))
+            .json(&json!({ "value": "x" }))
+            .send()
+            .await;
+        assert!(
+            response.status.is_client_error(),
+            "PUT secret '{invalid}' returned {}: {}",
+            response.status,
+            response.text()
+        );
     }
     assert_eq!(list_secrets(&server, &tenant, true).await.len(), 4);
 }
@@ -111,7 +183,10 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     let globex = server.tenant_named("Globex").await;
     server.put_secret(&acme, "db", "acme-1").await;
     server.put_secret(&acme, "db", "acme-2").await;
-    assert_eq!(server.put_secret(&globex, "db", "globex-1").await.version, 1);
+    assert_eq!(
+        server.put_secret(&globex, "db", "globex-1").await.version,
+        1
+    );
 
     delete_secret(&server, &globex, "db").await.no_content();
     let acme_secrets = list_secrets(&server, &acme, false).await;
@@ -119,7 +194,8 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     assert_eq!(acme_secrets[0].latest_version, 2);
 
     // Globex cannot reference Acme's secret.
-    create_deployment(&server, &globex, secret_ref(&name("db"), 2)).await
+    create_deployment(&server, &globex, secret_ref(&name("db"), 2))
+        .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets");
 }
 
@@ -130,7 +206,12 @@ async fn deleted_secret_is_hidden_unless_requested() {
     server.put_secret(&tenant, "db", "one").await;
     server.put_secret(&tenant, "db", "two").await;
     // Only versions a deployment references outlive the deletion.
-    server.deploy(&tenant, &config_with_secret(&tenant, secret_ref(&name("db"), 2))).await;
+    server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("db"), 2)),
+        )
+        .await;
     delete_secret(&server, &tenant, "db").await.no_content();
 
     assert!(list_secrets(&server, &tenant, false).await.is_empty());
@@ -140,7 +221,9 @@ async fn deleted_secret_is_hidden_unless_requested() {
     assert!(deleted[0].deleted_at.is_some());
 
     for name in ["db", "never-existed"] {
-        delete_secret(&server, &tenant, name).await.assert_error(StatusCode::NOT_FOUND, "secret-not-found");
+        delete_secret(&server, &tenant, name)
+            .await
+            .assert_error(StatusCode::NOT_FOUND, "secret-not-found");
     }
 }
 
@@ -151,17 +234,25 @@ async fn deployments_must_reference_the_latest_live_version() {
     server.put_secret(&tenant, "domain", "old.example").await;
     let latest = server.put_secret(&tenant, "domain", "acme.example").await;
     for stale in [1, 3] {
-        let problem = create_deployment(&server, &tenant, secret_ref(&latest.name, stale)).await
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets").json_value();
+        let problem = create_deployment(&server, &tenant, secret_ref(&latest.name, stale))
+            .await
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
+            .json_value();
         assert_eq!(problem["issues"][0]["code"], "stale-secret");
         assert_eq!(problem["issues"][0]["pointer"], "/tenant/domain");
     }
-    let zero = create_deployment(&server, &tenant, secret_ref(&latest.name, 0)).await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config").json_value();
+    let zero = create_deployment(&server, &tenant, secret_ref(&latest.name, 0))
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
+        .json_value();
     assert_eq!(zero["issues"][0]["pointer"], "/tenant/domain/version");
 
     let deployment = server
-        .create_deployment(&tenant, &config_with_secret(&tenant, secret_ref(&latest.name, 2))).await;
+        .create_deployment(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&latest.name, 2)),
+        )
+        .await;
     let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
     assert_eq!(detail.secrets, [latest.reference()]);
 }
@@ -172,8 +263,10 @@ async fn deleted_secret_cannot_be_referenced_by_new_deployments() {
     let tenant = server.tenant().await;
     let secret = server.put_secret(&tenant, "domain", "acme.example").await;
     delete_secret(&server, &tenant, "domain").await.no_content();
-    let problem = create_deployment(&server, &tenant, secret_ref(&secret.name, 1)).await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets").json_value();
+    let problem = create_deployment(&server, &tenant, secret_ref(&secret.name, 1))
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
+        .json_value();
     assert_eq!(problem["issues"][0]["code"], "missing-secret");
 }
 
@@ -182,16 +275,30 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let used = server.put_secret(&tenant, "domain", "acme.example").await;
-    let deployment = server.deploy(&tenant, &config_with_secret(&tenant, secret_ref(&used.name, 1))).await;
+    let deployment = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&used.name, 1)),
+        )
+        .await;
     delete_secret(&server, &tenant, "domain").await.no_content();
 
     let detail = get_deployment(&server, &tenant, deployment.version.get()).await;
     assert_eq!(detail.secrets, [used.reference()]);
     let values = stored_values(&server, &tenant, deployment.version.get()).await;
-    assert_eq!(values.get(&used.reference()).map(String::as_str), Some("acme.example"));
+    assert_eq!(
+        values.get(&used.reference()).map(String::as_str),
+        Some("acme.example")
+    );
 
     // The kept version still counts, so the secret's next version is 2.
-    assert_eq!(server.put_secret(&tenant, "domain", "new.example").await.version, 2);
+    assert_eq!(
+        server
+            .put_secret(&tenant, "domain", "new.example")
+            .await
+            .version,
+        2
+    );
     let live = list_secrets(&server, &tenant, false).await;
     assert_eq!(live[0].latest_version, 2);
     assert_eq!(live[0].deleted_at, None);
@@ -202,14 +309,28 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server.put_secret(&tenant, "domain", "first.example").await;
-    let first = server.deploy(&tenant, &config_with_secret(&tenant, secret_ref(&name("domain"), 1))).await;
+    let first = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("domain"), 1)),
+        )
+        .await;
     server.put_secret(&tenant, "domain", "second.example").await;
-    let second = server.deploy(&tenant, &config_with_secret(&tenant, secret_ref(&name("domain"), 2))).await;
+    let second = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("domain"), 2)),
+        )
+        .await;
 
-    for (deployment, version, value) in [(first, 1, "first.example"), (second, 2, "second.example")] {
+    for (deployment, version, value) in [(first, 1, "first.example"), (second, 2, "second.example")]
+    {
         let values = stored_values(&server, &tenant, deployment.version.get()).await;
         assert_eq!(values.len(), 1);
-        let reference = SecretRef { name: name("domain"), version };
+        let reference = SecretRef {
+            name: name("domain"),
+            version,
+        };
         assert_eq!(values.get(&reference).map(String::as_str), Some(value));
     }
 }

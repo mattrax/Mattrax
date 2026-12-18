@@ -11,8 +11,8 @@ use std::task::Poll;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_domain::{
-    Actor, Email, LoginId, NewOAuthRequest, OAuthClientSource, SessionId, SessionKind,
-    Sha256, TenantId, Timestamp, TokenId,
+    Actor, Email, LoginId, NewOAuthRequest, OAuthClientSource, SessionId, SessionKind, Sha256,
+    TenantId, Timestamp, TokenId,
 };
 
 use super::{
@@ -61,7 +61,12 @@ async fn race<'a, T, F>(make: impl Fn(usize) -> F) -> Vec<T>
 where
     F: Future<Output = T> + 'a,
 {
-    join_all((0..RACERS).map(|i| Box::pin(make(i)) as BoxFuture<'a, T>).collect()).await
+    join_all(
+        (0..RACERS)
+            .map(|i| Box::pin(make(i)) as BoxFuture<'a, T>)
+            .collect(),
+    )
+    .await
 }
 
 fn count<T>(results: &[T], matches: impl Fn(&T) -> bool) -> usize {
@@ -73,7 +78,9 @@ fn count<T>(results: &[T], matches: impl Fn(&T) -> bool) -> usize {
 fn successes<T>(results: Vec<Result<T, Error>>, what: &str) -> Vec<T> {
     results
         .into_iter()
-        .map(|result| result.unwrap_or_else(|error| panic!("{what} failed under concurrency: {error}")))
+        .map(|result| {
+            result.unwrap_or_else(|error| panic!("{what} failed under concurrency: {error}"))
+        })
         .collect()
 }
 
@@ -97,37 +104,68 @@ async fn tenant_limit_holds_under_concurrent_creates(depot: &dyn Depot) {
         let owner = owner.clone();
         async move {
             depot
-                .tenant_create(NewTenant { id: TenantId::generate(), name: format!("Race {i}"), created_at: Timestamp::now() }, &owner)
+                .tenant_create(
+                    NewTenant {
+                        id: TenantId::generate(),
+                        name: format!("Race {i}"),
+                        created_at: Timestamp::now(),
+                    },
+                    &owner,
+                )
                 .await
         }
-    }).await;
+    })
+    .await;
     let created = count(&results, |r| matches!(r, Ok(TenantCreate::Created { .. })));
-    assert!(created <= 5, "created {created} tenants past the limit of 5");
-    assert_eq!(ok(depot.tenant_list_for(&owner, false).await).len(), created);
+    assert!(
+        created <= 5,
+        "created {created} tenants past the limit of 5"
+    );
+    assert_eq!(
+        ok(depot.tenant_list_for(&owner, false).await).len(),
+        created
+    );
 }
 
 async fn concurrent_login_verifies_accept_the_code_once(depot: &dyn Depot) {
     let id = LoginId::generate();
     let code = unique_bytes();
     let now = Timestamp::now();
-    ok(depot.login_create(NewLogin { id: id.clone(), email: email("race-login"), code_hmac: code, created_at: now, expires_at: now.add_minutes(10) }).await);
+    ok(depot
+        .login_create(NewLogin {
+            id: id.clone(),
+            email: email("race-login"),
+            code_hmac: code,
+            created_at: now,
+            expires_at: now.add_minutes(10),
+        })
+        .await);
     let results = race(|_| depot.login_verify(&id, &code)).await;
     let verified = count(&results, |r| matches!(r, Ok(LoginVerify::Verified { .. })));
-    assert_eq!(verified, 1, "login code accepted {verified} times: {results:?}");
+    assert_eq!(
+        verified, 1,
+        "login code accepted {verified} times: {results:?}"
+    );
 }
 
 async fn concurrent_refreshes_rotate_once(depot: &dyn Depot) {
     let now = Timestamp::now();
     let refresh_id = TokenId::generate();
     let refresh_secret = unique_bytes();
-    ok(depot.session_create(NewSession {
-        refresh_id: Some(refresh_id.clone()),
-        refresh_secret_sha256: Some(refresh_secret),
-        access_expires_at: None,
-        ..oauth_session(&email("race-refresh"), SessionId::generate(), now)
-    }).await);
+    ok(depot
+        .session_create(NewSession {
+            refresh_id: Some(refresh_id.clone()),
+            refresh_secret_sha256: Some(refresh_secret),
+            access_expires_at: None,
+            ..oauth_session(&email("race-refresh"), SessionId::generate(), now)
+        })
+        .await);
     let results = race(|_| {
-        let proof = RefreshProof { refresh_id: refresh_id.clone(), secret_sha256: refresh_secret, now };
+        let proof = RefreshProof {
+            refresh_id: refresh_id.clone(),
+            secret_sha256: refresh_secret,
+            now,
+        };
         let next = NextSessionTokens {
             next_refresh_id: TokenId::generate(),
             next_refresh_secret_sha256: unique_bytes(),
@@ -138,18 +176,26 @@ async fn concurrent_refreshes_rotate_once(depot: &dyn Depot) {
             now,
         };
         depot.session_refresh(proof, next)
-    }).await;
-    let rotated = count(&results, |r| matches!(r, Ok(SessionRefresh::Rotated { .. })));
-    assert_eq!(rotated, 1, "refresh token rotated {rotated} times: {results:?}");
+    })
+    .await;
+    let rotated = count(&results, |r| {
+        matches!(r, Ok(SessionRefresh::Rotated { .. }))
+    });
+    assert_eq!(
+        rotated, 1,
+        "refresh token rotated {rotated} times: {results:?}"
+    );
 }
 
 async fn create_bare_session(depot: &dyn Depot, id: &SessionId, owner: &Email, now: Timestamp) {
-    ok(depot.session_create(NewSession {
-        kind: SessionKind::Browser,
-        client_id: "mttx-web".to_owned(),
-        access_expires_at: None,
-        ..oauth_session(owner, id.clone(), now)
-    }).await);
+    ok(depot
+        .session_create(NewSession {
+            kind: SessionKind::Browser,
+            client_id: "mttx-web".to_owned(),
+            access_expires_at: None,
+            ..oauth_session(owner, id.clone(), now)
+        })
+        .await);
 }
 
 async fn concurrent_oauth_consumes_issue_one_session(depot: &dyn Depot) {
@@ -158,22 +204,36 @@ async fn concurrent_oauth_consumes_issue_one_session(depot: &dyn Depot) {
     let approver = email("race-oauth");
     let browser_session = SessionId::generate();
     create_bare_session(depot, &browser_session, &approver, now).await;
-    ok(depot.oauth_request_create(NewOAuthRequest {
-        id: id.clone(),
-        client_id: "mttx-cli".to_owned(),
-        client_source: OAuthClientSource::BuiltIn,
-        client_snapshot: "{}".to_owned(),
-        redirect_uri: Some("http://127.0.0.1/callback".to_owned()),
-        scopes: "account:read".to_owned(),
-        pkce_challenge: Some("challenge".to_owned()),
-        state: None,
-        device_code_hash: None,
-        user_code: None,
-        poll_interval: None,
-        expires_at: now.add_minutes(10),
-        created_at: now,
-    }).await);
-    some(ok(depot.oauth_request_approve(&id, &browser_session, &approver, Some(&unique_bytes()), Some(now.add_minutes(1)), now).await), "approved oauth request");
+    ok(depot
+        .oauth_request_create(NewOAuthRequest {
+            id: id.clone(),
+            client_id: "mttx-cli".to_owned(),
+            client_source: OAuthClientSource::BuiltIn,
+            client_snapshot: "{}".to_owned(),
+            redirect_uri: Some("http://127.0.0.1/callback".to_owned()),
+            scopes: "account:read".to_owned(),
+            pkce_challenge: Some("challenge".to_owned()),
+            state: None,
+            device_code_hash: None,
+            user_code: None,
+            poll_interval: None,
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
+    some(
+        ok(depot
+            .oauth_request_approve(
+                &id,
+                &browser_session,
+                &approver,
+                Some(&unique_bytes()),
+                Some(now.add_minutes(1)),
+                now,
+            )
+            .await),
+        "approved oauth request",
+    );
     let issued: Vec<SessionId> = (0..RACERS).map(|_| SessionId::generate()).collect();
     for session in &issued {
         create_bare_session(depot, session, &approver, now).await;
@@ -187,13 +247,15 @@ async fn concurrent_scep_challenge_consumes_succeed_once(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race SCEP").await;
     let now = Timestamp::now();
     let challenge = unique_bytes();
-    ok(depot.apple_scep_challenge_create(NewAppleScepChallenge {
-        challenge_sha256: challenge,
-        tenant_id: tenant,
-        enrollment_id: "enrollment".to_owned(),
-        expires_at: now.add_minutes(10),
-        created_at: now,
-    }).await);
+    ok(depot
+        .apple_scep_challenge_create(NewAppleScepChallenge {
+            challenge_sha256: challenge,
+            tenant_id: tenant,
+            enrollment_id: "enrollment".to_owned(),
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
     let results = race(|_| depot.apple_scep_challenge_consume(&challenge, now)).await;
     let consumed = count(&results, |r| matches!(r, Ok(Some(_))));
     assert_eq!(consumed, 1, "SCEP challenge consumed {consumed} times");
@@ -213,7 +275,16 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
     let mut tenants = Vec::new();
     for i in 0..3 {
         let id = TenantId::generate();
-        ok(depot.tenant_create(NewTenant { id: id.clone(), name: format!("Race purge {i}"), created_at: Timestamp::now() }, &owner).await);
+        ok(depot
+            .tenant_create(
+                NewTenant {
+                    id: id.clone(),
+                    name: format!("Race purge {i}"),
+                    created_at: Timestamp::now(),
+                },
+                &owner,
+            )
+            .await);
         ok(depot.tenant_delete(&id, &owner).await);
         tenants.push(id);
     }
@@ -236,7 +307,9 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
 
 async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
-    let actor = Actor::Account { email: email("race-deployer") };
+    let actor = Actor::Account {
+        email: email("race-deployer"),
+    };
     let results = race(|i| {
         let deployment = NewDeployment {
             config: Sha256::from_bytes(format!("race-config-{i}").as_bytes()),
@@ -247,7 +320,8 @@ async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
             warnings: Vec::new(),
         };
         depot.deployment_create(&tenant, deployment, &actor)
-    }).await;
+    })
+    .await;
     let mut versions: Vec<u32> = successes(results, "create deployment")
         .into_iter()
         .map(|outcome| match outcome {
@@ -262,9 +336,14 @@ async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
 async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race secrets").await;
     let name = secret("race-secret");
-    let envelopes: Vec<_> = (0..RACERS).map(|i| envelope(&format!("racer-{i}"))).collect();
+    let envelopes: Vec<_> = (0..RACERS)
+        .map(|i| envelope(&format!("racer-{i}")))
+        .collect();
     let results = race(|i| depot.secret_create(&tenant, &name, &envelopes[i])).await;
-    let mut versions: Vec<u32> = successes(results, "create secret").into_iter().map(|info| info.version).collect();
+    let mut versions: Vec<u32> = successes(results, "create secret")
+        .into_iter()
+        .map(|info| info.version)
+        .collect();
     versions.sort_unstable();
     assert_eq!(versions, (1..=RACERS as u32).collect::<Vec<_>>());
 }
@@ -274,18 +353,20 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
     let now = Timestamp::now();
     let session_id = EnrollmentSessionId::generate();
     let csr = format!("csr-{}", EnrollmentSessionId::generate());
-    ok(depot.enrollment_session_create(NewEnrollmentSession {
-        id: session_id.clone(),
-        tenant_id: tenant.clone(),
-        mode: ManagementMode::WorkProfile,
-        csr_public_key_sha256: csr.clone(),
-        pkce_challenge: "challenge".to_owned(),
-        state: "state".to_owned(),
-        token_sha256: None,
-        email: None,
-        expires_at: now.add_minutes(10),
-        created_at: now,
-    }).await);
+    ok(depot
+        .enrollment_session_create(NewEnrollmentSession {
+            id: session_id.clone(),
+            tenant_id: tenant.clone(),
+            mode: ManagementMode::WorkProfile,
+            csr_public_key_sha256: csr.clone(),
+            pkce_challenge: "challenge".to_owned(),
+            state: "state".to_owned(),
+            token_sha256: None,
+            email: None,
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
     let results = race(|_| {
         let device_id = DeviceId::generate();
         depot.enrollment_complete(EnrollmentCompletion {
@@ -298,12 +379,32 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
             token_sha256: None,
             now,
         })
-    }).await;
+    })
+    .await;
     let outcomes = successes(results, "complete enrollment");
-    let enrolled = count(&outcomes, |o| matches!(o, EnrollmentCompleteOutcome::Enrolled { .. }));
-    let consumed = count(&outcomes, |o| matches!(o, EnrollmentCompleteOutcome::SessionConsumed));
-    assert_eq!((enrolled, consumed), (1, RACERS - 1), "one enrollment session enrolled {enrolled} devices");
-    let devices = ok(depot.device_list(&tenant, DeviceFilter { mode: None, state: None, search: None, limit: 100, cursor: None }).await);
+    let enrolled = count(&outcomes, |o| {
+        matches!(o, EnrollmentCompleteOutcome::Enrolled { .. })
+    });
+    let consumed = count(&outcomes, |o| {
+        matches!(o, EnrollmentCompleteOutcome::SessionConsumed)
+    });
+    assert_eq!(
+        (enrolled, consumed),
+        (1, RACERS - 1),
+        "one enrollment session enrolled {enrolled} devices"
+    );
+    let devices = ok(depot
+        .device_list(
+            &tenant,
+            DeviceFilter {
+                mode: None,
+                state: None,
+                search: None,
+                limit: 100,
+                cursor: None,
+            },
+        )
+        .await);
     assert_eq!(devices.items.len(), 1);
 }
 
@@ -311,12 +412,32 @@ async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race actions").await;
     let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();
-    let actor = Actor::Account { email: email("race-actions") };
+    let actor = Actor::Account {
+        email: email("race-actions"),
+    };
     let now = Timestamp::now();
-    let ids: Vec<String> = (0..RACERS).map(|_| format!("race-lock-{}", TenantId::generate())).collect();
-    let results = race(|i| depot.device_action_create(action_request(&tenant, &ids[i], &device_id, DevicePlatform::Android, "lock", now, &actor))).await;
+    let ids: Vec<String> = (0..RACERS)
+        .map(|_| format!("race-lock-{}", TenantId::generate()))
+        .collect();
+    let results = race(|i| {
+        depot.device_action_create(action_request(
+            &tenant,
+            &ids[i],
+            &device_id,
+            DevicePlatform::Android,
+            "lock",
+            now,
+            &actor,
+        ))
+    })
+    .await;
     let outcomes = successes(results, "create device action");
-    let created = count(&outcomes, |o| matches!(o, DeviceActionCreateOutcome::Created(_)));
+    let created = count(&outcomes, |o| {
+        matches!(o, DeviceActionCreateOutcome::Created(_))
+    });
     assert_eq!(created, 1, "queued {created} identical pending actions");
-    assert_eq!(ok(depot.device_action_list(&tenant, &device_id).await).len(), 1);
+    assert_eq!(
+        ok(depot.device_action_list(&tenant, &device_id).await).len(),
+        1
+    );
 }

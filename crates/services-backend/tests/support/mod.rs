@@ -19,7 +19,9 @@ pub struct TestClock {
 
 impl TestClock {
     pub fn new(now: i64) -> Self {
-        Self { now: Arc::new(AtomicI64::new(now)) }
+        Self {
+            now: Arc::new(AtomicI64::new(now)),
+        }
     }
 
     pub fn advance(&self, seconds: i64) {
@@ -215,7 +217,9 @@ pub struct TestStore {
 
 impl TestStore {
     pub fn new() -> Self {
-        Self { state: Arc::new(Mutex::new(FakeState::default())) }
+        Self {
+            state: Arc::new(Mutex::new(FakeState::default())),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, FakeState> {
@@ -411,7 +415,14 @@ pub fn harness() -> Harness {
         signer.clone(),
         "https://services.example/",
     );
-    Harness { service, store, clock, email, turnstile, signer }
+    Harness {
+        service,
+        store,
+        clock,
+        email,
+        turnstile,
+        signer,
+    }
 }
 
 pub fn test_csr_der() -> &'static [u8] {
@@ -446,7 +457,10 @@ pub async fn send_email(
     h.service
         .send_email(
             link_id,
-            &SendEmailRequest { email: email.to_string(), turnstile_token: "turnstile-ok".into() },
+            &SendEmailRequest {
+                email: email.to_string(),
+                turnstile_token: "turnstile-ok".into(),
+            },
             Some(TEST_IP),
         )
         .await
@@ -506,7 +520,11 @@ pub fn wrong_code(code: &str) -> &'static str {
 
 #[track_caller]
 pub fn assert_error(err: &ServiceError, status: u16, code: &str) {
-    assert_eq!((err.status, err.code), (status, code), "unexpected error: {err}");
+    assert_eq!(
+        (err.status, err.code),
+        (status, code),
+        "unexpected error: {err}"
+    );
 }
 
 impl Harness {
@@ -527,17 +545,26 @@ impl Harness {
         self.service
             .send_email(
                 link_id,
-                &SendEmailRequest { email: email.to_string(), turnstile_token: "turnstile-ok".into() },
+                &SendEmailRequest {
+                    email: email.to_string(),
+                    turnstile_token: "turnstile-ok".into(),
+                },
                 Some(ip),
             )
             .await
     }
 
-    pub async fn approve(&self, link_id: &str, session_token: &str) -> Result<ApproveResponse, ServiceError> {
+    pub async fn approve(
+        &self,
+        link_id: &str,
+        session_token: &str,
+    ) -> Result<ApproveResponse, ServiceError> {
         self.service
             .approve(
                 link_id,
-                &ApproveRequest { session_token: session_token.to_string() },
+                &ApproveRequest {
+                    session_token: session_token.to_string(),
+                },
             )
             .await
     }
@@ -554,8 +581,12 @@ impl Harness {
     /// Create a link and approve it, returning the link.
     pub async fn signed_link(&self) -> CreateLinkResponse {
         let link = create_link(self).await;
-        let session = self.verified_session(&link.link_id, "admin@example.com").await;
-        self.approve(&link.link_id, &session).await.expect("approve");
+        let session = self
+            .verified_session(&link.link_id, "admin@example.com")
+            .await;
+        self.approve(&link.link_id, &session)
+            .await
+            .expect("approve");
         link
     }
 }

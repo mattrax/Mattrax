@@ -9,8 +9,9 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mttx_api::{
-    ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending, AppleApnsRequestState,
-    AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS, START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
+    ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
+    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS,
+    START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
 use mttx_domain::{Sha256, Timestamp};
@@ -25,55 +26,103 @@ use crate::state::ApiState;
 
 pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
     Group::<Apple>::new()
-        .annotate(OpenAPI::Description("Apple MDM push certificate linking and certificate status."))
+        .annotate(OpenAPI::Description(
+            "Apple MDM push certificate linking and certificate status.",
+        ))
         .with(start_apns_request(Arc::clone(&state)))
-        .with(import_apns(Arc::clone(&state))) .with(get_apns(state))
+        .with(import_apns(Arc::clone(&state)))
+        .with(get_apns(state))
 }
 
 fn new_request_id() -> String {
-    format!("aar_{}", ulid::Ulid::generate()) }
+    format!("aar_{}", ulid::Ulid::generate())
+}
 
 fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummary> {
     Some(AppleApnsCertificateSummary {
-        topic: record.topic.clone()?, fingerprint: record.fingerprint.clone()?, not_before: record.not_before?,
-        not_after: record.not_after?, apple_id: record.apple_id.clone(), imported_by: record.imported_by.clone()?,
-        imported_at: record.completed_at?, }) }
+        topic: record.topic.clone()?,
+        fingerprint: record.fingerprint.clone()?,
+        not_before: record.not_before?,
+        not_after: record.not_after?,
+        apple_id: record.apple_id.clone(),
+        imported_by: record.imported_by.clone()?,
+        imported_at: record.completed_at?,
+    })
+}
 
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
     let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
-    START_APPLE_APNS_REQUEST.handle_with((layer,), with_state!(state, |state, req| {
-        let tenant = req.path.tenant.clone();
-        let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
-        let apple_id = req.payload.apple_id.trim().to_owned();
-        if apple_id.is_empty() {
-            return Err(problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid-apple-id", "an Apple ID is required"));
-        }
-        let tenant_record = state.depot.tenant_get(&tenant).await.map_err(internal)?.ok_or_else(tenant_not_found)?;
-        let key = apple_certs::PrivateKey::generate_rsa_2048()
-            .map_err(|error| internal(format!("generate APNs key: {error}")))?;
-        let csr = apple_certs::generate_csr(&key, Some(&tenant_record.name), Some(tenant.as_str()))
-            .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
-        let id = new_request_id();
-        let key_pem = key.to_pkcs8_pem().map_err(|error| internal(error.to_string()))?;
-        let encrypted_key = state.crypto.encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
-            .map_err(internal)?;
-        let base = state.base_url(&req.raw().headers);
-        let created = services_client::ServicesClient::new(&state.services_url)
-            .create_link(&CreateLinkRequest {
-                csr_der: STANDARD.encode(&csr), tenant_name: tenant_record.name, server_origin: base,
-            }).await.map_err(|error| {
-                problem(StatusCode::BAD_GATEWAY, "services-unavailable",
-                    format!("could not start APNs signing request: {error}"))
-            })?;
-        state.depot.apple_apns_request_create(NewAppleApnsRequest {
-            id: id.clone(), tenant_id: tenant.clone(), apple_id, encrypted_key, csr_der: Some(csr.clone()),
-            link_id: Some(created.link_id), poll_token: Some(created.poll_token),
-            verification_url: Some(created.verification_url.clone()), created_by: caller.actor(),
-            created_at: Timestamp::now(), }).await.map_err(internal)?;
-        Ok(Responses::new(StartAppleApnsResponse {
-            id, verification_url: created.verification_url,
-            csr_fingerprint: Sha256::from_bytes(&csr).as_hex().to_owned(),
-        })) })) }
+    START_APPLE_APNS_REQUEST.handle_with(
+        (layer,),
+        with_state!(state, |state, req| {
+            let tenant = req.path.tenant.clone();
+            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
+            let apple_id = req.payload.apple_id.trim().to_owned();
+            if apple_id.is_empty() {
+                return Err(problem(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid-apple-id",
+                    "an Apple ID is required",
+                ));
+            }
+            let tenant_record = state
+                .depot
+                .tenant_get(&tenant)
+                .await
+                .map_err(internal)?
+                .ok_or_else(tenant_not_found)?;
+            let key = apple_certs::PrivateKey::generate_rsa_2048()
+                .map_err(|error| internal(format!("generate APNs key: {error}")))?;
+            let csr =
+                apple_certs::generate_csr(&key, Some(&tenant_record.name), Some(tenant.as_str()))
+                    .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
+            let id = new_request_id();
+            let key_pem = key
+                .to_pkcs8_pem()
+                .map_err(|error| internal(error.to_string()))?;
+            let encrypted_key = state
+                .crypto
+                .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
+                .map_err(internal)?;
+            let base = state.base_url(&req.raw().headers);
+            let created = services_client::ServicesClient::new(&state.services_url)
+                .create_link(&CreateLinkRequest {
+                    csr_der: STANDARD.encode(&csr),
+                    tenant_name: tenant_record.name,
+                    server_origin: base,
+                })
+                .await
+                .map_err(|error| {
+                    problem(
+                        StatusCode::BAD_GATEWAY,
+                        "services-unavailable",
+                        format!("could not start APNs signing request: {error}"),
+                    )
+                })?;
+            state
+                .depot
+                .apple_apns_request_create(NewAppleApnsRequest {
+                    id: id.clone(),
+                    tenant_id: tenant.clone(),
+                    apple_id,
+                    encrypted_key,
+                    csr_der: Some(csr.clone()),
+                    link_id: Some(created.link_id),
+                    poll_token: Some(created.poll_token),
+                    verification_url: Some(created.verification_url.clone()),
+                    created_by: caller.actor(),
+                    created_at: Timestamp::now(),
+                })
+                .await
+                .map_err(internal)?;
+            Ok(Responses::new(StartAppleApnsResponse {
+                id,
+                verification_url: created.verification_url,
+                csr_fingerprint: Sha256::from_bytes(&csr).as_hex().to_owned(),
+            }))
+        }),
+    )
+}
 
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
     let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
@@ -144,7 +193,8 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
         let record = state.depot.apple_apns_request_get(&tenant, &id).await.map_err(internal)?
             .ok_or_else(|| internal("imported APNs certificate disappeared"))?;
         let imported = summary(&record).ok_or_else(|| internal("imported APNs certificate is incomplete"))?;
-        Ok(Responses::new(imported)) })) }
+        Ok(Responses::new(imported)) }))
+}
 
 fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
     let layer = TenantScopeLayer::<ApnsRead>::new(&state);
@@ -204,4 +254,5 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
         let mut history: Vec<_> = records.iter().filter_map(summary).collect();
         history.sort_by_key(|item| std::cmp::Reverse(item.imported_at));
         Ok(Responses::new(AppleApnsStatus { active, pending, history, warnings }))
-    })) }
+    }))
+}
