@@ -12,7 +12,7 @@ use mttx_api_backend::{
 use mttx_depot::Depot;
 use mttx_storage::Storage;
 use ruse::{
-    Body, Endpoint, ErasedEndpoint, Response, Responses, Router, ServerFuture, ServerLayer,
+    Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture, ServerLayer,
     ServerRequest, StatusCode, status,
 };
 use ruse_openapi::{ExternalDocs, OpenAPI};
@@ -92,7 +92,7 @@ fn static_assets() -> StaticAssets {
 /// Registered after the document is generated, so the redirect is not part of
 /// the API contract.
 fn root() -> ErasedEndpoint {
-    Endpoint::<(), Response<status::Code<302>, ()>>::get("getRoot", "/")
+    Endpoint::<Input, Response<status::Code<302>, ()>>::get("getRoot", "/")
         .responses(
             Response::<status::Code<302>, ()>::new()
                 .header("location", "/login")
@@ -106,7 +106,7 @@ fn root() -> ErasedEndpoint {
 /// Registered after the document is generated, so it is not part of the admin
 /// API contract.
 fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
-    Endpoint::<(), Response<status::Code<200>, Body>>::get(
+    Endpoint::<Input, Response<status::Code<200>, Body>>::get(
         "getWellKnownAndroidEnrollment",
         "/.well-known/mattrax-android-enrollment",
     )

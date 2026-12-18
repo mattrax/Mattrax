@@ -53,12 +53,12 @@ mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
 mattrax-version = { path = "crates/version" }
 
-ruse = { version = "0.2.6", default-features = false }
-ruse-hyper = { version = "0.2.6", default-features = false }
-ruse-openapi = { version = "0.2.6", features = ["scalar-bundled"] }
-ruse-static = "0.2.6"
-ruse-static-build = "0.2.6"
-ruse-tracing = "0.2.6"
+ruse = { version = "0.2.8", default-features = false }
+ruse-hyper = { version = "0.2.8", default-features = false }
+ruse-openapi = { version = "0.2.8", features = ["scalar-bundled"] }
+ruse-static = "0.2.8"
+ruse-static-build = "0.2.8"
+ruse-tracing = "0.2.8"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.
@@ -70,14 +70,6 @@ reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bc
 sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "9ba6929df8c28f26a86bcdd802772a5d8b57b2b3" }
 # Upstream main: ring has moved to getrandom 0.4 and windows-link 0.2.1.
 ring = { git = "https://github.com/briansmith/ring", rev = "2fe4f13d6e5139b946982759e9fe29644f0b67ef" }
-# Upstream ruse with base64 0.23, sha2 0.11, and multipart/websocket features
-# made opt-in.
-ruse = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
-ruse-hyper = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
-ruse-openapi = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
-ruse-static = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
-ruse-static-build = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
-ruse-tracing = { git = "https://github.com/specta-rs/ruse", rev = "fdb6a9bead0345b16b2ac4e3153037cdb7647a09" }
 # Upstream saml v0.1.0-alpha.5 with base64 0.23 and quick-xml 0.42.
 saml = { git = "https://github.com/oscartbeaumont/saml", rev = "8499ba47f2a1b651c41aacf9d9c6e640bec29726" }
 # Upstream opentelemetry-rust v0.33.1 with rand 0.10.

@@ -106,7 +106,9 @@ fn clear_session_cookie() -> ruse::Cookie {
         .max_age(Duration::from_secs(0))
 }
 
-pub(crate) fn verify_csrf<L>(headers: &http::HeaderMap) -> Result<String, Errors<L>> {
+pub(crate) fn verify_csrf<L: ruse::ResponseSet>(
+    headers: &http::HeaderMap,
+) -> Result<String, Errors<L>> {
     let Some(cookie) = cookie_value(headers, CSRF_COOKIE) else {
         return Err(forbidden("csrf-failed", "missing CSRF cookie"));
     };
@@ -208,7 +210,7 @@ pub(crate) async fn create_browser_session_with(
     })
 }
 
-async fn require_session<S>(
+async fn require_session<S: ruse::ResponseSet>(
     state: &ApiState,
     headers: &http::HeaderMap,
 ) -> Result<SessionRecord, Errors<S>> {

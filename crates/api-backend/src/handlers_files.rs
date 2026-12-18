@@ -58,7 +58,7 @@ fn no_content() -> http::Response<Body> {
         .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
-fn upload_signature<L>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
+fn upload_signature<L: ruse::ResponseSet>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "invalid-upload-token",
@@ -66,7 +66,7 @@ fn upload_signature<L>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
     )
 }
 
-fn blob_signature<L>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
+fn blob_signature<L: ruse::ResponseSet>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "invalid-blob-token",

@@ -106,7 +106,7 @@ fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
         .collect()
 }
 
-async fn load_actions<L>(
+async fn load_actions<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device_id: &str,
@@ -201,7 +201,7 @@ fn detail(
     }
 }
 
-async fn desired_manifest_token<L>(
+async fn desired_manifest_token<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Option<mttx_domain::Sha256>, ruse::Errors<L>> {
@@ -218,7 +218,7 @@ async fn desired_manifest_token<L>(
         .map_err(internal)
 }
 
-async fn load_detail<L>(
+async fn load_detail<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device: &DeviceRecord,
@@ -274,7 +274,7 @@ fn apple_summary(device: &AppleDeviceRecord, actions: Vec<DeviceAction>) -> Devi
     }
 }
 
-async fn apple_summary_with_actions<L>(
+async fn apple_summary_with_actions<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device: &AppleDeviceRecord,
@@ -283,7 +283,7 @@ async fn apple_summary_with_actions<L>(
     Ok(apple_summary(device, actions))
 }
 
-async fn load_apple_detail<L>(
+async fn load_apple_detail<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device: &AppleDeviceRecord,
@@ -450,7 +450,7 @@ fn no_content() -> http::Response<Body> {
         .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
-fn device_not_found<L>() -> ruse::Errors<L> {
+fn device_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "device-not-found",
@@ -458,7 +458,7 @@ fn device_not_found<L>() -> ruse::Errors<L> {
     )
 }
 
-fn action_not_found<L>() -> ruse::Errors<L> {
+fn action_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "action-not-found",
@@ -466,7 +466,7 @@ fn action_not_found<L>() -> ruse::Errors<L> {
     )
 }
 
-async fn device_exists<L>(
+async fn device_exists<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     device_id: &str,
@@ -488,7 +488,7 @@ async fn device_exists<L>(
         .is_some())
 }
 
-fn action_pending<L>(record: &DeviceActionRecord) -> ruse::Errors<L> {
+fn action_pending<L: ruse::ResponseSet>(record: &DeviceActionRecord) -> ruse::Errors<L> {
     problem(
         StatusCode::CONFLICT,
         "action-pending",
@@ -743,7 +743,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-fn action_already_delivered<L>() -> ruse::Errors<L> {
+fn action_already_delivered<L: ruse::ResponseSet>() -> ruse::Errors<L> {
     problem(
         StatusCode::CONFLICT,
         "action-already-delivered",

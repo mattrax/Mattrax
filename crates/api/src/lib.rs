@@ -15,7 +15,7 @@ use mttx_domain::{
     SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
-    Body, Endpoint, GroupDef, HttpStatus, Json, Path, Query, Response, StatusCode, With, response,
+    Body, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -236,7 +236,7 @@ impl HttpStatus for HealthUnavailable {
 
 /// `GET /health`: report server health and the state of its dependencies.
 pub const GET_HEALTH: Endpoint<
-    (),
+    Input,
     response::Ok<Health>,
     response::Of<HealthUnavailable>,
     With<System, (Public,)>,
@@ -288,7 +288,7 @@ pub struct MeInfo {
 }
 
 /// `GET /me`.
-pub const GET_ME: Endpoint<(), response::Ok<MeInfo>, (), With<Me, (AccountScope<AccountRead>,)>> =
+pub const GET_ME: Endpoint<Input, response::Ok<MeInfo>, (), With<Me, (AccountScope<AccountRead>,)>> =
     Endpoint::get("getMe", "/me")
         .annotate(OpenAPI::Summary("Get the current account"))
         .annotate(OpenAPI::Description(
@@ -358,7 +358,7 @@ pub struct CreateTenantResponse {
 
 /// `GET /tenants`.
 pub const LIST_TENANTS: Endpoint<
-    Query<ListTenantsQuery>,
+    Input<(), ListTenantsQuery>,
     response::Ok<TenantList>,
     (),
     With<Tenants, (AccountScope<TenantsRead>,)>,
@@ -370,7 +370,7 @@ pub const LIST_TENANTS: Endpoint<
 
 /// `POST /tenants`.
 pub const CREATE_TENANT: Endpoint<
-    Json<CreateTenantRequest>,
+    Input<(), (), (), Json<CreateTenantRequest>>,
     response::Created<CreateTenantResponse>,
     (),
     With<Tenants, (AdminOrScope<TenantsWrite>,)>,
@@ -382,7 +382,7 @@ pub const CREATE_TENANT: Endpoint<
 
 /// `GET /tenants/{tenant}`.
 pub const GET_TENANT: Endpoint<
-    Path<TenantPath>,
+    Input<TenantPath>,
     response::Ok<Tenant>,
     (),
     With<Tenants, (TenantScope<TenantsRead>,)>,
@@ -393,7 +393,7 @@ pub const GET_TENANT: Endpoint<
 
 /// `DELETE /tenants/{tenant}`.
 pub const DELETE_TENANT: Endpoint<
-    Path<TenantPath>,
+    Input<TenantPath>,
     response::Ok<Tenant>,
     (),
     With<Tenants, (TenantScope<TenantsWrite>,)>,
@@ -406,7 +406,7 @@ pub const DELETE_TENANT: Endpoint<
 
 /// `POST /tenants/{tenant}/restore`.
 pub const RESTORE_TENANT: Endpoint<
-    Path<TenantPath>,
+    Input<TenantPath>,
     response::Ok<Tenant>,
     (),
     With<Tenants, (AccountScope<TenantsWrite>,)>,
@@ -506,7 +506,7 @@ pub struct BlobPath {
 
 /// `POST /tenants/{tenant}/files/uploads`.
 pub const CREATE_FILE_UPLOADS: Endpoint<
-    (Path<TenantPath>, Json<CreateFileUploadsRequest>),
+    Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
     response::Ok<CreateFileUploadsResponse>,
     (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
@@ -519,7 +519,7 @@ pub const CREATE_FILE_UPLOADS: Endpoint<
 
 /// `POST /tenants/{tenant}/files/uploads/{upload_id}/parts`.
 pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
-    (Path<UploadPath>, Json<CreateFileUploadPartsRequest>),
+    Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
     response::Ok<CreateFileUploadPartsResponse>,
     (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
@@ -535,7 +535,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
 
 /// `POST /tenants/{tenant}/files/uploads/{upload_id}/complete`.
 pub const COMPLETE_FILE_UPLOAD: Endpoint<
-    (Path<UploadPath>, Json<CompleteFileUploadRequest>),
+    Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
     response::Ok<FileInfo>,
     (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
@@ -551,7 +551,7 @@ pub const COMPLETE_FILE_UPLOAD: Endpoint<
 
 /// `DELETE /tenants/{tenant}/files/uploads/{upload_id}`.
 pub const ABORT_FILE_UPLOAD: Endpoint<
-    Path<UploadPath>,
+    Input<UploadPath>,
     response::NoContent<()>,
     (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
@@ -567,7 +567,7 @@ pub const ABORT_FILE_UPLOAD: Endpoint<
 
 /// `POST /tenants/{tenant}/files/downloads`.
 pub const CREATE_FILE_DOWNLOADS: Endpoint<
-    (Path<TenantPath>, Json<CreateFileDownloadsRequest>),
+    Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
     response::Ok<CreateFileDownloadsResponse>,
     (),
     With<Files, (TenantScope<DeploymentsRead>,)>,
@@ -580,7 +580,7 @@ pub const CREATE_FILE_DOWNLOADS: Endpoint<
 
 /// `PUT /blobs/{token}`. Only used with filesystem storage.
 pub const UPLOAD_BLOB: Endpoint<
-    (Path<BlobPath>, Body),
+    Input<BlobPath, (), (), Body>,
     response::NoContent<()>,
     (),
     With<Files, (Public,)>,
@@ -594,7 +594,7 @@ pub const UPLOAD_BLOB: Endpoint<
     .responses(Response::new().annotate(OpenAPI::Description("The file was stored.")));
 
 /// `GET /blobs/{token}`. Only used with filesystem storage.
-pub const DOWNLOAD_BLOB: Endpoint<Path<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
+pub const DOWNLOAD_BLOB: Endpoint<Input<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
     Endpoint::get("downloadBlob", "/blobs/:token")
         // Internal route for filesystem-backed presigned URLs, not part of the public API.
         .annotate(OpenAPI::Exclude(true))
@@ -658,7 +658,7 @@ pub struct ApproveDeploymentRequest {
 
 /// `POST /tenants/{tenant}/deployments`.
 pub const CREATE_DEPLOYMENT: Endpoint<
-    (Path<TenantPath>, Json<CreateDeploymentRequest>),
+    Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
     response::Created<Deployment>,
     (),
     With<Deployments, (TenantScope<DeploymentsWrite>,)>,
@@ -671,7 +671,7 @@ pub const CREATE_DEPLOYMENT: Endpoint<
 
 /// `GET /tenants/{tenant}/deployments`.
 pub const LIST_DEPLOYMENTS: Endpoint<
-    (Path<TenantPath>, Query<ListDeploymentsQuery>),
+    Input<TenantPath, ListDeploymentsQuery>,
     response::Ok<DeploymentList>,
     (),
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
@@ -684,7 +684,7 @@ pub const LIST_DEPLOYMENTS: Endpoint<
 
 /// `GET /tenants/{tenant}/deployments/{version}`.
 pub const GET_DEPLOYMENT: Endpoint<
-    Path<DeploymentPath>,
+    Input<DeploymentPath>,
     response::Ok<DeploymentDetail>,
     (),
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
@@ -697,7 +697,7 @@ pub const GET_DEPLOYMENT: Endpoint<
 
 /// `GET /tenants/{tenant}/deployments/{version}/config`.
 pub const GET_DEPLOYMENT_CONFIG: Endpoint<
-    Path<DeploymentPath>,
+    Input<DeploymentPath>,
     response::Ok<ResolvedConfig>,
     (),
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
@@ -713,7 +713,7 @@ pub const GET_DEPLOYMENT_CONFIG: Endpoint<
 
 /// `POST /tenants/{tenant}/deployments/{version}/approve`.
 pub const APPROVE_DEPLOYMENT: Endpoint<
-    (Path<DeploymentPath>, Json<ApproveDeploymentRequest>),
+    Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
     response::Ok<Deployment>,
     (),
     With<Deployments, (TenantScope<DeploymentsApprove>,)>,
@@ -729,7 +729,7 @@ pub const APPROVE_DEPLOYMENT: Endpoint<
 
 /// `POST /tenants/{tenant}/deployments/{version}/promote`.
 pub const PROMOTE_DEPLOYMENT: Endpoint<
-    Path<DeploymentPath>,
+    Input<DeploymentPath>,
     response::Ok<Deployment>,
     (),
     With<Deployments, (TenantScope<DeploymentsPromote>,)>,
@@ -779,7 +779,7 @@ pub struct PutSecretRequest {
 
 /// `GET /tenants/{tenant}/secrets`.
 pub const LIST_SECRETS: Endpoint<
-    (Path<TenantPath>, Query<ListSecretsQuery>),
+    Input<TenantPath, ListSecretsQuery>,
     response::Ok<SecretList>,
     (),
     With<Secrets, (TenantScope<SecretsRead>,)>,
@@ -792,7 +792,7 @@ pub const LIST_SECRETS: Endpoint<
 
 /// `PUT /tenants/{tenant}/secrets/{name}`.
 pub const PUT_SECRET: Endpoint<
-    (Path<SecretPath>, Json<PutSecretRequest>),
+    Input<SecretPath, (), (), Json<PutSecretRequest>>,
     response::Created<SecretVersionInfo>,
     (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
@@ -805,7 +805,7 @@ pub const PUT_SECRET: Endpoint<
 
 /// `DELETE /tenants/{tenant}/secrets/{name}`.
 pub const DELETE_SECRET: Endpoint<
-    Path<SecretPath>,
+    Input<SecretPath>,
     response::NoContent<()>,
     (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
@@ -1218,7 +1218,7 @@ pub struct AppleEnrollmentDetails {
 
 /// `GET /tenants/{tenant}/devices`.
 pub const LIST_DEVICES: Endpoint<
-    (Path<TenantPath>, Query<ListDevicesQuery>),
+    Input<TenantPath, ListDevicesQuery>,
     response::Ok<DeviceList>,
     (),
     With<Devices, (TenantScope<DevicesRead>,)>,
@@ -1231,7 +1231,7 @@ pub const LIST_DEVICES: Endpoint<
 
 /// `GET /tenants/{tenant}/devices/{device}`.
 pub const GET_DEVICE: Endpoint<
-    Path<DevicePath>,
+    Input<DevicePath>,
     response::Ok<DeviceDetail>,
     (),
     With<Devices, (TenantScope<DevicesRead>,)>,
@@ -1244,7 +1244,7 @@ pub const GET_DEVICE: Endpoint<
 
 /// `POST /tenants/{tenant}/devices/{device}/actions`.
 pub const CREATE_DEVICE_ACTION: Endpoint<
-    (Path<DevicePath>, Json<DeviceActionType>),
+    Input<DevicePath, (), (), Json<DeviceActionType>>,
     response::Created<DeviceAction>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
@@ -1260,7 +1260,7 @@ pub const CREATE_DEVICE_ACTION: Endpoint<
 
 /// `GET /tenants/{tenant}/devices/{device}/actions/{action}`.
 pub const GET_DEVICE_ACTION: Endpoint<
-    Path<DeviceActionPath>,
+    Input<DeviceActionPath>,
     response::Ok<DeviceAction>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
@@ -1276,7 +1276,7 @@ pub const GET_DEVICE_ACTION: Endpoint<
 
 /// `DELETE /tenants/{tenant}/devices/{device}/actions/{action}`.
 pub const CANCEL_DEVICE_ACTION: Endpoint<
-    Path<DeviceActionPath>,
+    Input<DeviceActionPath>,
     response::Ok<DeviceAction>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
@@ -1292,7 +1292,7 @@ pub const CANCEL_DEVICE_ACTION: Endpoint<
 
 /// `DELETE /tenants/{tenant}/devices/{device}`.
 pub const DELETE_DEVICE: Endpoint<
-    Path<DevicePath>,
+    Input<DevicePath>,
     response::NoContent<()>,
     (),
     With<Devices, (TenantScope<DevicesManage>,)>,
@@ -1305,7 +1305,7 @@ pub const DELETE_DEVICE: Endpoint<
 
 /// `POST /tenants/{tenant}/enrollments`.
 pub const CREATE_ENROLLMENT: Endpoint<
-    (Path<TenantPath>, Json<CreateEnrollmentRequest>),
+    Input<TenantPath, (), (), Json<CreateEnrollmentRequest>>,
     response::Created<EnrollmentCreated>,
     (),
     With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
@@ -1348,7 +1348,7 @@ pub struct OAuthAuthorizeQuery {
 }
 
 pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
-    (),
+    Input,
     response::Ok<Body>,
     (),
     With<OAuth, (Public,)>,
@@ -1363,7 +1363,7 @@ pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The authorization server metadata.")));
 
 pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
-    (),
+    Input,
     response::Ok<Body>,
     (),
     With<OAuth, (Public,)>,
@@ -1376,7 +1376,7 @@ pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The protected resource metadata.")));
 
 pub const GET_OAUTH_AUTHORIZE: Endpoint<
-    Query<OAuthAuthorizeQuery>,
+    Input<(), OAuthAuthorizeQuery>,
     response::Ok<Body>,
     (),
     With<OAuth, (Public,)>,
@@ -1385,24 +1385,28 @@ pub const GET_OAUTH_AUTHORIZE: Endpoint<
 .annotate(OpenAPI::Description("Starts an OAuth authorization code request with PKCE. The browser is sent to the sign-in and consent screens, then back to the client's redirect URI."))
 .responses(Response::new().annotate(OpenAPI::Description("The sign-in or consent screen, or a redirect.")));
 
-pub const POST_OAUTH_TOKEN: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
+pub const POST_OAUTH_TOKEN: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), With<OAuth, (Public,)>> =
     Endpoint::post("oauthToken", "/oauth/token")
         .annotate(OpenAPI::Summary("Get tokens"))
 .annotate(OpenAPI::Description("Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749."))
 .responses(Response::new().annotate(OpenAPI::Description("The issued tokens.")));
 
-pub const POST_OAUTH_REVOKE: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
-    Endpoint::post("oauthRevoke", "/oauth/revoke")
-        .annotate(OpenAPI::Summary("Revoke a token"))
-        .annotate(OpenAPI::Description(
-            "Revokes an access or refresh token, as defined by RFC 7009.",
-        ))
-        .responses(Response::new().annotate(OpenAPI::Description(
-            "The token was revoked, or was not valid.",
-        )));
+pub const POST_OAUTH_REVOKE: Endpoint<
+    Input<(), (), (), Body>,
+    response::Ok<Body>,
+    (),
+    With<OAuth, (Public,)>,
+> = Endpoint::post("oauthRevoke", "/oauth/revoke")
+    .annotate(OpenAPI::Summary("Revoke a token"))
+    .annotate(OpenAPI::Description(
+        "Revokes an access or refresh token, as defined by RFC 7009.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description(
+        "The token was revoked, or was not valid.",
+    )));
 
 pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
-    Body,
+    Input<(), (), (), Body>,
     response::Ok<Body>,
     (),
     With<OAuth, (Public,)>,
@@ -1414,7 +1418,7 @@ pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
     "The device code, user code and verification URL.",
 )));
 
-pub const POST_OAUTH_REGISTER: Endpoint<Body, response::Ok<Body>, (), With<OAuth, (Public,)>> =
+pub const POST_OAUTH_REGISTER: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), With<OAuth, (Public,)>> =
     Endpoint::post("oauthRegister", "/oauth/register")
         .annotate(OpenAPI::Summary("Register a client"))
 .annotate(OpenAPI::Description("Registers a public OAuth client using dynamic client registration, as defined by RFC 7591."))
@@ -1556,20 +1560,20 @@ pub struct AuthRequestDecisionResponse {
     pub status: DecisionStatus,
 }
 
-pub const GET_AUTH_UI_SESSION: Endpoint<(), response::Ok<BrowserSessionInfo>, (), AuthUi> =
+pub const GET_AUTH_UI_SESSION: Endpoint<Input, response::Ok<BrowserSessionInfo>, (), AuthUi> =
     Endpoint::get("getAuthUiSession", "/auth/session")
         .annotate(OpenAPI::Summary("Get the browser session"))
 .annotate(OpenAPI::Description("Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens."))
 .responses(Response::new().annotate(OpenAPI::Description("The browser session.")));
 
-pub const DELETE_AUTH_UI_SESSION: Endpoint<(), response::NoContent<()>, (), AuthUi> =
+pub const DELETE_AUTH_UI_SESSION: Endpoint<Input, response::NoContent<()>, (), AuthUi> =
     Endpoint::delete("deleteAuthUiSession", "/auth/session")
         .annotate(OpenAPI::Summary("Sign out"))
         .annotate(OpenAPI::Description("Ends the browser's sign-in session."))
         .responses(Response::new().annotate(OpenAPI::Description("The session has ended.")));
 
 pub const START_AUTH_UI_EMAIL: Endpoint<
-    Json<StartLoginRequest>,
+    Input<(), (), (), Json<StartLoginRequest>>,
     response::Accepted<StartLoginResponse>,
     (),
     AuthUi,
@@ -1579,7 +1583,7 @@ pub const START_AUTH_UI_EMAIL: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The code was sent if the address has an account.")));
 
 pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
-    Json<EmailVerifyRequest>,
+    Input<(), (), (), Json<EmailVerifyRequest>>,
     response::Ok<BrowserSessionInfo>,
     (),
     AuthUi,
@@ -1589,7 +1593,7 @@ pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The new browser session.")));
 
 pub const PASSKEY_UI_OPTIONS: Endpoint<
-    Json<PasskeyOptionsRequest>,
+    Input<(), (), (), Json<PasskeyOptionsRequest>>,
     response::Ok<Body>,
     (),
     AuthUi,
@@ -1598,7 +1602,7 @@ pub const PASSKEY_UI_OPTIONS: Endpoint<
 .annotate(OpenAPI::Description("Returns WebAuthn options for signing in with a passkey or adding one to the signed-in account."))
 .responses(Response::new().annotate(OpenAPI::Description("WebAuthn options to pass to the browser.")));
 
-pub const PASSKEY_UI_VERIFY: Endpoint<Body, response::Ok<Body>, (), AuthUi> =
+pub const PASSKEY_UI_VERIFY: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), AuthUi> =
     Endpoint::post("passkeyUiVerify", "/auth/passkey/verify")
         .annotate(OpenAPI::Summary("Finish passkey sign-in or registration"))
         .annotate(OpenAPI::Description(
@@ -1607,7 +1611,7 @@ pub const PASSKEY_UI_VERIFY: Endpoint<Body, response::Ok<Body>, (), AuthUi> =
         .responses(Response::new().annotate(OpenAPI::Description("The result of the ceremony.")));
 
 pub const GET_AUTH_UI_REQUEST: Endpoint<
-    Path<AuthRequestPath>,
+    Input<AuthRequestPath>,
     response::Ok<AuthRequestContext>,
     (),
     AuthUi,
@@ -1617,7 +1621,7 @@ pub const GET_AUTH_UI_REQUEST: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The authorization request.")));
 
 pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
-    (Path<AuthRequestPath>, Json<AuthRequestDecision>),
+    Input<AuthRequestPath, (), (), Json<AuthRequestDecision>>,
     response::Ok<AuthRequestDecisionResponse>,
     (),
     AuthUi,
@@ -1691,7 +1695,7 @@ pub struct EnrollmentDecisionResponse {
 }
 
 pub const GET_ENROLL_CONTEXT: Endpoint<
-    Path<EnrollmentSessionPath>,
+    Input<EnrollmentSessionPath>,
     response::Ok<EnrollmentContext>,
     (),
     Enroll,
@@ -1702,7 +1706,7 @@ pub const GET_ENROLL_CONTEXT: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The enrollment session.")));
 
 pub const DECIDE_ENROLL: Endpoint<
-    (Path<EnrollmentSessionPath>, Json<EnrollmentDecision>),
+    Input<EnrollmentSessionPath, (), (), Json<EnrollmentDecision>>,
     response::Ok<EnrollmentDecisionResponse>,
     (),
     Enroll,
@@ -1778,7 +1782,7 @@ pub struct SsoCallbackQuery {
 }
 
 pub const GET_SSO_PROVIDERS: Endpoint<
-    Query<SsoProvidersQuery>,
+    Input<(), SsoProvidersQuery>,
     response::Ok<SsoProvidersResponse>,
     (),
     Sso,
@@ -1788,7 +1792,7 @@ pub const GET_SSO_PROVIDERS: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("The matching providers.")));
 
 pub const GET_SSO_START: Endpoint<
-    (Path<SsoProviderPath>, Query<SsoStartQuery>),
+    Input<SsoProviderPath, SsoStartQuery>,
     response::Ok<Body>,
     (),
     Sso,
@@ -1801,14 +1805,14 @@ pub const GET_SSO_START: Endpoint<
         Response::new().annotate(OpenAPI::Description("A redirect to the identity provider.")),
     );
 
-pub const POST_SSO_ACS: Endpoint<(Path<SsoProviderPath>, Body), response::Ok<Body>, (), Sso> =
+pub const POST_SSO_ACS: Endpoint<Input<SsoProviderPath, (), (), Body>, response::Ok<Body>, (), Sso> =
     Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs")
         .annotate(OpenAPI::Summary("Receive a SAML response"))
 .annotate(OpenAPI::Description("SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards."))
 .responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
 
 pub const GET_SSO_CALLBACK: Endpoint<
-    (Path<SsoProviderPath>, Query<SsoCallbackQuery>),
+    Input<SsoProviderPath, SsoCallbackQuery>,
     response::Ok<Body>,
     (),
     Sso,
@@ -1968,7 +1972,7 @@ pub struct AppleApnsStatus {
 
 /// `POST /tenants/{tenant}/apple/apns/requests`.
 pub const START_APPLE_APNS_REQUEST: Endpoint<
-    (Path<TenantPath>, Json<StartAppleApnsRequest>),
+    Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
     response::Created<StartAppleApnsResponse>,
     (),
     With<Apple, (TenantScope<SecretsWrite>,)>,
@@ -1984,7 +1988,7 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
 
 /// `POST /tenants/{tenant}/apple/apns/import`.
 pub const IMPORT_APPLE_APNS: Endpoint<
-    (Path<TenantPath>, Json<ImportAppleApnsRequest>),
+    Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     response::Ok<AppleApnsImported>,
     (),
     With<Apple, (TenantScope<SecretsWrite>,)>,
@@ -1997,7 +2001,7 @@ pub const IMPORT_APPLE_APNS: Endpoint<
 
 /// `GET /tenants/{tenant}/apple/apns`.
 pub const GET_APPLE_APNS: Endpoint<
-    Path<TenantPath>,
+    Input<TenantPath>,
     response::Ok<AppleApnsStatus>,
     (),
     With<Apple, (TenantScope<SecretsRead>,)>,

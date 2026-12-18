@@ -223,7 +223,7 @@ fn validate_config_shape(config: &ResolvedConfig) -> Option<Issue> {
     }
 }
 
-async fn ensure_files_present<L>(
+async fn ensure_files_present<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     files: &[FileInfo],
