@@ -943,16 +943,19 @@ fn binary_files_are_only_allowed_as_assets() {
 }
 
 #[test]
-fn apple_enrollment_without_apns_is_rejected() {
+fn apns_is_not_configuration() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
         "tenant:\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5\n",
     );
-    assert_eq!(
-        codes(&resolve(&path).expect_err("no apns")),
-        ["missing-apns"]
+    resolve(&path).expect("apple enrollment needs no apns block");
+
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  apple:\n    apns:\n      apple_id: it@acme.example\n",
     );
+    assert_eq!(codes(&resolve(&path).expect_err("apns block")), ["schema"]);
 }
 
 #[test]
