@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_domain::{FileInfo, Sha256};
-use mttx_testkit::{StatusCode, TestServer, TestTenant};
+use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant};
 use serde_json::{Value, json};
 
 fn info(bytes: &[u8]) -> FileInfo {
@@ -18,7 +18,7 @@ async fn request_uploads(server: &TestServer, tenant: &TestTenant, files: Value)
     server
         .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "files": files }))
+        .json(json!({ "files": files }))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -100,7 +100,7 @@ async fn upload_with_different_content_is_rejected_and_not_recorded() {
     server
         .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "sha256": [expected.sha256.as_hex()] }))
+        .json(json!({ "sha256": [expected.sha256.as_hex()] }))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
@@ -125,7 +125,7 @@ async fn files_are_stored_per_tenant() {
     server
         .post(format!("/api/v1/tenants/{}/files/downloads", globex.id))
         .bearer(&globex.token)
-        .json(&json!({ "sha256": [file.sha256.as_hex()] }))
+        .json(json!({ "sha256": [file.sha256.as_hex()] }))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
@@ -135,7 +135,7 @@ async fn files_are_stored_per_tenant() {
     server
         .post(format!("/api/v1/tenants/{}/files/downloads", acme.id))
         .bearer(&globex.token)
-        .json(&json!({ "sha256": [file.sha256.as_hex()] }))
+        .json(json!({ "sha256": [file.sha256.as_hex()] }))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
@@ -151,7 +151,7 @@ async fn download_fails_if_any_requested_file_is_missing() {
     let problem = server
         .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "sha256": [stored.sha256.as_hex(), missing.sha256.as_hex()] }))
+        .json(json!({ "sha256": [stored.sha256.as_hex(), missing.sha256.as_hex()] }))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found")
@@ -256,7 +256,7 @@ async fn at_most_1000_files_per_upload_request() {
     server
         .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
         .bearer(&tenant.token)
-        .json(&json!({ "files": files }))
+        .json(json!({ "files": files }))
         .send()
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-request");
@@ -271,14 +271,14 @@ async fn multipart_endpoints_reject_unsigned_upload_ids() {
     server
         .post(format!("{base}/parts"))
         .bearer(&tenant.token)
-        .json(&json!({ "parts": [1] }))
+        .json(json!({ "parts": [1] }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
     server
         .post(format!("{base}/complete"))
         .bearer(&tenant.token)
-        .json(&json!({ "parts": [] }))
+        .json(json!({ "parts": [] }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
@@ -300,7 +300,7 @@ async fn file_routes_need_deployment_scopes() {
     server
         .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
         .bearer(&reader)
-        .json(&json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
+        .json(json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
         .send()
         .await
         .assert_status(StatusCode::FORBIDDEN);
@@ -308,7 +308,7 @@ async fn file_routes_need_deployment_scopes() {
     server
         .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
         .bearer(&secrets_only)
-        .json(&json!({ "sha256": [] }))
+        .json(json!({ "sha256": [] }))
         .send()
         .await
         .assert_status(StatusCode::FORBIDDEN);

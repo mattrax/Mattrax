@@ -6,7 +6,7 @@
 use mttx_api_backend::crypto::{TokenPrefix, format_token, hash_secret};
 use mttx_depot::{NewSession, NewTenant};
 use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId};
-use mttx_testkit::{StatusCode, TestServer, all_scopes, config_json};
+use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, all_scopes, config_json};
 use serde_json::json;
 
 /// An access token on a session created directly in the depot.

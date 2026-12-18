@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_domain::{Deployment, DeploymentDetail, DeploymentStatus, Email, Tenant};
-use mttx_testkit::{StatusCode, TestResponse, TestServer, TestTenant, config_json, file_ref};
+use mttx_testkit::{
+    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, config_json, file_ref,
+};
 use serde_json::{Value, json};
 
 fn deployments_path(tenant: &TestTenant) -> String {
@@ -14,7 +16,7 @@ async fn try_create(server: &TestServer, tenant: &TestTenant, config: &Value) ->
     server
         .post(deployments_path(tenant))
         .bearer(&tenant.token)
-        .json(&json!({ "config": config, "message": "change" }))
+        .json(json!({ "config": config, "message": "change" }))
         .send()
         .await
 }
@@ -28,7 +30,7 @@ async fn try_approve(
     server
         .post(format!("{}/{version}/approve", deployments_path(tenant)))
         .bearer(&tenant.token)
-        .json(&json!({ "force": force }))
+        .json(json!({ "force": force }))
         .send()
         .await
 }
@@ -536,7 +538,7 @@ async fn deployments_are_isolated_between_tenants() {
     server
         .post(format!("/api/v1/tenants/{}/deployments/1/approve", acme.id))
         .bearer(&globex.token)
-        .json(&json!({}))
+        .json(json!({}))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
@@ -559,14 +561,14 @@ async fn each_step_needs_its_own_scope() {
     server
         .post(deployments_path(&tenant))
         .bearer(&reader)
-        .json(&json!({ "config": config_json(&tenant) }))
+        .json(json!({ "config": config_json(&tenant) }))
         .send()
         .await
         .assert_status(StatusCode::FORBIDDEN);
     server
         .post(deployments_path(&tenant))
         .bearer(&writer)
-        .json(&json!({ "config": config_json(&tenant) }))
+        .json(json!({ "config": config_json(&tenant) }))
         .send()
         .await
         .assert_status(StatusCode::CREATED);
@@ -574,7 +576,7 @@ async fn each_step_needs_its_own_scope() {
         server
             .post(format!("{}/1/approve", deployments_path(&tenant)))
             .bearer(token)
-            .json(&json!({}))
+            .json(json!({}))
             .send()
             .await
             .assert_status(StatusCode::FORBIDDEN);
@@ -582,7 +584,7 @@ async fn each_step_needs_its_own_scope() {
     server
         .post(format!("{}/1/approve", deployments_path(&tenant)))
         .bearer(&approver)
-        .json(&json!({}))
+        .json(json!({}))
         .send()
         .await
         .assert_status(StatusCode::OK);

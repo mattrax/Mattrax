@@ -382,4 +382,96 @@ mod tests {
         assert_eq!(requests[0].header("content-type"), Some("text/plain"));
         assert_eq!(&requests[0].body[..], b"hello world");
     }
+
+    #[tokio::test]
+    async fn sends_100_continue_before_reading_an_expected_body() {
+        let server = FakeHttp::start().await;
+        let address = server.url().strip_prefix("http://").expect("http URL");
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream
+            .write_all(
+                concat!(
+                    "POST /continued HTTP/1.1\r\n",
+                    "Host: localhost\r\n",
+                    "Expect: 100-continue\r\n",
+                    "Content-Length: 4\r\n\r\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write headers");
+        let mut interim = Vec::new();
+        while find(&interim, b"\r\n\r\n").is_none() {
+            read_more(&mut stream, &mut interim)
+                .await
+                .expect("read interim response");
+        }
+        assert_eq!(interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+        stream.write_all(b"body").await.expect("write body");
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read response");
+        assert!(
+            response.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        let requests = server.requests();
+        assert_eq!(requests[0].body, Bytes::from_static(b"body"));
+    }
+
+    #[tokio::test]
+    async fn reads_a_content_length_body_and_suppresses_head_bodies() {
+        let server = FakeHttp::start().await;
+        server.enqueue(FakeResponse {
+            body: Bytes::from_static(b"first"),
+            ..FakeResponse::status(StatusCode::OK)
+        });
+        server.enqueue(FakeResponse {
+            body: Bytes::from_static(b"ignored"),
+            ..FakeResponse::status(StatusCode::OK)
+        });
+        let address = server.url().strip_prefix("http://").expect("http URL");
+
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream
+            .write_all(b"POST /plain HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndata")
+            .await
+            .expect("write post");
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read post response");
+        assert!(
+            response.ends_with(b"\r\n\r\nfirst"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream
+            .write_all(b"HEAD /plain HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .expect("write head");
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read head response");
+        let response = String::from_utf8(response).expect("UTF-8 response");
+        assert!(response.contains("content-length: 7\r\n"), "{response}");
+        assert!(response.ends_with("\r\n\r\n"), "{response}");
+        assert!(!response.contains("ignored"), "{response}");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, Method::POST);
+        assert_eq!(requests[0].body, Bytes::from_static(b"data"));
+        assert_eq!(requests[1].method, Method::HEAD);
+        assert!(requests[1].body.is_empty());
+    }
 }
