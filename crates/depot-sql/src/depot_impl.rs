@@ -37,7 +37,7 @@ use mttx_domain::{
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
     Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
-use sqlx::{Database, Pool};
+use sqlx::Database;
 
 use crate::{
     DbResult, RowsAffected, SqlDatabase, SqlDepot, SqlRow, Text, data_error, decode_ts, encode_ts,
@@ -249,34 +249,6 @@ fn device_action_from_row(
         error,
     })
 }
-async fn load_device_action<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    device_id: &str,
-    id: &str,
-    operation: &'static str,
-) -> Result<Option<DeviceActionRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
-         WHERE tenant_id = ? AND device_id = ? AND id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(device_id)
-        .bind(id)
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| device_action_from_row(row, operation))
-        .transpose()
-}
 fn certificate_from_row(
     row: &impl SqlRow,
     operation: &'static str,
@@ -353,285 +325,7 @@ fn enrollment_session_from_row(
         created_at: decode_ts(created_at, operation)?,
     })
 }
-async fn load_device<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &DeviceId,
-    operation: &'static str,
-) -> Result<Option<DeviceRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND id = ?");
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| device_from_row(row, operation))
-        .transpose()
-}
-async fn load_certificate<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &CertificateId,
-    operation: &'static str,
-) -> Result<Option<IssuedCertificateRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| certificate_from_row(row, operation))
-        .transpose()
-}
-async fn load_session<'e, D: SqlDatabase, E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    load_session_sql::<D, _>(executor, id, "", operation).await
-}
-async fn lock_session<'e, D: SqlDatabase, E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    load_session_sql::<D, _>(executor, id, D::lock_clause(), operation).await
-}
-async fn load_session_sql<'e, D: SqlDatabase, E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    lock: &str,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| enrollment_session_from_row(row, operation))
-        .transpose()
-}
 type EnrollmentTokenRow = (Vec<u8>, Text, Option<Text>, Text, Option<Text>, Text);
-async fn load_token<'e, D: SqlDatabase, E>(
-    executor: E,
-    token_sha256: &[u8; 32],
-    operation: &'static str,
-) -> Result<Option<EnrollmentTokenRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let row: Option<EnrollmentTokenRow> = crate::query_as::<D, _>(
-        "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
-             FROM enrollment_tokens WHERE token_sha256 = ?",
-    )
-    .bind(token_sha256.to_vec())
-    .fetch_optional(executor)
-    .await
-    .db(operation)?;
-    match row {
-        None => Ok(None),
-        Some((token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)) => {
-            Ok(Some(EnrollmentTokenRecord {
-                token_sha256,
-                tenant_id: TenantId::parse(&tenant_id).db(operation)?,
-                mode: decode_optional_mode(mode, operation)?,
-                expires_at: decode_ts(&expires_at, operation)?,
-                consumed_at: opt_ts(consumed_at, operation)?,
-                created_at: decode_ts(&created_at, operation)?,
-            }))
-        }
-    }
-}
-async fn insert_device<'e, D: SqlDatabase, E>(
-    executor: E,
-    device: &DeviceRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let facts = serde_json::to_string(&device.facts).db(operation)?;
-    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    crate::query::<D>(
-        "INSERT INTO devices
-            (id, tenant_id, mode, state, facts, manifest_token,
-             last_status_token, statuses, last_error, current_certificate_id,
-             pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
-             last_check_in_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(device.id.as_str())
-    .bind(device.tenant_id.as_str())
-    .bind(device.mode.as_str())
-    .bind(device.state.as_str())
-    .bind(facts.as_str())
-    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(
-        device
-            .last_status_token
-            .as_ref()
-            .map(|token| token.as_hex()),
-    )
-    .bind(statuses.as_str())
-    .bind(device.last_error.as_deref())
-    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.csr_public_key_sha256.as_deref())
-    .bind(device.approved_by.as_ref().map(|email| email.as_str()))
-    .bind(encode_ts(device.enrolled_at))
-    .bind(device.last_check_in_at.map(encode_ts))
-    .bind(encode_ts(device.created_at))
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-async fn write_device_mutable<'e, D: SqlDatabase, E>(
-    executor: E,
-    device: &DeviceRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let facts = serde_json::to_string(&device.facts).db(operation)?;
-    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    crate::query::<D>(
-        "UPDATE devices SET
-            state = ?, facts = ?, manifest_token = ?,
-            last_status_token = ?, statuses = ?, last_error = ?,
-            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?
-         WHERE tenant_id = ? AND id = ?",
-    )
-    .bind(device.state.as_str())
-    .bind(facts.as_str())
-    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(
-        device
-            .last_status_token
-            .as_ref()
-            .map(|token| token.as_hex()),
-    )
-    .bind(statuses.as_str())
-    .bind(device.last_error.as_deref())
-    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.last_check_in_at.map(encode_ts))
-    .bind(device.tenant_id.as_str())
-    .bind(device.id.as_str())
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-async fn insert_certificate<'e, D: SqlDatabase, E>(
-    executor: E,
-    certificate: &IssuedCertificateRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    crate::query::<D>(
-        "INSERT INTO issued_certificates
-            (id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem,
-             csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(certificate.id.as_str())
-    .bind(certificate.tenant_id.as_str())
-    .bind(certificate.device_id.as_ref().map(|id| id.as_str()))
-    .bind(certificate.serial.as_str())
-    .bind(certificate.issuer_id.as_str())
-    .bind(certificate.kind.as_str())
-    .bind(certificate.certificate_chain_pem.as_str())
-    .bind(certificate.csr_public_key_sha256.as_deref())
-    .bind(encode_ts(certificate.issued_at))
-    .bind(encode_ts(certificate.expires_at))
-    .bind(certificate.activated_at.map(encode_ts))
-    .bind(certificate.retired_at.map(encode_ts))
-    .bind(certificate.revoked_at.map(encode_ts))
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-async fn insert_wake_row<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    device: &DeviceId,
-    reason: WakeReason,
-    now: Timestamp,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    crate::query::<D>(
-        "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(tenant.as_str())
-    .bind(device.as_str())
-    .bind(wake_reason_str(reason))
-    .bind(encode_ts(now))
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
 fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
     let (id, name, created_at, active_version, deleted_at) = row;
     let id = TenantId::parse(&id).db(operation)?;
@@ -1015,158 +709,774 @@ fn apple_apns_request_from_row(
         completed_at: opt_ts(row_opt_text(row, 19, operation)?, operation)?,
     })
 }
-async fn load_apple_device<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-    operation: &'static str,
-) -> Result<Option<AppleDeviceRecord>, Error>
+
+impl<D: SqlDatabase> SqlDepot<D>
 where
-    E: sqlx::Executor<'e, Database = D::Db>,
     <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
     <D::Db as Database>::QueryResult: RowsAffected,
     for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
 {
-    let sql =
-        format!("SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND id = ?");
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id)
+    async fn load_device_action<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        operation: &'static str,
+    ) -> Result<Option<DeviceActionRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+         WHERE tenant_id = ? AND device_id = ? AND id = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(device_id)
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| device_action_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_device<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &DeviceId,
+        operation: &'static str,
+    ) -> Result<Option<DeviceRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND id = ?");
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id.as_str())
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| device_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_certificate<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &CertificateId,
+        operation: &'static str,
+    ) -> Result<Option<IssuedCertificateRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id.as_str())
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| certificate_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_session<'e, E>(
+        &self,
+        executor: E,
+        id: &EnrollmentSessionId,
+        operation: &'static str,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        self.load_session_sql(executor, id, "", operation).await
+    }
+    async fn lock_session<'e, E>(
+        &self,
+        executor: E,
+        id: &EnrollmentSessionId,
+        operation: &'static str,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        self.load_session_sql(executor, id, D::lock_clause(), operation)
+            .await
+    }
+    async fn load_session_sql<'e, E>(
+        &self,
+        executor: E,
+        id: &EnrollmentSessionId,
+        lock: &str,
+        operation: &'static str,
+    ) -> Result<Option<EnrollmentSessionRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id.as_str())
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| enrollment_session_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_token<'e, E>(
+        &self,
+        executor: E,
+        token_sha256: &[u8; 32],
+        operation: &'static str,
+    ) -> Result<Option<EnrollmentTokenRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let row: Option<EnrollmentTokenRow> = crate::query_as::<D, _>(
+            "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
+             FROM enrollment_tokens WHERE token_sha256 = ?",
+        )
+        .bind(token_sha256.to_vec())
         .fetch_optional(executor)
         .await
         .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_device_from_row(row, operation))
-        .transpose()
-}
-async fn load_apple_device_by_udid<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    udid: &str,
-    operation: &'static str,
-) -> Result<Option<AppleDeviceRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND udid = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(udid)
-        .fetch_optional(executor)
+        match row {
+            None => Ok(None),
+            Some((token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)) => {
+                Ok(Some(EnrollmentTokenRecord {
+                    token_sha256,
+                    tenant_id: TenantId::parse(&tenant_id).db(operation)?,
+                    mode: decode_optional_mode(mode, operation)?,
+                    expires_at: decode_ts(&expires_at, operation)?,
+                    consumed_at: opt_ts(consumed_at, operation)?,
+                    created_at: decode_ts(&created_at, operation)?,
+                }))
+            }
+        }
+    }
+    async fn insert_device<'e, E>(
+        &self,
+        executor: E,
+        device: &DeviceRecord,
+        operation: &'static str,
+    ) -> Result<(), Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let facts = serde_json::to_string(&device.facts).db(operation)?;
+        let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+        crate::query::<D>(
+            "INSERT INTO devices
+            (id, tenant_id, mode, state, facts, manifest_token,
+             last_status_token, statuses, last_error, current_certificate_id,
+             pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
+             last_check_in_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(device.id.as_str())
+        .bind(device.tenant_id.as_str())
+        .bind(device.mode.as_str())
+        .bind(device.state.as_str())
+        .bind(facts.as_str())
+        .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+        .bind(
+            device
+                .last_status_token
+                .as_ref()
+                .map(|token| token.as_hex()),
+        )
+        .bind(statuses.as_str())
+        .bind(device.last_error.as_deref())
+        .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
+        .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
+        .bind(device.csr_public_key_sha256.as_deref())
+        .bind(device.approved_by.as_ref().map(|email| email.as_str()))
+        .bind(encode_ts(device.enrolled_at))
+        .bind(device.last_check_in_at.map(encode_ts))
+        .bind(encode_ts(device.created_at))
+        .execute(executor)
         .await
         .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_device_from_row(row, operation))
-        .transpose()
-}
-async fn load_apple_user_channel<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    device_id: &str,
-    user_id: &str,
-    operation: &'static str,
-) -> Result<Option<AppleUserChannelRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
+        Ok(())
+    }
+    async fn write_device_mutable<'e, E>(
+        &self,
+        executor: E,
+        device: &DeviceRecord,
+        operation: &'static str,
+    ) -> Result<(), Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let facts = serde_json::to_string(&device.facts).db(operation)?;
+        let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+        crate::query::<D>(
+            "UPDATE devices SET
+            state = ?, facts = ?, manifest_token = ?,
+            last_status_token = ?, statuses = ?, last_error = ?,
+            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?
+         WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(device.state.as_str())
+        .bind(facts.as_str())
+        .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+        .bind(
+            device
+                .last_status_token
+                .as_ref()
+                .map(|token| token.as_hex()),
+        )
+        .bind(statuses.as_str())
+        .bind(device.last_error.as_deref())
+        .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
+        .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
+        .bind(device.last_check_in_at.map(encode_ts))
+        .bind(device.tenant_id.as_str())
+        .bind(device.id.as_str())
+        .execute(executor)
+        .await
+        .db(operation)?;
+        Ok(())
+    }
+    async fn insert_certificate<'e, E>(
+        &self,
+        executor: E,
+        certificate: &IssuedCertificateRecord,
+        operation: &'static str,
+    ) -> Result<(), Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        crate::query::<D>(
+            "INSERT INTO issued_certificates
+            (id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem,
+             csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(certificate.id.as_str())
+        .bind(certificate.tenant_id.as_str())
+        .bind(certificate.device_id.as_ref().map(|id| id.as_str()))
+        .bind(certificate.serial.as_str())
+        .bind(certificate.issuer_id.as_str())
+        .bind(certificate.kind.as_str())
+        .bind(certificate.certificate_chain_pem.as_str())
+        .bind(certificate.csr_public_key_sha256.as_deref())
+        .bind(encode_ts(certificate.issued_at))
+        .bind(encode_ts(certificate.expires_at))
+        .bind(certificate.activated_at.map(encode_ts))
+        .bind(certificate.retired_at.map(encode_ts))
+        .bind(certificate.revoked_at.map(encode_ts))
+        .execute(executor)
+        .await
+        .db(operation)?;
+        Ok(())
+    }
+    async fn insert_wake_row<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        device: &DeviceId,
+        reason: WakeReason,
+        now: Timestamp,
+        operation: &'static str,
+    ) -> Result<(), Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        crate::query::<D>(
+            "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(tenant.as_str())
+        .bind(device.as_str())
+        .bind(wake_reason_str(reason))
+        .bind(encode_ts(now))
+        .execute(executor)
+        .await
+        .db(operation)?;
+        Ok(())
+    }
+    async fn load_apple_device<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleDeviceRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND id = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_device_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_apple_device_by_udid<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        udid: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleDeviceRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND udid = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(udid)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_device_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_apple_user_channel<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        device_id: &str,
+        user_id: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleUserChannelRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
          WHERE tenant_id = ? AND device_id = ? AND user_id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(device_id)
-        .bind(user_id)
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_user_channel_from_row(row, operation))
-        .transpose()
-}
-async fn load_apple_certificate<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-    operation: &'static str,
-) -> Result<Option<AppleIssuedCertificateRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(device_id)
+            .bind(user_id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_user_channel_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_apple_certificate<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
          WHERE tenant_id = ? AND id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_certificate_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_apple_command<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleCommandRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_command_from_row(row, operation))
+            .transpose()
+    }
+    async fn load_apple_apns_request<'e, E>(
+        &self,
+        executor: E,
+        tenant: &TenantId,
+        id: &str,
+        operation: &'static str,
+    ) -> Result<Option<AppleApnsRequestRecord>, Error>
+    where
+        E: sqlx::Executor<'e, Database = D::Db>,
+    {
+        let sql = format!(
+            "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
+        );
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .db(operation)?;
+        row.as_ref()
+            .map(|row| apple_apns_request_from_row(row, operation))
+            .transpose()
+    }
+
+    async fn token_session_sql(
+        &self,
+        table: &str,
+        id: &TokenId,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error> {
+        const OP: &str = "find session for token";
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
+            "SELECT s.id, s.email, s.kind, s.principal, s.client_id, s.scopes, s.idp,
+                        s.created_at, s.expires_at, s.revoked_at, t.secret_sha256
+                 FROM {table} t JOIN sessions s ON s.id = t.session_id
+                 WHERE t.id = ?"
+        )))
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
         .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_certificate_from_row(row, operation))
-        .transpose()
-}
-async fn load_apple_command<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-    operation: &'static str,
-) -> Result<Option<AppleCommandRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
+        .db(OP)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let stored = row.bytes(10).db(OP)?;
+        if !constant_time_eq(&stored, secret_sha256) {
+            return Ok(None);
+        }
+        session_from_row(&row, OP).map(Some)
+    }
+
+    async fn oauth_request_by_str_sql(
+        &self,
+        column: &str,
+        value: &str,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "find oauth request";
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
+        )))
+        .bind(value)
+        .fetch_optional(&self.pool)
         .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_command_from_row(row, operation))
-        .transpose()
-}
-async fn load_apple_apns_request<'e, D: SqlDatabase, E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-    operation: &'static str,
-) -> Result<Option<AppleApnsRequestRecord>, Error>
-where
-    E: sqlx::Executor<'e, Database = D::Db>,
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    let sql = format!(
-        "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
-    );
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(tenant.as_str())
-        .bind(id)
-        .fetch_optional(executor)
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn oauth_request_by_hash_sql(
+        &self,
+        column: &str,
+        hash: &[u8; 32],
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "find oauth request";
+        let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
+            "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
+        )))
+        .bind(hash.to_vec())
+        .fetch_optional(&self.pool)
         .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| apple_apns_request_from_row(row, operation))
-        .transpose()
+        .db(OP)?;
+        row.map(|row| oauth_request_from_row(&row, OP)).transpose()
+    }
+
+    async fn session_get_sql(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
+        const OP: &str = "get session";
+        let row = crate::query::<D>(
+            "SELECT id, email, kind, principal, client_id, scopes, idp, created_at,
+                            expires_at, revoked_at
+                     FROM sessions WHERE id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.map(|row| session_from_row(&row, OP)).transpose()
+    }
+
+    async fn session_revoke_by_id_sql(
+        &self,
+        id: &SessionId,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "revoke session";
+        let result = crate::query::<D>(
+            "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn oauth_request_create_sql(&self, request: NewOAuthRequest) -> Result<(), Error> {
+        const OP: &str = "create oauth request";
+        crate::query::<D>(
+            "INSERT INTO oauth_requests
+                        (id, client_id, client_source, client_snapshot, redirect_uri, scopes,
+                         pkce_challenge, state, device_code_hash, user_code, poll_interval,
+                         status, expires_at, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        )
+        .bind(&request.id)
+        .bind(&request.client_id)
+        .bind(request.client_source.as_str())
+        .bind(&request.client_snapshot)
+        .bind(&request.redirect_uri)
+        .bind(&request.scopes)
+        .bind(&request.pkce_challenge)
+        .bind(&request.state)
+        .bind(request.device_code_hash.map(|hash| hash.to_vec()))
+        .bind(&request.user_code)
+        .bind(request.poll_interval)
+        .bind(encode_ts(request.expires_at))
+        .bind(encode_ts(request.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_request_approve_sql(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        email: &Email,
+        code_hash: Option<&[u8; 32]>,
+        code_expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "approve oauth request";
+        let status = if code_hash.is_some() {
+            OAuthRequestStatus::CodeIssued
+        } else {
+            OAuthRequestStatus::Approved
+        };
+        let result = crate::query::<D>(
+            "UPDATE oauth_requests
+                     SET status = ?, session_id = ?, approved_by = ?, approved_at = ?,
+                         code_hash = ?, code_expires_at = ?
+                     WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(status.as_str())
+        .bind(session_id.as_str())
+        .bind(email.as_str())
+        .bind(encode_ts(now))
+        .bind(code_hash.map(|hash| hash.to_vec()))
+        .bind(code_expires_at.map(encode_ts))
+        .bind(id)
+        .bind(encode_ts(now))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_by_str_sql("id", id).await
+    }
+
+    async fn oauth_request_deny_sql(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "deny oauth request";
+        let result = crate::query::<D>(
+            "UPDATE oauth_requests
+                     SET status = 'denied', session_id = ?, approved_at = ?
+                     WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(session_id.as_str())
+        .bind(encode_ts(now))
+        .bind(id)
+        .bind(encode_ts(now))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_by_str_sql("id", id).await
+    }
+
+    async fn oauth_request_consume_sql(
+        &self,
+        id: &str,
+        issued_session_id: &SessionId,
+        now: Timestamp,
+    ) -> Result<Option<OAuthRequestRecord>, Error> {
+        const OP: &str = "consume oauth request";
+        let result = crate::query::<D>(
+                    "UPDATE oauth_requests
+                     SET status = 'consumed', consumed_at = ?, issued_session_id = ?
+                     WHERE id = ? AND status IN ('approved', 'code_issued') AND consumed_at IS NULL",
+                )
+                .bind(encode_ts(now))
+                .bind(issued_session_id.as_str())
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .db(OP)?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.oauth_request_by_str_sql("id", id).await
+    }
+
+    async fn oauth_request_touch_poll_sql(&self, id: &str, at: Timestamp) -> Result<(), Error> {
+        const OP: &str = "update oauth poll time";
+        crate::query::<D>("UPDATE oauth_requests SET last_polled_at = ? WHERE id = ?")
+            .bind(encode_ts(at))
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_client_create_sql(&self, client: NewOAuthClient) -> Result<(), Error> {
+        const OP: &str = "create oauth client";
+        crate::query::<D>(
+            "INSERT INTO oauth_clients
+                        (client_id, metadata, redirect_uris, registered_ip, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&client.client_id)
+        .bind(&client.metadata)
+        .bind(&client.redirect_uris)
+        .bind(&client.registered_ip)
+        .bind(encode_ts(client.created_at))
+        .bind(encode_ts(client.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn oauth_client_get_sql(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<OAuthClientRecord>, Error> {
+        const OP: &str = "get oauth client";
+        let row = crate::query_as::<D, (String, String, String)>(
+            "SELECT client_id, metadata, redirect_uris FROM oauth_clients WHERE client_id = ?",
+        )
+        .bind(client_id)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(
+            row.map(|(client_id, metadata, redirect_uris)| OAuthClientRecord {
+                client_id,
+                metadata,
+                redirect_uris,
+            }),
+        )
+    }
+
+    async fn oauth_client_count_sql(&self) -> Result<u64, Error> {
+        const OP: &str = "count oauth clients";
+        let count: i64 = crate::query_scalar::<D, _>("SELECT COUNT(*) FROM oauth_clients")
+            .fetch_one(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn passkey_create_sql(&self, passkey: NewPasskey) -> Result<(), Error> {
+        const OP: &str = "create passkey";
+        crate::query::<D>(
+            "INSERT INTO passkeys
+                        (credential_id, email, public_key, sign_count, transports, aaguid, name,
+                         created_at, last_used_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(&passkey.credential_id)
+        .bind(passkey.email.as_str())
+        .bind(&passkey.public_key)
+        .bind(i64::try_from(passkey.sign_count).unwrap_or(0))
+        .bind(&passkey.transports)
+        .bind(&passkey.aaguid)
+        .bind(&passkey.name)
+        .bind(encode_ts(passkey.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(())
+    }
+
+    async fn passkey_list_for_sql(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error> {
+        const OP: &str = "list passkeys";
+        let rows = crate::query::<D>(
+            "SELECT credential_id, email, public_key, sign_count, transports
+                     FROM passkeys WHERE email = ? ORDER BY created_at",
+        )
+        .bind(email.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.iter().map(|row| passkey_from_row(row, OP)).collect()
+    }
+
+    async fn passkey_get_sql(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error> {
+        const OP: &str = "get passkey";
+        let row = crate::query::<D>(
+            "SELECT credential_id, email, public_key, sign_count, transports
+                     FROM passkeys WHERE credential_id = ?",
+        )
+        .bind(credential_id)
+        .fetch_optional(&self.pool)
+        .await
+        .db(OP)?;
+        row.as_ref()
+            .map(|row| passkey_from_row(row, OP))
+            .transpose()
+    }
+
+    async fn passkey_update_use_sql(
+        &self,
+        credential_id: &str,
+        sign_count: u64,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "update passkey use";
+        let result = crate::query::<D>(
+            "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+        )
+        .bind(i64::try_from(sign_count).unwrap_or(0))
+        .bind(encode_ts(now))
+        .bind(credential_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
 }
 
 #[async_trait]
@@ -3097,7 +3407,7 @@ where
         token_sha256: &[u8; 32],
     ) -> Result<Option<EnrollmentTokenRecord>, Error> {
         const OP: &str = "get enrollment token";
-        load_token::<D, _>(&self.pool, token_sha256, OP).await
+        self.load_token(&self.pool, token_sha256, OP).await
     }
 
     async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
@@ -3142,7 +3452,7 @@ where
         id: &EnrollmentSessionId,
     ) -> Result<Option<EnrollmentSessionRecord>, Error> {
         const OP: &str = "get enrollment session";
-        load_session::<D, _>(&self.pool, id, OP).await
+        self.load_session(&self.pool, id, OP).await
     }
 
     async fn enrollment_session_find_by_token_key(
@@ -3194,7 +3504,7 @@ where
             tx.rollback().await.db(OP)?;
             return Ok(None);
         }
-        let session = load_session::<D, _>(&mut *tx, id, OP).await?;
+        let session = self.load_session(&mut *tx, id, OP).await?;
         tx.commit().await.db(OP)?;
         Ok(session)
     }
@@ -3205,7 +3515,9 @@ where
     ) -> Result<EnrollmentCompleteOutcome, Error> {
         const OP: &str = "complete enrollment";
         let mut tx = self.begin(OP).await?;
-        let Some(session) = lock_session::<D, _>(&mut *tx, &completion.session_id, OP).await?
+        let Some(session) = self
+            .lock_session(&mut *tx, &completion.session_id, OP)
+            .await?
         else {
             tx.rollback().await.db(OP)?;
             return Ok(EnrollmentCompleteOutcome::SessionNotFound);
@@ -3223,11 +3535,12 @@ where
                 && let (Some(device_id), Some(certificate_id)) =
                     (session.device_id.clone(), session.certificate_id.clone())
             {
-                let device =
-                    load_device::<D, _>(&mut *tx, &session.tenant_id, &device_id, OP).await?;
-                let certificate =
-                    load_certificate::<D, _>(&mut *tx, &session.tenant_id, &certificate_id, OP)
-                        .await?;
+                let device = self
+                    .load_device(&mut *tx, &session.tenant_id, &device_id, OP)
+                    .await?;
+                let certificate = self
+                    .load_certificate(&mut *tx, &session.tenant_id, &certificate_id, OP)
+                    .await?;
                 if let (Some(device), Some(certificate)) = (device, certificate) {
                     tx.commit().await.db(OP)?;
                     return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
@@ -3262,7 +3575,7 @@ where
             last_check_in_at: None,
             created_at: completion.now,
         };
-        insert_device::<D, _>(&mut *tx, &device, OP).await?;
+        self.insert_device(&mut *tx, &device, OP).await?;
 
         let new_certificate = &completion.certificate;
         let certificate = IssuedCertificateRecord {
@@ -3280,7 +3593,7 @@ where
             retired_at: None,
             revoked_at: None,
         };
-        insert_certificate::<D, _>(&mut *tx, &certificate, OP).await?;
+        self.insert_certificate(&mut *tx, &certificate, OP).await?;
 
         let now_text = encode_ts(completion.now);
         crate::query::<D>(
@@ -3321,7 +3634,7 @@ where
         id: &DeviceId,
     ) -> Result<Option<DeviceRecord>, Error> {
         const OP: &str = "get Android device";
-        load_device::<D, _>(&self.pool, tenant, id, OP).await
+        self.load_device(&self.pool, tenant, id, OP).await
     }
 
     async fn device_list(
@@ -3385,8 +3698,9 @@ where
     ) -> Result<Option<DeviceSyncOutcome>, Error> {
         const OP: &str = "sync Android device";
         let mut tx = self.begin(OP).await?;
-        let Some(mut device) =
-            load_device::<D, _>(&mut *tx, &update.tenant_id, &update.device_id, OP).await?
+        let Some(mut device) = self
+            .load_device(&mut *tx, &update.tenant_id, &update.device_id, OP)
+            .await?
         else {
             tx.rollback().await.db(OP)?;
             return Ok(None);
@@ -3559,7 +3873,7 @@ where
         }
 
         let stored_status_token = device.last_status_token.clone();
-        write_device_mutable::<D, _>(&mut *tx, &device, OP).await?;
+        self.write_device_mutable(&mut *tx, &device, OP).await?;
         tx.commit().await.db(OP)?;
         Ok(Some(DeviceSyncOutcome {
             device,
@@ -3646,7 +3960,7 @@ where
         .await
         .db(OP)?;
         if platform == DevicePlatform::Android {
-            insert_wake_row::<D, _>(
+            self.insert_wake_row(
                 &mut *tx,
                 &tenant_id,
                 &DeviceId::new(device_id.clone()),
@@ -3656,7 +3970,8 @@ where
             )
             .await?;
         }
-        let record = load_device_action::<D, _>(&mut *tx, &tenant_id, &device_id, &id, OP)
+        let record = self
+            .load_device_action(&mut *tx, &tenant_id, &device_id, &id, OP)
             .await?
             .ok_or_else(|| data_error(OP, "created device action is missing".to_owned()))?;
         tx.commit().await.db(OP)?;
@@ -3670,7 +3985,8 @@ where
         id: &str,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         const OP: &str = "get device action";
-        load_device_action::<D, _>(&self.pool, tenant, device_id, id, OP).await
+        self.load_device_action(&self.pool, tenant, device_id, id, OP)
+            .await
     }
 
     async fn device_action_list(
@@ -3704,7 +4020,9 @@ where
     ) -> Result<DeviceActionCancelOutcome, Error> {
         const OP: &str = "cancel device action";
         let mut tx = self.begin(OP).await?;
-        let Some(record) = load_device_action::<D, _>(&mut *tx, tenant, device_id, id, OP).await?
+        let Some(record) = self
+            .load_device_action(&mut *tx, tenant, device_id, id, OP)
+            .await?
         else {
             tx.rollback().await.db(OP)?;
             return Ok(DeviceActionCancelOutcome::NotFound);
@@ -3834,7 +4152,8 @@ where
         .execute(&self.pool)
         .await
         .db(OP)?;
-        load_device_action::<D, _>(&self.pool, tenant, device_id, id, OP).await
+        self.load_device_action(&self.pool, tenant, device_id, id, OP)
+            .await
     }
 
     async fn device_action_fail(
@@ -3859,7 +4178,8 @@ where
         .execute(&self.pool)
         .await
         .db(OP)?;
-        load_device_action::<D, _>(&self.pool, tenant, device_id, id, OP).await
+        self.load_device_action(&self.pool, tenant, device_id, id, OP)
+            .await
     }
 
     async fn device_delete(
@@ -4005,7 +4325,7 @@ where
         const OP: &str = "record user unenroll";
         let _ = reason;
         let mut tx = self.begin(OP).await?;
-        let Some(mut device) = load_device::<D, _>(&mut *tx, tenant, id, OP).await? else {
+        let Some(mut device) = self.load_device(&mut *tx, tenant, id, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(None);
         };
@@ -4052,7 +4372,7 @@ where
         const OP: &str = "record device unenrolled report";
         let _ = reason;
         let mut tx = self.begin(OP).await?;
-        let Some(mut device) = load_device::<D, _>(&mut *tx, tenant, id, OP).await? else {
+        let Some(mut device) = self.load_device(&mut *tx, tenant, id, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(None);
         };
@@ -4117,7 +4437,7 @@ where
         id: &CertificateId,
     ) -> Result<Option<IssuedCertificateRecord>, Error> {
         const OP: &str = "get certificate";
-        load_certificate::<D, _>(&self.pool, tenant, id, OP).await
+        self.load_certificate(&self.pool, tenant, id, OP).await
     }
 
     async fn certificate_set_pending(
@@ -4129,7 +4449,7 @@ where
     ) -> Result<CertificatePending, Error> {
         const OP: &str = "set pending certificate";
         let mut tx = self.begin(OP).await?;
-        let Some(mut device) = load_device::<D, _>(&mut *tx, tenant, device, OP).await? else {
+        let Some(mut device) = self.load_device(&mut *tx, tenant, device, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(CertificatePending::NotFound);
         };
@@ -4164,7 +4484,7 @@ where
             retired_at: None,
             revoked_at: None,
         };
-        insert_certificate::<D, _>(&mut *tx, &record, OP).await?;
+        self.insert_certificate(&mut *tx, &record, OP).await?;
         crate::query::<D>(
             "UPDATE devices SET pending_certificate_id = ? WHERE tenant_id = ? AND id = ?",
         )
@@ -4188,13 +4508,14 @@ where
     ) -> Result<CertificateActivate, Error> {
         const OP: &str = "activate certificate";
         let mut tx = self.begin(OP).await?;
-        let Some(certificate) =
-            load_certificate::<D, _>(&mut *tx, tenant, certificate_id, OP).await?
+        let Some(certificate) = self
+            .load_certificate(&mut *tx, tenant, certificate_id, OP)
+            .await?
         else {
             tx.rollback().await.db(OP)?;
             return Ok(CertificateActivate::NotFound);
         };
-        let Some(device) = load_device::<D, _>(&mut *tx, tenant, device, OP).await? else {
+        let Some(device) = self.load_device(&mut *tx, tenant, device, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(CertificateActivate::NotFound);
         };
@@ -4508,7 +4829,7 @@ where
     }
 
     async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
-        session_get_sql::<D>(&self.pool, id).await
+        self.session_get_sql(id).await
     }
 
     async fn access_token_session(
@@ -4516,7 +4837,8 @@ where
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
-        token_session_sql::<D>(&self.pool, "api_tokens", id, secret_sha256).await
+        self.token_session_sql("api_tokens", id, secret_sha256)
+            .await
     }
 
     async fn refresh_token_session(
@@ -4524,40 +4846,42 @@ where
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error> {
-        token_session_sql::<D>(&self.pool, "refresh_tokens", id, secret_sha256).await
+        self.token_session_sql("refresh_tokens", id, secret_sha256)
+            .await
     }
 
     async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
-        session_revoke_by_id_sql::<D>(&self.pool, id, now).await
+        self.session_revoke_by_id_sql(id, now).await
     }
 
     async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error> {
-        oauth_request_create_sql::<D>(&self.pool, request).await
+        self.oauth_request_create_sql(request).await
     }
 
     async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_str_sql::<D>(&self.pool, "id", id).await
+        self.oauth_request_by_str_sql("id", id).await
     }
 
     async fn oauth_request_find_by_user_code(
         &self,
         user_code: &str,
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_str_sql::<D>(&self.pool, "user_code", user_code).await
+        self.oauth_request_by_str_sql("user_code", user_code).await
     }
 
     async fn oauth_request_find_by_code_hash(
         &self,
         hash: &[u8; 32],
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_hash_sql::<D>(&self.pool, "code_hash", hash).await
+        self.oauth_request_by_hash_sql("code_hash", hash).await
     }
 
     async fn oauth_request_find_by_device_code_hash(
         &self,
         hash: &[u8; 32],
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_hash_sql::<D>(&self.pool, "device_code_hash", hash).await
+        self.oauth_request_by_hash_sql("device_code_hash", hash)
+            .await
     }
 
     async fn oauth_request_approve(
@@ -4569,8 +4893,7 @@ where
         code_expires_at: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_approve_sql::<D>(
-            &self.pool,
+        self.oauth_request_approve_sql(
             id,
             session_id,
             email,
@@ -4587,7 +4910,7 @@ where
         session_id: &SessionId,
         now: Timestamp,
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_deny_sql::<D>(&self.pool, id, session_id, now).await
+        self.oauth_request_deny_sql(id, session_id, now).await
     }
 
     async fn oauth_request_consume(
@@ -4596,35 +4919,36 @@ where
         issued_session_id: &SessionId,
         now: Timestamp,
     ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_consume_sql::<D>(&self.pool, id, issued_session_id, now).await
+        self.oauth_request_consume_sql(id, issued_session_id, now)
+            .await
     }
 
     async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error> {
-        oauth_request_touch_poll_sql::<D>(&self.pool, id, at).await
+        self.oauth_request_touch_poll_sql(id, at).await
     }
 
     async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error> {
-        oauth_client_create_sql::<D>(&self.pool, client).await
+        self.oauth_client_create_sql(client).await
     }
 
     async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error> {
-        oauth_client_get_sql::<D>(&self.pool, client_id).await
+        self.oauth_client_get_sql(client_id).await
     }
 
     async fn oauth_client_count(&self) -> Result<u64, Error> {
-        oauth_client_count_sql::<D>(&self.pool).await
+        self.oauth_client_count_sql().await
     }
 
     async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error> {
-        passkey_create_sql::<D>(&self.pool, passkey).await
+        self.passkey_create_sql(passkey).await
     }
 
     async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error> {
-        passkey_list_for_sql::<D>(&self.pool, email).await
+        self.passkey_list_for_sql(email).await
     }
 
     async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error> {
-        passkey_get_sql::<D>(&self.pool, credential_id).await
+        self.passkey_get_sql(credential_id).await
     }
 
     async fn passkey_update_use(
@@ -4633,7 +4957,8 @@ where
         sign_count: u64,
         now: Timestamp,
     ) -> Result<bool, Error> {
-        passkey_update_use_sql::<D>(&self.pool, credential_id, sign_count, now).await
+        self.passkey_update_use_sql(credential_id, sign_count, now)
+            .await
     }
 
     // -----------------------------------------------------------------------
@@ -4646,7 +4971,7 @@ where
         id: &str,
     ) -> Result<Option<AppleDeviceRecord>, Error> {
         const OP: &str = "get Apple device";
-        load_apple_device::<D, _>(&self.pool, tenant, id, OP).await
+        self.load_apple_device(&self.pool, tenant, id, OP).await
     }
 
     async fn apple_device_get_by_udid(
@@ -4655,7 +4980,8 @@ where
         udid: &str,
     ) -> Result<Option<AppleDeviceRecord>, Error> {
         const OP: &str = "get Apple device by udid";
-        load_apple_device_by_udid::<D, _>(&self.pool, tenant, udid, OP).await
+        self.load_apple_device_by_udid(&self.pool, tenant, udid, OP)
+            .await
     }
 
     async fn apple_device_get_by_certificate(
@@ -4755,8 +5081,9 @@ where
         const OP: &str = "authenticate Apple device";
         let now_text = encode_ts(input.now);
         let mut tx = self.begin(OP).await?;
-        let existing =
-            load_apple_device_by_udid::<D, _>(&mut *tx, &input.tenant_id, &input.udid, OP).await?;
+        let existing = self
+            .load_apple_device_by_udid(&mut *tx, &input.tenant_id, &input.udid, OP)
+            .await?;
         let device_id = if let Some(existing) = existing {
             crate::query::<D>(
                 "UPDATE apple_devices SET
@@ -4824,7 +5151,8 @@ where
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_device::<D, _>(&mut *tx, &input.tenant_id, &device_id, OP)
+        let record = self
+            .load_apple_device(&mut *tx, &input.tenant_id, &device_id, OP)
             .await?
             .ok_or_else(|| data_error(OP, "authenticated device disappeared".to_owned()))?;
         tx.commit().await.db(OP)?;
@@ -4862,7 +5190,9 @@ where
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_device::<D, _>(&mut *tx, tenant, device_id, OP).await?;
+        let record = self
+            .load_apple_device(&mut *tx, tenant, device_id, OP)
+            .await?;
         tx.commit().await.db(OP)?;
         Ok(record)
     }
@@ -4889,7 +5219,9 @@ where
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_device::<D, _>(&mut *tx, tenant, device_id, OP).await?;
+        let record = self
+            .load_apple_device(&mut *tx, tenant, device_id, OP)
+            .await?;
         tx.commit().await.db(OP)?;
         Ok(record)
     }
@@ -5044,7 +5376,9 @@ where
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_device::<D, _>(&mut *tx, tenant, device_id, OP).await?;
+        let record = self
+            .load_apple_device(&mut *tx, tenant, device_id, OP)
+            .await?;
         tx.commit().await.db(OP)?;
         Ok(record)
     }
@@ -5091,15 +5425,16 @@ where
             .execute(&mut *tx)
             .await
             .db(OP)?;
-        let record = load_apple_user_channel::<D, _>(
-            &mut *tx,
-            &channel.tenant_id,
-            &channel.device_id,
-            &channel.user_id,
-            OP,
-        )
-        .await?
-        .ok_or_else(|| data_error(OP, "user channel disappeared".to_owned()))?;
+        let record = self
+            .load_apple_user_channel(
+                &mut *tx,
+                &channel.tenant_id,
+                &channel.device_id,
+                &channel.user_id,
+                OP,
+            )
+            .await?
+            .ok_or_else(|| data_error(OP, "user channel disappeared".to_owned()))?;
         tx.commit().await.db(OP)?;
         Ok(record)
     }
@@ -5132,7 +5467,8 @@ where
         user_id: &str,
     ) -> Result<Option<AppleUserChannelRecord>, Error> {
         const OP: &str = "get Apple user channel";
-        load_apple_user_channel::<D, _>(&self.pool, tenant, device_id, user_id, OP).await
+        self.load_apple_user_channel(&self.pool, tenant, device_id, user_id, OP)
+            .await
     }
 
     async fn apple_user_channel_clear_push(
@@ -5405,7 +5741,8 @@ where
         id: &str,
     ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
         const OP: &str = "get Apple certificate";
-        load_apple_certificate::<D, _>(&self.pool, tenant, id, OP).await
+        self.load_apple_certificate(&self.pool, tenant, id, OP)
+            .await
     }
 
     async fn apple_certificate_bind_device(
@@ -5535,7 +5872,9 @@ where
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let record = load_apple_command::<D, _>(&mut *tx, tenant, command_id.as_str(), OP).await?;
+        let record = self
+            .load_apple_command(&mut *tx, tenant, command_id.as_str(), OP)
+            .await?;
         tx.commit().await.db(OP)?;
         Ok(record)
     }
@@ -5701,7 +6040,8 @@ where
         id: &str,
     ) -> Result<Option<AppleApnsRequestRecord>, Error> {
         const OP: &str = "get Apple APNs request";
-        load_apple_apns_request::<D, _>(&self.pool, tenant, id, OP).await
+        self.load_apple_apns_request(&self.pool, tenant, id, OP)
+            .await
     }
 
     async fn apple_apns_request_list(
@@ -5777,80 +6117,6 @@ where
         .db(OP)?;
         Ok(result.rows_affected() > 0)
     }
-}
-
-async fn token_session_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    table: &str,
-    id: &TokenId,
-    secret_sha256: &[u8; 32],
-) -> Result<Option<SessionRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "find session for token";
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
-        "SELECT s.id, s.email, s.kind, s.principal, s.client_id, s.scopes, s.idp,
-                        s.created_at, s.expires_at, s.revoked_at, t.secret_sha256
-                 FROM {table} t JOIN sessions s ON s.id = t.session_id
-                 WHERE t.id = ?"
-    )))
-    .bind(id.as_str())
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let stored = row.bytes(10).db(OP)?;
-    if !constant_time_eq(&stored, secret_sha256) {
-        return Ok(None);
-    }
-    session_from_row(&row, OP).map(Some)
-}
-
-async fn oauth_request_by_str_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    column: &str,
-    value: &str,
-) -> Result<Option<OAuthRequestRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "find oauth request";
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
-        "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
-    )))
-    .bind(value)
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    row.map(|row| oauth_request_from_row(&row, OP)).transpose()
-}
-
-async fn oauth_request_by_hash_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    column: &str,
-    hash: &[u8; 32],
-) -> Result<Option<OAuthRequestRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "find oauth request";
-    let row = crate::query::<D>(sqlx::AssertSqlSafe(format!(
-        "SELECT {OAUTH_REQUEST_COLUMNS} FROM oauth_requests WHERE {column} = ?"
-    )))
-    .bind(hash.to_vec())
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    row.map(|row| oauth_request_from_row(&row, OP)).transpose()
 }
 
 const OAUTH_REQUEST_COLUMNS: &str = "id, client_id, client_source, client_snapshot, redirect_uri, scopes, pkce_challenge, state, session_id, approved_by, status, code_hash, code_expires_at, device_code_hash, user_code, poll_interval, last_polled_at, issued_session_id, expires_at, created_at, approved_at, consumed_at";
@@ -5930,370 +6196,4 @@ fn passkey_from_row(row: &impl SqlRow, op: &'static str) -> Result<PasskeyRecord
         sign_count: u64::try_from(sign_count).unwrap_or(0),
         transports: row.opt_text(4).db(op)?.map(str::to_owned),
     })
-}
-
-async fn session_get_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &SessionId,
-) -> Result<Option<SessionRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "get session";
-    let row = crate::query::<D>(
-        "SELECT id, email, kind, principal, client_id, scopes, idp, created_at,
-                            expires_at, revoked_at
-                     FROM sessions WHERE id = ?",
-    )
-    .bind(id.as_str())
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    row.map(|row| session_from_row(&row, OP)).transpose()
-}
-
-async fn session_revoke_by_id_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &SessionId,
-    now: Timestamp,
-) -> Result<bool, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "revoke session";
-    let result =
-        crate::query::<D>("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-            .bind(encode_ts(now))
-            .bind(id.as_str())
-            .execute(pool)
-            .await
-            .db(OP)?;
-    Ok(result.rows_affected() > 0)
-}
-
-async fn oauth_request_create_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    request: NewOAuthRequest,
-) -> Result<(), Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "create oauth request";
-    crate::query::<D>(
-        "INSERT INTO oauth_requests
-                        (id, client_id, client_source, client_snapshot, redirect_uri, scopes,
-                         pkce_challenge, state, device_code_hash, user_code, poll_interval,
-                         status, expires_at, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
-    )
-    .bind(&request.id)
-    .bind(&request.client_id)
-    .bind(request.client_source.as_str())
-    .bind(&request.client_snapshot)
-    .bind(&request.redirect_uri)
-    .bind(&request.scopes)
-    .bind(&request.pkce_challenge)
-    .bind(&request.state)
-    .bind(request.device_code_hash.map(|hash| hash.to_vec()))
-    .bind(&request.user_code)
-    .bind(request.poll_interval)
-    .bind(encode_ts(request.expires_at))
-    .bind(encode_ts(request.created_at))
-    .execute(pool)
-    .await
-    .db(OP)?;
-    Ok(())
-}
-
-async fn oauth_request_approve_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &str,
-    session_id: &SessionId,
-    email: &Email,
-    code_hash: Option<&[u8; 32]>,
-    code_expires_at: Option<Timestamp>,
-    now: Timestamp,
-) -> Result<Option<OAuthRequestRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "approve oauth request";
-    let status = if code_hash.is_some() {
-        OAuthRequestStatus::CodeIssued
-    } else {
-        OAuthRequestStatus::Approved
-    };
-    let result = crate::query::<D>(
-        "UPDATE oauth_requests
-                     SET status = ?, session_id = ?, approved_by = ?, approved_at = ?,
-                         code_hash = ?, code_expires_at = ?
-                     WHERE id = ? AND status = 'pending' AND expires_at > ?",
-    )
-    .bind(status.as_str())
-    .bind(session_id.as_str())
-    .bind(email.as_str())
-    .bind(encode_ts(now))
-    .bind(code_hash.map(|hash| hash.to_vec()))
-    .bind(code_expires_at.map(encode_ts))
-    .bind(id)
-    .bind(encode_ts(now))
-    .execute(pool)
-    .await
-    .db(OP)?;
-    if result.rows_affected() == 0 {
-        return Ok(None);
-    }
-    oauth_request_by_str_sql::<D>(pool, "id", id).await
-}
-
-async fn oauth_request_deny_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &str,
-    session_id: &SessionId,
-    now: Timestamp,
-) -> Result<Option<OAuthRequestRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "deny oauth request";
-    let result = crate::query::<D>(
-        "UPDATE oauth_requests
-                     SET status = 'denied', session_id = ?, approved_at = ?
-                     WHERE id = ? AND status = 'pending' AND expires_at > ?",
-    )
-    .bind(session_id.as_str())
-    .bind(encode_ts(now))
-    .bind(id)
-    .bind(encode_ts(now))
-    .execute(pool)
-    .await
-    .db(OP)?;
-    if result.rows_affected() == 0 {
-        return Ok(None);
-    }
-    oauth_request_by_str_sql::<D>(pool, "id", id).await
-}
-
-async fn oauth_request_consume_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &str,
-    issued_session_id: &SessionId,
-    now: Timestamp,
-) -> Result<Option<OAuthRequestRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "consume oauth request";
-    let result = crate::query::<D>(
-                    "UPDATE oauth_requests
-                     SET status = 'consumed', consumed_at = ?, issued_session_id = ?
-                     WHERE id = ? AND status IN ('approved', 'code_issued') AND consumed_at IS NULL",
-                )
-                .bind(encode_ts(now))
-                .bind(issued_session_id.as_str())
-                .bind(id)
-                .execute(pool)
-                .await
-                .db(OP)?;
-    if result.rows_affected() == 0 {
-        return Ok(None);
-    }
-    oauth_request_by_str_sql::<D>(pool, "id", id).await
-}
-
-async fn oauth_request_touch_poll_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    id: &str,
-    at: Timestamp,
-) -> Result<(), Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "update oauth poll time";
-    crate::query::<D>("UPDATE oauth_requests SET last_polled_at = ? WHERE id = ?")
-        .bind(encode_ts(at))
-        .bind(id)
-        .execute(pool)
-        .await
-        .db(OP)?;
-    Ok(())
-}
-
-async fn oauth_client_create_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    client: NewOAuthClient,
-) -> Result<(), Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "create oauth client";
-    crate::query::<D>(
-        "INSERT INTO oauth_clients
-                        (client_id, metadata, redirect_uris, registered_ip, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&client.client_id)
-    .bind(&client.metadata)
-    .bind(&client.redirect_uris)
-    .bind(&client.registered_ip)
-    .bind(encode_ts(client.created_at))
-    .bind(encode_ts(client.created_at))
-    .execute(pool)
-    .await
-    .db(OP)?;
-    Ok(())
-}
-
-async fn oauth_client_get_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    client_id: &str,
-) -> Result<Option<OAuthClientRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "get oauth client";
-    let row = crate::query_as::<D, (String, String, String)>(
-        "SELECT client_id, metadata, redirect_uris FROM oauth_clients WHERE client_id = ?",
-    )
-    .bind(client_id)
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    Ok(
-        row.map(|(client_id, metadata, redirect_uris)| OAuthClientRecord {
-            client_id,
-            metadata,
-            redirect_uris,
-        }),
-    )
-}
-
-async fn oauth_client_count_sql<D: SqlDatabase>(pool: &Pool<D::Db>) -> Result<u64, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "count oauth clients";
-    let count: i64 = crate::query_scalar::<D, _>("SELECT COUNT(*) FROM oauth_clients")
-        .fetch_one(pool)
-        .await
-        .db(OP)?;
-    Ok(u64::try_from(count).unwrap_or(0))
-}
-
-async fn passkey_create_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    passkey: NewPasskey,
-) -> Result<(), Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "create passkey";
-    crate::query::<D>(
-        "INSERT INTO passkeys
-                        (credential_id, email, public_key, sign_count, transports, aaguid, name,
-                         created_at, last_used_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-    )
-    .bind(&passkey.credential_id)
-    .bind(passkey.email.as_str())
-    .bind(&passkey.public_key)
-    .bind(i64::try_from(passkey.sign_count).unwrap_or(0))
-    .bind(&passkey.transports)
-    .bind(&passkey.aaguid)
-    .bind(&passkey.name)
-    .bind(encode_ts(passkey.created_at))
-    .execute(pool)
-    .await
-    .db(OP)?;
-    Ok(())
-}
-
-async fn passkey_list_for_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    email: &Email,
-) -> Result<Vec<PasskeyRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "list passkeys";
-    let rows = crate::query::<D>(
-        "SELECT credential_id, email, public_key, sign_count, transports
-                     FROM passkeys WHERE email = ? ORDER BY created_at",
-    )
-    .bind(email.as_str())
-    .fetch_all(pool)
-    .await
-    .db(OP)?;
-    rows.iter().map(|row| passkey_from_row(row, OP)).collect()
-}
-
-async fn passkey_get_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    credential_id: &str,
-) -> Result<Option<PasskeyRecord>, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "get passkey";
-    let row = crate::query::<D>(
-        "SELECT credential_id, email, public_key, sign_count, transports
-                     FROM passkeys WHERE credential_id = ?",
-    )
-    .bind(credential_id)
-    .fetch_optional(pool)
-    .await
-    .db(OP)?;
-    row.as_ref()
-        .map(|row| passkey_from_row(row, OP))
-        .transpose()
-}
-
-async fn passkey_update_use_sql<D: SqlDatabase>(
-    pool: &Pool<D::Db>,
-    credential_id: &str,
-    sign_count: u64,
-    now: Timestamp,
-) -> Result<bool, Error>
-where
-    <D::Db as Database>::Arguments: sqlx::IntoArguments<D::Db>,
-    <D::Db as Database>::QueryResult: RowsAffected,
-    for<'c> &'c mut <D::Db as Database>::Connection: sqlx::Executor<'c, Database = D::Db>,
-{
-    const OP: &str = "update passkey use";
-    let result = crate::query::<D>(
-        "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
-    )
-    .bind(i64::try_from(sign_count).unwrap_or(0))
-    .bind(encode_ts(now))
-    .bind(credential_id)
-    .execute(pool)
-    .await
-    .db(OP)?;
-    Ok(result.rows_affected() > 0)
 }
