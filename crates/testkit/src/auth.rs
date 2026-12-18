@@ -2,7 +2,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_domain::Email;
+use mttx_depot::NewSession;
+use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, Timestamp};
 use sha2::{Digest as _, Sha256};
 
 use crate::request::{TestRequest, TestResponse};
@@ -241,6 +242,41 @@ impl TestServer {
     pub async fn signed_in_browser(&self, email: &Email) -> Browser<'_> {
         let mut browser = self.browser().await;
         browser.sign_in(email.as_str()).await;
+        browser
+    }
+
+    /// A browser with a session created directly in the depot, standing in
+    /// for one an identity provider would create. `idp` is the provider key,
+    /// such as `"<tenant>~okta"`.
+    pub async fn browser_with_session(
+        &self,
+        email: &Email,
+        principal: SessionPrincipal,
+        idp: Option<&str>,
+    ) -> Browser<'_> {
+        let mut browser = self.browser().await;
+        let session_id = SessionId::generate();
+        let now = Timestamp::now();
+        self.depot()
+            .session_create(NewSession {
+                email: email.clone(),
+                session_id: session_id.clone(),
+                kind: SessionKind::Browser,
+                principal,
+                client_id: "mttx-web".to_owned(),
+                scopes: String::new(),
+                idp: idp.map(str::to_owned),
+                refresh_id: None,
+                refresh_secret_sha256: None,
+                access_id: None,
+                access_secret_sha256: None,
+                created_at: now,
+                session_expires_at: now.add_days(1),
+                access_expires_at: None,
+            })
+            .await
+            .expect("create browser session");
+        browser.session = Some(session_id.as_str().to_owned());
         browser
     }
 
