@@ -287,6 +287,12 @@ pub async fn download_file(
         )));
     }
     let bytes = response.bytes().await?;
+    let actual = Sha256::from_bytes(&bytes);
+    if actual != *sha256 {
+        return Err(Error::Other(format!(
+            "download of {sha256} returned content with hash {actual}"
+        )));
+    }
     if let Some(parent) = destination.parent() {
         tokio::fs::create_dir_all(parent)
             .await

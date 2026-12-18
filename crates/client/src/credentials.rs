@@ -119,6 +119,10 @@ pub struct LockGuard {
     path: PathBuf,
 }
 
+/// How long a refresh may hold the lock before another process assumes the
+/// holder crashed. A refresh is one HTTP request with a 60 second timeout.
+const STALE_LOCK_AFTER: Duration = Duration::from_secs(90);
+
 impl LockGuard {
     /// Acquire a lock file, waiting up to ten seconds.
     pub fn acquire(server: &str) -> Result<Self, String> {
@@ -132,12 +136,24 @@ impl LockGuard {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let path = dir.join(format!("refresh-{safe}.lock"));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        Self::acquire_at(
+            dir.join(format!("refresh-{safe}.lock")),
+            Duration::from_secs(10),
+        )
+    }
+
+    fn acquire_at(path: PathBuf, wait: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + wait;
         loop {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(_) => return Ok(Self { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // A process that crashed mid-refresh never removes its
+                    // lock; without this every later refresh would time out.
+                    if is_stale(&path) {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
                     if Instant::now() >= deadline {
                         return Err("timed out waiting for the credentials lock".to_owned());
                     }
@@ -151,8 +167,55 @@ impl LockGuard {
     }
 }
 
+fn is_stale(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > STALE_LOCK_AFTER)
+}
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::SystemTime;
+
+    use super::*;
+
+    fn lock_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mttx-lock-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("refresh.lock");
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn a_held_lock_blocks_until_it_is_released() {
+        let path = lock_path("held");
+        let guard = LockGuard::acquire_at(path.clone(), Duration::ZERO).unwrap();
+        assert!(LockGuard::acquire_at(path.clone(), Duration::from_millis(100)).is_err());
+        drop(guard);
+        assert!(!path.exists());
+        assert!(LockGuard::acquire_at(path, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_lock_left_by_a_crashed_process_is_taken_over() {
+        let path = lock_path("stale");
+        let file = fs::File::create(&path).unwrap();
+        file.set_modified(SystemTime::now() - STALE_LOCK_AFTER - Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        let guard = LockGuard::acquire_at(path.clone(), Duration::ZERO);
+        assert!(guard.is_ok(), "stale lock should be replaced");
+        assert!(path.exists());
     }
 }

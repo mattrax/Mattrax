@@ -1635,6 +1635,7 @@ dependencies = [
  "mttx-api",
  "mttx-config",
  "mttx-domain",
+ "mttx-testkit",
  "reqwest",
  "rustls",
  "serde",
