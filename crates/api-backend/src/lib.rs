@@ -97,7 +97,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "mattrax-access-test-{}-{}",
             std::process::id(),
-            mttx_domain::Timestamp::now().unix_timestamp()
+            ulid::Ulid::generate()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

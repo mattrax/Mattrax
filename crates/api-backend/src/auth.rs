@@ -339,12 +339,14 @@ impl ApiState {
                     "GitHub OIDC is not configured for this server",
                 )
             })?;
-            let actor = self.oidc.verify(&token, public_url).await.map_err(|_| {
-                forbidden(
-                    "github-not-allowed",
-                    "GitHub OIDC token is not allowed for this tenant",
-                )
-            })?;
+            // A token that does not verify is not a credential at all, so it
+            // gets the same 401 as an unknown access token. 403 is reserved
+            // for verified GitHub tokens the tenant does not allow.
+            let actor = self
+                .oidc
+                .verify(&token, public_url)
+                .await
+                .map_err(|_| unauthorized_protected("invalid bearer token", self, headers))?;
 
             let tenant_record = self
                 .depot

@@ -30,6 +30,7 @@ members = [
     "crates/apple-dm-protocol",
     "crates/scep",
     "crates/version",
+    "crates/testkit",
 ]
 
 [workspace.package]
@@ -51,6 +52,7 @@ mttx-depot-sqlite = { path = "crates/depot-sqlite" }
 mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
+mttx-testkit = { path = "crates/testkit" }
 mattrax-version = { path = "crates/version" }
 
 ruse = { version = "0.2.8", default-features = false }

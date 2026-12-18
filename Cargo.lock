@@ -1600,6 +1600,7 @@ dependencies = [
  "mttx-domain",
  "mttx-storage",
  "mttx-storage-fs",
+ "mttx-testkit",
  "passkey-auth",
  "plist",
  "rand",
@@ -1764,6 +1765,31 @@ dependencies = [
  "sha2",
  "time",
  "url",
+]
+
+[[package]]
+name = "mttx-testkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mttx-api",
+ "mttx-api-backend",
+ "mttx-config-schema",
+ "mttx-depot",
+ "mttx-depot-sqlite",
+ "mttx-domain",
+ "mttx-storage",
+ "mttx-storage-fs",
+ "ruse",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ulid",
 ]
 
 [[package]]

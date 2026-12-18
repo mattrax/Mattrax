@@ -7,7 +7,6 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::{ApiState, auth_ui, enrollment, oauth, router as api_router, sso};
 use mttx_depot::Depot;
 use mttx_depot_sqlite::SqliteDepot;
-use mttx_domain::Timestamp;
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 use ruse::Router;
@@ -17,7 +16,7 @@ async fn internal_endpoints_are_excluded_from_openapi() {
     let dir = std::env::temp_dir().join(format!(
         "mattrax-openapi-test-{}-{}",
         std::process::id(),
-        Timestamp::now().unix_timestamp()
+        ulid::Ulid::generate()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

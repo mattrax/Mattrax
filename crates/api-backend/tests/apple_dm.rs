@@ -34,7 +34,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "mattrax-apple-dm-{tag}-{}-{}",
         std::process::id(),
-        Timestamp::now().unix_timestamp()
+        ulid::Ulid::generate()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");

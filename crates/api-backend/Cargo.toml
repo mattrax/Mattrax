@@ -67,3 +67,6 @@ webpki-roots = "1"
 [dev-dependencies]
 mttx-depot-sqlite = { path = "../depot-sqlite" }
 mttx-storage-fs = { path = "../storage-fs" }
+mttx-testkit.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
