@@ -817,9 +817,20 @@ impl Inner {
         }
         let _ = manifest_changed;
 
+        let (sync_commands, device_commands): (Vec<&Command>, Vec<&Command>) = response
+            .commands
+            .iter()
+            .partition(|command| matches!(command, Command::Sync { .. }));
+
         // Server-initiated commands take priority over applying new policy.
-        if let Some(command) = response.commands.first() {
+        if let Some(command) = device_commands.first() {
+            // This check-in already answers any sync request, and the device
+            // action may remove the identity needed to acknowledge it later.
+            if !sync_commands.is_empty() {
+                self.finish_sync_commands(&sync_commands, None).await;
+            }
             match command {
+                Command::Sync { .. } => {}
                 Command::Unenroll { .. } => {
                     self.execute_server_unenroll(command).await;
                     return Ok(());
@@ -841,7 +852,13 @@ impl Inner {
             }
         }
 
-        let result = self.reconcile(false).await;
+        // An administrator sync re-applies every setting to repair drift and
+        // reports full statuses before the action completes.
+        let result = self.reconcile(!sync_commands.is_empty()).await;
+        if !sync_commands.is_empty() {
+            self.finish_sync_commands(&sync_commands, result.as_ref().err())
+                .await;
+        }
         if let Err(error) = &result {
             self.set_last_error(Some(error))?;
             return result;
@@ -2011,7 +2028,37 @@ impl Inner {
         Ok(())
     }
 
+    /// Acknowledge server sync requests as completed, or failed with the
+    /// reconcile error, sending the full status report with the result.
+    async fn finish_sync_commands(&self, commands: &[&Command], error: Option<&EngineError>) {
+        let acks: Vec<CommandAck> = commands
+            .iter()
+            .map(|command| CommandAck {
+                id: command.id().clone(),
+                outcome: if error.is_some() {
+                    CommandOutcome::Failed
+                } else {
+                    CommandOutcome::Completed
+                },
+                detail: error.map(|error| error.code.clone()),
+            })
+            .collect();
+        let _ = self.update_state(|state| {
+            state.pending_command_acks.extend(acks.iter().cloned());
+            state.force_status_report = true;
+        });
+        let _ = self.send_acks(acks, true).await;
+    }
+
     async fn send_sync_acks(&self, acks: Vec<CommandAck>) -> Result<(), EngineError> {
+        self.send_acks(acks, false).await
+    }
+
+    async fn send_acks(
+        &self,
+        acks: Vec<CommandAck>,
+        include_statuses: bool,
+    ) -> Result<(), EngineError> {
         let state = self.state_clone()?;
         let Some(enrollment) = state.enrollment.clone() else {
             return Ok(());
@@ -2030,17 +2077,31 @@ impl Inner {
                 .status_report
                 .as_ref()
                 .map(|report| report.token.clone()),
-            statuses: None,
+            statuses: include_statuses
+                .then(|| {
+                    state
+                        .status_report
+                        .as_ref()
+                        .map(|report| report.statuses.clone())
+                })
+                .flatten(),
             facts: state.facts.clone(),
             command_acks: acks.clone(),
         };
+        let sent_status_token = request.statuses.as_ref().and(request.status_token.clone());
         let url = join_mdm(&enrollment.server_url, "/sync");
-        let _: SyncResponse = http_post_json(self, &url, root, identity, &request).await?;
+        let response: SyncResponse = http_post_json(self, &url, root, identity, &request).await?;
         let ids: Vec<CommandId> = acks.iter().map(|ack| ack.id.clone()).collect();
         self.update_state(|state| {
             state
                 .pending_command_acks
                 .retain(|pending| !ids.contains(&pending.id));
+            if let Some(token) = &sent_status_token
+                && response.status_ack == *token
+            {
+                state.reported_status_token = Some(token.clone());
+                state.force_status_report = response.request_status;
+            }
         })?;
         Ok(())
     }

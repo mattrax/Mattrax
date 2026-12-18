@@ -1332,11 +1332,50 @@ async fn android_device_actions_capabilities_queue_and_delete() {
         .expect("sync outcome");
     assert_eq!(
         outcome.commands,
-        vec![android_dm_protocol::Command::Lock {
-            id: android_dm_protocol::CommandId::new(&lock.id),
-        }]
+        vec![
+            android_dm_protocol::Command::Lock {
+                id: android_dm_protocol::CommandId::new(&lock.id),
+            },
+            android_dm_protocol::Command::Sync {
+                id: android_dm_protocol::CommandId::new(&sync.id),
+            },
+        ]
     );
 
+    let (status, body) = admin_call(
+        &router,
+        Method::GET,
+        &format!("{actions_path}/{}", sync.id),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let synced: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    assert!(synced.delivered_at.is_some());
+    assert!(
+        synced.completed_at.is_none(),
+        "sync completes when the device acknowledges it"
+    );
+    state
+        .depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_dm_protocol::DeviceId::new(&device_id),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_dm_policy::DeviceFacts::default(),
+            command_acks: vec![CommandAck {
+                id: android_dm_protocol::CommandId::new(&sync.id),
+                outcome: CommandOutcome::Completed,
+                detail: None,
+            }],
+            last_error: None,
+            now,
+        })
+        .await
+        .unwrap();
     let (status, body) = admin_call(
         &router,
         Method::GET,

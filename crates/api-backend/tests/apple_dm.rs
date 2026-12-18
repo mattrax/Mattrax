@@ -170,6 +170,32 @@ async fn spawn_fake_services(
     (format!("http://{addr}"), requests, handle)
 }
 
+async fn wait_for_action(
+    setup: &Setup,
+    token: &str,
+    actions_path: &str,
+    action_id: &str,
+    done: impl Fn(&mttx_api::DeviceAction) -> bool,
+) -> mttx_api::DeviceAction {
+    for _ in 0..100 {
+        let (status, body) = admin_apple_call(
+            setup,
+            token,
+            Method::GET,
+            &format!("{actions_path}/{action_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let action: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+        if done(&action) {
+            return action;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("action {action_id} did not reach the expected state");
+}
+
 async fn setup(apns_url: String) -> Setup {
     setup_with_services(apns_url, "http://services.test".to_owned()).await
 }
@@ -1835,6 +1861,11 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
             .completed_at
             .is_none()
     );
+    let delivered = wait_for_action(&setup, &token, &mac_actions, &sync.id, |action| {
+        action.delivered_at.is_some()
+    })
+    .await;
+    assert!(delivered.failed_at.is_none());
     acknowledge_device_information(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, true).await;
     let (status, body) = admin_apple_call(
         &setup,
@@ -1847,6 +1878,54 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     assert_eq!(status, StatusCode::OK);
     let synced: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
     assert!(synced.completed_at.is_some());
+
+    // Without a push token the device cannot be woken, so sync fails.
+    let mac_record = setup
+        .state
+        .depot
+        .apple_device_list(
+            &setup.tenant,
+            AppleDeviceFilter {
+                state: None,
+                search: Some("UDID-MAC-ACTIONS".to_owned()),
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|device| device.udid == "UDID-MAC-ACTIONS")
+        .expect("mac device");
+    setup
+        .state
+        .depot
+        .apple_device_clear_push(&setup.tenant, &mac_record.id)
+        .await
+        .unwrap();
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &mac_actions,
+        Some(r#"{"type":"sync"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let unreachable: mttx_api::DeviceAction = serde_json::from_slice(&body).unwrap();
+    let failed = wait_for_action(&setup, &token, &mac_actions, &unreachable.id, |action| {
+        action.failed_at.is_some()
+    })
+    .await;
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("push token")),
+        "{:?}",
+        failed.error
+    );
 
     // iOS supports lost mode actions but not ClearPasscode without an unlock token.
     let (iphone, iphone_cert, iphone_key) =

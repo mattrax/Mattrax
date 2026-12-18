@@ -3673,28 +3673,10 @@ impl Depot for MysqlDepot {
         device.last_error = update.last_error.clone();
         device.last_check_in_at = Some(update.now);
 
-        sqlx::query(
-            "UPDATE device_actions
-             SET delivered_at = COALESCE(delivered_at, ?),
-                 acknowledged_at = COALESCE(acknowledged_at, ?),
-                 completed_at = COALESCE(completed_at, ?)
-             WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
-               AND action_type = 'sync'
-               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
-        )
-        .bind(&now_text)
-        .bind(&now_text)
-        .bind(&now_text)
-        .bind(update.tenant_id.as_str())
-        .bind(update.device_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-
         let command_rows: Vec<(Text, Text)> = sqlx::query_as(
             "SELECT id, action_type FROM device_actions
              WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
-               AND action_type IN ('unenroll', 'wipe', 'restart', 'lock')
+               AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
                AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
                AND acknowledged_at IS NULL
              ORDER BY requested_at, id",
@@ -3708,7 +3690,7 @@ impl Depot for MysqlDepot {
             "UPDATE device_actions
              SET delivered_at = COALESCE(delivered_at, ?)
              WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
-               AND action_type IN ('unenroll', 'wipe', 'restart', 'lock')
+               AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
                AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
                AND acknowledged_at IS NULL",
         )
@@ -3722,6 +3704,7 @@ impl Depot for MysqlDepot {
         for (action_id, action_type) in command_rows {
             let id = CommandId::new(action_id.into_string());
             let command = match action_type.as_str() {
+                "sync" => Command::Sync { id },
                 "unenroll" => Command::Unenroll { id },
                 "wipe" => Command::Wipe { id },
                 "restart" => Command::Restart { id },
@@ -3976,6 +3959,54 @@ impl Depot for MysqlDepot {
         }
         tx.commit().await.db(OP)?;
         Ok(records)
+    }
+
+    async fn device_action_mark_delivered(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        const OP: &str = "mark device action delivered";
+        sqlx::query(
+            "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND id = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        load_device_action_mysql(&self.pool, tenant, device_id, id, OP).await
+    }
+
+    async fn device_action_fail(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        const OP: &str = "fail device action";
+        sqlx::query(
+            "UPDATE device_actions SET failed_at = ?, error = ?
+             WHERE tenant_id = ? AND device_id = ? AND id = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(error)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        load_device_action_mysql(&self.pool, tenant, device_id, id, OP).await
     }
 
     async fn device_delete(

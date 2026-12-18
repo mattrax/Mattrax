@@ -101,7 +101,7 @@ server also serves the discovery document for publicly trusted TLS setups.
 
 | Action | Device owner | Work profile | Behaviour |
 | --- | --- | --- | --- |
-| `sync` | yes | yes | Wakes the device through the SSE wake channel; completes on the next sync check-in. |
+| `sync` | yes | yes | Wakes the device through the SSE wake channel and is delivered as a `sync` command on its next check-in. The agent re-applies every managed setting, then acknowledges with a full status report: `completed`, or `failed` with the reconcile error code. A device without a live SSE connection picks it up at its next periodic sync. |
 | `restart` | yes | no | Queues `DevicePolicyManager.reboot`. |
 | `lock` | yes | yes | Queues `DevicePolicyManager.lockNow`. `message` and `phone_number` are rejected on Android. |
 | `wipe` | yes | yes | Queues `wipeData`. On a device owner it factory resets the device; on a work profile it removes the work profile, which is effectively an unenroll. |

@@ -183,7 +183,7 @@ and transient server errors never unenroll a device.
 
 | Action | iOS/iPadOS | macOS | MDM request and notes |
 | --- | --- | --- | --- |
-| `sync` | yes | yes | Sends an APNs push and queues a `DeviceInformation` refresh (including `IsSupervised`); completes when the device next checks in. |
+| `sync` | yes | yes | Sends an APNs push to the device and its user channels and queues a `DeviceInformation` refresh (including `IsSupervised`). The action is marked delivered when APNs accepts the push and completes when the device next checks in. It fails straight away, with the reason in `error`, when the push cannot be sent: the device has no push token, the tenant has no usable APNs certificate or APNs rejects the token. |
 | `restart` | supervised only | yes | `RestartDevice`. iOS/iPadOS requires supervision; macOS does not. |
 | `shutdown` | supervised only | yes | `ShutDownDevice`. iOS/iPadOS requires supervision; macOS does not. |
 | `lock` | yes | yes | `DeviceLock` with optional `Message` and `PhoneNumber`. macOS also gets a server-generated 6-digit `PIN`. |

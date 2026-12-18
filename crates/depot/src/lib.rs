@@ -473,6 +473,31 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device action complete pending"))
     }
 
+    /// Record that a wake for a pending action reached the push service or device.
+    async fn device_action_mark_delivered(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id, now);
+        Err(unsupported("device action mark delivered"))
+    }
+
+    /// Fail a pending action that can no longer be delivered.
+    async fn device_action_fail(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id, error, now);
+        Err(unsupported("device action fail"))
+    }
+
     /// Remove a device that is no longer managed and its dependent rows.
     async fn device_delete(
         &self,

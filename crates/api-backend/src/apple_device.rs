@@ -1181,7 +1181,7 @@ async fn handle_checkin(
                         let state = Arc::clone(&state);
                         let tenant = tenant.clone();
                         tokio::spawn(async move {
-                            apple_push::push_device(&state, &tenant, &updated).await;
+                            let _ = apple_push::push_device(&state, &tenant, &updated).await;
                         });
                         ok()
                     }

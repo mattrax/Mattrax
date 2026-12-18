@@ -617,8 +617,12 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     let push_tenant = tenant.clone();
                     let refresh_device = apple.clone();
                     tokio::spawn(async move {
-                        crate::apple_push::push_device(&push_state, &push_tenant, &refresh_device)
-                            .await;
+                        let _ = crate::apple_push::push_device(
+                            &push_state,
+                            &push_tenant,
+                            &refresh_device,
+                        )
+                        .await;
                     });
                 }
                 return Err(problem(
@@ -698,8 +702,23 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             }
             let push_state = Arc::clone(&state);
             let push_tenant = tenant.clone();
+            let sync_action = (kind == DeviceActionKind::Sync).then(|| record.id.clone());
             tokio::spawn(async move {
-                crate::apple_push::push_device(&push_state, &push_tenant, &updated).await;
+                match sync_action {
+                    Some(action_id) => {
+                        crate::apple_push::push_sync(
+                            &push_state,
+                            &push_tenant,
+                            &updated,
+                            &action_id,
+                        )
+                        .await;
+                    }
+                    None => {
+                        let _ = crate::apple_push::push_device(&push_state, &push_tenant, &updated)
+                            .await;
+                    }
+                }
             });
             Ok(Responses::new(
                 record_to_api(&record, pin).map_err(internal)?,

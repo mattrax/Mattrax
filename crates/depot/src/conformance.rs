@@ -2302,6 +2302,36 @@ async fn test_device_actions(depot: &dyn Depot) {
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
+    let delivered = some(
+        ok(depot
+            .device_sync(DeviceSyncUpdate {
+                tenant_id: tenant.clone(),
+                device_id: sync_device.id.clone(),
+                manifest_token: None,
+                status_token: None,
+                statuses: None,
+                facts: DeviceFacts::default(),
+                command_acks: Vec::new(),
+                last_error: None,
+                now: sync_now.add_seconds(1),
+            })
+            .await),
+        "sync outcome",
+    );
+    assert_eq!(
+        delivered.commands,
+        vec![Command::Sync {
+            id: CommandId::new("act-sync-1"),
+        }]
+    );
+    let sync_action = some(
+        ok(depot
+            .device_action_get(&tenant, &sync_device_id, "act-sync-1")
+            .await),
+        "sync action",
+    );
+    assert_eq!(sync_action.delivered_at, Some(sync_now.add_seconds(1)));
+    assert_eq!(sync_action.completed_at, None);
     ok(depot
         .device_sync(DeviceSyncUpdate {
             tenant_id: tenant.clone(),
@@ -2310,9 +2340,13 @@ async fn test_device_actions(depot: &dyn Depot) {
             status_token: None,
             statuses: None,
             facts: DeviceFacts::default(),
-            command_acks: Vec::new(),
+            command_acks: vec![CommandAck {
+                id: CommandId::new("act-sync-1"),
+                outcome: CommandOutcome::Completed,
+                detail: None,
+            }],
             last_error: None,
-            now: sync_now.add_seconds(1),
+            now: sync_now.add_seconds(2),
         })
         .await);
     let sync_action = some(
@@ -2321,8 +2355,8 @@ async fn test_device_actions(depot: &dyn Depot) {
             .await),
         "sync action",
     );
-    assert_eq!(sync_action.completed_at, Some(sync_now.add_seconds(1)));
-    assert_eq!(sync_action.acknowledged_at, Some(sync_now.add_seconds(1)));
+    assert_eq!(sync_action.completed_at, Some(sync_now.add_seconds(2)));
+    assert_eq!(sync_action.acknowledged_at, Some(sync_now.add_seconds(2)));
 
     assert!(matches!(
         ok(depot
@@ -2353,6 +2387,75 @@ async fn test_device_actions(depot: &dyn Depot) {
         completed_pending[0].completed_at,
         Some(sync_now.add_seconds(3))
     );
+
+    for (id, at) in [("act-sync-3", 4), ("act-sync-4", 6)] {
+        assert!(matches!(
+            ok(depot
+                .device_action_create(action_request(
+                    &tenant,
+                    id,
+                    &sync_device_id,
+                    DevicePlatform::Android,
+                    "sync",
+                    sync_now.add_seconds(at),
+                    &actor,
+                ))
+                .await),
+            DeviceActionCreateOutcome::Created(_)
+        ));
+        if id == "act-sync-3" {
+            let marked = some(
+                ok(depot
+                    .device_action_mark_delivered(
+                        &tenant,
+                        &sync_device_id,
+                        id,
+                        sync_now.add_seconds(5),
+                    )
+                    .await),
+                "delivered sync action",
+            );
+            assert_eq!(marked.delivered_at, Some(sync_now.add_seconds(5)));
+            assert_eq!(marked.completed_at, None);
+            ok(depot
+                .device_action_complete_pending(
+                    &tenant,
+                    &sync_device_id,
+                    DevicePlatform::Android,
+                    "sync",
+                    sync_now.add_seconds(5),
+                )
+                .await);
+        }
+    }
+    let failed = some(
+        ok(depot
+            .device_action_fail(
+                &tenant,
+                &sync_device_id,
+                "act-sync-4",
+                "no push token",
+                sync_now.add_seconds(7),
+            )
+            .await),
+        "failed sync action",
+    );
+    assert_eq!(failed.failed_at, Some(sync_now.add_seconds(7)));
+    assert_eq!(failed.error.as_deref(), Some("no push token"));
+    let unchanged = some(
+        ok(depot
+            .device_action_fail(
+                &tenant,
+                &sync_device_id,
+                "act-sync-3",
+                "too late",
+                sync_now.add_seconds(8),
+            )
+            .await),
+        "completed sync action",
+    );
+    assert_eq!(unchanged.failed_at, None);
+    assert_eq!(unchanged.completed_at, Some(sync_now.add_seconds(5)));
 
     let (user_device, _) =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;

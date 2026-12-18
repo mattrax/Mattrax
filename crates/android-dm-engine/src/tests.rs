@@ -1193,6 +1193,82 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
 }
 
 #[test]
+fn server_sync_reapplies_settings_and_completes_with_statuses() {
+    let server = TestServer::new();
+    let (manifest, declarations) =
+        compile_single(serde_json::json!({"cameraDisabled": true}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-sync-command",
+        ManagementMode::DeviceOwner,
+    );
+    engine.submit_intent(Intent::SyncNow);
+    let applies_before = platform.apply_log().len();
+
+    let id = CommandId::new("cmd-sync-1");
+    server.queue_command(Command::Sync { id: id.clone() });
+    let snapshot = engine.submit_intent(Intent::SyncNow);
+    assert!(
+        snapshot.last_error.is_none(),
+        "error: {:?}",
+        snapshot.last_error
+    );
+    assert_eq!(
+        platform.apply_log().len(),
+        applies_before + 1,
+        "sync must re-apply managed settings"
+    );
+    let ack_request = server
+        .sync_requests()
+        .into_iter()
+        .find(|request| request.command_acks.iter().any(|ack| ack.id == id))
+        .expect("sync acknowledgement");
+    assert_eq!(ack_request.command_acks.len(), 1);
+    assert_eq!(
+        ack_request.command_acks[0].outcome,
+        CommandOutcome::Completed
+    );
+    assert!(
+        ack_request.statuses.is_some(),
+        "sync completion must carry full statuses"
+    );
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn server_sync_is_completed_before_device_actions() {
+    let server = TestServer::new();
+    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
+    server.set_manifest(manifest, declarations);
+    let platform = Arc::new(FakePlatform::new());
+    let engine = enroll_with_token(
+        &server,
+        Arc::clone(&platform),
+        "token-sync-restart",
+        ManagementMode::DeviceOwner,
+    );
+    let sync_id = CommandId::new("cmd-sync-2");
+    let restart_id = CommandId::new("cmd-restart-2");
+    server.queue_command(Command::Sync {
+        id: sync_id.clone(),
+    });
+    server.queue_command(Command::Restart {
+        id: restart_id.clone(),
+    });
+    engine.submit_intent(Intent::SyncNow);
+    assert!(
+        command_acks(&server, sync_id.as_str())
+            .iter()
+            .any(|ack| ack.outcome == CommandOutcome::Completed)
+    );
+    assert!(platform.operations().contains(&"device_reboot".to_owned()));
+    engine.stop().expect("stop");
+}
+
+#[test]
 fn server_restart_acknowledges_before_reboot_and_completes() {
     let server = TestServer::new();
     let (manifest, declarations) = compile_single(serde_json::json!({}), None);

@@ -189,26 +189,32 @@ async fn send_with_retries(
 }
 
 /// Send a push to one device, clearing its token when Apple rejects it.
-pub async fn push_device(state: &ApiState, tenant: &TenantId, device: &AppleDeviceRecord) {
-    let Some(token) = device.push_token.as_deref() else {
-        return;
-    };
-    let Some(push_magic) = device.push_magic.as_deref() else {
-        return;
+///
+/// Errors are logged and returned so callers waiting on a check-in can
+/// record why the device was not woken.
+pub async fn push_device(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
+) -> Result<(), String> {
+    let (Some(token), Some(push_magic)) =
+        (device.push_token.as_deref(), device.push_magic.as_deref())
+    else {
+        return Err("the device has not registered an APNs push token".to_owned());
     };
     let credentials = match active_credentials(state, tenant).await {
         Ok(Some(credentials)) => credentials,
         Ok(None) => {
             eprintln!("apple push: tenant {tenant} has no active APNs certificate");
-            return;
+            return Err("the tenant has no active APNs certificate".to_owned());
         }
         Err(error) => {
             eprintln!("apple push: tenant {tenant} APNs certificate error: {error}");
-            return;
+            return Err(format!("the tenant APNs certificate is unusable: {error}"));
         }
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
-        Ok(()) => {}
+        Ok(()) => Ok(()),
         Err(error) if error.starts_with("APNS_TOKEN_REJECTED:") => {
             eprintln!(
                 "apple push: clearing rejected token for device {}: {error}",
@@ -221,11 +227,70 @@ pub async fn push_device(state: &ApiState, tenant: &TenantId, device: &AppleDevi
             {
                 eprintln!("apple push: could not clear push token: {error}");
             }
+            Err("APNs rejected the device push token".to_owned())
         }
-        Err(error) => eprintln!(
-            "apple push: could not push to device {}: {error}",
-            device.id
-        ),
+        Err(error) => {
+            eprintln!(
+                "apple push: could not push to device {}: {error}",
+                device.id
+            );
+            Err(error)
+        }
+    }
+}
+
+/// Wake a device for an administrator sync: push the device channel and its
+/// user channels, then record whether the device-channel push was accepted.
+pub async fn push_sync(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
+    action_id: &str,
+) {
+    let result = push_device(state, tenant, device).await;
+    let now = Timestamp::now();
+    let recorded = match &result {
+        Ok(()) => {
+            state
+                .depot
+                .device_action_mark_delivered(tenant, &device.id, action_id, now)
+                .await
+        }
+        Err(error) => {
+            state
+                .depot
+                .device_action_fail(
+                    tenant,
+                    &device.id,
+                    action_id,
+                    &format!("could not wake the device: {error}"),
+                    now,
+                )
+                .await
+        }
+    };
+    if let Err(error) = recorded {
+        eprintln!("apple push: could not record sync delivery for {action_id}: {error}");
+    }
+    if result.is_err() {
+        return;
+    }
+    if let Ok(channels) = state
+        .depot
+        .apple_user_channel_list(tenant, &device.id)
+        .await
+    {
+        for channel in channels {
+            push_user_channel(
+                state,
+                tenant,
+                &device.id,
+                &channel.user_id,
+                channel.push_token.as_deref(),
+                channel.push_magic.as_deref(),
+            )
+            .await;
+        }
     }
 }
 
@@ -283,7 +348,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             if device.state != mttx_depot::AppleDeviceState::Enrolled {
                 continue;
             }
-            push_device(&state, &tenant, device).await;
+            let _ = push_device(&state, &tenant, device).await;
             if let Ok(channels) = state
                 .depot
                 .apple_user_channel_list(&tenant, &device.id)

@@ -574,9 +574,13 @@ pub enum ManifestChange {
 }
 
 /// A durable server-initiated command.
+///
+/// `Sync` asks the device to re-apply every managed setting and acknowledge
+/// with a full status report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Command {
+    Sync { id: CommandId },
     Unenroll { id: CommandId },
     Restart { id: CommandId },
     Lock { id: CommandId },
@@ -586,7 +590,8 @@ pub enum Command {
 impl Command {
     pub fn id(&self) -> &CommandId {
         match self {
-            Self::Unenroll { id }
+            Self::Sync { id }
+            | Self::Unenroll { id }
             | Self::Restart { id }
             | Self::Lock { id }
             | Self::Wipe { id } => id,
