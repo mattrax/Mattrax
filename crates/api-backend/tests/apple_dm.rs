@@ -852,7 +852,9 @@ async fn simulated_apple_client_flow() {
         Some(profile_plist().as_slice())
     );
 
-    // 8. Queued unenroll command is delivered once and completes the device.
+    // 8. DeviceInformation queued at TokenUpdate is answered, then the queued
+    // unenroll command is delivered once and completes the device.
+    acknowledge_device_information(&setup, "UDID-1", &issued_cert, &device_key, false).await;
     let command_id = format!("acmd_{}", ulid::Ulid::generate());
     setup
         .state
@@ -1486,6 +1488,77 @@ async fn send_apple_result(
     );
 }
 
+async fn send_apple_device_information_result(
+    setup: &Setup,
+    udid: &str,
+    cert: &apple_certs::Certificate,
+    key: &apple_certs::PrivateKey,
+    command_id: &str,
+    supervised: bool,
+) {
+    let mut queries = plist::Dictionary::new();
+    queries.insert("IsSupervised".to_owned(), plist::Value::Boolean(supervised));
+    let result = plist_body(&checkin_value(vec![
+        ("UDID", string(udid)),
+        ("CommandUUID", string(command_id)),
+        ("Status", string("Acknowledged")),
+        ("QueryResponses", plist::Value::Dictionary(queries)),
+    ]));
+    let headers = signed_mdm_headers(&result, cert, key, "application/xml");
+    let (response_status, _, body) = call(
+        &setup.router,
+        Method::POST,
+        "/mdm/apple/mdm",
+        headers,
+        result,
+    )
+    .await;
+    assert_eq!(
+        response_status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+async fn acknowledge_device_information(
+    setup: &Setup,
+    udid: &str,
+    cert: &apple_certs::Certificate,
+    key: &apple_certs::PrivateKey,
+    supervised: bool,
+) {
+    let idle = send_apple_idle(setup, udid, cert, key).await;
+    let dict = idle.as_dictionary().expect("command dictionary");
+    let command = dict
+        .get("Command")
+        .and_then(|value| value.as_dictionary())
+        .expect("command");
+    assert_eq!(
+        command
+            .get("RequestType")
+            .and_then(|value| value.as_string()),
+        Some("DeviceInformation")
+    );
+    let queries = command
+        .get("Queries")
+        .and_then(|value| value.as_array())
+        .expect("queries");
+    for expected in ["IsSupervised", "OSVersion", "Model", "SerialNumber"] {
+        assert!(
+            queries
+                .iter()
+                .any(|query| query.as_string() == Some(expected)),
+            "missing query {expected}"
+        );
+    }
+    let command_id = dict
+        .get("CommandUUID")
+        .and_then(|value| value.as_string())
+        .expect("command uuid");
+    send_apple_device_information_result(setup, udid, cert, key, command_id, supervised).await;
+}
+
 async fn admin_apple_call(
     setup: &Setup,
     token: &str,
@@ -1524,6 +1597,7 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
         true,
     )
     .await;
+    acknowledge_device_information(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, true).await;
     let mac_path = format!("/tenants/{}/devices/{}", setup.tenant, mac.id);
     let mac_actions = format!("{mac_path}/actions");
 
@@ -1761,15 +1835,7 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
             .completed_at
             .is_none()
     );
-    let idle = send_apple_idle(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key).await;
-    assert_eq!(
-        idle.as_dictionary()
-            .and_then(|dict| dict.get("Command"))
-            .and_then(|value| value.as_dictionary())
-            .and_then(|command| command.get("RequestType"))
-            .and_then(|value| value.as_string()),
-        Some("DeclarativeManagement")
-    );
+    acknowledge_device_information(&setup, "UDID-MAC-ACTIONS", &mac_cert, &mac_key, true).await;
     let (status, body) = admin_apple_call(
         &setup,
         &token,
@@ -1785,6 +1851,14 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     // iOS supports lost mode actions but not ClearPasscode without an unlock token.
     let (iphone, iphone_cert, iphone_key) =
         enroll_signed_apple_device(&setup, "UDID-IPHONE-ACTIONS", "iPhone", None, true).await;
+    acknowledge_device_information(
+        &setup,
+        "UDID-IPHONE-ACTIONS",
+        &iphone_cert,
+        &iphone_key,
+        true,
+    )
+    .await;
     let iphone_path = format!("/tenants/{}/devices/{}", setup.tenant, iphone.id);
     let iphone_actions = format!("{iphone_path}/actions");
     let (status, body) = admin_apple_call(&setup, &token, Method::GET, &iphone_path, None).await;
@@ -1905,4 +1979,117 @@ async fn apple_action_command_mapping_results_pins_and_delete() {
     let enrolling_path = format!("/tenants/{}/devices/{}", setup.tenant, enrolling.id);
     let (status, _) = admin_apple_call(&setup, &token, Method::DELETE, &enrolling_path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn apple_device_information_records_supervision() {
+    let (apns_url, _apns_requests, _apns_handle) = spawn_fake_apns().await;
+    let setup = setup(apns_url).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let token = issue_access_token(&setup.state, &owner, "devices:read devices:manage").await;
+
+    let (iphone, cert, key) =
+        enroll_signed_apple_device(&setup, "UDID-IPHONE-SUPERVISION", "iPhone", None, true).await;
+    assert_eq!(iphone.supervised, None);
+    let path = format!("/tenants/{}/devices/{}", setup.tenant, iphone.id);
+    let actions = format!("{path}/actions");
+
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.facts.supervised, None);
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Sync)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Restart)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Shutdown)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
+
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &actions,
+        Some(r#"{"type":"restart"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: mttx_api::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem.code, "action-unsupported");
+
+    acknowledge_device_information(&setup, "UDID-IPHONE-SUPERVISION", &cert, &key, true).await;
+    let device = setup
+        .state
+        .depot
+        .apple_device_get(&setup.tenant, &iphone.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(device.supervised, Some(true));
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.facts.supervised, Some(true));
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Restart)
+    );
+    assert!(
+        detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
+
+    let (status, body) = admin_apple_call(
+        &setup,
+        &token,
+        Method::POST,
+        &actions,
+        Some(r#"{"type":"sync"}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    acknowledge_device_information(&setup, "UDID-IPHONE-SUPERVISION", &cert, &key, false).await;
+    let device = setup
+        .state
+        .depot
+        .apple_device_get(&setup.tenant, &iphone.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(device.supervised, Some(false));
+    let (status, body) = admin_apple_call(&setup, &token, Method::GET, &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: mttx_api::DeviceDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.facts.supervised, Some(false));
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::Restart)
+    );
+    assert!(
+        !detail
+            .available_actions
+            .contains(&mttx_api::DeviceActionKind::EnableLostMode)
+    );
 }

@@ -702,6 +702,17 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple device set facts"))
     }
 
+    async fn apple_device_set_supervised(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        supervised: bool,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, supervised, now);
+        Err(unsupported("apple device set supervised"))
+    }
+
     async fn apple_device_set_manifest(
         &self,
         tenant: &TenantId,

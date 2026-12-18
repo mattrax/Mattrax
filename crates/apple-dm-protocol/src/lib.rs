@@ -204,6 +204,8 @@ pub struct CommandResults {
     pub status: String,
     #[serde(default, rename = "ErrorChain")]
     pub error_chain: Vec<ErrorChain>,
+    #[serde(default, rename = "QueryResponses")]
+    pub query_responses: Option<HashMap<String, plist::Value>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

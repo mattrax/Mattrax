@@ -63,6 +63,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (10, include_str!("../migrations/0010_fold_file_scopes.sql")),
     (11, include_str!("../migrations/0011_device_actions.sql")),
+    (12, include_str!("../migrations/0012_apple_supervised.sql")),
 ];
 
 /// MySQL marks `utf8mb4_bin` columns with the BINARY flag in its column
@@ -870,7 +871,7 @@ fn row_placeholders(rows: usize, columns: usize) -> String {
     out
 }
 
-const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at";
+const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at, supervised";
 const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, enrollment_id, user_short_name, user_long_name, topic, push_token, push_magic, configured, updated_at, created_at";
 const APPLE_ENROLLMENT_COLUMNS: &str =
     "id, tenant_id, token_sha256, expires_at, max_devices, created_at";
@@ -929,6 +930,7 @@ fn apple_device_from_mysql_row(
     let enrolled_at = row_opt_text(row, 21, operation)?;
     let unenrolled_at = row_opt_text(row, 22, operation)?;
     let created_at = row_text(row, 23, operation)?;
+    let supervised: Option<i64> = row.try_get_unchecked(24).db(operation)?;
     Ok(AppleDeviceRecord {
         id: id.to_owned(),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
@@ -941,6 +943,7 @@ fn apple_device_from_mysql_row(
         product_name: product_name.map(str::to_owned),
         os_version: os_version.map(str::to_owned),
         build_version: build_version.map(str::to_owned),
+        supervised: supervised.map(|value| value != 0),
         state: decode_apple_device_state(state, operation)?,
         certificate_id: certificate_id.map(str::to_owned),
         topic: topic.map(str::to_owned),
@@ -4890,8 +4893,8 @@ impl Depot for MysqlDepot {
                     model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
                     state = 'enrolling', certificate_id = ?, topic = NULL, push_token = NULL,
                     push_magic = NULL, unlock_token = NULL, bootstrap_token = NULL,
-                    facts = '{}', manifest_token = NULL, last_check_in_at = ?, enrolled_at = NULL,
-                    unenrolled_at = NULL
+                    facts = '{}', manifest_token = NULL, supervised = NULL,
+                    last_check_in_at = ?, enrolled_at = NULL, unenrolled_at = NULL
                  WHERE tenant_id = ? AND id = ?",
             )
             .bind(input.enrollment_id.as_deref())
@@ -5057,6 +5060,28 @@ impl Depot for MysqlDepot {
         )
         .bind(facts)
         .bind(manifest_token.map(|token| token.as_hex()))
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn apple_device_set_supervised(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        supervised: bool,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple device supervised";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET supervised = ?, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(bool_int(supervised))
         .bind(encode_ts(now))
         .bind(tenant.as_str())
         .bind(device_id)

@@ -1112,6 +1112,9 @@ pub struct DeviceFactsReport {
     /// Apple device UDID.
     #[serde(default)]
     pub udid: Option<String>,
+    /// Whether an Apple device is supervised, when reported.
+    #[serde(default)]
+    pub supervised: Option<bool>,
 }
 
 /// Filters and paging for listing devices.

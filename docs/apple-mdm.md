@@ -183,15 +183,21 @@ and transient server errors never unenroll a device.
 
 | Action | iOS/iPadOS | macOS | MDM request and notes |
 | --- | --- | --- | --- |
-| `sync` | yes | yes | Sends an APNs push; completes when the device next checks in. |
-| `restart` | yes | yes | `RestartDevice`. Supervised iOS/iPadOS only; the server gates on OS family and the device rejects it if unsupervised. |
-| `shutdown` | yes | yes | `ShutDownDevice`; supervised iOS/iPadOS only. |
+| `sync` | yes | yes | Sends an APNs push and queues a `DeviceInformation` refresh (including `IsSupervised`); completes when the device next checks in. |
+| `restart` | supervised only | yes | `RestartDevice`. iOS/iPadOS requires supervision; macOS does not. |
+| `shutdown` | supervised only | yes | `ShutDownDevice`. iOS/iPadOS requires supervision; macOS does not. |
 | `lock` | yes | yes | `DeviceLock` with optional `Message` and `PhoneNumber`. macOS also gets a server-generated 6-digit `PIN`. |
 | `wipe` | yes | yes | `EraseDevice`. macOS gets a server-generated 6-digit `PIN`. |
 | `unenroll` | yes | yes | `RemoveProfile` for `app.mattrax.profile`. |
 | `clear_passcode` | if unlock token | if unlock token | `ClearPasscode` with the stored `UnlockToken`; not offered when the device has never reported one. |
-| `enable_lost_mode` | yes | no | `EnableLostMode` with optional `Message`, `PhoneNumber` and `Footnote`; supervised iOS/iPadOS only. |
-| `disable_lost_mode`, `play_lost_mode_sound` | yes | no | `DisableLostMode` and `PlayLostModeSound`; supervised iOS/iPadOS only. |
+| `enable_lost_mode` | supervised only | no | `EnableLostMode` with optional `Message`, `PhoneNumber` and `Footnote`; iOS/iPadOS only and requires supervision. |
+| `disable_lost_mode`, `play_lost_mode_sound` | supervised only | no | `DisableLostMode` and `PlayLostModeSound`; iOS/iPadOS only and require supervision. |
+
+Supervision is learned from the `IsSupervised` response to a `DeviceInformation`
+query (queued after `TokenUpdate` and on `sync`) or from the DDM
+`device.operating-system.supervised` status item. Until a device reports it,
+supervised-only actions are not offered and a `DeviceInformation` refresh is
+queued so the capability becomes known.
 
 macOS lock and wipe PINs are encrypted at rest and only returned when creating
 an action and from `GET .../actions/:action` to callers with

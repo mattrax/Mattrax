@@ -567,6 +567,16 @@ fn print_detail(device: &DeviceDetail) {
                 .unwrap_or_default()
         );
     }
+    if device.summary.platform == DevicePlatform::Apple {
+        println!(
+            "Supervised: {}",
+            match device.facts.supervised {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            }
+        );
+    }
     println!(
         "Facts: android {}, sdk {}, mode {}, capabilities {}",
         device

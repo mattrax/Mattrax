@@ -21,6 +21,7 @@ use mttx_domain::{TenantId, Timestamp};
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
+use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantScopeLayer, internal, problem};
 use crate::device_actions::{
     AppleCommandKind, action_parameters, android_capabilities, apple_capabilities,
@@ -176,6 +177,7 @@ fn detail(
         model: None,
         serial_number: None,
         udid: None,
+        supervised: None,
     };
     let certificate = certificate.map(|cert| mttx_api::DeviceCertificateInfo {
         certificate_id: cert.id.to_string(),
@@ -602,8 +604,23 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             }) {
                 return Err(action_pending(pending));
             }
+            let mut refresh_queued = false;
+            if apple.state == AppleDeviceState::Enrolled && apple.supervised.is_none() {
+                refresh_queued = ensure_device_information_queued(&state, &tenant, &apple.id, now)
+                    .await
+                    .map_err(internal)?;
+            }
             let caps = apple_capabilities(&apple);
             if !available_actions(&caps).contains(&kind) {
+                if refresh_queued {
+                    let push_state = Arc::clone(&state);
+                    let push_tenant = tenant.clone();
+                    let refresh_device = apple.clone();
+                    tokio::spawn(async move {
+                        crate::apple_push::push_device(&push_state, &push_tenant, &refresh_device)
+                            .await;
+                    });
+                }
                 return Err(problem(
                     StatusCode::CONFLICT,
                     "action-unsupported",
@@ -657,6 +674,11 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         payload: parameters,
                         created_at: now,
                     })
+                    .await
+                    .map_err(internal)?;
+            }
+            if kind == DeviceActionKind::Sync {
+                ensure_device_information_queued(&state, &tenant, &apple.id, now)
                     .await
                     .map_err(internal)?;
             }

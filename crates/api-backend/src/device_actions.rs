@@ -14,6 +14,7 @@ pub struct ActionCapabilities {
     pub mode: Option<DeviceMode>,
     pub os: Option<Os>,
     pub has_unlock_token: bool,
+    pub supervised: Option<bool>,
 }
 
 pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
@@ -32,6 +33,7 @@ pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
         }),
         os: None,
         has_unlock_token: false,
+        supervised: None,
     }
 }
 
@@ -48,6 +50,7 @@ pub fn apple_capabilities(device: &AppleDeviceRecord) -> ActionCapabilities {
         mode: None,
         os: apple_os(device),
         has_unlock_token: device.unlock_token.is_some(),
+        supervised: device.supervised,
     }
 }
 
@@ -101,18 +104,17 @@ pub fn available_actions(caps: &ActionCapabilities) -> Vec<DeviceActionKind> {
         }
         (DevicePlatform::Apple, DeviceStatus::Enrolled) => match caps.os {
             Some(Os::Ios) | Some(Os::Ipados) => {
-                actions.extend([
-                    K::Sync,
-                    K::Restart,
-                    K::Shutdown,
-                    K::Lock,
-                    K::Wipe,
-                    K::Unenroll,
-                ]);
+                actions.push(K::Sync);
+                if caps.supervised == Some(true) {
+                    actions.extend([K::Restart, K::Shutdown]);
+                }
+                actions.extend([K::Lock, K::Wipe, K::Unenroll]);
                 if caps.has_unlock_token {
                     actions.push(K::ClearPasscode);
                 }
-                actions.extend([K::EnableLostMode, K::DisableLostMode, K::PlayLostModeSound]);
+                if caps.supervised == Some(true) {
+                    actions.extend([K::EnableLostMode, K::DisableLostMode, K::PlayLostModeSound]);
+                }
             }
             Some(Os::Macos) => {
                 actions.extend([
@@ -192,21 +194,48 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
                     kind.as_str(),
                     caps.os.map(Os::as_str).unwrap_or("this")
                 ),
-                Some(Os::Ios) | Some(Os::Ipados) | Some(Os::Macos) => match kind {
+                Some(Os::Ios) | Some(Os::Ipados) => match kind {
+                    DeviceActionKind::ClearPasscode if !caps.has_unlock_token => {
+                        "Apple device has not reported an unlock token, so clear_passcode is unavailable"
+                            .to_owned()
+                    }
+                    DeviceActionKind::Restart
+                    | DeviceActionKind::Shutdown
+                    | DeviceActionKind::EnableLostMode
+                    | DeviceActionKind::DisableLostMode
+                    | DeviceActionKind::PlayLostModeSound
+                        if caps.supervised == Some(false) =>
+                    {
+                        format!(
+                            "{} requires a supervised device, and this device is not supervised",
+                            kind.as_str()
+                        )
+                    }
+                    DeviceActionKind::Restart
+                    | DeviceActionKind::Shutdown
+                    | DeviceActionKind::EnableLostMode
+                    | DeviceActionKind::DisableLostMode
+                    | DeviceActionKind::PlayLostModeSound
+                        if caps.supervised.is_none() =>
+                    {
+                        format!(
+                            "{} requires device supervision, which has not been reported yet",
+                            kind.as_str()
+                        )
+                    }
+                    _ => format!("{} is not supported on this device", kind.as_str()),
+                },
+                Some(Os::Macos) => match kind {
                     DeviceActionKind::ClearPasscode if !caps.has_unlock_token => {
                         "Apple device has not reported an unlock token, so clear_passcode is unavailable"
                             .to_owned()
                     }
                     DeviceActionKind::EnableLostMode
                     | DeviceActionKind::DisableLostMode
-                    | DeviceActionKind::PlayLostModeSound
-                        if caps.os != Some(Os::Ios) && caps.os != Some(Os::Ipados) =>
-                    {
-                        format!(
-                            "{} is only supported on supervised iOS and iPadOS devices",
-                            kind.as_str()
-                        )
-                    }
+                    | DeviceActionKind::PlayLostModeSound => format!(
+                        "{} is only supported on supervised iOS and iPadOS devices",
+                        kind.as_str()
+                    ),
                     _ => format!("{} is not supported on this device", kind.as_str()),
                 },
             }
@@ -301,6 +330,7 @@ pub enum AppleCommandKind {
     DisableLostMode,
     PlayLostModeSound,
     Refresh,
+    DeviceInformation,
 }
 
 impl AppleCommandKind {
@@ -316,6 +346,7 @@ impl AppleCommandKind {
             "disable_lost_mode" => Some(Self::DisableLostMode),
             "play_lost_mode_sound" => Some(Self::PlayLostModeSound),
             "refresh" => Some(Self::Refresh),
+            "device_information" | "DeviceInformation" => Some(Self::DeviceInformation),
             _ => None,
         }
     }
@@ -332,6 +363,7 @@ impl AppleCommandKind {
             Self::DisableLostMode => "disable_lost_mode",
             Self::PlayLostModeSound => "play_lost_mode_sound",
             Self::Refresh => "refresh",
+            Self::DeviceInformation => "device_information",
         }
     }
 
@@ -347,6 +379,63 @@ impl AppleCommandKind {
             DeviceActionKind::EnableLostMode => Some(Self::EnableLostMode),
             DeviceActionKind::DisableLostMode => Some(Self::DisableLostMode),
             DeviceActionKind::PlayLostModeSound => Some(Self::PlayLostModeSound),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apple_caps(os: Os, supervised: Option<bool>) -> ActionCapabilities {
+        ActionCapabilities {
+            platform: DevicePlatform::Apple,
+            state: DeviceStatus::Enrolled,
+            mode: None,
+            os: Some(os),
+            has_unlock_token: true,
+            supervised,
+        }
+    }
+
+    #[test]
+    fn ios_supervised_only_actions_require_supervision() {
+        use DeviceActionKind as K;
+        let gated = [
+            K::Restart,
+            K::Shutdown,
+            K::EnableLostMode,
+            K::DisableLostMode,
+            K::PlayLostModeSound,
+        ];
+        let supervised = available_actions(&apple_caps(Os::Ios, Some(true)));
+        for kind in gated {
+            assert!(supervised.contains(&kind), "missing {kind:?}");
+        }
+        for supervised in [Some(false), None] {
+            let actions = available_actions(&apple_caps(Os::Ios, supervised));
+            for kind in gated {
+                assert!(
+                    !actions.contains(&kind),
+                    "{kind:?} offered with supervised={supervised:?}"
+                );
+            }
+            for kind in [K::Sync, K::Lock, K::Wipe, K::Unenroll, K::ClearPasscode] {
+                assert!(actions.contains(&kind), "missing {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn macos_restart_and_shutdown_do_not_require_supervision() {
+        use DeviceActionKind as K;
+        for supervised in [Some(true), Some(false), None] {
+            let actions = available_actions(&apple_caps(Os::Macos, supervised));
+            assert!(actions.contains(&K::Restart));
+            assert!(actions.contains(&K::Shutdown));
+            assert!(!actions.contains(&K::EnableLostMode));
+            assert!(!actions.contains(&K::DisableLostMode));
+            assert!(!actions.contains(&K::PlayLostModeSound));
         }
     }
 }

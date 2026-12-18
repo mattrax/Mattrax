@@ -51,6 +51,7 @@ pub struct AppleDeviceRecord {
     pub product_name: Option<String>,
     pub os_version: Option<String>,
     pub build_version: Option<String>,
+    pub supervised: Option<bool>,
     pub state: AppleDeviceState,
     pub certificate_id: Option<String>,
     pub topic: Option<String>,

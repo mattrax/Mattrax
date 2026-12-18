@@ -12,7 +12,7 @@ use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
     AppleAuthenticateInput, AppleCommandRecord, AppleDeviceRecord, AppleDeviceState,
-    AppleTokenUpdateInput, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleTokenUpdateInput, NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_domain::{SecretRef, TenantId, Timestamp};
 use ruse::{Body, Endpoint, ErasedEndpoint, Path, Responses, status};
@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::apple_deploy::{
     active_manifest_for_device, asset_key, build_manifest, device_facts_from_auth,
-    facts_from_record, facts_from_status_items,
+    facts_from_record, facts_from_status_items, supervised_from_status_items,
 };
 use crate::apple_push;
 use crate::crypto;
@@ -67,6 +67,50 @@ fn ok() -> Response<Body> {
         .status(StatusCode::OK)
         .body(Body::empty())
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+const DEVICE_INFORMATION_QUERIES: &[&str] = &[
+    "IsSupervised",
+    "OSVersion",
+    "BuildVersion",
+    "Model",
+    "ProductName",
+    "SerialNumber",
+    "DeviceName",
+];
+
+/// Queue a DeviceInformation command unless one is already awaiting a response.
+pub(crate) async fn ensure_device_information_queued(
+    state: &ApiState,
+    tenant: &TenantId,
+    device_id: &str,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let commands = state
+        .depot
+        .apple_command_list(tenant, device_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if commands.iter().any(|command| {
+        AppleCommandKind::parse(&command.command_type) == Some(AppleCommandKind::DeviceInformation)
+            && command.acknowledged_at.is_none()
+    }) {
+        return Ok(false);
+    }
+    state
+        .depot
+        .apple_command_queue(NewAppleCommand {
+            id: format!("cmd_{}", ulid::Ulid::generate()),
+            tenant_id: tenant.clone(),
+            device_id: device_id.to_owned(),
+            user_id: None,
+            command_type: AppleCommandKind::DeviceInformation.as_str().to_owned(),
+            payload: "{}".to_owned(),
+            created_at: now,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 fn percent_encode(input: &str) -> String {
@@ -877,6 +921,7 @@ async fn mdm_response(state: Arc<ApiState>, headers: &HeaderMap, body: &[u8]) ->
         Err(response) => return response,
     };
     if let Some(device) = &verified.device {
+        let now = Timestamp::now();
         let _ = state
             .depot
             .device_action_complete_pending(
@@ -884,9 +929,13 @@ async fn mdm_response(state: Arc<ApiState>, headers: &HeaderMap, body: &[u8]) ->
                 &device.id,
                 mttx_depot::DevicePlatform::Apple,
                 "sync",
-                Timestamp::now(),
+                now,
             )
             .await;
+        if device.state == AppleDeviceState::Enrolled && device.supervised.is_none() {
+            let _ =
+                ensure_device_information_queued(&state, &verified.tenant, &device.id, now).await;
+        }
     }
     let is_checkin = headers
         .get(http::header::CONTENT_TYPE)
@@ -1120,6 +1169,12 @@ async fn handle_checkin(
                     .await
                 {
                     Ok(Some(updated)) => {
+                        if let Err(error) =
+                            ensure_device_information_queued(&state, &tenant, &updated.id, now)
+                                .await
+                        {
+                            eprintln!("apple device information queue: {error}");
+                        }
                         let state = Arc::clone(&state);
                         let tenant = tenant.clone();
                         tokio::spawn(async move {
@@ -1314,6 +1369,7 @@ async fn declarative_management(
             };
             let existing = facts_from_record(device);
             let facts = facts_from_status_items(&existing, &report.status_items);
+            let supervised = supervised_from_status_items(&report.status_items);
             match state
                 .depot
                 .apple_device_set_facts(
@@ -1325,7 +1381,15 @@ async fn declarative_management(
                 )
                 .await
             {
-                Ok(_) => ok(),
+                Ok(_) => {
+                    if let Some(supervised) = supervised {
+                        let _ = state
+                            .depot
+                            .apple_device_set_supervised(tenant, &device.id, supervised, now)
+                            .await;
+                    }
+                    ok()
+                }
                 Err(error) => problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal-error",
@@ -1369,6 +1433,17 @@ async fn handle_command_results(
         );
     };
     let now = Timestamp::now();
+    if let Some(supervised) = report
+        .query_responses
+        .as_ref()
+        .and_then(|responses| responses.get("IsSupervised"))
+        .and_then(|value| value.as_boolean())
+    {
+        let _ = state
+            .depot
+            .apple_device_set_supervised(&tenant, &device.id, supervised, now)
+            .await;
+    }
     let status = report.status.as_str();
     let not_now = status.eq_ignore_ascii_case("NotNow");
     let mut deferred_command_uuid = None;
@@ -1495,7 +1570,7 @@ fn default_action_type(kind: AppleCommandKind) -> Option<DeviceActionType> {
         },
         AppleCommandKind::DisableLostMode => DeviceActionType::DisableLostMode,
         AppleCommandKind::PlayLostModeSound => DeviceActionType::PlayLostModeSound,
-        AppleCommandKind::Refresh => return None,
+        AppleCommandKind::Refresh | AppleCommandKind::DeviceInformation => return None,
     })
 }
 
@@ -1613,6 +1688,18 @@ async fn build_apple_command(
         }
         AppleCommandKind::DisableLostMode => ("DisableLostMode".to_owned(), None, extra),
         AppleCommandKind::PlayLostModeSound => ("PlayLostModeSound".to_owned(), None, extra),
+        AppleCommandKind::DeviceInformation => {
+            extra.insert(
+                "Queries".to_owned(),
+                plist::Value::Array(
+                    DEVICE_INFORMATION_QUERIES
+                        .iter()
+                        .map(|query| plist::Value::String((*query).to_owned()))
+                        .collect(),
+                ),
+            );
+            ("DeviceInformation".to_owned(), None, extra)
+        }
         AppleCommandKind::Refresh => {
             let tokens = match active_manifest_for_device(state, tenant, device).await {
                 Ok(Some(manifest)) => manifest.token,

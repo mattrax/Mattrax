@@ -3401,6 +3401,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(first.product_name, Some("iPad Pro".to_owned()));
     assert_eq!(first.os_version, Some("18.1".to_owned()));
     assert_eq!(first.build_version, Some("22B83".to_owned()));
+    assert_eq!(first.supervised, None);
     assert_eq!(first.state, AppleDeviceState::Enrolling);
     assert_eq!(first.certificate_id, Some(cert.id.clone()));
     assert_eq!(first.topic, None);
@@ -3470,6 +3471,31 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(enrolled.push_token, Some(vec![1, 2, 3, 4]));
     assert_eq!(enrolled.push_magic, Some("magic-1".to_owned()));
     assert_eq!(enrolled.unlock_token, Some(vec![9, 9, 9]));
+    assert_eq!(enrolled.supervised, None);
+    let now_supervised = now2.add_seconds(1);
+    assert!(ok(depot
+        .apple_device_set_supervised(&tenant, "apple-dev-1", true, now_supervised)
+        .await));
+    let supervised = some(
+        ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+        "supervised device",
+    );
+    assert_eq!(supervised.supervised, Some(true));
+    assert_eq!(supervised.last_check_in_at, Some(now_supervised));
+    assert!(ok(depot
+        .apple_device_set_supervised(&tenant, "apple-dev-1", false, now_supervised)
+        .await));
+    assert_eq!(
+        some(
+            ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
+            "unsupervised device",
+        )
+        .supervised,
+        Some(false)
+    );
+    assert!(!ok(depot
+        .apple_device_set_supervised(&tenant, "missing", true, now_supervised)
+        .await));
     assert_eq!(
         ok(depot
             .apple_device_token_update(
