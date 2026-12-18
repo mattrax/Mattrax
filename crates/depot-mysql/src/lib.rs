@@ -5649,6 +5649,23 @@ impl Depot for MysqlDepot {
         const OP: &str = "complete Apple command";
         let now_text = encode_ts(now);
         let mut tx = self.pool.begin().await.db(OP)?;
+        if status.eq_ignore_ascii_case("notnow") {
+            let updated = sqlx::query(
+                "UPDATE apple_commands SET state = 'queued'
+                 WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
+            )
+            .bind(tenant.as_str())
+            .bind(command_id)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if updated.rows_affected() == 0 {
+                tx.rollback().await.db(OP)?;
+                return Ok(false);
+            }
+            tx.commit().await.db(OP)?;
+            return Ok(true);
+        }
         let updated = sqlx::query(
             "UPDATE apple_commands SET state = ?, acknowledged_at = ?, result = ?
              WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",

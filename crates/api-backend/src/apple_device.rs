@@ -1369,12 +1369,18 @@ async fn handle_command_results(
         );
     };
     let now = Timestamp::now();
+    let status = report.status.as_str();
+    let not_now = status.eq_ignore_ascii_case("NotNow");
+    let mut deferred_command_uuid = None;
     if let Some(command_uuid) = report.command_uuid.clone() {
         let result = serde_json::to_string(&report.error_chain).unwrap_or_default();
         let _ = state
             .depot
-            .apple_command_complete(&tenant, &command_uuid, &report.status, Some(&result), now)
+            .apple_command_complete(&tenant, &command_uuid, status, Some(&result), now)
             .await;
+        if not_now {
+            deferred_command_uuid = Some(command_uuid.clone());
+        }
         let mut terminating = false;
         if let Ok(Some(action)) = state
             .depot
@@ -1395,14 +1401,14 @@ async fn handle_command_results(
                 Some(AppleCommandKind::Unenroll | AppleCommandKind::Wipe)
             );
         }
-        if report.status.eq_ignore_ascii_case("Acknowledged") {
+        if status.eq_ignore_ascii_case("Acknowledged") {
             if terminating {
                 let _ = state
                     .depot
                     .apple_device_set_state(&tenant, &device.id, AppleDeviceState::Unenrolled, now)
                     .await;
             }
-        } else if terminating && device.state == AppleDeviceState::Unenrolling {
+        } else if !not_now && terminating && device.state == AppleDeviceState::Unenrolling {
             let next_state = if device.enrolled_at.is_some() {
                 AppleDeviceState::Enrolled
             } else {
@@ -1414,7 +1420,8 @@ async fn handle_command_results(
                 .await;
         }
     }
-    if report.status != "Idle" {
+    // A NotNow command is requeued for a later check-in, not sent again in this response.
+    if !status.eq_ignore_ascii_case("Idle") || deferred_command_uuid.is_some() {
         return ok();
     }
     if let Ok(Some(command)) = state

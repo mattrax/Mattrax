@@ -3348,6 +3348,7 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_enrollment_scep(depot).await;
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
+    test_apple_command_not_now(depot).await;
     test_apple_apns_requests(depot).await;
     test_apple_purge(depot).await;
 }
@@ -4196,6 +4197,125 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert_eq!(listed[1].acknowledged_at, Some(now3));
     assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
     assert_eq!(listed[2].state, "delivered");
+}
+
+async fn test_apple_command_not_now(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Apple Command NotNow").await;
+    let actor = Actor::Account {
+        email: email("notnow-actor"),
+    };
+    let now = Timestamp::now();
+    let device = ok(depot
+        .apple_device_authenticate(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: "apple-notnow-device".to_owned(),
+            udid: "UDID-NOTNOW".to_owned(),
+            certificate_id: "cert-notnow".to_owned(),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: None,
+            now,
+        })
+        .await);
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "act-apple-notnow",
+                &device.id,
+                DevicePlatform::Apple,
+                "restart",
+                now,
+                &actor,
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    ok(depot
+        .apple_command_queue(NewAppleCommand {
+            id: "act-apple-notnow".to_owned(),
+            tenant_id: tenant.clone(),
+            device_id: device.id.clone(),
+            user_id: None,
+            command_type: "restart".to_owned(),
+            payload: "{}".to_owned(),
+            created_at: now,
+        })
+        .await);
+
+    let delivered = some(
+        ok(depot
+            .apple_command_next(&tenant, &device.id, now.add_seconds(1))
+            .await),
+        "initial delivery",
+    );
+    assert_eq!(delivered.state, "delivered");
+
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-notnow",
+            "NotNow",
+            Some("[]"),
+            now.add_seconds(2),
+        )
+        .await));
+
+    let command = some(
+        ok(depot.apple_command_list(&tenant, &device.id).await)
+            .into_iter()
+            .find(|command| command.id == "act-apple-notnow"),
+        "NotNow command",
+    );
+    assert_eq!(command.state, "queued");
+    assert_eq!(command.acknowledged_at, None);
+    assert_eq!(command.result, None);
+
+    let action = some(
+        ok(depot
+            .device_action_get(&tenant, &device.id, "act-apple-notnow")
+            .await),
+        "NotNow action",
+    );
+    assert_eq!(action.delivered_at, Some(now.add_seconds(1)));
+    assert_eq!(action.acknowledged_at, None);
+    assert_eq!(action.completed_at, None);
+    assert_eq!(action.failed_at, None);
+    assert_eq!(action.error, None);
+
+    let redelivered = some(
+        ok(depot
+            .apple_command_next(&tenant, &device.id, now.add_seconds(3))
+            .await),
+        "redelivered command",
+    );
+    assert_eq!(redelivered.id, "act-apple-notnow");
+    assert_eq!(redelivered.state, "delivered");
+    assert_eq!(redelivered.delivered_at, Some(now.add_seconds(3)));
+
+    assert!(ok(depot
+        .apple_command_complete(
+            &tenant,
+            "act-apple-notnow",
+            "Acknowledged",
+            Some("{}"),
+            now.add_seconds(4),
+        )
+        .await));
+    let completed_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device.id, "act-apple-notnow")
+            .await),
+        "completed action",
+    );
+    assert_eq!(completed_action.acknowledged_at, Some(now.add_seconds(4)));
+    assert_eq!(completed_action.completed_at, Some(now.add_seconds(4)));
+    assert_eq!(completed_action.failed_at, None);
 }
 
 async fn test_apple_apns_requests(depot: &dyn Depot) {
