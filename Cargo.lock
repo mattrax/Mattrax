@@ -1772,10 +1772,13 @@ dependencies = [
 name = "mttx-testkit"
 version = "0.1.0"
 dependencies = [
+ "android-dm-policy",
+ "android-dm-protocol",
  "async-trait",
  "base64",
  "bytes",
  "http",
+ "http-body-util",
  "mttx-api",
  "mttx-api-backend",
  "mttx-config-schema",
@@ -1784,6 +1787,7 @@ dependencies = [
  "mttx-domain",
  "mttx-storage",
  "mttx-storage-fs",
+ "rcgen",
  "ruse",
  "serde",
  "serde_json",

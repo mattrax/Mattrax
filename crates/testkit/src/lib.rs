@@ -21,6 +21,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 
 mod admin;
+mod android;
 mod auth;
 mod fake_http;
 mod response;
@@ -28,13 +29,17 @@ mod server;
 mod util;
 
 pub use admin::{config_json, file_ref, secret_ref};
+pub use android::{
+    AndroidDevice, DeviceKey, EnrollmentStart, MdmRequest, MdmResponse, android_config,
+    android_domain, android_policy, camera_policy, leaf_der, pkce_challenge,
+};
 pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,
 };
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
-pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant};
+pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant, unique_email};
 pub use util::{TestDir, all_scopes, eventually, minimal_config};
 
 pub use http::{Method, StatusCode};
