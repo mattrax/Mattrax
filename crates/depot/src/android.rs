@@ -264,6 +264,8 @@ pub enum EnrollmentCompleteOutcome {
     SessionNotFound,
     SessionExpired,
     SessionConsumed,
+    /// The session's enrollment token already enrolled another device.
+    TokenConsumed,
     CsrMismatch,
     ModeMismatch,
 }

@@ -18,7 +18,7 @@ use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{
-    TenantScopeLayer, bad_request, conflict, gone, internal, not_found, percent_encode,
+    TenantScopeLayer, bad_request, conflict, forbidden, gone, internal, not_found, percent_encode,
     tenant_not_found, unauthorized_code,
 };
 use crate::auth_ui::{browser_session_any, verify_csrf};
@@ -281,6 +281,40 @@ async fn load_session(
     Ok(session)
 }
 
+/// Whether the signed-in browser may approve devices into `tenant`: an account
+/// with access to the tenant, or a user who signed in through one of the
+/// tenant's identity providers.
+async fn may_approve<L: ruse::ResponseSet>(
+    state: &ApiState,
+    session: &mttx_depot::SessionRecord,
+    tenant: &mttx_domain::TenantId,
+) -> Result<(), Errors<L>> {
+    let idp_allowed = match session.idp.as_deref() {
+        Some(idp) => crate::sso::idp_allowed_for_tenant(state, tenant, idp).await,
+        None => false,
+    };
+    let allowed = match session.principal {
+        mttx_domain::SessionPrincipal::Account => {
+            state
+                .depot
+                .tenant_get_for(&session.email, tenant)
+                .await
+                .map_err(internal)?
+                .is_some()
+                && (session.idp.is_none() || idp_allowed)
+        }
+        mttx_domain::SessionPrincipal::User => idp_allowed,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "enrollment-not-allowed",
+            "you cannot approve devices for this organisation",
+        ))
+    }
+}
+
 fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
     GET_ENROLL_CONTEXT.handle(move |req| {
         let state = Arc::clone(&state);
@@ -293,6 +327,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
+            may_approve(&state, &session, &enrollment.tenant_id).await?;
             let tenant = state
                 .depot
                 .tenant_get(&enrollment.tenant_id)
@@ -331,6 +366,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
+            may_approve(&state, &browser, &enrollment.tenant_id).await?;
             if req.payload.decision == AuthDecision::Deny {
                 return Ok::<_, Errors<()>>(Responses::new(EnrollmentDecisionResponse {
                     redirect_to: list_to_redirect(&enrollment, None, true),

@@ -254,6 +254,17 @@ async fn authenticate_device(
             ));
         }
     };
+    // The renewal listener does not verify the chain, and issuer and serial
+    // are not secret, so the presented certificate itself must be the one
+    // that was issued. The TLS handshake proved possession of its key.
+    let issued_leaf =
+        crate::pki::chain_leaf_der(&record.certificate_chain_pem).map_err(internal_error)?;
+    if !constant_time_eq(&issued_leaf, leaf) {
+        return Err(forbidden(
+            "certificate-not-issued",
+            "the client certificate does not match the issued certificate",
+        ));
+    }
     if let Some(revoked) = record.revoked_at {
         let _ = revoked;
         return Err(forbidden(
@@ -935,6 +946,11 @@ async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResu
             StatusCode::CONFLICT,
             "session-consumed",
             "the enrollment session was already consumed by another key",
+        )),
+        EnrollmentCompleteOutcome::TokenConsumed => Err(problem(
+            StatusCode::GONE,
+            "enrollment-token-expired",
+            "the enrollment token was already used to enroll another device",
         )),
         EnrollmentCompleteOutcome::CsrMismatch => Err(bad_request(
             "csr-key-mismatch",

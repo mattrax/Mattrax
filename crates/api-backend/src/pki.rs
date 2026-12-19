@@ -83,6 +83,15 @@ fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
         .map_err(|error| PkiError::new(format!("invalid PEM: {error}")))
 }
 
+/// The DER of the first certificate in a PEM chain.
+pub fn chain_leaf_der(chain_pem: &str) -> PkiResult<Vec<u8>> {
+    let first = chain_pem
+        .split_inclusive("-----END CERTIFICATE-----")
+        .next()
+        .ok_or_else(|| PkiError::new("certificate chain is empty"))?;
+    pem_to_der(first)
+}
+
 fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }

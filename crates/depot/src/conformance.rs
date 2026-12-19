@@ -1665,6 +1665,50 @@ async fn test_android_enrollment(depot: &dyn Depot) {
         EnrollmentCompleteOutcome::SessionConsumed
     );
 
+    // A second session started with the same token cannot enroll another
+    // device once the token is consumed.
+    let second_id = EnrollmentSessionId::generate();
+    let second_csr = format!("csr-{}", EnrollmentSessionId::generate());
+    ok(depot
+        .enrollment_session_create(NewEnrollmentSession {
+            id: second_id.clone(),
+            tenant_id: tenant.clone(),
+            mode: ManagementMode::DeviceOwner,
+            csr_public_key_sha256: second_csr.clone(),
+            pkce_challenge: "challenge".to_owned(),
+            state: "state".to_owned(),
+            token_sha256: Some(token_bytes),
+            email: None,
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
+    let second_device = DeviceId::generate();
+    assert_eq!(
+        ok(depot
+            .enrollment_complete(EnrollmentCompletion {
+                session_id: second_id.clone(),
+                device_id: second_device.clone(),
+                mode: ManagementMode::DeviceOwner,
+                csr_public_key_sha256: second_csr.clone(),
+                certificate: new_device_certificate(&tenant, &second_device, &second_csr, now),
+                approved_by: None,
+                token_sha256: Some(token_bytes),
+                now,
+            })
+            .await),
+        EnrollmentCompleteOutcome::TokenConsumed
+    );
+    assert_eq!(ok(depot.device_get(&tenant, &second_device).await), None);
+    assert_eq!(
+        some(
+            ok(depot.enrollment_session_get(&second_id).await),
+            "unconsumed session"
+        )
+        .consumed_at,
+        None
+    );
+
     let expired_id = EnrollmentSessionId::generate();
     let expired_csr = format!("csr-{}", EnrollmentSessionId::generate());
     ok(depot

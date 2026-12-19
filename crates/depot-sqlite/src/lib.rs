@@ -3380,6 +3380,24 @@ impl Depot for SqliteDepot {
             return Ok(EnrollmentCompleteOutcome::SessionExpired);
         }
 
+        // A token enrolls one device. Several sessions can be started with it
+        // before any completes, so claim it here and refuse the rest.
+        if let Some(token_sha256) = completion.token_sha256 {
+            let claimed = sqlx::query(
+                "UPDATE enrollment_tokens SET consumed_at = ?
+                 WHERE token_sha256 = ? AND consumed_at IS NULL",
+            )
+            .bind(encode_ts(completion.now))
+            .bind(token_sha256.to_vec())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if claimed.rows_affected() == 0 {
+                tx.rollback().await.db(OP)?;
+                return Ok(EnrollmentCompleteOutcome::TokenConsumed);
+            }
+        }
+
         let device = DeviceRecord {
             id: completion.device_id.clone(),
             tenant_id: session.tenant_id.clone(),
@@ -3431,18 +3449,6 @@ impl Depot for SqliteDepot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-
-        if let Some(token_sha256) = completion.token_sha256 {
-            sqlx::query(
-                "UPDATE enrollment_tokens SET consumed_at = ?
-                 WHERE token_sha256 = ? AND consumed_at IS NULL",
-            )
-            .bind(&now_text)
-            .bind(token_sha256.to_vec())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
 
         tx.commit().await.db(OP)?;
         Ok(EnrollmentCompleteOutcome::Enrolled {
