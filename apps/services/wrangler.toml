@@ -1,0 +1,25 @@
+name = "mattrax-services"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-01-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mattrax-services"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[send_email]]
+name = "EMAIL"
+
+[vars]
+PUBLIC_URL = "https://services.mattrax.app"
+TURNSTILE_SITE_KEY = "REPLACE_WITH_TURNSTILE_SITE_KEY"
+EMAIL_FROM = "no-reply@services.mattrax.app"
+
+# Secrets (set with `wrangler secret put <NAME>`):
+#   APPLE_VENDOR_CERT  - PEM vendor certificate (public)
+#   APPLE_VENDOR_KEY   - PEM private key matching the vendor certificate
+#   TURNSTILE_SECRET   - Cloudflare Turnstile secret key

@@ -1,0 +1,7 @@
+disallowed-methods = [
+  { path = "mttx_api::access::AccountCaller::__from_auth", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+  { path = "mttx_api::access::TenantCaller::__from_account", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+  { path = "mttx_api::access::TenantCaller::__from_github", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+  { path = "mttx_api::access::AdminOrScopeCaller::__admin", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+  { path = "mttx_api::access::AdminOrScopeCaller::__account", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+]

@@ -1,0 +1,29 @@
+{
+  "name": "@mattrax/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "catalog:",
+    "@mattrax/ui": "workspace:*",
+    "@solidjs/router": "catalog:",
+    "@solidjs/web": "catalog:",
+    "@tailwindcss/vite": "catalog:",
+    "solid-js": "catalog:",
+    "tailwindcss": "catalog:",
+    "tw-animate-css": "catalog:"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

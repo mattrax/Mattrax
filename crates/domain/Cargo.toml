@@ -1,0 +1,15 @@
+[package]
+name = "mttx-domain"
+description = "Shared identifiers, records and values for Mattrax"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+ulid = "3"

@@ -1,0 +1,14 @@
+[package]
+name = "mttx-storage"
+description = "File storage definition"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "1"
+futures-core = "0.3"

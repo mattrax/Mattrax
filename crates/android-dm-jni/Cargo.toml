@@ -1,0 +1,25 @@
+[package]
+name = "android-dm-jni"
+description = "JNI bridge for the Android device management engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "allow"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[dependencies]
+async-trait = "0.1"
+android-dm-engine = { path = "../android-dm-engine" }
+base64 = "0.23"
+jni = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

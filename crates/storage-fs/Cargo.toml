@@ -1,0 +1,21 @@
+[package]
+name = "mttx-storage-fs"
+description = "Filesystem implementation of Mattrax file storage"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "1"
+futures-util = "0.3"
+hex = "0.4"
+mttx-storage.workspace = true
+sha2 = "0.11"
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

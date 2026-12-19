@@ -1,1 +1,0 @@
-ALTER TABLE `tenant_job` ADD `claims` int DEFAULT 0 NOT NULL;

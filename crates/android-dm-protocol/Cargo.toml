@@ -1,0 +1,18 @@
+[package]
+name = "android-dm-protocol"
+description = "Wire protocol for Mattrax Android device management"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+android-dm-declarations = { path = "../android-dm-declarations" }
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+base64 = "0.23"
+mttx-domain = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ulid = "3"

@@ -1,1 +1,0 @@
-ALTER TABLE `account` ADD `email_verified_by` varchar(16);

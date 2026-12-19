@@ -1,0 +1,17 @@
+[package]
+name = "mttx-config-schema"
+description = "Shared schema for resolved Mattrax deployment configuration"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+apple-dm-policy = { path = "../apple-dm-policy", default-features = false }
+base64 = "0.23"
+mttx-domain.workspace = true
+serde = { version = "1", features = ["derive"] }
+specta = { version = "2.0.0-rc.29", features = ["derive"] }

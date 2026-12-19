@@ -1,3 +1,0 @@
--- Merge migration: the catalogue release feed migration and the integration
--- branch's migrations are both represented by their own files. This snapshot
--- joins the heads; no DDL is repeated here.

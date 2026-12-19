@@ -1,0 +1,308 @@
+//! GitHub Actions OIDC token verification and CI rule matching.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::{Actor, Email};
+use serde::Deserialize;
+use tokio::sync::RwLock;
+
+const JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
+const ISSUER: &str = "https://token.actions.githubusercontent.com";
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+/// Why a GitHub OIDC token was rejected.
+#[derive(Debug)]
+pub enum OidcError {
+    Malformed(String),
+    Invalid(String),
+    Unavailable(String),
+}
+
+impl fmt::Display for OidcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(reason) => write!(f, "malformed GitHub OIDC token: {reason}"),
+            Self::Invalid(reason) => write!(f, "invalid GitHub OIDC token: {reason}"),
+            Self::Unavailable(reason) => write!(f, "could not verify GitHub OIDC token: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for OidcError {}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Claims {
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(rename = "ref", default)]
+    git_ref: Option<String>,
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    workflow: Option<String>,
+    #[serde(default)]
+    run_id: Option<serde_json::Value>,
+    #[serde(default)]
+    sha: Option<String>,
+}
+
+/// Identifies a person or CI context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifiedIdentity {
+    Account(Email),
+    Github(Actor),
+}
+
+impl VerifiedIdentity {
+    pub fn actor(&self) -> Actor {
+        match self {
+            Self::Account(email) => Actor::Account {
+                email: email.clone(),
+            },
+            Self::Github(actor) => actor.clone(),
+        }
+    }
+}
+
+/// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.
+pub struct OidcVerifier {
+    client: reqwest::Client,
+    keys: RwLock<Option<(Instant, HashMap<String, DecodingKey>)>>,
+}
+
+impl Default for OidcVerifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OidcVerifier {
+    pub fn new() -> Self {
+        crate::install_tls_provider();
+        Self {
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+            keys: RwLock::new(None),
+        }
+    }
+
+    async fn keys(&self) -> Result<HashMap<String, DecodingKey>, OidcError> {
+        {
+            let cache = self.keys.read().await;
+            if let Some((fetched, keys)) = cache.as_ref()
+                && fetched.elapsed() < CACHE_TTL
+            {
+                return Ok(keys.clone());
+            }
+        }
+
+        let response = self
+            .client
+            .get(JWKS_URL)
+            .send()
+            .await
+            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(OidcError::Unavailable(format!(
+                "GitHub JWKS returned {}",
+                response.status()
+            )));
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
+        let jwks: JwkSet = serde_json::from_str(&body)
+            .map_err(|error| OidcError::Unavailable(format!("invalid JWKS: {error}")))?;
+
+        let mut keys = HashMap::new();
+        for jwk in jwks.keys {
+            if let Some(kid) = jwk.common.key_id.clone()
+                && let Ok(key) = DecodingKey::from_jwk(&jwk)
+            {
+                keys.insert(kid, key);
+            }
+        }
+
+        let mut cache = self.keys.write().await;
+        *cache = Some((Instant::now(), keys.clone()));
+        Ok(keys)
+    }
+
+    /// Verify a GitHub Actions OIDC JWT for the given server audience.
+    pub async fn verify(&self, token: &str, audience: &str) -> Result<Actor, OidcError> {
+        let header =
+            decode_header(token).map_err(|error| OidcError::Malformed(error.to_string()))?;
+        if header.alg != Algorithm::RS256 {
+            return Err(OidcError::Invalid("expected RS256".to_owned()));
+        }
+        let kid = header
+            .kid
+            .ok_or_else(|| OidcError::Malformed("missing kid".to_owned()))?;
+        let keys = self.keys().await?;
+        let key = keys
+            .get(&kid)
+            .ok_or_else(|| OidcError::Invalid("unknown signing key".to_owned()))?;
+
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_audience(&[audience]);
+        validation.set_issuer(&[ISSUER]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+
+        let data = decode::<Claims>(token, key, &validation)
+            .map_err(|error| OidcError::Invalid(error.to_string()))?;
+        let claims = data.claims;
+        let repository = claims
+            .repository
+            .ok_or_else(|| OidcError::Invalid("missing repository claim".to_owned()))?;
+        let git_ref = claims
+            .git_ref
+            .ok_or_else(|| OidcError::Invalid("missing ref claim".to_owned()))?;
+
+        Ok(Actor::Github {
+            repository,
+            git_ref,
+            environment: claims.environment,
+            workflow: claims.workflow,
+            run_id: claims.run_id.map(|value| match value {
+                serde_json::Value::String(text) => text,
+                other => other.to_string(),
+            }),
+            sha: claims.sha,
+        })
+    }
+}
+
+/// Whether a GitHub actor matches one of the tenant's CI rules.
+pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
+    let Actor::Github {
+        repository,
+        git_ref,
+        environment,
+        ..
+    } = actor
+    else {
+        return false;
+    };
+    let Some(ci) = &config.tenant.ci else {
+        return false;
+    };
+    ci.github.iter().any(|rule| {
+        rule.repository.eq_ignore_ascii_case(repository)
+            && rule.git_ref.as_deref().is_none_or(|r| r == git_ref)
+            && rule
+                .environment
+                .as_deref()
+                .is_none_or(|e| environment.as_deref().is_some_and(|actual| actual == e))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn config(ci: serde_json::Value) -> ResolvedConfig {
+        serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme", "ci": ci },
+            "accounts": [],
+        }))
+        .unwrap()
+    }
+
+    fn actor(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
+        Actor::Github {
+            repository: repository.to_owned(),
+            git_ref: git_ref.to_owned(),
+            environment: environment.map(str::to_owned),
+            workflow: None,
+            run_id: None,
+            sha: None,
+        }
+    }
+
+    #[test]
+    fn repository_matches_case_insensitively() {
+        let config = config(serde_json::json!({ "github": [{ "repository": "Acme/Fleet" }] }));
+        assert!(github_allowed(
+            &actor("acme/fleet", "refs/heads/x", None),
+            &config
+        ));
+        assert!(!github_allowed(
+            &actor("acme/fleet-fork", "refs/heads/x", None),
+            &config
+        ));
+        assert!(!github_allowed(
+            &actor("evil/fleet", "refs/heads/x", None),
+            &config
+        ));
+    }
+
+    #[test]
+    fn ref_and_environment_must_match_when_the_rule_sets_them() {
+        let config = config(serde_json::json!({ "github": [{
+            "repository": "acme/fleet",
+            "ref": "refs/heads/main",
+            "environment": "production",
+        }] }));
+        assert!(github_allowed(
+            &actor("acme/fleet", "refs/heads/main", Some("production")),
+            &config
+        ));
+        for actor in [
+            actor("acme/fleet", "refs/heads/main", None),
+            actor("acme/fleet", "refs/heads/main", Some("Production")),
+            actor("acme/fleet", "refs/heads/feature", Some("production")),
+            actor("acme/fleet", "refs/heads/main-2", Some("production")),
+        ] {
+            assert!(!github_allowed(&actor, &config), "{actor:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_allowed_without_ci_rules_or_for_accounts() {
+        let config_without_ci: ResolvedConfig = serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme" },
+            "accounts": [],
+        }))
+        .unwrap();
+        assert!(!github_allowed(
+            &actor("acme/fleet", "refs/heads/main", None),
+            &config_without_ci
+        ));
+        let config = config(serde_json::json!({ "github": [{ "repository": "acme/fleet" }] }));
+        let account = Actor::Account {
+            email: Email::parse("a@example.test").unwrap(),
+        };
+        assert!(!github_allowed(&account, &config));
+    }
+
+    #[tokio::test]
+    async fn tokens_that_are_not_rs256_jwts_are_rejected_before_fetching_keys() {
+        let verifier = OidcVerifier::new();
+        assert!(matches!(
+            verifier.verify("not-a-jwt", "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
+        // {"alg":"HS256","typ":"JWT"}
+        let hs256 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(hs256, "http://mattrax.test").await,
+            Err(OidcError::Invalid(_))
+        ));
+        // {"alg":"RS256"} without a kid
+        let no_kid = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(no_kid, "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
+    }
+}

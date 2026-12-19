@@ -52,6 +52,11 @@ client-ext.cnf
 
 # SQLite
 *.db
+*.db-shm
+*.db-wal
+
+# Local development data
+data/
 
 # Local Cloudflare dev secrets
 **/.dev.vars*
@@ -90,3 +95,6 @@ apps/mattraxd/build/
 # CDP (Chrome DevTools Protocol) artifacts
 .cdp/
 .cdp-report/
+
+# Rust build output
+/target/

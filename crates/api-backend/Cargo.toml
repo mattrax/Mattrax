@@ -1,0 +1,72 @@
+[package]
+name = "mttx-api-backend"
+description = "Server implementations of the Mattrax API"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.23"
+bytes = "1"
+chacha20poly1305 = "0.11"
+futures-util = "0.3"
+hex = "0.4"
+hkdf = "0.13"
+mattrax-version.workspace = true
+hmac = "0.13"
+http = "1"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+android-dm-declarations = { path = "../android-dm-declarations" }
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+android-dm-protocol = { path = "../android-dm-protocol" }
+apple-certs = { path = "../apple-certs" }
+apple-dm-policy = { path = "../apple-dm-policy" }
+apple-dm-protocol = { path = "../apple-dm-protocol" }
+scep = { path = "../scep" }
+services-api = { path = "../services-api" }
+services-client = { path = "../services-client" }
+plist = "1.8"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
+mttx-api.workspace = true
+mttx-config-schema.workspace = true
+mttx-depot.workspace = true
+mttx-domain.workspace = true
+mttx-storage.workspace = true
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider", "stream", "http2"] }
+ruse.workspace = true
+ruse-openapi.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
+x509-parser = { version = "0.18", features = ["verify"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+ulid = "3"
+passkey-auth = "0.3.2"
+saml = { version = "0.1.0-alpha.5", default-features = false, features = [
+    "ecdsa-sha",
+    "rsa-sha",
+    "slo",
+    "xmlenc",
+    "xsd-validate",
+] }
+url = "2"
+webpki-roots = "1"
+
+[dev-dependencies]
+mttx-depot-sqlite = { path = "../depot-sqlite" }
+mttx-storage-fs = { path = "../storage-fs" }
+mttx-testkit.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

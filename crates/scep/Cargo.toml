@@ -1,0 +1,15 @@
+[package]
+name = "scep"
+description = "SCEP server protocol implementation"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+apple-certs = { path = "../apple-certs" }
+base64 = "0.23"
+rand = "0.10"
+x509-parser = "0.18"

@@ -1,0 +1,837 @@
+//! Apple MDM command queue: delivery on `Idle`, command results and the
+//! device actions administrators queue through the API.
+
+#![allow(clippy::unwrap_used)]
+
+use mttx_api::{DeviceAction, DeviceActionKind, DeviceDetail};
+use mttx_depot::AppleDeviceState;
+use mttx_testkit::{
+    AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
+    eventually,
+};
+
+async fn server() -> (TestServer, FakeHttp) {
+    let apns = FakeHttp::start().await;
+    let server = TestServer::builder().apns_url(apns.url()).build().await;
+    (server, apns)
+}
+
+async fn queue_action(
+    server: &TestServer,
+    apple: &AppleTenant,
+    device: &AppleDevice<'_>,
+    body: serde_json::Value,
+) -> DeviceAction {
+    server
+        .post(apple.actions_path(&device.id().await))
+        .bearer(apple.token())
+        .json(&body)
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json()
+}
+
+async fn get_action(
+    server: &TestServer,
+    apple: &AppleTenant,
+    device: &AppleDevice<'_>,
+    action_id: &str,
+) -> DeviceAction {
+    server
+        .get(format!(
+            "{}/{action_id}",
+            apple.actions_path(&device.id().await)
+        ))
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
+}
+
+async fn detail(
+    server: &TestServer,
+    apple: &AppleTenant,
+    device: &AppleDevice<'_>,
+) -> DeviceDetail {
+    server
+        .get(apple.device_path(&device.id().await))
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
+}
+
+#[tokio::test]
+async fn token_update_queues_device_information_which_records_supervision() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server.apple_device(apple.id(), "UDID-1").await;
+    device
+        .authenticate("iPhone")
+        .await
+        .assert_status(StatusCode::OK);
+    device.token_update(&[]).await.assert_status(StatusCode::OK);
+    assert_eq!(device.record().await.supervised, None);
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "DeviceInformation");
+    let queries: Vec<_> = command.command["Queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|query| query.as_string())
+        .collect();
+    assert!(queries.contains(&"IsSupervised"), "{queries:?}");
+
+    let mut responses = plist::Dictionary::new();
+    responses.insert("IsSupervised".to_owned(), plist::Value::Boolean(true));
+    device
+        .report_with(
+            &command.uuid,
+            "Acknowledged",
+            vec![("QueryResponses", plist::Value::Dictionary(responses))],
+        )
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(device.record().await.supervised, Some(true));
+}
+
+#[tokio::test]
+async fn idle_without_queued_commands_asks_the_device_to_sync_declarations() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "DeclarativeManagement");
+    let data = command.command["Data"].as_data().unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(data).unwrap();
+    assert!(payload["SyncTokens"]["DeclarationsToken"].is_string());
+}
+
+#[tokio::test]
+async fn a_result_is_answered_with_the_next_queued_command() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let restart = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "restart"}),
+    )
+    .await;
+    let lock = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "lock"}),
+    )
+    .await;
+    assert_eq!(device.next_command().await.uuid, restart.id);
+
+    let response = device
+        .report(&restart.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+    let next = AppleCommand::parse(&response.body);
+    assert_eq!(next.uuid, lock.id);
+    assert_eq!(next.request_type, "DeviceLock");
+
+    // With the queue empty, a result ends the session instead of starting a
+    // declaration sync the device would have to acknowledge again.
+    let response = device
+        .report(&lock.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(response.body.is_empty(), "{}", response.text());
+}
+
+#[tokio::test]
+async fn a_device_cannot_report_results_for_another_devices_command() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let victim = server
+        .apple_enrolled_device(apple.id(), "UDID-VICTIM", "macOS", false)
+        .await;
+    let attacker = server
+        .apple_enrolled_device(apple.id(), "UDID-ATTACKER", "macOS", false)
+        .await;
+    let wipe = queue_action(
+        &server,
+        &apple,
+        &victim,
+        serde_json::json!({"type": "wipe"}),
+    )
+    .await;
+
+    // The attacker guesses or learns the victim's command UUID and reports it
+    // as failed before the victim ever sees it.
+    attacker
+        .report(&wipe.id, "Error")
+        .await
+        .assert_status(StatusCode::OK);
+
+    let action = get_action(&server, &apple, &victim, &wipe.id).await;
+    assert!(action.failed_at.is_none(), "{action:?}");
+    assert_eq!(victim.next_command().await.uuid, wipe.id);
+}
+
+#[tokio::test]
+async fn a_result_for_a_command_that_was_never_delivered_is_ignored() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let lock = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "lock"}),
+    )
+    .await;
+
+    let response = device
+        .report(&lock.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+
+    let action = get_action(&server, &apple, &device, &lock.id).await;
+    assert!(action.completed_at.is_none(), "{action:?}");
+    // The lock is still sent, as the reply to that result.
+    assert_eq!(AppleCommand::parse(&response.body).uuid, lock.id);
+}
+
+#[tokio::test]
+async fn a_result_for_an_unknown_command_is_accepted_and_changes_nothing() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let before = device.record().await;
+
+    device
+        .report("cmd_does_not_exist", "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+
+    assert_eq!(device.record().await.state, before.state);
+}
+
+#[tokio::test]
+async fn not_now_requeues_the_command_for_the_next_idle() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let restart = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "restart"}),
+    )
+    .await;
+    assert_eq!(device.next_command().await.uuid, restart.id);
+
+    let response = device
+        .report(&restart.id, "NotNow")
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(
+        response.body.is_empty(),
+        "NotNow must not get another command"
+    );
+    let action = get_action(&server, &apple, &device, &restart.id).await;
+    assert!(action.completed_at.is_none() && action.failed_at.is_none());
+
+    let again = device.next_command().await;
+    assert_eq!(again.uuid, restart.id);
+    assert_eq!(again.request_type, "RestartDevice");
+    device
+        .report(&restart.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(
+        get_action(&server, &apple, &device, &restart.id)
+            .await
+            .completed_at
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn the_first_result_for_a_command_wins() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let restart = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "restart"}),
+    )
+    .await;
+    device.next_command().await;
+
+    device
+        .report(&restart.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+    device
+        .report(&restart.id, "Error")
+        .await
+        .assert_status(StatusCode::OK);
+
+    let action = get_action(&server, &apple, &device, &restart.id).await;
+    assert!(action.completed_at.is_some());
+    assert!(action.failed_at.is_none(), "{action:?}");
+}
+
+#[tokio::test]
+async fn acknowledged_unenroll_marks_the_device_unenrolled() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .await;
+    let unenroll = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "unenroll"}),
+    )
+    .await;
+    assert_eq!(device.record().await.state, AppleDeviceState::Unenrolling);
+
+    let command = device.next_command().await;
+    assert_eq!(command.uuid, unenroll.id);
+    assert_eq!(command.request_type, "RemoveProfile");
+    device
+        .report(&unenroll.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+
+    assert_eq!(device.record().await.state, AppleDeviceState::Unenrolled);
+}
+
+#[tokio::test]
+async fn a_failed_unenroll_returns_the_device_to_enrolled() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .await;
+    let unenroll = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "unenroll"}),
+    )
+    .await;
+    device.next_command().await;
+
+    device
+        .report(&unenroll.id, "Error")
+        .await
+        .assert_status(StatusCode::OK);
+
+    assert_eq!(device.record().await.state, AppleDeviceState::Enrolled);
+    let action = get_action(&server, &apple, &device, &unenroll.id).await;
+    assert!(action.failed_at.is_some());
+}
+
+#[tokio::test]
+async fn cancelling_an_unenroll_before_delivery_keeps_the_device_and_drops_the_command() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .await;
+    let unenroll = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "unenroll"}),
+    )
+    .await;
+
+    server
+        .delete(format!(
+            "{}/{}",
+            apple.actions_path(&device.id().await),
+            unenroll.id
+        ))
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+
+    assert_eq!(device.record().await.state, AppleDeviceState::Enrolled);
+    assert_eq!(
+        device.next_command().await.request_type,
+        "DeclarativeManagement"
+    );
+}
+
+#[tokio::test]
+async fn a_delivered_action_cannot_be_cancelled() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let lock = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "lock"}),
+    )
+    .await;
+    device.next_command().await;
+
+    server
+        .delete(format!(
+            "{}/{}",
+            apple.actions_path(&device.id().await),
+            lock.id
+        ))
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-already-delivered");
+}
+
+#[tokio::test]
+async fn a_second_pending_action_of_the_same_type_is_rejected() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "restart"}),
+    )
+    .await;
+
+    server
+        .post(apple.actions_path(&device.id().await))
+        .bearer(apple.token())
+        .json(serde_json::json!({"type": "restart"}))
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-pending");
+}
+
+#[tokio::test]
+async fn macos_lock_sends_a_pin_that_only_the_action_endpoint_reveals() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let lock = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "lock", "message": "Lost", "phone_number": "123"}),
+    )
+    .await;
+    let pin = lock.pin.clone().expect("macOS lock returns a PIN");
+    assert_eq!(pin.len(), 6);
+    assert!(pin.chars().all(|c| c.is_ascii_digit()));
+
+    assert_eq!(
+        get_action(&server, &apple, &device, &lock.id).await.pin,
+        Some(pin.clone())
+    );
+    let summary = detail(&server, &apple, &device).await.summary;
+    assert!(summary.actions.iter().all(|action| action.pin.is_none()));
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "DeviceLock");
+    assert_eq!(command.string("PIN"), Some(pin.as_str()));
+    assert_eq!(command.string("Message"), Some("Lost"));
+    assert_eq!(command.string("PhoneNumber"), Some("123"));
+}
+
+#[tokio::test]
+async fn macos_wipe_gets_its_own_pin() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let wipe = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "wipe"}),
+    )
+    .await;
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "EraseDevice");
+    assert_eq!(command.string("PIN"), wipe.pin.as_deref());
+    assert!(wipe.pin.is_some());
+}
+
+#[tokio::test]
+async fn ios_lock_and_wipe_have_no_pin() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .await;
+    let lock = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "lock"}),
+    )
+    .await;
+    assert_eq!(lock.pin, None);
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "DeviceLock");
+    assert_eq!(command.string("PIN"), None);
+}
+
+#[tokio::test]
+async fn clear_passcode_sends_the_stored_unlock_token() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server.apple_device(apple.id(), "UDID-1").await;
+    device
+        .authenticate("iPhone")
+        .await
+        .assert_status(StatusCode::OK);
+    device
+        .token_update(&[9, 8, 7])
+        .await
+        .assert_status(StatusCode::OK);
+    device.answer_device_information(false).await;
+    // A later TokenUpdate without an unlock token keeps the stored one.
+    device.token_update(&[]).await.assert_status(StatusCode::OK);
+    device.answer_device_information(false).await;
+
+    let clear = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "clear_passcode"}),
+    )
+    .await;
+
+    let command = device.next_command().await;
+    assert_eq!(command.uuid, clear.id);
+    assert_eq!(command.request_type, "ClearPasscode");
+    assert_eq!(
+        command.command["UnlockToken"].as_data(),
+        Some([9u8, 8, 7].as_slice())
+    );
+}
+
+#[tokio::test]
+async fn clear_passcode_is_unavailable_without_an_unlock_token() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
+        .await;
+
+    let problem = server
+        .post(apple.actions_path(&device.id().await))
+        .bearer(apple.token())
+        .json(serde_json::json!({"type": "clear_passcode"}))
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-unsupported")
+        .json_value();
+    assert!(problem["detail"].as_str().unwrap().contains("unlock token"));
+}
+
+#[tokio::test]
+async fn supervised_iphone_gets_lost_mode_with_its_parameters() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
+        .await;
+    let lost = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({
+            "type": "enable_lost_mode", "message": "Lost", "phone_number": "555", "footnote": "Call"
+        }),
+    )
+    .await;
+    assert_eq!(lost.pin, None);
+
+    let command = device.next_command().await;
+    assert_eq!(command.request_type, "EnableLostMode");
+    assert_eq!(command.string("Message"), Some("Lost"));
+    assert_eq!(command.string("PhoneNumber"), Some("555"));
+    assert_eq!(command.string("Footnote"), Some("Call"));
+}
+
+#[tokio::test]
+async fn iphone_actions_follow_reported_supervision() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server.apple_device(apple.id(), "UDID-1").await;
+    device
+        .authenticate("iPhone")
+        .await
+        .assert_status(StatusCode::OK);
+    device.token_update(&[]).await.assert_status(StatusCode::OK);
+
+    // Supervision not reported yet.
+    let actions = detail(&server, &apple, &device).await.available_actions;
+    assert!(actions.contains(&DeviceActionKind::Sync));
+    assert!(!actions.contains(&DeviceActionKind::Restart));
+    let problem = server
+        .post(apple.actions_path(&device.id().await))
+        .bearer(apple.token())
+        .json(serde_json::json!({"type": "restart"}))
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-unsupported")
+        .json_value();
+    assert!(
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .contains("not been reported"),
+        "{problem}"
+    );
+
+    device.answer_device_information(true).await;
+    let actions = detail(&server, &apple, &device).await.available_actions;
+    assert!(actions.contains(&DeviceActionKind::Restart));
+    assert!(actions.contains(&DeviceActionKind::EnableLostMode));
+
+    // A later report that supervision was removed takes the actions away.
+    queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "sync"}),
+    )
+    .await;
+    device.answer_device_information(false).await;
+    let facts = detail(&server, &apple, &device).await;
+    assert_eq!(facts.facts.supervised, Some(false));
+    assert!(!facts.available_actions.contains(&DeviceActionKind::Restart));
+    assert!(
+        !facts
+            .available_actions
+            .contains(&DeviceActionKind::EnableLostMode)
+    );
+}
+
+#[tokio::test]
+async fn macos_actions_do_not_depend_on_supervision() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+
+    assert_eq!(
+        detail(&server, &apple, &device).await.available_actions,
+        vec![
+            DeviceActionKind::Sync,
+            DeviceActionKind::Restart,
+            DeviceActionKind::Shutdown,
+            DeviceActionKind::Lock,
+            DeviceActionKind::Wipe,
+            DeviceActionKind::Unenroll,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_enrolling_device_can_only_be_unenrolled() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server.apple_device(apple.id(), "UDID-1").await;
+    device
+        .authenticate("iPhone")
+        .await
+        .assert_status(StatusCode::OK);
+
+    assert_eq!(
+        detail(&server, &apple, &device).await.available_actions,
+        vec![DeviceActionKind::Unenroll]
+    );
+    server
+        .post(apple.actions_path(&device.id().await))
+        .bearer(apple.token())
+        .json(serde_json::json!({"type": "wipe"}))
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "action-unsupported");
+}
+
+#[tokio::test]
+async fn sync_is_delivered_by_push_and_completes_at_the_next_check_in() {
+    let (server, apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    let pushes_before = apns.requests().len();
+
+    let sync = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "sync"}),
+    )
+    .await;
+    let delivered = eventually("sync delivered", || async {
+        let action = get_action(&server, &apple, &device, &sync.id).await;
+        action.delivered_at.is_some().then_some(action)
+    })
+    .await;
+    assert!(delivered.completed_at.is_none());
+    assert!(apns.requests().len() > pushes_before);
+
+    device.idle().await.assert_status(StatusCode::OK);
+    let action = get_action(&server, &apple, &device, &sync.id).await;
+    assert!(action.completed_at.is_some(), "{action:?}");
+}
+
+#[tokio::test]
+async fn sync_fails_when_the_device_has_no_push_token() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .await;
+    server
+        .depot()
+        .apple_device_clear_push(apple.id(), &device.id().await)
+        .await
+        .unwrap();
+
+    let sync = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "sync"}),
+    )
+    .await;
+
+    let failed = eventually("sync failed", || async {
+        let action = get_action(&server, &apple, &device, &sync.id).await;
+        action.failed_at.is_some().then_some(action)
+    })
+    .await;
+    assert!(failed.error.unwrap().contains("push token"));
+}
+
+#[tokio::test]
+async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .await;
+    let path = apple.device_path(&device.id().await);
+    server
+        .delete(&path)
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "device-still-managed");
+
+    let unenroll = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "unenroll"}),
+    )
+    .await;
+    device.next_command().await;
+    device
+        .report(&unenroll.id, "Acknowledged")
+        .await
+        .assert_status(StatusCode::OK);
+
+    server
+        .delete(&path)
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    server
+        .get(&path)
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_device_that_never_finished_enrolling_can_be_deleted() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server.apple_device(apple.id(), "UDID-1").await;
+    device
+        .authenticate("iPhone")
+        .await
+        .assert_status(StatusCode::OK);
+
+    server
+        .delete(apple.device_path(&device.id().await))
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn actions_on_another_tenants_device_are_not_found() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let other = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(other.id(), "UDID-1", "macOS", false)
+        .await;
+    let foreign_path = format!(
+        "/api/v1/tenants/{}/devices/{}",
+        apple.id(),
+        device.id().await
+    );
+
+    server
+        .get(&foreign_path)
+        .bearer(apple.token())
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "device-not-found");
+    server
+        .post(format!("{foreign_path}/actions"))
+        .bearer(apple.token())
+        .json(serde_json::json!({"type": "wipe"}))
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "device-not-found");
+}

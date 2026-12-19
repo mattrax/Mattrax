@@ -1,1 +1,0 @@
-CREATE INDEX `licensed_software_created_by_idx` ON `licensed_software` (`created_by_account_id`);

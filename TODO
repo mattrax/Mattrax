@@ -1,0 +1,260 @@
+Deploy to Cloud:
+ - on Railway with MySQL & S3
+ - MySQL and S3 buckets
+
+
+Put `/auth` and `/enroll` inside system group???
+Cleanup slop API endpoints and architecture. Can we use determinstic system testing or other better testing senarios.
+
+Simplify codebase and architecture using agent swarms
+
+Merge `accounts` into `authentication` with OAuth/OIDC ???
+
+
+
+
+
+
+
+Setup GitHub Action for deployment and then setup for dog-fooding
+
+Validate Apple and Windows configuration via CLI & deployments
+Migrate `mattrax/mttx` implementation and then beef it up (ensure it follows spec, cross reference with Fleet for security, etc.)
+Trash `~/mattrax/*` prototypes
+
+
+
+
+API should run validation on configuration after uploading?? It's done on client too as short circuit but if someone uses the API directly we want to ensure validation still runs.
+
+Ensure only people who are authorised can enroll -> Built into Mattrax
+SSO during enrollment using standard Mattrax Console OAuth system??? We should allow SSO with Google/Azure/etc. for management accounts (configured in YAML)
+
+CLI should show missing configuration like DNS records for enabled management protocols (Eg. missing `enterpriseenrollment.` for Windows or the android one)
+
+Android management:
+ - handling conflicts
+ - Google partner approval: Oscar seeking Android Enterprise EMM / Play EMM API and zero-touch access; Google adapters ship disabled until approved and configured
+ - Enrollment authorization: enrollment is currently open to any authenticated account; add tenant/enrollment role enforcement
+ - Work profile and multi-user???
+ - OOBE enrollment, etc.
+ - GSuite integration
+ - Policy conditions (Eg. OS is above version, etc. and all evualated on the device)
+
+Android real-time deployment working using websocket/Cloud???
+
+Design audit log and implement for everything (including actors like people, tracked per API-key/machine)
+
+Can we replace the auth flow with OAuth using standard spec. Allow it to be open for people to build their own dynamic clients on top of it.
+
+Automatic updater for Rune-apps and CLIs
+
+Rune-based self-service application w/ application registry defined in configuration.
+Rune-based policy designer application for visual Git-ops????
+
+How does self-service authenticate? Make it automatic with MDM but allow manual OAuth flow for deployment with existing MDM solutions (maybe but then software wouldn't be installed via MDM protocol????)
+Customisable entrypoint for the company (links to services, self-service actions, software installation, etc.)
+
+Well-known security policy endpoint on Mattrax deployment (pointing to landing) + privacy and terms pages on landing
+
+Code-sign the binaries in CI + publish hashes alongside
+
+
+RBAC and permissions. Who can approve, etc.
+When approving showing the entire affected scope
+
+Ensure tenant delete is implemented
+
+
+
+
+JSON Schema for all configuration files
+
+
+Testing depot + storage implementations
+Configuring per-tenant domain name via Gitops too (and working for self-hosting & Cloud)
+HTTPS for self-hosting is a bit of a problem???
+
+For configuration `Inline<Value>` (can pull from file but resolved on client) vs `Reference<Value>` which can't or something like that???
+
+
+TODO:
+ - Deployments need approval like Railway, showing impacted devices and the general changes as a diff.
+ - Device can query MDM state of any device
+ - Software library and high-level configuration to make CIS, etc. easy. Maybe also templates for deploying apps with MDM configuration like osquery, OpenCode, etc.
+ - Self-hosting simple and cheap
+ - User federation from Active Directory, Azure, GSuite for both MDM and administrators (Git-ops configured rules)
+
+Questions:
+ - How are tenant and administrators managed? It's like half GitOps, maybe GitHub Actions can create a tenant and invite user???
+
+Flow being like "Plan -> Approve -> Preview -> Roll"???
+
+Single-tenant for self hosting vs multi-tenant for Cloud
+
+
+
+Production deployment using `t3.nano` & Cloudfront
+
+
+
+Can we avoid the need for `Org` and `ResolvedOrg` split? Maybe we want to
+
+
+https://www.smplify.com
+https://github.com/fleetdm/fleet/blob/main/it-and-security/fleets/servers.yml
+
+
+
+Allow CLI to pull deployment status and device state to allow AI to debug
+Put in Docker + setup releases publishing workflow
+https://github.com/fredrik-hammar/egui-android-demo/blob/main/src/main.rs
+Android push notifications via websocket + publish to app store
+Cli Pull config from cloud back to FS
+Codesign on upload optional
+
+https://github.com/mattrax/codeops/issues/2
+https://github.com/mattrax/codeops/pull/1/changes#diff-4059463ebd2254a78f0fbe4e7525d876189bae5b18eceddb3b83f6b42b86afad
+
+
+
+
+CLI publishing and autoupdater + versioning
+
+
+CLI should be able to OIDC in GitHub Actions with the backend
+
+Rust avoiding macros entirely (replace Clap, defining MDM policy schema's smartly with secret and file path existance validation, etc.)
+
+Compile out manifest from the actual infra stuff while uploading to ensure they are separate.
+
+
+TODO:
+ - Software
+
+Self service + self-service actions like scripts: https://github.com/fleetdm/fleet/tree/main/apps/fleet-desktop-macos
+
+Binary compression for the blobs put in S3 to reduce storage?
+Device identity certificate on S3 with external encryption key
+
+Dynamic groups (Eg. off property). Are hard with direct S3 so might need server in-between to execute. Same with plugins but that's fine.
+
+Syntax for defining secrets that can be injected via CLI and then MDM can provison. Maybe encrypted and put into S3.
+
+Allow configuring data collectors (Eg. what to fetch from device and how it can be rendered)
+Allow trigger scripts/etc. based on collector data (Eg. node is missing, it can be reconciled)
+Allow plugins to escale issue to IT team
+
+
+Important to allow composition -> import external policy definitions or software librariess
+
+`mattrax serve` -> edit local configuration using UI. Make easy for deploying to a test device???
+
+`mattrax validate` -> check valid configuration values with override.
+`mattrax lint` -> missing policies
+`mattrax version create` -> validate, pull all assets into CDN, create draft w/ URL for page to approve
+`mattrax versions approve ....` -> deploys it to actual devices.
+`mattrax versions rollback ....` -> allows easily rolling back bad changes
+    -> Allow hooking versions up to GitHub Deployments natively
+
+
+Self-service style app working. Maybe it should use S3 bucket as source instead of needing proper DB and infra???
+If deploys are immutable maybe they should go to S3 and be immutable hashed, etc. instead of coming from MySQL
+
+ - Fix labeler + CI workflows + setup publishing
+ - Bring back linting setup
+ - Bring back tests
+ - Redo `REAMDE.md`
+
+
+
+
+
+Jev-based problem finder + open fixes as PRs
+
+Docs about how to deploy with CDN like Cloudflare or Cloudfront. Make it easy!
+
+Come up with a launch plan and deploy everything.
+Mattrax marketing + GTM strategy (https://x.com/coldemailchris/status/2124591211985952946?a=M2JWLNVIQvZWd1BjNUg)
+Redesign Mattrax landing
+https://github.com/lxsmnsyc/agent-skills/blob/main/skills/docs-site/SKILL.md
+
+Market position: `ses_d987ca826ffe1kKU4exSfKdvLV`
+Warning when Mattrax server release is outdated
+
+
+
+
+
+
+Landing + services deployed to Cloudflare
+
+
+
+
+
+
+https://www.cisecurity.org/access-cis-build-kits?utm_source=pardot&utm_medium=email&utm_campaign=ss&utm_content=26-securesuite-lock_in
+
+
+
+TODO: Stripe for billing via `services.mattrax.app`
+
+
+
+TODO: Usage analytics in the server with PostHog for devices enrolled, OS versions, policies, etc.
+
+
+# TODO: JSON Schema on this file.
+# TODO: !Secret ...
+# TODO: !File ...
+
+tenant:
+  # id: ....
+  # server: http://localhost:
+  name: Acme School Inc.
+  # logo: !File
+  support:
+    # name: Oscar # TODO?
+    email: acmeadmin@otbeaumont.me
+
+  # contact_url
+  # TODO: Validate these exist before putting on S3.
+  # org_logo_url_dark_mode: ""
+  # org_logo_url_light_mode: ""
+  # org_name: Fleet
+
+# TODO: Configuring MDM providers, SSO, etc.
+
+# plugins: # TODO
+
+# TODO:
+# policies:
+# reports:
+# software:
+
+#
+# - url: ...
+#   hash_sha256: 4e9ea9fb20ce87e2ce838af44d5d928c5c1adc9f372a11a9fd386533034b2f44
+#   display_name: Fleet Desktop.app launch agent
+#   icon:
+#     path: ../../all/icons/fleet-desktop-icon.png
+
+
+
+
+Google partner approvals
+Google restricts the Play EMM APIs and zero-touch provisioning to registered partners. A Cloud project alone is not enough.
+
+There are two separate paths:
+
+Android Enterprise EMM / Play EMM API access. Mattrax applies as an EMM with its legal entity, product description, data flows, security and support details, Google Cloud credentials and agreements. Google may also require certification. Once approved, tenants can connect their managed Google Play enterprise and Mattrax can install and update Play apps through its custom DPC. This does not use the Android Management API.
+Zero-touch. This is a separate partner/reseller setup. Zero-touch devices are registered through Google’s zero-touch resellers, and Mattrax needs access to create configurations. It can apply directly or work with a reseller.
+
+
+
+
+
+
+
+Option to use Android-native push notifications when Google Play Services is avaiable and the server supports it

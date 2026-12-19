@@ -1,0 +1,18 @@
+[package]
+name = "mttx-api"
+description = "Definitions for the Mattrax OpenAPI"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+mttx-config-schema.workspace = true
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+mttx-domain.workspace = true
+ruse.workspace = true
+ruse-openapi.workspace = true
+serde = { version = "1", features = ["derive"] }
+specta = { version = "2.0.0-rc.29", features = ["derive"] }

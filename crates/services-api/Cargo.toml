@@ -1,0 +1,12 @@
+[package]
+name = "services-api"
+description = "Shared DTOs for Mattrax hosted services"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

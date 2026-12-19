@@ -1,0 +1,21 @@
+[package]
+name = "mttx-config"
+description = "Schema and resolution for the Mattrax deployment config file"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+annotate-snippets = "0.12"
+android-dm-policy = { path = "../android-dm-policy", features = ["parse"] }
+apple-dm-policy = { path = "../apple-dm-policy" }
+base64 = "0.23"
+mttx-config-schema.workspace = true
+mttx-domain = { workspace = true }
+saphyr = { version = "0.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
