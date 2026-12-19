@@ -133,6 +133,13 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
+                    for issue in parsed.validate() {
+                        let span = pointer_span(&resolved_node, &issue.pointer)
+                            .unwrap_or_else(|| resolved_node.span.clone());
+                        resolver
+                            .diagnostics
+                            .push(Diagnostic::new(issue.code, issue.message, span));
+                    }
                     config = Some(parsed);
                 }
                 Err(error) => {
@@ -230,6 +237,30 @@ fn find_error_span(
     }
 
     Some(last_span)
+}
+
+/// The span of the node a JSON pointer refers to, or of its closest ancestor.
+fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
+    let mut current = root;
+    for segment in pointer.split('/').skip(1) {
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        let next = match &current.kind {
+            NodeKind::Map(entries) => entries
+                .iter()
+                .find(|entry| entry.key == segment)
+                .map(|entry| &entry.value),
+            NodeKind::Seq(items) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match next {
+            Some(node) => current = node,
+            None => break,
+        }
+    }
+    Some(current.span.clone())
 }
 
 fn backticked_field(message: &str) -> Option<&str> {

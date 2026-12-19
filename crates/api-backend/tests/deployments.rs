@@ -151,6 +151,30 @@ async fn tenant_name_in_configuration_must_not_be_blank() {
 }
 
 #[tokio::test]
+async fn sso_provider_with_only_blank_allowed_domains_is_rejected() {
+    // Blank entries are ignored and an empty list allows every domain, so this
+    // provider would accept any email address.
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let mut config = config_json(&tenant);
+    config["tenant"]["sso"] = json!({ "providers": [{
+        "id": "okta",
+        "protocol": "oidc",
+        "allowed_domains": [""],
+        "oidc": { "issuer": "https://idp.example.com", "client_id": "mattrax" },
+    }]});
+
+    let body = try_create(&server, &tenant, &config)
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
+        .json_value();
+    assert_eq!(body["issues"][0]["code"], "sso-invalid-domain");
+    assert_eq!(
+        body["issues"][0]["pointer"],
+        "/tenant/sso/providers/0/allowed_domains/0"
+    );
+}
+#[tokio::test]
 async fn account_emails_must_be_valid_literals() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;

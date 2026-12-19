@@ -211,18 +211,6 @@ fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issu
     })
 }
 
-fn validate_config_shape(config: &ResolvedConfig) -> Option<Issue> {
-    if config.tenant.name.trim().is_empty() {
-        Some(Issue {
-            code: "missing-name".to_owned(),
-            pointer: "/tenant/name".to_owned(),
-            message: "tenant name must not be empty".to_owned(),
-        })
-    } else {
-        None
-    }
-}
-
 async fn ensure_files_present<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
@@ -273,9 +261,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
                 issues.push(issue);
             }
-            if let Some(issue) = validate_config_shape(&config) {
-                issues.push(issue);
-            }
+            issues.extend(config.validate().into_iter().map(Issue::from));
             let collected = collect_config(&config);
             issues.extend(collected.issues);
             if !issues.is_empty() {

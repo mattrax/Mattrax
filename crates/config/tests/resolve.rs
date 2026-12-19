@@ -1031,3 +1031,96 @@ accounts:
     );
     assert!(diagnostics.render().contains("!Secret stale@2"));
 }
+
+fn sso_config(providers: &str) -> String {
+    format!("tenant:\n  name: Acme\n  sso:\n    providers:\n{providers}")
+}
+
+const OIDC: &str = "        protocol: oidc\n        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
+
+#[test]
+fn blank_allowed_domains_cannot_open_a_provider_to_every_domain() {
+    // The server ignores blank entries and an empty list allows any domain,
+    // so `[""]` would otherwise let every email address sign in.
+    let dir = TempDir::new();
+    for domains in [
+        r#"[""]"#,
+        r#"["  "]"#,
+        r#"["@example.com"]"#,
+        r#"["example.com/"]"#,
+    ] {
+        let path = dir.write(
+            "mattrax.yaml",
+            sso_config(&format!(
+                "      - id: okta\n        allowed_domains: {domains}\n{OIDC}"
+            )),
+        );
+        let diagnostics = resolve(&path).expect_err(domains);
+        assert_eq!(codes(&diagnostics), ["sso-invalid-domain"], "{domains}");
+        assert_eq!(diagnostics.diagnostics()[0].primary.start.line, 6);
+    }
+
+    let path = dir.write(
+        "ok.yaml",
+        sso_config(&format!(
+            "      - id: okta\n        allowed_domains: [Example.COM]\n{OIDC}"
+        )),
+    );
+    assert!(resolve(&path).is_ok());
+}
+
+#[test]
+fn identity_provider_ids_must_be_unique_and_non_empty() {
+    let dir = TempDir::new();
+    let duplicate = dir.write(
+        "dup.yaml",
+        sso_config(&format!("      - id: okta\n{OIDC}      - id: okta\n{OIDC}")),
+    );
+    assert_eq!(
+        codes(&resolve(&duplicate).expect_err("duplicate id")),
+        ["sso-duplicate-provider"]
+    );
+
+    let empty = dir.write(
+        "empty.yaml",
+        sso_config(&format!("      - id: \" \"\n{OIDC}")),
+    );
+    assert_eq!(
+        codes(&resolve(&empty).expect_err("empty id")),
+        ["sso-invalid-provider"]
+    );
+}
+
+#[test]
+fn identity_providers_need_settings_for_their_protocol() {
+    let dir = TempDir::new();
+    let cases = [
+        "      - id: okta\n        protocol: oidc\n",
+        "      - id: adfs\n        protocol: saml\n",
+        "      - id: adfs\n        protocol: saml\n        saml:\n          issuer: https://adfs.example.com\n",
+    ];
+    for (index, provider) in cases.into_iter().enumerate() {
+        let path = dir.write(&format!("case-{index}.yaml"), sso_config(provider));
+        assert_eq!(
+            codes(&resolve(&path).expect_err(provider)),
+            ["sso-missing-settings"],
+            "{provider}"
+        );
+    }
+
+    let metadata = dir.write(
+        "metadata.yaml",
+        sso_config("      - id: adfs\n        protocol: saml\n        saml:\n          metadata_url: https://adfs.example.com/metadata\n"),
+    );
+    assert!(resolve(&metadata).is_ok());
+}
+
+#[test]
+fn tenant_name_must_not_be_blank() {
+    let dir = TempDir::new();
+    let path = dir.write("mattrax.yaml", "tenant:\n  name: \"  \"\n");
+    assert_eq!(
+        codes(&resolve(&path).expect_err("blank name")),
+        ["missing-name"]
+    );
+}
