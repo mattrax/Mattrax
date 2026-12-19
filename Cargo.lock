@@ -2404,9 +2404,9 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7410d8c94ab07ad0a7d10a80865d871f1f32ad2a3e05d969903fb71e099a2e8d"
+checksum = "1fa47f716b7d5fe164d315e2a6d813a1c5d911c98551137309b15793204a038b"
 dependencies = [
  "base64",
  "bytes",
@@ -2424,10 +2424,11 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "286a070030a1f2418ce8f8502a9afe8ee8f94e1f7b5cfb505d069c6b0b8ec013"
+checksum = "12d1bee16979db33d61a40773da3268e7318d2bc4f85e4bfe74c48506e6c59c2"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-sink",
  "futures-util",
@@ -2439,9 +2440,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88495c4e4a289b379ba7a465361df4cc530df37e1654ab9a8e3a983e43ecaa3c"
+checksum = "c968ea9f6d36e58a889ed1de207401ae9dc42d785e16fcafef226255204aca38"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2455,9 +2456,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-static"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d65599c75724626236d70d63894b5b0db72a0f65a40caaf6290f36d92040cd69"
+checksum = "bfe62d806ca82698013e1c1aa8ac9c7320c2eb920941f9912915563853851a67"
 dependencies = [
  "futures-core",
  "http",
@@ -2469,15 +2470,15 @@ dependencies = [
 
 [[package]]
 name = "ruse-static-build"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "394e5adf899171b7ef58eff22d00165d5a63ae9828b1195795d1bd81ddde7fa2"
+checksum = "f122601ed3f201839ffd07e87af1ebe973ac5e460c117f83e6437d0389f568ed"
 
 [[package]]
 name = "ruse-tracing"
-version = "0.2.8"
+version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40a018ee4a7d8ff6958f7bc32463efa611d6d792f2c89a43624cffe706f4950d"
+checksum = "18d9d0947682838f1135cb0bfdbbabe65a8afd15bba2b2a1f6f16c8346f52045"
 dependencies = [
  "http",
  "ruse",
