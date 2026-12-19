@@ -428,3 +428,175 @@ fn base32_encode(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn tenant() -> TenantId {
+        TenantId::generate()
+    }
+
+    fn name(value: &str) -> SecretName {
+        SecretName::parse(value).unwrap()
+    }
+
+    #[test]
+    fn tokens_parse_back_into_kind_id_and_secret() {
+        let id = TokenId::generate();
+        let secret = generate_secret();
+        for kind in [TokenPrefix::Access, TokenPrefix::Refresh] {
+            let parsed = parse_token(&format_token(kind, &id, &secret)).unwrap();
+            assert_eq!(
+                parsed,
+                ParsedToken {
+                    kind,
+                    id: id.clone(),
+                    secret: secret.clone()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_tokens_do_not_parse() {
+        let id = TokenId::generate();
+        for token in [
+            String::new(),
+            "mttx_".to_owned(),
+            format!("mttx_at_{id}"),
+            format!("mttx_at_{id}_"),
+            format!("mttx_xt_{id}_secret"),
+            format!("mttx_AT_{id}_secret"),
+            format!("other_at_{id}_secret"),
+            format!("at_{id}_secret"),
+            "mttx_at_not-an-id_secret".to_owned(),
+        ] {
+            assert_eq!(parse_token(&token), None, "{token}");
+        }
+    }
+
+    #[test]
+    fn secrets_only_decrypt_for_the_same_tenant_name_and_key() {
+        let crypto = SecretCrypto::new([1; 32]);
+        let acme = tenant();
+        let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
+        assert_eq!(
+            crypto.decrypt(&acme, &name("wifi"), &envelope).unwrap(),
+            "hunter2"
+        );
+
+        assert!(matches!(
+            crypto.decrypt(&tenant(), &name("wifi"), &envelope),
+            Err(CryptoError::Decrypt)
+        ));
+        assert!(matches!(
+            crypto.decrypt(&acme, &name("vpn"), &envelope),
+            Err(CryptoError::Decrypt)
+        ));
+        assert!(matches!(
+            SecretCrypto::new([2; 32]).decrypt(&acme, &name("wifi"), &envelope),
+            Err(CryptoError::WrongKey { .. })
+        ));
+    }
+
+    #[test]
+    fn tampered_envelopes_are_rejected() {
+        let crypto = SecretCrypto::new([1; 32]);
+        let acme = tenant();
+        let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
+
+        let mut ciphertext = STANDARD.decode(&envelope.ciphertext).unwrap();
+        ciphertext[0] ^= 1;
+        let flipped = Envelope {
+            ciphertext: STANDARD.encode(ciphertext),
+            ..envelope.clone()
+        };
+        assert!(matches!(
+            crypto.decrypt(&acme, &name("wifi"), &flipped),
+            Err(CryptoError::Decrypt)
+        ));
+
+        for bad in [
+            Envelope {
+                v: 2,
+                ..envelope.clone()
+            },
+            Envelope {
+                nonce: STANDARD.encode([0u8; 12]),
+                ..envelope.clone()
+            },
+            Envelope {
+                nonce: "!!".to_owned(),
+                ..envelope.clone()
+            },
+            Envelope {
+                ciphertext: "!!".to_owned(),
+                ..envelope.clone()
+            },
+        ] {
+            assert!(matches!(
+                crypto.decrypt(&acme, &name("wifi"), &bad),
+                Err(CryptoError::InvalidEnvelope(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn encrypted_bytes_are_bound_to_their_purpose() {
+        let crypto = SecretCrypto::new([1; 32]);
+        let sealed = crypto.encrypt_bytes("pki:root", b"private key").unwrap();
+        assert_eq!(
+            crypto.decrypt_bytes("pki:root", &sealed).unwrap(),
+            b"private key"
+        );
+        assert!(crypto.decrypt_bytes("pki:other", &sealed).is_err());
+        assert!(
+            SecretCrypto::new([2; 32])
+                .decrypt_bytes("pki:root", &sealed)
+                .is_err()
+        );
+        assert!(
+            crypto
+                .decrypt_bytes("pki:root", &STANDARD.encode([0u8; NONCE_LEN]))
+                .is_err()
+        );
+        assert!(crypto.decrypt_bytes("pki:root", "not base64!").is_err());
+    }
+
+    #[test]
+    fn login_code_mac_depends_on_login_code_and_key() {
+        let crypto = SecretCrypto::new([1; 32]);
+        let login = LoginId::generate();
+        let mac = crypto.login_code_hmac(&login, "123456");
+        assert_eq!(mac, crypto.login_code_hmac(&login, "123456"));
+        assert_ne!(mac, crypto.login_code_hmac(&LoginId::generate(), "123456"));
+        assert_ne!(mac, crypto.login_code_hmac(&login, "123457"));
+        assert_ne!(
+            mac,
+            SecretCrypto::new([2; 32]).login_code_hmac(&login, "123456")
+        );
+    }
+
+    #[test]
+    fn hmac_verify_rejects_other_purposes_and_truncated_macs() {
+        let crypto = SecretCrypto::new([1; 32]);
+        let mac = crypto.hmac(b"purpose", b"message");
+        assert!(crypto.hmac_verify(b"purpose", b"message", &mac));
+        assert!(!crypto.hmac_verify(b"other", b"message", &mac));
+        assert!(!crypto.hmac_verify(b"purpose", b"message2", &mac));
+        assert!(!crypto.hmac_verify(b"purpose", b"message", &mac[..16]));
+        assert!(!crypto.hmac_verify(b"purpose", b"message", &[]));
+    }
+
+    #[test]
+    fn constant_time_eq_needs_equal_length_and_bytes() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"", b"a"));
+    }
+}

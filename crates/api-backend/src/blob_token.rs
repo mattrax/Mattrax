@@ -119,3 +119,123 @@ pub fn verify_upload(crypto: &SecretCrypto, token: &str) -> Result<UploadPayload
     }
     Ok(payload)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn crypto() -> SecretCrypto {
+        SecretCrypto::new([1; 32])
+    }
+
+    fn blob(exp: i64) -> BlobPayload {
+        BlobPayload {
+            kind: "blob".to_owned(),
+            op: BlobOp::Get,
+            tenant: TenantId::generate(),
+            sha256: Sha256::from_bytes(b"file"),
+            size: 4,
+            exp,
+        }
+    }
+
+    fn upload(exp: i64) -> UploadPayload {
+        UploadPayload {
+            kind: "upload".to_owned(),
+            tenant: TenantId::generate(),
+            sha256: Sha256::from_bytes(b"file"),
+            size: 4,
+            upload_id: "upload-1".to_owned(),
+            key: "tenants/x/files/y".to_owned(),
+            part_size: 4,
+            exp,
+        }
+    }
+
+    fn in_a_minute() -> i64 {
+        Timestamp::now().unix_timestamp() + 60
+    }
+
+    #[test]
+    fn signed_tokens_verify_with_the_same_key() {
+        let payload = blob(in_a_minute());
+        let token = sign_blob(&crypto(), &payload);
+        assert_eq!(verify_blob(&crypto(), &token), Ok(payload));
+        assert_eq!(
+            verify_blob(&SecretCrypto::new([2; 32]), &token),
+            Err(TokenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn changing_any_part_of_a_token_invalidates_it() {
+        let token = sign_blob(&crypto(), &blob(in_a_minute()));
+        let (payload, mac) = token.split_once('.').unwrap();
+
+        let mut changed: BlobPayload =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+        changed.op = BlobOp::Put;
+        let forged = format!(
+            "{}.{mac}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap())
+        );
+        let mut mac_bytes = URL_SAFE_NO_PAD.decode(mac).unwrap();
+        mac_bytes[0] ^= 1;
+        let bad_mac = format!("{payload}.{}", URL_SAFE_NO_PAD.encode(mac_bytes));
+
+        for token in [
+            forged,
+            bad_mac,
+            payload.to_owned(),
+            format!("{payload}."),
+            format!("{token}.extra"),
+            String::new(),
+            "!.!".to_owned(),
+        ] {
+            assert_eq!(
+                verify_blob(&crypto(), &token),
+                Err(TokenError::Invalid),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
+    fn expired_tokens_are_rejected_as_expired() {
+        let past = Timestamp::now().unix_timestamp() - 1;
+        assert_eq!(
+            verify_blob(&crypto(), &sign_blob(&crypto(), &blob(past))),
+            Err(TokenError::Expired)
+        );
+        assert_eq!(
+            verify_upload(&crypto(), &sign_upload(&crypto(), &upload(past))),
+            Err(TokenError::Expired)
+        );
+    }
+
+    #[test]
+    fn blob_and_upload_tokens_are_not_interchangeable() {
+        let upload_token = sign_upload(&crypto(), &upload(in_a_minute()));
+        let blob_token = sign_blob(&crypto(), &blob(in_a_minute()));
+        assert_eq!(
+            verify_blob(&crypto(), &upload_token),
+            Err(TokenError::Invalid)
+        );
+        assert_eq!(
+            verify_upload(&crypto(), &blob_token),
+            Err(TokenError::Invalid)
+        );
+
+        // The type tag is checked, not just the shape.
+        let mismatched = BlobPayload {
+            kind: "upload".to_owned(),
+            ..blob(in_a_minute())
+        };
+        assert_eq!(
+            verify_blob(&crypto(), &sign_blob(&crypto(), &mismatched)),
+            Err(TokenError::Invalid)
+        );
+    }
+}

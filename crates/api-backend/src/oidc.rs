@@ -203,3 +203,106 @@ pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
                 .is_none_or(|e| environment.as_deref().is_some_and(|actual| actual == e))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn config(ci: serde_json::Value) -> ResolvedConfig {
+        serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme", "ci": ci },
+            "accounts": [],
+        }))
+        .unwrap()
+    }
+
+    fn actor(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
+        Actor::Github {
+            repository: repository.to_owned(),
+            git_ref: git_ref.to_owned(),
+            environment: environment.map(str::to_owned),
+            workflow: None,
+            run_id: None,
+            sha: None,
+        }
+    }
+
+    #[test]
+    fn repository_matches_case_insensitively() {
+        let config = config(serde_json::json!({ "github": [{ "repository": "Acme/Fleet" }] }));
+        assert!(github_allowed(
+            &actor("acme/fleet", "refs/heads/x", None),
+            &config
+        ));
+        assert!(!github_allowed(
+            &actor("acme/fleet-fork", "refs/heads/x", None),
+            &config
+        ));
+        assert!(!github_allowed(
+            &actor("evil/fleet", "refs/heads/x", None),
+            &config
+        ));
+    }
+
+    #[test]
+    fn ref_and_environment_must_match_when_the_rule_sets_them() {
+        let config = config(serde_json::json!({ "github": [{
+            "repository": "acme/fleet",
+            "ref": "refs/heads/main",
+            "environment": "production",
+        }] }));
+        assert!(github_allowed(
+            &actor("acme/fleet", "refs/heads/main", Some("production")),
+            &config
+        ));
+        for actor in [
+            actor("acme/fleet", "refs/heads/main", None),
+            actor("acme/fleet", "refs/heads/main", Some("Production")),
+            actor("acme/fleet", "refs/heads/feature", Some("production")),
+            actor("acme/fleet", "refs/heads/main-2", Some("production")),
+        ] {
+            assert!(!github_allowed(&actor, &config), "{actor:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_allowed_without_ci_rules_or_for_accounts() {
+        let config_without_ci: ResolvedConfig = serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme" },
+            "accounts": [],
+        }))
+        .unwrap();
+        assert!(!github_allowed(
+            &actor("acme/fleet", "refs/heads/main", None),
+            &config_without_ci
+        ));
+        let config = config(serde_json::json!({ "github": [{ "repository": "acme/fleet" }] }));
+        let account = Actor::Account {
+            email: Email::parse("a@example.test").unwrap(),
+        };
+        assert!(!github_allowed(&account, &config));
+    }
+
+    #[tokio::test]
+    async fn tokens_that_are_not_rs256_jwts_are_rejected_before_fetching_keys() {
+        let verifier = OidcVerifier::new();
+        assert!(matches!(
+            verifier.verify("not-a-jwt", "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
+        // {"alg":"HS256","typ":"JWT"}
+        let hs256 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(hs256, "http://mattrax.test").await,
+            Err(OidcError::Invalid(_))
+        ));
+        // {"alg":"RS256"} without a kid
+        let no_kid = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(no_kid, "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
+    }
+}

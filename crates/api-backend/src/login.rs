@@ -34,3 +34,34 @@ impl RateLimiter {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn allows_up_to_the_limit_per_key() {
+        let limiter = RateLimiter::new();
+        let window = Duration::from_secs(60);
+        for _ in 0..3 {
+            assert_eq!(limiter.check("a", 3, window), Ok(()));
+        }
+        let retry = limiter.check("a", 3, window).unwrap_err();
+        assert!((1..=60).contains(&retry), "{retry}");
+        assert_eq!(limiter.check("b", 3, window), Ok(()));
+    }
+
+    #[test]
+    fn rejected_requests_do_not_extend_the_wait() {
+        let limiter = RateLimiter::new();
+        let window = Duration::from_millis(50);
+        assert_eq!(limiter.check("a", 1, window), Ok(()));
+        for _ in 0..5 {
+            assert!(limiter.check("a", 1, window).is_err());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(limiter.check("a", 1, window), Ok(()));
+    }
+}
