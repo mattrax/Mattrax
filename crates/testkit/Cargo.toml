@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
+apple-certs = { path = "../apple-certs" }
 async-trait.workspace = true
 base64 = "0.23"
 bytes = "1"
@@ -24,8 +25,10 @@ mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
+plist = "1.8"
 rcgen = { version = "0.14", features = ["x509-parser"] }
 ruse.workspace = true
+scep = { path = "../scep" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

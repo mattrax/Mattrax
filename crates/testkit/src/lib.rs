@@ -22,6 +22,7 @@
 
 mod admin;
 mod android;
+mod apple;
 mod auth;
 mod fake_http;
 mod response;
@@ -32,6 +33,11 @@ pub use admin::{config_json, file_ref, secret_ref};
 pub use android::{
     AndroidDevice, DeviceKey, EnrollmentStart, MdmRequest, MdmResponse, android_config,
     android_domain, android_policy, camera_policy, leaf_der, pkce_challenge,
+};
+pub use apple::{
+    APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleTenant, CHECKIN_CONTENT_TYPE,
+    EnrollmentProfile, MDM_PATH, RESULT_CONTENT_TYPE, ScepClient, ScepReply, mdm_signature,
+    plist_xml, pstr,
 };
 pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,

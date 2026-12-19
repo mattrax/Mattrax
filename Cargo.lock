@@ -1774,6 +1774,7 @@ version = "0.1.0"
 dependencies = [
  "android-dm-policy",
  "android-dm-protocol",
+ "apple-certs",
  "async-trait",
  "base64",
  "bytes",
@@ -1787,8 +1788,10 @@ dependencies = [
  "mttx-domain",
  "mttx-storage",
  "mttx-storage-fs",
+ "plist",
  "rcgen",
  "ruse",
+ "scep",
  "serde",
  "serde_json",
  "sha2",
