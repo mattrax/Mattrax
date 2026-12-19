@@ -23,8 +23,8 @@ use crate::apple::NewAppleScepChallenge;
 use crate::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceFilter, DevicePlatform,
     EnrollmentCompleteOutcome, EnrollmentCompletion, Error, LoginVerify, NewDeployment,
-    NewEnrollmentSession, NewLogin, NewSession, NewTenant, NextSessionTokens, RefreshProof,
-    SessionRefresh, TenantCreate,
+    NewEnrollmentSession, NewEnrollmentToken, NewLogin, NewSession, NewTenant, NextSessionTokens,
+    RefreshProof, SessionRefresh, TenantCreate,
 };
 
 /// How many callers race in each case. Enough to overlap on a pool of ten
@@ -97,6 +97,7 @@ pub(super) async fn run(depot: &dyn Depot) {
     concurrent_secret_creates_get_distinct_versions(depot).await;
     concurrent_enrollment_completions_enroll_one_device(depot).await;
     concurrent_action_creates_queue_one_action(depot).await;
+    concurrent_sessions_on_one_token_enroll_one_device(depot).await;
 }
 
 async fn tenant_limit_holds_under_concurrent_creates(depot: &dyn Depot) {
@@ -461,5 +462,64 @@ async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
     assert_eq!(
         ok(depot.device_action_list(&tenant, &device_id).await).len(),
         1
+    );
+}
+
+async fn concurrent_sessions_on_one_token_enroll_one_device(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Race enrollment token").await;
+    let now = Timestamp::now();
+    let token = unique_bytes();
+    ok(depot
+        .enrollment_token_create(NewEnrollmentToken {
+            token_sha256: token,
+            tenant_id: tenant.clone(),
+            mode: Some(ManagementMode::WorkProfile),
+            expires_at: now.add_minutes(10),
+            created_at: now,
+        })
+        .await);
+    // Each racer has its own session started with the same one-use token.
+    let mut completions = Vec::new();
+    for _ in 0..RACERS {
+        let session_id = EnrollmentSessionId::generate();
+        let csr = format!("csr-{}", EnrollmentSessionId::generate());
+        ok(depot
+            .enrollment_session_create(NewEnrollmentSession {
+                id: session_id.clone(),
+                tenant_id: tenant.clone(),
+                mode: ManagementMode::WorkProfile,
+                csr_public_key_sha256: csr.clone(),
+                pkce_challenge: "challenge".to_owned(),
+                state: "state".to_owned(),
+                token_sha256: Some(token),
+                email: None,
+                expires_at: now.add_minutes(10),
+                created_at: now,
+            })
+            .await);
+        let device_id = DeviceId::generate();
+        completions.push(EnrollmentCompletion {
+            session_id,
+            device_id: device_id.clone(),
+            mode: ManagementMode::WorkProfile,
+            csr_public_key_sha256: csr.clone(),
+            certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+            approved_by: None,
+            token_sha256: Some(token),
+            now,
+        });
+    }
+    let results = race(|i| depot.enrollment_complete(completions[i].clone())).await;
+    let outcomes = successes(results, "complete enrollment");
+    let enrolled = count(&outcomes, |o| {
+        matches!(o, EnrollmentCompleteOutcome::Enrolled { .. })
+    });
+    let token_consumed = count(&outcomes, |o| {
+        matches!(o, EnrollmentCompleteOutcome::TokenConsumed)
+    });
+    assert_eq!(
+        (enrolled, token_consumed),
+        (1, RACERS - 1),
+        "one enrollment token enrolled {enrolled} devices"
     );
 }

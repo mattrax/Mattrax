@@ -1,12 +1,12 @@
 //! OAuth requests and clients, passkeys and session lookups.
 
 use mttx_domain::{
-    Email, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientSource, OAuthRequestStatus,
-    SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId,
+    Email, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientSource,
+    OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId,
 };
 
 use super::{email, ok, some, unique_bytes};
-use crate::{Depot, NewSession};
+use crate::{Depot, LoginVerify, NewLogin, NewSession};
 
 pub(super) async fn run(depot: &dyn Depot) {
     oauth_request_is_found_by_id_user_code_and_hashes(depot).await;
@@ -22,6 +22,43 @@ pub(super) async fn run(depot: &dyn Depot) {
     token_sessions_match_only_their_own_secret(depot).await;
     revoking_a_session_by_id_is_idempotent_and_blocks_tokens(depot).await;
     expired_access_tokens_and_sessions_do_not_authenticate(depot).await;
+    expiry_with_a_utc_offset_compares_by_instant(depot).await;
+}
+
+/// Timestamps are stored as text and compared in SQL, so an expiry parsed
+/// with a negative offset must be stored as UTC. Written as local time it
+/// sorts before "now" and the login looks expired an hour early.
+async fn expiry_with_a_utc_offset_compares_by_instant(depot: &dyn Depot) {
+    let now = Timestamp::now();
+    // One hour from now, written as local time at UTC-10:00.
+    let local = now.add_minutes(60 - 600).to_string();
+    let utc_body = local
+        .strip_suffix('Z')
+        .or_else(|| local.strip_suffix("+00:00"))
+        .unwrap_or_else(|| panic!("now is not UTC: {local}"));
+    let expires_at = match Timestamp::parse(&format!("{utc_body}-10:00")) {
+        Ok(timestamp) => timestamp,
+        Err(error) => panic!("invalid offset timestamp: {error}"),
+    };
+    assert_eq!(expires_at, now.add_minutes(60));
+    let id = LoginId::generate();
+    let code = unique_bytes();
+    ok(depot
+        .login_create(NewLogin {
+            id: id.clone(),
+            email: email("offset-login"),
+            code_hmac: code,
+            created_at: now,
+            expires_at,
+        })
+        .await);
+    assert!(
+        matches!(
+            ok(depot.login_verify(&id, &code).await),
+            LoginVerify::Verified { .. }
+        ),
+        "a login expiring in an hour was treated as expired"
+    );
 }
 
 fn request_id() -> String {
