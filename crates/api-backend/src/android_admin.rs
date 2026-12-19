@@ -30,7 +30,6 @@ use crate::device_actions::{
 };
 use crate::http_util::MapDbError as _;
 use crate::http_util::match_map;
-use crate::http_util::no_content;
 use crate::http_util::scoped_route;
 use crate::state::ApiState;
 
@@ -779,7 +778,7 @@ scoped_route!(delete_device => DELETE_DEVICE, Devices, TenantScopeLayer, Devices
         .await
         .db()?
     {
-        DeviceDeleteOutcome::Deleted => Ok(Responses::raw(no_content())),
+        DeviceDeleteOutcome::Deleted => Ok(Responses::new(())),
         DeviceDeleteOutcome::NotFound => Err(device_not_found()),
         DeviceDeleteOutcome::StillManaged => Err(conflict(
             "device-still-managed",

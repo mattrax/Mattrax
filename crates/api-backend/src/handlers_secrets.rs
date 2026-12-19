@@ -11,7 +11,6 @@ use ruse_openapi::OpenAPI;
 
 use crate::auth::{TenantScopeLayer, not_found, unprocessable_entity};
 use crate::http_util::MapDbError as _;
-use crate::http_util::no_content;
 use crate::http_util::scoped_route;
 use crate::state::ApiState;
 
@@ -67,7 +66,7 @@ scoped_route!(delete_secret => DELETE_SECRET, Secrets, TenantScopeLayer, Secrets
     let _caller: &mttx_api::TenantCaller<SecretsWrite> = req.provided.get();
     let deleted = state.depot.secret_delete(&tenant, &name).await.db()?;
     if deleted {
-        Ok(Responses::raw(no_content()))
+        Ok(Responses::new(()))
     } else {
         Err(not_found("secret-not-found", "secret not found"))
     }

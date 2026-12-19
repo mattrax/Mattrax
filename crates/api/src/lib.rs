@@ -15,7 +15,7 @@ use mttx_domain::{
     Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
-    Body, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
+    Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -610,12 +610,13 @@ pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Files,
     );
 
 #[doc = "Download a file from a signed URL"]
-pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Body, With<Files, (Public,)>> = described(
-    Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
-    "Download a file from a signed URL",
-    "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
-    "The file's contents.",
-);
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Files, (Public,)>> =
+    described(
+        Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
+        "Download a file from a signed URL",
+        "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+        "The file's contents.",
+    );
 
 /// HTTP headers to send with a presigned request.
 pub type Headers = BTreeMap<String, String>;

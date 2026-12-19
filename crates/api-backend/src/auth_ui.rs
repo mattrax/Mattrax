@@ -34,7 +34,7 @@ use crate::crypto;
 use crate::http_util::MapDbError as _;
 use crate::http_util::MapToString as _;
 use crate::http_util::bare_route;
-use crate::http_util::{empty, json_bytes, text_response};
+use crate::http_util::{json_bytes, text_response};
 use crate::oauth::{ClientSnapshot, PasskeyChallenge, display_user_code};
 use crate::state::{ApiState, RATE_WINDOW};
 
@@ -260,12 +260,7 @@ bare_route!(delete_session => DELETE_AUTH_UI_SESSION, AuthUi, |state, req| {
             .session_revoke_by_id(&session.id, Timestamp::now())
             .await;
     }
-    let mut response = empty(StatusCode::NO_CONTENT);
-    let _ = response.headers_mut().insert(
-        http::header::SET_COOKIE,
-        clear_session_cookie().to_header_value(),
-    );
-    Ok(Responses::raw(response))
+    Ok(Responses::new(()).set_cookie(clear_session_cookie()))
 });
 bare_route!(email_start => START_AUTH_UI_EMAIL, AuthUi, |state, req| {
     let headers = req.raw().headers.clone();

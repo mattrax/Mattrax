@@ -217,16 +217,8 @@ pub(crate) fn internal<B: JsonWire>(error: impl std::fmt::Display) -> http::Resp
     )
 }
 
-pub(crate) fn empty(status: StatusCode) -> http::Response<Body> {
-    build(status, &[], ())
-}
-
 pub(crate) fn ok_empty() -> http::Response<Body> {
-    empty(StatusCode::OK)
-}
-
-pub(crate) fn no_content() -> http::Response<Body> {
-    empty(StatusCode::NO_CONTENT)
+    build(StatusCode::OK, &[], ())
 }
 
 /// Decode percent-encoded text. When `plus_as_space` is set, `+` is a space

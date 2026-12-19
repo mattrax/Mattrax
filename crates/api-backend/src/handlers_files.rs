@@ -17,7 +17,7 @@ use mttx_domain::{
     SingleUpload, Timestamp, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
-use ruse::{Group, Responses, StatusCode};
+use ruse::{Group, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{
@@ -26,7 +26,6 @@ use crate::auth::{
 };
 use crate::blob_token::{self, BlobOp, BlobPayload, TokenError, UploadPayload};
 use crate::http_util::MapDbError as _;
-use crate::http_util::{build, no_content};
 use crate::http_util::{public_route, scoped_route};
 use crate::state::{ApiState, file_key};
 
@@ -309,7 +308,7 @@ scoped_route!(abort_file_upload => ABORT_FILE_UPLOAD, Files, TenantScopeLayer, D
         &req.path.upload_id,
     )?);
     let _ = state.storage.multipart_abort(&upload).await;
-    Ok(Responses::raw(no_content()))
+    Ok(Responses::new(()))
 });
 scoped_route!(create_file_downloads => CREATE_FILE_DOWNLOADS, Files, TenantScopeLayer, DeploymentsRead, |state, req| {
     let tenant = req.path.tenant.clone();
@@ -417,7 +416,7 @@ public_route!(upload_blob => UPLOAD_BLOB, Files, |state, req| {
         )
         .await
         .db()?;
-    Ok(Responses::raw(no_content()))
+    Ok(Responses::new(()))
 });
 public_route!(download_blob => DOWNLOAD_BLOB, Files, |state, req| {
     let payload = blob_route(
@@ -435,9 +434,5 @@ public_route!(download_blob => DOWNLOAD_BLOB, Files, |state, req| {
     else {
         return Err(not_found("file-not-found", "file not found"));
     };
-    Ok(Responses::raw(build(
-        StatusCode::OK,
-        &[("content-type", "application/octet-stream")],
-        bytes,
-    )))
+    Ok(Responses::new(bytes))
 });
