@@ -154,6 +154,15 @@ CREATE TABLE secret_versions (
   PRIMARY KEY (tenant_id, name, version)
 );
 
+-- Highest version ever allocated per secret. Version rows can be removed
+-- when a secret is deleted, but their numbers are never handed out again.
+CREATE TABLE secret_names (
+  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
+  name         TEXT NOT NULL,
+  last_version INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, name)
+);
+
 CREATE TABLE deployment_secret_refs (
   tenant_id  TEXT NOT NULL,
   deployment INTEGER NOT NULL,

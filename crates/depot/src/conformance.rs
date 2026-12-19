@@ -106,6 +106,7 @@ pub async fn run(depot: &dyn Depot) {
     test_login(depot).await;
     test_sessions(depot).await;
     test_deployments(depot).await;
+    test_secret_versions_are_never_reused(depot).await;
     test_android_policies_and_domains(depot).await;
     test_android_enrollment(depot).await;
     test_android_devices(depot).await;
@@ -1225,6 +1226,57 @@ fn declaration_id(tag: &str) -> DeclarationId {
     }
 }
 
+/// Deleting a secret may remove its version rows, but a later create must
+/// not hand out one of their numbers again: \`name@version\` always refers to
+/// the same value.
+async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
+    let tenant_id = create_test_tenant(depot, "Secret versions").await;
+    let name = secret("reused");
+
+    for value in ["one", "two"] {
+        ok(depot
+            .secret_create(&tenant_id, &name, &envelope(value))
+            .await);
+    }
+    assert!(ok(depot.secret_delete(&tenant_id, &name).await));
+    assert_eq!(
+        ok(depot.secret_version_get(&tenant_id, &name, 2).await),
+        None
+    );
+
+    let recreated = ok(depot
+        .secret_create(&tenant_id, &name, &envelope("three"))
+        .await);
+    assert_eq!(recreated.version, 3);
+    assert_eq!(
+        ok(depot.secret_version_get(&tenant_id, &name, 2).await),
+        None
+    );
+    assert_eq!(
+        ok(depot.secret_version_get(&tenant_id, &name, 3).await),
+        Some(envelope("three"))
+    );
+
+    assert!(ok(depot.secret_delete(&tenant_id, &name).await));
+    let again = ok(depot
+        .secret_create(&tenant_id, &name, &envelope("four"))
+        .await);
+    assert_eq!(again.version, 4);
+    let listed = ok(depot.secret_list(&tenant_id, false).await);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].latest_version, 4);
+
+    // Version numbers are still per secret and per tenant.
+    let other = ok(depot
+        .secret_create(&tenant_id, &secret("other"), &envelope("x"))
+        .await);
+    assert_eq!(other.version, 1);
+    let other_tenant = create_test_tenant(depot, "Other secret versions").await;
+    let elsewhere = ok(depot
+        .secret_create(&other_tenant, &name, &envelope("x"))
+        .await);
+    assert_eq!(elsewhere.version, 1);
+}
 async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
     let owner = email("android-owner");
     let id = TenantId::generate();

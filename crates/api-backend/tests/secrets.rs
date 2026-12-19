@@ -375,3 +375,46 @@ async fn get_deployment(
         .assert_status(StatusCode::OK)
         .json()
 }
+
+#[tokio::test]
+async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    server.put_secret(&tenant, "domain", "one.example").await;
+    server.put_secret(&tenant, "domain", "two.example").await;
+    // No deployment references either version, so deleting removes both.
+    delete_secret(&server, &tenant, "domain")
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+
+    let recreated = server.put_secret(&tenant, "domain", "three.example").await;
+    assert_eq!(recreated.version, 3);
+
+    // A configuration still pointing at domain@2 is stale, not silently
+    // given the new value.
+    server
+        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .bearer(&tenant.token)
+        .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 2)) }))
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets");
+    let deployment = server
+        .deploy(
+            &tenant,
+            &config_with_secret(&tenant, secret_ref(&name("domain"), 3)),
+        )
+        .await;
+    let values = load_secret_map(&server.state, &tenant.id, deployment.version)
+        .await
+        .unwrap();
+    assert_eq!(
+        values
+            .get(&SecretRef {
+                name: name("domain"),
+                version: 3
+            })
+            .map(String::as_str),
+        Some("three.example")
+    );
+}

@@ -174,6 +174,16 @@ CREATE TABLE secret_versions (
   CONSTRAINT fk_secret_versions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- Highest version ever allocated per secret. Version rows can be removed
+-- when a secret is deleted, but their numbers are never handed out again.
+CREATE TABLE secret_names (
+  tenant_id    VARCHAR(64) NOT NULL,
+  name         VARCHAR(255) NOT NULL,
+  last_version INT NOT NULL,
+  PRIMARY KEY (tenant_id, name),
+  CONSTRAINT fk_secret_names_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE deployment_secret_refs (
   tenant_id  VARCHAR(64) NOT NULL,
   deployment INT NOT NULL,

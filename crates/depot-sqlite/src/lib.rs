@@ -1643,6 +1643,7 @@ impl Depot for SqliteDepot {
             "DELETE FROM android_policies WHERE tenant_id = ?",
             "DELETE FROM deployments WHERE tenant_id = ?",
             "DELETE FROM secret_versions WHERE tenant_id = ?",
+            "DELETE FROM secret_names WHERE tenant_id = ?",
             "DELETE FROM files WHERE tenant_id = ?",
             "DELETE FROM tenant_accounts WHERE tenant_id = ?",
         ];
@@ -2169,15 +2170,20 @@ impl Depot for SqliteDepot {
         let now = Timestamp::now();
         let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-        let max: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ?",
+        // Allocate from the high-water mark, not MAX(version): deleting a
+        // secret can remove its version rows, and a version number must never
+        // name two different values.
+        let version: i64 = sqlx::query_scalar(
+            "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)
+             ON CONFLICT (tenant_id, name)
+             DO UPDATE SET last_version = secret_names.last_version + 1
+             RETURNING last_version",
         )
         .bind(tenant.as_str())
         .bind(name.as_str())
         .fetch_one(&mut *tx)
         .await
         .db(OP)?;
-        let version = max.map_or(1, |value| value.saturating_add(1));
         let version_u32 = u32::try_from(version)
             .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
         sqlx::query(
