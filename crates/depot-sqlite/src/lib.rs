@@ -5905,6 +5905,39 @@ mod tests {
             .await
             .expect("connect sqlite depot");
         mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot).await;
+    }
+
+    /// Purging every tenant the suite created must leave no row behind in any
+    /// table keyed by tenant, including tables added after the purge list.
+    async fn purge_leaves_no_tenant_rows(depot: &SqliteDepot) {
+        let tenants: Vec<String> = sqlx::query_scalar("SELECT id FROM tenants")
+            .fetch_all(&depot.pool)
+            .await
+            .expect("list tenants");
+        assert!(!tenants.is_empty());
+        for id in tenants {
+            let id = TenantId::parse(&id).expect("tenant id");
+            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        }
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT m.name FROM sqlite_master m
+             JOIN pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'tenant_id'",
+        )
+        .fetch_all(&depot.pool)
+        .await
+        .expect("list tenant tables");
+        assert!(tables.len() > 20, "found only {tables:?}");
+        for table in tables {
+            let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM \"{table}\""
+            )))
+            .fetch_one(&depot.pool)
+            .await
+            .expect("count rows");
+            assert_eq!(rows, 0, "purge left rows in {table}");
+        }
     }
 
     /// A file database has a pool of several connections, so the suite's

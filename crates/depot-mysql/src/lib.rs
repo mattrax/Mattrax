@@ -5975,7 +5975,40 @@ mod tests {
             .await
             .expect("connect mysql depot");
         mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot, &database).await;
         drop_database(&depot, &database).await;
+    }
+
+    /// Purging every tenant the suite created must leave no row behind in any
+    /// table keyed by tenant, including tables added after the purge list.
+    async fn purge_leaves_no_tenant_rows(depot: &MysqlDepot, database: &str) {
+        let tenants: Vec<String> = sqlx::query_scalar("SELECT id FROM tenants")
+            .fetch_all(&depot.pool)
+            .await
+            .expect("list tenants");
+        assert!(!tenants.is_empty());
+        for id in tenants {
+            let id = TenantId::parse(&id).expect("tenant id");
+            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        }
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT CAST(table_name AS CHAR) FROM information_schema.columns
+             WHERE table_schema = ? AND column_name = 'tenant_id'",
+        )
+        .bind(database)
+        .fetch_all(&depot.pool)
+        .await
+        .expect("list tenant tables");
+        assert!(tables.len() > 20, "found only {tables:?}");
+        for table in tables {
+            let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM `{table}`"
+            )))
+            .fetch_one(&depot.pool)
+            .await
+            .expect("count rows");
+            assert_eq!(rows, 0, "purge left rows in {table}");
+        }
     }
 
     /// Create an empty database next to the one in `url`, so every run starts
