@@ -1,0 +1,29 @@
+import { GET_STARTED_URL } from "~/lib/links";
+import { PillButton } from "./button";
+
+export default function Nav() {
+  return (
+    <header class="site-nav bg-page">
+      <nav aria-label="Primary" class="shell flex items-center justify-between gap-4">
+        <a
+          href="/"
+          aria-label="Mattrax home"
+          class="inline-flex min-h-11 shrink-0 touch-manipulation items-center rounded-sm outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+        >
+          <img
+            src="/mattrax.png"
+            alt="Mattrax"
+            width="922"
+            height="142"
+            class="h-[18px] w-auto"
+            fetchpriority="high"
+            decoding="async"
+          />
+        </a>
+        <PillButton href={GET_STARTED_URL} size="sm" class="px-4">
+          Get Started
+        </PillButton>
+      </nav>
+    </header>
+  );
+}

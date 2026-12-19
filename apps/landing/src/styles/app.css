@@ -1,0 +1,393 @@
+@import "tailwindcss";
+
+@theme {
+  --color-page: #ffffff;
+  --color-ink: #0a0a0a;
+  --color-muted: #6b6b6b;
+  --color-subtle: #a3a3a3;
+  --color-hairline: #e8e8e8;
+  --color-tile: #f5f5f5;
+  --color-console: #0b0b0b;
+
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
+
+  --ease-swift: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --safe-top: env(safe-area-inset-top);
+    --safe-right: env(safe-area-inset-right);
+    --safe-bottom: env(safe-area-inset-bottom);
+    --safe-left: env(safe-area-inset-left);
+  }
+
+  html {
+    min-height: 100%;
+    background-color: var(--color-page);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-top: calc(var(--safe-top) + 1rem);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  body {
+    min-height: 100svh;
+    margin: 0;
+    background-color: var(--color-page);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size-adjust: from-font;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  /* The footer owns the bottom safe area (including the home indicator in
+     standalone mode). The navigation owns its own top inset. */
+  footer {
+    padding-bottom: var(--safe-bottom);
+  }
+
+  :where(h1, h2, h3, h4, h5, h6) {
+    text-wrap: balance;
+  }
+
+  :where(p) {
+    text-wrap: pretty;
+  }
+
+  :where(*) {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+
+  ::selection {
+    background-color: var(--color-ink);
+    color: #ffffff;
+  }
+
+  .cta-section ::selection,
+  footer ::selection {
+    background-color: #fafafa;
+    color: var(--color-ink);
+  }
+
+  :where(a, button, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .shell {
+    width: 100%;
+    max-width: 1440px;
+    margin-inline: auto;
+    padding-left: max(clamp(1.25rem, 3.9vw, 3.5rem), calc(var(--safe-left) + 1rem));
+    padding-right: max(clamp(1.25rem, 3.9vw, 3.5rem), calc(var(--safe-right) + 1rem));
+  }
+
+  .cta-section {
+    overflow: clip;
+  }
+
+  .cta-headline {
+    font-family: var(--font-sans);
+    font-weight: 700;
+    font-size: clamp(2rem, 0.7rem + 6.6vw, 5.5rem);
+    line-height: 1.04;
+    letter-spacing: -0.045em;
+    color: #ffffff;
+    text-wrap: balance;
+  }
+
+  .skip-link {
+    position: fixed;
+    top: max(0.75rem, calc(var(--safe-top) + 0.5rem));
+    left: max(0.75rem, calc(var(--safe-left) + 0.5rem));
+    z-index: 50;
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    border-radius: 999px;
+    background-color: var(--color-ink);
+    padding: 0 1rem;
+    font-size: 14px;
+    font-weight: 600;
+    color: #ffffff;
+    transform: translateY(calc(-100% - 1.5rem));
+    transition: transform 150ms var(--ease-swift);
+  }
+
+  .skip-link:focus-visible {
+    transform: translateY(0);
+    background-color: #ffffff;
+    color: var(--color-ink);
+    outline: 2px solid var(--color-ink);
+    outline-offset: 3px;
+  }
+
+  .watermark-stage {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    width: 100%;
+    max-width: 1328px;
+    min-height: clamp(120px, 14.2vw, 205px);
+  }
+
+  .watermark {
+    opacity: 0.12;
+    transform: translateY(0);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .watermark-sheen {
+    display: none;
+  }
+
+  .footer-link-label {
+    position: relative;
+    display: inline-block;
+  }
+
+  .footer-link-label::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: -0.25em;
+    left: 0;
+    height: 1px;
+    background-color: currentColor;
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform 160ms var(--ease-swift);
+  }
+
+  .footer-link:focus-visible .footer-link-label::after {
+    transform: scaleX(1);
+  }
+
+  @media (hover: hover) {
+    .footer-link:hover .footer-link-label::after {
+      transform: scaleX(1);
+    }
+  }
+}
+
+/* Shared keyframes. Component stylesheets reuse these rather than defining
+   near-identical copies. */
+@keyframes matt-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes matt-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes matt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes matt-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes matt-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes matt-watermark-rise {
+  from {
+    opacity: 0;
+    transform: translateY(40px);
+  }
+  to {
+    opacity: 0.12;
+    transform: translateY(0);
+  }
+}
+
+@keyframes matt-watermark-sheen-fade {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.24;
+  }
+  70% {
+    opacity: 0.2;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes matt-watermark-sheen-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  header,
+  main {
+    animation: matt-page-enter 400ms var(--ease-swift) backwards;
+  }
+
+  main {
+    animation-delay: 40ms;
+  }
+
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    /* Keep animation-timeline in a separate, more specific rule: CSS
+       minifiers otherwise fold it into the animation shorthand, which browsers
+       reject. */
+    .reveal {
+      animation: matt-reveal auto linear both;
+    }
+
+    :root .reveal {
+      animation-timeline: view(block);
+      animation-range: entry 0% entry 45%;
+    }
+
+    .watermark-stage {
+      view-timeline: --watermark block;
+    }
+
+    .watermark {
+      animation: matt-watermark-rise auto linear both;
+    }
+
+    .watermark-stage > .watermark {
+      animation-timeline: --watermark;
+      animation-range: entry 0% entry 100%;
+    }
+
+    .watermark-sheen {
+      display: block;
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      aspect-ratio: 922 / 142;
+      overflow: clip;
+      opacity: 0;
+      pointer-events: none;
+      -webkit-mask-image: url("/mattrax-white.png");
+      mask-image: url("/mattrax-white.png");
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+      -webkit-mask-size: 100% 100%;
+      mask-size: 100% 100%;
+      animation: matt-watermark-sheen-fade auto linear both;
+    }
+
+    .watermark-stage > .watermark-sheen {
+      animation-timeline: --watermark;
+      animation-range: entry 10% entry 100%;
+    }
+
+    .watermark-sheen-beam {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        105deg,
+        transparent 40%,
+        rgb(255 255 255 / 0.5) 50%,
+        transparent 60%
+      );
+      transform: translateX(-100%);
+      animation: matt-watermark-sheen-sweep auto linear both;
+    }
+
+    .watermark-stage .watermark-sheen-beam {
+      animation-timeline: --watermark;
+      animation-range: entry 10% entry 100%;
+    }
+  }
+
+  /* Browsers without CSS scroll-driven animations get an IntersectionObserver
+     driven progress value from cta.tsx. */
+  .cta-section[data-watermark-fallback="true"] .watermark {
+    opacity: calc(var(--watermark-progress, 0) * 0.12);
+    transform: translateY(calc((1 - var(--watermark-progress, 0)) * 40px));
+  }
+
+  @view-transition {
+    navigation: auto;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skip-link,
+  .footer-link-label::after {
+    transition: none;
+  }
+}
+
+/* Unlayered so it wins over Tailwind's .outline-none utility (whose
+   --tw-outline-style: none otherwise leaks into focus-visible:outline-2). */
+:where(a, button, [tabindex]):focus-visible {
+  outline-style: solid;
+}
+
+#main:focus {
+  outline: none;
+}
