@@ -305,11 +305,9 @@
 
 @keyframes matt-watermark-rise {
   from {
-    opacity: 0;
     transform: translateY(100%);
   }
   to {
-    opacity: 1;
     transform: translateY(0);
   }
 }
@@ -423,7 +421,6 @@
   /* Browsers without CSS scroll-driven animations get an IntersectionObserver
      driven progress value from cta.tsx. */
   .cta-section[data-watermark-fallback="true"] .watermark-rise {
-    opacity: var(--watermark-progress, 0);
     transform: translateY(calc((1 - var(--watermark-progress, 0)) * 100%));
   }
 
