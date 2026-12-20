@@ -8,7 +8,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [
     cloudflare({ viteEnvironment: { name: "ssr" } }),
-    solid({ start: true, ssr: true }),
+    solid({ start: { middleware: "./src/middleware.ts" }, ssr: true }),
     tailwindcss(),
     prerender({ mode: "static" }),
   ],
@@ -19,6 +19,23 @@ export default defineConfig({
   },
   server: {
     port: 9060,
+    proxy: {
+      "/ph_4DkU/static": {
+        target: "https://us-assets.i.posthog.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
+      },
+      "/ph_4DkU/array": {
+        target: "https://us-assets.i.posthog.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
+      },
+      "/ph_4DkU": {
+        target: "https://us.i.posthog.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
+      },
+    },
   },
   build: {
     target: "esnext",

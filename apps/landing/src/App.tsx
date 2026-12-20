@@ -1,4 +1,6 @@
 import { createRouter, defineRoutes } from "@solidjs/router";
+import { onSettled } from "solid-js";
+import { initAnalytics } from "~/lib/analytics";
 import HomePage from "~/routes/index";
 import PrivacyPage from "~/routes/privacy";
 import SecurityPage from "~/routes/security";
@@ -17,5 +19,7 @@ const routes = defineRoutes([
 const Router = createRouter({ routes });
 
 export default function App() {
+  onSettled(() => initAnalytics());
+
   return <Router>{(props) => props.children}</Router>;
 }

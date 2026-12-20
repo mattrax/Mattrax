@@ -211,6 +211,10 @@ snapshots:
 					"specifier": "^2.1.1",
 					"version": "2.1.1",
 				},
+				"posthog-js": {
+					"specifier": "^1.467.2",
+					"version": "1.467.2",
+				},
 				"prerender-crawler": {
 					"specifier": "^0.3.0",
 					"version": "0.3.0",
@@ -260,6 +264,7 @@ snapshots:
 				"@solidjs/router": "catalog:",
 				"@solidjs/web": "catalog:",
 				"@tailwindcss/vite": "catalog:",
+				"posthog-js": "catalog:",
 				"solid-js": "catalog:",
 				"tailwindcss": "catalog:",
 			},
@@ -1392,6 +1397,28 @@ snapshots:
 			"integrity": "sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==",
 		},
 
+		"@posthog/browser-common@0.16.15": {
+			"integrity": "sha512-9YrdLom/iJe2Ly/HUYnHUwXp9PX2hISZym31PoscXAqrqDWgyTJi7tqH1Ghisq9E0oH3j3/STtx934JLhiLy6A==",
+			"dependencies": {
+				"@posthog/core": "1.74.0",
+				"@posthog/types": "1.430.2",
+				"dompurify": "3.5.1",
+				"fflate": "0.4.9",
+				"preact": "10.29.8",
+			},
+		},
+
+		"@posthog/core@1.74.0": {
+			"integrity": "sha512-QQpSwEfm7rV/ZLx+/u73T42FBfzGsbqH6A5KixApnWm6qFvfssSSTHq9kCM87s5FsYUw0R02NllrWsCrSqPLcQ==",
+			"dependencies": {
+				"@posthog/types": "1.430.2",
+			},
+		},
+
+		"@posthog/types@1.430.2": {
+			"integrity": "sha512-lArG9BNKELOS0nf2POs5muxeouUjc8ZkLx/Dy5dVk0dLoL5v8UygaySyGfMdTlw9GsbLRspNVw+0Ctz86rYwCA==",
+		},
+
 		"@sindresorhus/is@7.2.0": {
 			"integrity": "sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==",
 			"engines": {"node": ">=18"},
@@ -1836,6 +1863,11 @@ snapshots:
 			"dependencies": {
 				"undici-types": "8.9.0",
 			},
+		},
+
+		"@types/trusted-types@2.0.7": {
+			"integrity": "sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==",
+			"optional": true,
 		},
 
 		"@types/ws@8.5.10": {
@@ -2426,6 +2458,10 @@ snapshots:
 			"engines": {"node": ">=18"},
 		},
 
+		"core-js@3.52.0": {
+			"integrity": "sha512-mlIMGqd1XxzbdIJzEYnhj5V/z4ciyZ4V4xsw13z2ZINqviuET66XPGcqsUIWd4pcu7DIc9Ar/p9iwZV6PNDviA==",
+		},
+
 		"csstype@3.2.4": {
 			"integrity": "sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==",
 		},
@@ -2442,6 +2478,13 @@ snapshots:
 
 		"dom-accessibility-api@0.5.16": {
 			"integrity": "sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==",
+		},
+
+		"dompurify@3.5.1": {
+			"integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
+			"optionalDependencies": {
+				"@types/trusted-types": "2.0.7",
+			},
 		},
 
 		"enhanced-resolve@5.27.3": {
@@ -2518,6 +2561,10 @@ snapshots:
 					"optional": true,
 				},
 			},
+		},
+
+		"fflate@0.4.9": {
+			"integrity": "sha512-zdxgIEddhfsyCaWpJ2SdXEP8ZMrKJ6+5jl4OupODcywU0IhRk6gdXuVGcPICyfx2H97hVK7xmJtRLPjkxAX8Vw==",
 		},
 
 		"fflate@0.8.4": {
@@ -2856,6 +2903,41 @@ snapshots:
 				"nanoid": "3.3.20",
 				"picocolors": "1.1.1",
 				"source-map-js": "1.3.0",
+			},
+		},
+
+		"posthog-js@1.467.2": {
+			"integrity": "sha512-Tj+dR9aSLTrCDpSsyIUCRz7u1F3N2BudjrfmVepWhaooyjbwLfjoVNFUkOdEUNWyPNP98X99/fKpC3hOFn5W5g==",
+			"peerDependencies": {
+				"@types/react": {
+					"specifier": ">=16.8.0",
+					"optional": true,
+				},
+				"react": {
+					"specifier": ">=16.8.0",
+					"optional": true,
+				},
+			},
+			"dependencies": {
+				"@posthog/browser-common": "0.16.15",
+				"@posthog/core": "1.74.0",
+				"@posthog/types": "1.430.2",
+				"core-js": "3.52.0",
+				"dompurify": "3.5.1",
+				"fflate": "0.4.9",
+				"preact": "10.29.8",
+				"web-vitals": "6.2.3",
+				"web-vitals-soft-navs": "web-vitals@6.2.1",
+			},
+		},
+
+		"preact@10.29.8": {
+			"integrity": "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q==",
+			"peerDependencies": {
+				"preact-render-to-string": {
+					"specifier": ">=5",
+					"optional": true,
+				},
 			},
 		},
 
@@ -3252,6 +3334,14 @@ snapshots:
 				"tinyglobby": "0.2.17",
 				"why-is-node-running": "3.2.1",
 			},
+		},
+
+		"web-vitals@6.2.1": {
+			"integrity": "sha512-rLcLXA2sx6+9dE88NHFubwTtGxpK4yYBLj6qHPdFoCaLr0cXGb4efOqtKLlm4loGA4OEKHIQKMKzZkKyOh5ctw==",
+		},
+
+		"web-vitals@6.2.3": {
+			"integrity": "sha512-Dmy+vdO1UPMqXiAtZSNayhl4f794Bxfd94W4HIj2HlYtczEQfEOon969memlcpcHrTuOKLa5baFjX7WbgmOq+A==",
 		},
 
 		"why-is-node-running@3.2.1": {

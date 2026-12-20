@@ -18,6 +18,7 @@ catalog:
   cf: ^1.2.0
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
+  posthog-js: ^1.467.2
   prerender-crawler: ^0.3.0
   solid-js: 2.0.0
   tailwind-merge: ^3.7.0
@@ -43,6 +44,7 @@ peerDependencyRules:
 lockfile:
   format: v13
 allowBuilds:
+  core-js: false
   esbuild: true
   workerd: true
 minimumReleaseAgeExclude:
