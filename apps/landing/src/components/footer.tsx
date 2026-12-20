@@ -13,7 +13,7 @@ const linkClass =
 
 export default function Footer() {
   return (
-    <footer class="border-t border-[#1f1f1f] bg-ink text-white">
+    <footer class="border-t border-[#1f1f1f] bg-ink text-white" data-surface="dark">
       <div class="shell flex flex-col-reverse gap-3 pt-3 pb-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8 sm:py-5">
         <p class="border-t border-[#1f1f1f] pt-5 text-[12.5px] leading-[1.6] text-[#6b6b6b] sm:border-0 sm:pt-0 sm:text-[13px]">
           <span class="whitespace-nowrap">© {new Date().getFullYear()} Mattrax</span>
@@ -78,7 +78,6 @@ export default function Footer() {
           </div>
         </nav>
       </div>
-      <div class="footer-edge" aria-hidden="true" />
     </footer>
   );
 }

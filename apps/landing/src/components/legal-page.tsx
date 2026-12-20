@@ -2,6 +2,7 @@ import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
 import Footer from "./footer";
 import Nav from "./nav";
+import SurfaceEdges from "./surface-edges";
 
 export interface LegalPageProps {
   metaTitle: string;
@@ -20,6 +21,7 @@ export function LegalPage(props: LegalPageProps) {
       <Meta property="og:title" content={props.metaTitle} />
       <Meta property="og:description" content={props.description} />
 
+      <SurfaceEdges />
       <a href="#main" class="skip-link">
         Skip to content
       </a>
@@ -27,6 +29,18 @@ export function LegalPage(props: LegalPageProps) {
       <main id="main" tabindex="-1" class="flex-1">
         <div class="shell page-enter py-14 sm:py-20 lg:py-24">
           <div class="mx-auto w-full max-w-[760px]">
+            <a
+              href="/"
+              class="group mb-6 inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase outline-none transition-colors duration-150 ease-out hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:mb-8"
+            >
+              <span
+                aria-hidden="true"
+                class="inline-block transition-transform duration-150 ease-out motion-safe:group-hover:-translate-x-0.5"
+              >
+                ←
+              </span>
+              Back to home
+            </a>
             <header class="border-b border-hairline pb-8 sm:pb-10">
               <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-subtle uppercase">
                 {props.eyebrow ?? "Legal"}

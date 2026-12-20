@@ -71,6 +71,7 @@ export default function Cta() {
       }}
       aria-labelledby="cta-title"
       class="cta-section relative isolate bg-ink pt-20 text-white sm:pt-24 lg:pt-[120px]"
+      data-surface="dark"
     >
       <div class="shell flex flex-col items-center gap-6 text-center">
         <p class="reveal font-mono text-[12px] leading-none tracking-[1.5px] text-[#8a8a8a] uppercase">

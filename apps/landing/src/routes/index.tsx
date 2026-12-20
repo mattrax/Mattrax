@@ -6,6 +6,7 @@ import Footer from "~/components/footer";
 import Hero from "~/components/hero";
 import Nav from "~/components/nav";
 import PlatformStrip from "~/components/platform-strip";
+import SurfaceEdges from "~/components/surface-edges";
 import { revealOnScroll } from "~/lib/motion";
 
 const SITE_URL = "https://mattrax.app";
@@ -38,6 +39,7 @@ export default function HomePage() {
       <Meta name="twitter:image" content={OG_IMAGE} />
       <Meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
 
+      <SurfaceEdges />
       <a href="#main" class="skip-link">
         Skip to content
       </a>

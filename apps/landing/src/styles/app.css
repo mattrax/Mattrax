@@ -24,11 +24,20 @@
     --safe-right: env(safe-area-inset-right);
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
+    --edge-top-color: var(--color-page);
+    --edge-bottom-color: var(--color-page);
+  }
+
+  :root[data-edge-top="dark"] {
+    --edge-top-color: var(--color-ink);
+  }
+
+  :root[data-edge-bottom="dark"] {
+    --edge-bottom-color: var(--color-ink);
   }
 
   html {
     min-height: 100%;
-    background-color: var(--color-page);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     scroll-padding-top: calc(var(--safe-top) + 1rem);
@@ -56,24 +65,36 @@
 
   /* The footer owns the bottom safe area (including the home indicator in
      standalone mode) and fills any extra viewport height so the dark closing
-     section always reaches the bottom of the page. Its sticky edge strip keeps
-     an opaque, full-width dark surface at the bottom edge so Safari samples it
-     for the address-bar area instead of the light page background. The
-     navigation owns its own top inset. */
+     section always reaches the bottom of the page. The navigation owns its own
+     top inset. */
   footer {
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;
+    padding-bottom: max(12px, var(--safe-bottom));
   }
 
-  .footer-edge {
-    position: sticky;
-    bottom: 0;
-    width: 100%;
-    height: max(12px, var(--safe-bottom));
-    margin-top: auto;
-    background-color: var(--color-ink);
+  /* Fixed edge strips give Safari 26 an opaque full-width surface to sample
+     for the status bar and address bar. They stay mounted from first paint and
+     only change colour as dark sections reach each edge. */
+  .surface-edge {
+    position: fixed;
+    right: 0;
+    left: 0;
+    z-index: 40;
+    background-color: var(--edge-top-color);
     pointer-events: none;
+  }
+
+  .surface-edge-top {
+    top: 0;
+    height: max(12px, var(--safe-top));
+  }
+
+  .surface-edge-bottom {
+    bottom: 0;
+    height: max(12px, var(--safe-bottom));
+    background-color: var(--edge-bottom-color);
   }
 
   :where(h1, h2, h3, h4, h5, h6) {
