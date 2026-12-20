@@ -31,16 +31,19 @@ configured in `cloudflare.config.ts`. `vite build` writes the Build Output to
 `.cloudflare/output`. Static assets (logo, icons, manifest, OG image) are in `public/`.
 ## Links
 
-Every external destination used on the page lives in
-`src/lib/links.ts` (`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`,
-`AUTHOR_URL`, plus the `SECURITY_URL` and `PRIVACY_URL` placeholders).
-Change `GET_STARTED_URL` there to update every "Get Started" button.
+Every destination used on the landing page lives in `src/lib/links.ts`
+(`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`, `AUTHOR_URL`, plus the
+`SECURITY_URL`, `PRIVACY_URL` and `TERMS_URL` routes). Change
+`GET_STARTED_URL` there to update every "Get Started" button.
 
 ## Structure
 
-- `src/routes/index.tsx` — page shell, metadata and section order.
+- `src/routes/index.tsx` — landing page shell, metadata and section order.
+- `src/routes/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and security
+  pages, sharing `src/components/legal-page.tsx`.
 - `src/components/` — nav, hero + live console, platform strip, bento tiles, CTA
   and footer.
 - `src/styles/app.css` — Tailwind theme tokens, shared keyframes and the
   scroll-driven reveal/watermark animations.
 - `src/lib/motion.ts` — reduced-motion, visibility and scripted-sequence helpers.
+- `public/.well-known/security.txt` — RFC 9116 security contact and policy.

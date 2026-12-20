@@ -284,14 +284,12 @@
   }
 }
 
-@keyframes matt-watermark-rise {
+@keyframes matt-watermark-fade {
   from {
     opacity: 0;
-    transform: translateY(40px);
   }
   to {
     opacity: 0.12;
-    transform: translateY(0);
   }
 }
 
@@ -348,7 +346,7 @@
     }
 
     .watermark {
-      animation: matt-watermark-rise auto linear both;
+      animation: matt-watermark-fade auto linear both;
     }
 
     .watermark-stage > .watermark {
@@ -403,7 +401,6 @@
      driven progress value from cta.tsx. */
   .cta-section[data-watermark-fallback="true"] .watermark {
     opacity: calc(var(--watermark-progress, 0) * 0.12);
-    transform: translateY(calc((1 - var(--watermark-progress, 0)) * 40px));
   }
 
   @view-transition {

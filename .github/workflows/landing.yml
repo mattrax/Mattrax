@@ -113,7 +113,13 @@ jobs:
       - name: Smoke test
         run: |
           set -euo pipefail
-          for url in "https://landing.mattrax.app/" "https://landing.mattrax.app/manifest.webmanifest"; do
+          for url in \
+            "https://landing.mattrax.app/" \
+            "https://landing.mattrax.app/manifest.webmanifest" \
+            "https://landing.mattrax.app/privacy" \
+            "https://landing.mattrax.app/terms" \
+            "https://landing.mattrax.app/security" \
+            "https://landing.mattrax.app/.well-known/security.txt"; do
             curl --fail --silent --show-error \
               --retry 5 --retry-all-errors --retry-delay 3 \
               --output /dev/null "$url"

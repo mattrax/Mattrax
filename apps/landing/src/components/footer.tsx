@@ -4,6 +4,7 @@ import {
   GITHUB_URL,
   PRIVACY_URL,
   SECURITY_URL,
+  TERMS_URL,
 } from "~/lib/links";
 import { GithubIcon } from "./icons";
 
@@ -30,7 +31,7 @@ export default function Footer() {
           aria-label="Footer"
           class="w-full border-t border-[#1f1f1f] pt-2 sm:w-auto sm:border-0 sm:pt-0"
         >
-          <ul class="grid grid-cols-2 gap-x-6 sm:flex sm:flex-wrap sm:items-center sm:gap-x-6">
+          <ul class="flex flex-wrap items-center gap-x-5 sm:gap-x-6">
             <li>
               <a
                 href={GITHUB_URL}
@@ -60,6 +61,11 @@ export default function Footer() {
             <li>
               <a href={PRIVACY_URL} class={`${linkClass} text-[#8a8a8a] hover:text-white`}>
                 <span class="footer-link-label">Privacy</span>
+              </a>
+            </li>
+            <li>
+              <a href={TERMS_URL} class={`${linkClass} text-[#8a8a8a] hover:text-white`}>
+                <span class="footer-link-label">Terms</span>
               </a>
             </li>
           </ul>

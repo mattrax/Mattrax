@@ -17,7 +17,6 @@ export default function Hero() {
       behavior: prefersReducedMotion() ? "auto" : "smooth",
       block: "start",
     });
-    window.history.replaceState(null, "", "#bento");
 
     const heading = document.getElementById("bento-title");
     if (heading) {
