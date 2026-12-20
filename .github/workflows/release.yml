@@ -14,12 +14,14 @@ name: Build and release
 # - Google Play: the signed AAB is uploaded on pushes to main (internal track)
 #   or when workflow_dispatch sets publish_play_store=true (choose a track).
 #
-# Each Rust target and the Android JNI library are cross-compiled concurrently
-# on its own Linux runner:
-#   Linux x86_64/aarch64   cargo-zigbuild (glibc 2.17 baseline)
-#   macOS x86_64/aarch64   cargo-zigbuild (zig's libSystem stubs, no Apple SDK)
-#   Windows x86_64 (MSVC)  cargo-xwin
-#   Android arm64/armv7/x86_64  cargo-ndk `android-dm-jni`
+# Each Rust target and the Android JNI library build concurrently on their own
+# runner:
+#   Linux x86_64/aarch64   cargo-zigbuild on Linux (glibc 2.17 baseline)
+#   macOS x86_64/aarch64   cargo on a macOS runner (the Apple SDK provides the
+#                          Security and CoreFoundation frameworks that
+#                          rustls-platform-verifier links)
+#   Windows x86_64 (MSVC)  cargo-xwin on Linux
+#   Android arm64/armv7/x86_64  cargo-ndk `android-dm-jni` on Linux
 #
 # The Android job builds the JNI libraries and then the signed APK in the same
 # workspace, so it does not wait for the other target builds. The package job
@@ -151,7 +153,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       # Only x86_64 Windows is released; downloading the arm64 CRT/SDK too
@@ -163,6 +165,7 @@ jobs:
         include:
           - name: Linux x86_64
             slug: linux-x86_64
+            runner: ubuntu-24.04
             kind: linux
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
@@ -170,11 +173,11 @@ jobs:
             apt_packages: clang lld python3-venv
             zig: true
             web: true
-            macos: false
             windows: false
             docker_arch: linux-amd64
           - name: Linux aarch64
             slug: linux-aarch64
+            runner: ubuntu-24.04
             kind: linux
             target: aarch64-unknown-linux-gnu
             rust_targets: aarch64-unknown-linux-gnu
@@ -182,49 +185,49 @@ jobs:
             apt_packages: clang lld python3-venv
             zig: true
             web: true
-            macos: false
             windows: false
             docker_arch: linux-arm64
           - name: macOS x86_64
             slug: macos-x86_64
+            runner: macos-15
             kind: macos
             target: x86_64-apple-darwin
             rust_targets: x86_64-apple-darwin
-            tools: cargo-zigbuild@0.25.0
-            apt_packages: clang lld python3-venv
-            zig: true
+            tools: ""
+            apt_packages: ""
+            zig: false
             web: false
-            macos: true
             windows: false
             docker_arch: ""
           - name: macOS aarch64
             slug: macos-aarch64
+            runner: macos-15
             kind: macos
             target: aarch64-apple-darwin
             rust_targets: aarch64-apple-darwin
-            tools: cargo-zigbuild@0.25.0
-            apt_packages: clang lld python3-venv
-            zig: true
+            tools: ""
+            apt_packages: ""
+            zig: false
             web: false
-            macos: true
             windows: false
             docker_arch: ""
           - name: Windows x86_64
             slug: windows-x86_64
+            runner: ubuntu-24.04
             kind: windows
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
             tools: cargo-xwin@0.25.0
-            apt_packages: clang lld zip
+            apt_packages: clang lld zip nasm
             zig: false
             web: false
-            macos: false
             windows: true
             docker_arch: ""
     steps:
       # Runs before checkout so git gets parallel checkout; apt-update also
       # primes the package index for the cross-compilation tool install below.
-      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+      - if: runner.os == 'Linux'
+        uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
         with:
           docker: false
           apt-update: true
@@ -263,7 +266,9 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
           rustup target add ${{ matrix.rust_targets }}
 
-          sudo apt-get install -y --no-install-recommends ${{ matrix.apt_packages }}
+          if [ -n "${{ matrix.apt_packages }}" ]; then
+            sudo apt-get install -y --no-install-recommends ${{ matrix.apt_packages }}
+          fi
 
           if [ "${{ matrix.zig }}" = "true" ]; then
             python3 -m venv "$RUNNER_TEMP/zig-venv"
@@ -272,15 +277,8 @@ jobs:
             echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
           fi
 
-          # rustc otherwise invokes xcrun to find the Apple SDK when linking
-          # macOS targets from Linux. Point SDKROOT at an existing empty
-          # directory so it skips xcrun; cargo-zigbuild links with zig's
-          # bundled libSystem stubs and ignores SDKROOT.
-          if [ "${{ matrix.macos }}" = "true" ]; then
-            mkdir -p "$RUNNER_TEMP/empty-macos-sdk"
-          fi
-
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - if: matrix.tools != ''
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: ${{ matrix.tools }}
 
@@ -300,6 +298,28 @@ jobs:
           shared-key: build-${{ matrix.slug }}
           save-if: ${{ github.event_name != 'pull_request' }}
 
+      # ring is patched to a git revision in Cargo.toml. Built from a git
+      # checkout, its build script assembles the Windows x86_64 code with
+      # `./target/tools/windows/nasm/nasm` relative to that checkout, which
+      # ring's own tooling fills with a Windows nasm. Link the Linux nasm
+      # there instead; it emits the same win64 objects.
+      - name: Provide nasm to ring
+        if: matrix.windows
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --target ${{ matrix.target }}
+          nasm="$(command -v nasm)"
+          found=false
+          for dir in "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/ring-*/*/; do
+            mkdir -p "$dir/target/tools/windows/nasm"
+            ln -sf "$nasm" "$dir/target/tools/windows/nasm/nasm"
+            found=true
+          done
+          if [ "$found" != "true" ]; then
+            echo "::error::No ring git checkout found; remove this step if ring is no longer patched to git"
+            exit 1
+          fi
+
       - name: Build Linux binaries
         if: matrix.kind == 'linux'
         run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.17 -p mttx -p mattraxd -p mattrax
@@ -308,8 +328,7 @@ jobs:
         if: matrix.kind == 'macos'
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-          SDKROOT: ${{ runner.temp }}/empty-macos-sdk
-        run: cargo zigbuild --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
+        run: cargo build --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
 
       - name: Build Windows binaries
         if: matrix.kind == 'windows'
