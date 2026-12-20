@@ -103,11 +103,24 @@ jobs:
           name: worker-build
           path: apps/landing/.cloudflare/output/v1
 
+      - name: Bootstrap Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}'             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/mattrax")"
+          echo "mattrax script status: $status"
+          if [ "$status" = "404" ]; then
+            dir="$(mktemp -d)"
+            printf 'export default { fetch() { return new Response("", { status: 503 }); } };\n' > "$dir/worker.js"
+            curl --fail-with-body --silent --show-error               --request PUT               --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN"               "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/mattrax"               --form 'metadata={"main_module":"worker.js","compatibility_date":"2026-12-19","compatibility_flags":["nodejs_compat"]};type=application/json'               --form "worker.js=@$dir/worker.js;type=application/javascript"
+          fi
+
       - name: Deploy to Cloudflare Workers
         id: deploy
         run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
         env:
-          DEBUG: "1"
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
