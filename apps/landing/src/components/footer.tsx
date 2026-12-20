@@ -71,6 +71,7 @@ export default function Footer() {
           </ul>
         </nav>
       </div>
+      <div class="footer-edge" aria-hidden="true" />
     </footer>
   );
 }

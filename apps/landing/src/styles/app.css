@@ -56,11 +56,24 @@
 
   /* The footer owns the bottom safe area (including the home indicator in
      standalone mode) and fills any extra viewport height so the dark closing
-     section always reaches the bottom of the page. The navigation owns its own
-     top inset. */
+     section always reaches the bottom of the page. Its sticky edge strip keeps
+     an opaque, full-width dark surface at the bottom edge so Safari samples it
+     for the address-bar area instead of the light page background. The
+     navigation owns its own top inset. */
   footer {
+    display: flex;
     flex: 1 0 auto;
-    padding-bottom: var(--safe-bottom);
+    flex-direction: column;
+  }
+
+  .footer-edge {
+    position: sticky;
+    bottom: 0;
+    width: 100%;
+    height: max(12px, var(--safe-bottom));
+    margin-top: auto;
+    background-color: var(--color-ink);
+    pointer-events: none;
   }
 
   :where(h1, h2, h3, h4, h5, h6) {
