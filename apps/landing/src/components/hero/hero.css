@@ -23,6 +23,12 @@
     animation-delay: calc(60ms + var(--enter-index, 0) * 75ms);
   }
 
+  /* Keep the console's dark surface painted on load; animate its contents. */
+  .hero-live .live-card > * {
+    animation: matt-reveal 640ms var(--ease-swift) both;
+    animation-delay: calc(60ms + var(--enter-index, 0) * 75ms);
+  }
+
   .live-dot {
     animation: matt-pulse 2s ease-in-out infinite;
   }

@@ -72,7 +72,7 @@ export default function Hero() {
       </div>
 
       <div
-        class="hero-enter w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
+        class="hero-live w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
         style={enterStyle(3)}
       >
         <LiveLog />

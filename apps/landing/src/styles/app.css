@@ -339,12 +339,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* Never fade a whole page container: its background would flash through
+     white on reload. Animate only content layers over their backgrounds. */
   header,
-  main {
+  .page-enter {
     animation: matt-page-enter 400ms var(--ease-swift) backwards;
   }
 
-  main {
+  .page-enter {
     animation-delay: 40ms;
   }
 

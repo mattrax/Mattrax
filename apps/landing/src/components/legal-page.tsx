@@ -25,7 +25,7 @@ export function LegalPage(props: LegalPageProps) {
       </a>
       <Nav />
       <main id="main" tabindex="-1" class="flex-1">
-        <div class="shell py-14 sm:py-20 lg:py-24">
+        <div class="shell page-enter py-14 sm:py-20 lg:py-24">
           <div class="mx-auto w-full max-w-[760px]">
             <header class="border-b border-hairline pb-8 sm:pb-10">
               <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-subtle uppercase">
