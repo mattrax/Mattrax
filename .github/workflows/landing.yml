@@ -111,7 +111,7 @@ jobs:
           set -euo pipefail
           status="$(curl --silent --output /dev/null --write-out '%{http_code}'             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/mattrax")"
           echo "mattrax script status: $status"
-          if [ "$status" = "404" ]; then
+          if [ "$status" != "200" ]; then
             dir="$(mktemp -d)"
             printf 'export default { fetch() { return new Response("", { status: 503 }); } };\n' > "$dir/worker.js"
             curl --fail-with-body --silent --show-error               --request PUT               --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN"               "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/mattrax"               --form 'metadata={"main_module":"worker.js","compatibility_date":"2026-12-19","compatibility_flags":["nodejs_compat"]};type=application/json'               --form "worker.js=@$dir/worker.js;type=application/javascript"
