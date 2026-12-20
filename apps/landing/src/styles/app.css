@@ -303,9 +303,11 @@
 
 @keyframes matt-watermark-rise {
   from {
+    opacity: 0;
     transform: translateY(100%);
   }
   to {
+    opacity: 1;
     transform: translateY(0);
   }
 }
@@ -362,10 +364,10 @@
   @supports ((animation-timeline: view()) and (animation-range: entry)) {
     .watermark-stage {
       view-timeline: --watermark block;
-      /* Start the watermark timeline 4rem later in the scroll so the rise
+      /* Start the watermark timeline 5rem later in the scroll so the rise
          finishes while the stage is fully in view instead of mostly below
          the fold. Keep in sync with WATERMARK_INSET in cta.tsx. */
-      view-timeline-inset: 0 4rem;
+      view-timeline-inset: 0 5rem;
     }
 
     .watermark-rise {
@@ -423,6 +425,7 @@
   /* Browsers without CSS scroll-driven animations get an IntersectionObserver
      driven progress value from cta.tsx. */
   .cta-section[data-watermark-fallback="true"] .watermark-rise {
+    opacity: var(--watermark-progress, 0);
     transform: translateY(calc((1 - var(--watermark-progress, 0)) * 100%));
   }
 

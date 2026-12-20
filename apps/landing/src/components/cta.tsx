@@ -3,8 +3,8 @@ import { GET_STARTED_URL } from "~/lib/links";
 import { PillButton } from "./button";
 
 const SCROLL_DRIVEN_SUPPORT = "(animation-timeline: view()) and (animation-range: entry)";
-// Matches `view-timeline-inset: 0 4rem` on .watermark-stage in app.css.
-const WATERMARK_INSET = 64;
+// Matches `view-timeline-inset: 0 5rem` on .watermark-stage in app.css.
+const WATERMARK_INSET = 80;
 
 export default function Cta() {
   let sectionEl: HTMLElement | undefined;
