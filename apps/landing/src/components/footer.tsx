@@ -9,15 +9,25 @@ import {
 import { GithubIcon } from "./icons";
 
 const linkClass =
-  "footer-link inline-flex min-h-10 sm:min-h-11 touch-manipulation items-center rounded-sm text-[14px] leading-none outline-none transition-colors duration-150 ease-out active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white sm:text-[13.5px]";
+  "footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm text-[15px] leading-none outline-none transition-colors duration-150 ease-out active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white md:text-[13.5px]";
+
+const mutedLinkClass = `${linkClass} text-[#a3a3a3] hover:text-white md:text-[#8a8a8a]`;
+
+// Column headings label the link groups on small screens, where the groups
+// stack into columns. On wider screens everything sits on one line and the
+// headings stay available to assistive technology only.
+const headingClass =
+  "mb-1 font-mono text-[11px] leading-none tracking-[1.5px] text-[#6b6b6b] uppercase md:sr-only";
+
+const listClass = "flex flex-col md:flex-row md:items-center md:gap-x-6";
 
 export default function Footer() {
   return (
     <footer class="border-t border-[#1f1f1f] bg-ink text-white" data-surface="dark">
-      <div class="shell flex flex-col-reverse gap-3 pt-3 pb-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8 sm:py-5">
-        <p class="border-t border-[#1f1f1f] pt-5 text-[12.5px] leading-[1.6] text-[#6b6b6b] sm:border-0 sm:pt-0 sm:text-[13px]">
+      <div class="shell flex flex-col-reverse gap-8 pt-9 pb-4 md:flex-row md:items-center md:justify-between md:gap-8 md:py-5">
+        <p class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[#1f1f1f] pt-4 text-[12.5px] leading-[1.6] text-[#6b6b6b] md:justify-start md:gap-x-0 md:border-0 md:pt-0 md:text-[13px]">
           <span class="whitespace-nowrap">© {new Date().getFullYear()} Mattrax</span>
-          <span aria-hidden="true" class="mx-1.5">
+          <span aria-hidden="true" class="mx-1.5 hidden md:inline">
             ·
           </span>
           <span class="whitespace-nowrap">
@@ -33,48 +43,58 @@ export default function Footer() {
           </span>
         </p>
 
-        <nav aria-label="Footer" class="w-full sm:w-auto">
-          <div class="flex flex-col sm:flex-row sm:items-center sm:gap-x-6">
-            <ul class="flex items-center gap-x-5 sm:gap-x-6">
-              <li>
-                <a
-                  href={GITHUB_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={`${linkClass} gap-[7px] text-white hover:text-[#d4d4d4]`}
-                >
-                  <GithubIcon class="size-[15px] shrink-0" />
-                  <span class="footer-link-label">GitHub</span>
-                </a>
-              </li>
-              <li>
-                <a
-                  href={DISCORD_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class={`${linkClass} text-[#8a8a8a] hover:text-white`}
-                >
-                  <span class="footer-link-label">Discord</span>
-                </a>
-              </li>
-            </ul>
-            <ul class="flex items-center gap-x-5 sm:gap-x-6">
-              <li>
-                <a href={SECURITY_URL} class={`${linkClass} text-[#8a8a8a] hover:text-white`}>
-                  <span class="footer-link-label">Security</span>
-                </a>
-              </li>
-              <li>
-                <a href={PRIVACY_URL} class={`${linkClass} text-[#8a8a8a] hover:text-white`}>
-                  <span class="footer-link-label">Privacy</span>
-                </a>
-              </li>
-              <li>
-                <a href={TERMS_URL} class={`${linkClass} text-[#8a8a8a] hover:text-white`}>
-                  <span class="footer-link-label">Terms</span>
-                </a>
-              </li>
-            </ul>
+        <nav aria-label="Footer" class="w-full md:w-auto">
+          <div class="grid grid-cols-2 gap-x-6 md:flex md:items-center md:gap-x-6">
+            <div>
+              <h2 id="footer-community" class={headingClass}>
+                Community
+              </h2>
+              <ul aria-labelledby="footer-community" class={listClass}>
+                <li>
+                  <a
+                    href={GITHUB_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class={`${linkClass} gap-[7px] text-white hover:text-[#d4d4d4]`}
+                  >
+                    <GithubIcon class="size-[15px] shrink-0" />
+                    <span class="footer-link-label">GitHub</span>
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={DISCORD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class={mutedLinkClass}
+                  >
+                    <span class="footer-link-label">Discord</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+            <div>
+              <h2 id="footer-legal" class={headingClass}>
+                Legal
+              </h2>
+              <ul aria-labelledby="footer-legal" class={listClass}>
+                <li>
+                  <a href={SECURITY_URL} class={mutedLinkClass}>
+                    <span class="footer-link-label">Security</span>
+                  </a>
+                </li>
+                <li>
+                  <a href={PRIVACY_URL} class={mutedLinkClass}>
+                    <span class="footer-link-label">Privacy</span>
+                  </a>
+                </li>
+                <li>
+                  <a href={TERMS_URL} class={mutedLinkClass}>
+                    <span class="footer-link-label">Terms</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
           </div>
         </nav>
       </div>
