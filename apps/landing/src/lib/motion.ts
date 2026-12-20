@@ -66,6 +66,54 @@ export function inView(
   return () => observer.disconnect();
 }
 
+/**
+ * Reveal every `.reveal` element when it scrolls into view. Elements above the
+ * fold animate immediately; offscreen elements stay hidden until they enter
+ * the viewport. Under reduced motion (or without IntersectionObserver) the
+ * elements keep their final, visible state. Returns a cleanup.
+ */
+export function revealOnScroll(): () => void {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    prefersReducedMotion() ||
+    typeof IntersectionObserver === "undefined"
+  ) {
+    return () => {};
+  }
+
+  const elements = Array.from(document.querySelectorAll<HTMLElement>(".reveal"));
+  if (elements.length === 0) return () => {};
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const element = entry.target as HTMLElement;
+        element.dataset.reveal = "visible";
+        observer.unobserve(element);
+      }
+    },
+    { threshold: 0.15, rootMargin: "0px 0px -8% 0px" },
+  );
+
+  for (const element of elements) {
+    element.dataset.reveal = "pending";
+    observer.observe(element);
+  }
+
+  const stopMotionPreference = onReducedMotionChange((reduced) => {
+    if (!reduced) return;
+    for (const element of elements) element.dataset.reveal = "visible";
+    observer.disconnect();
+  });
+
+  return () => {
+    stopMotionPreference();
+    observer.disconnect();
+  };
+}
+
 export interface SequenceStep {
   /** Milliseconds to wait after the previous step starts before running this one. */
   delay?: number;
@@ -239,7 +287,7 @@ export function createSequence(
           onScreen = visible;
           refresh();
         },
-        { threshold: 0 },
+        { threshold: 0.2, rootMargin: "0px 0px -5% 0px" },
       );
     }
 

@@ -76,7 +76,7 @@ export default function Cta() {
           Set up a tenant, commit your first policy and watch it reach your devices.
         </p>
         <div class="reveal">
-          <PillButton href={GET_STARTED_URL} variant="light" arrow>
+          <PillButton href={GET_STARTED_URL} variant="light" arrow disabled tooltip="Launching soon">
             Get Started
           </PillButton>
         </div>

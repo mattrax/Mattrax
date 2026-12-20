@@ -20,7 +20,7 @@ export default function Nav() {
             decoding="async"
           />
         </a>
-        <PillButton href={GET_STARTED_URL} size="sm" class="px-4">
+        <PillButton href={GET_STARTED_URL} size="sm" class="px-4" disabled tooltip="Launching soon">
           Get Started
         </PillButton>
       </nav>

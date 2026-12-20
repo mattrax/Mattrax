@@ -1,3 +1,4 @@
+import { onSettled } from "solid-js";
 import { Meta, Title } from "@solidjs/meta";
 import Bento from "~/components/bento/bento";
 import Cta from "~/components/cta";
@@ -5,6 +6,7 @@ import Footer from "~/components/footer";
 import Hero from "~/components/hero";
 import Nav from "~/components/nav";
 import PlatformStrip from "~/components/platform-strip";
+import { revealOnScroll } from "~/lib/motion";
 
 const SITE_URL = "https://landing.mattrax.app";
 const TITLE = "Mattrax — Your fleet, observable and in Git.";
@@ -14,6 +16,8 @@ const OG_IMAGE = `${SITE_URL}/og-image.jpg`;
 const OG_IMAGE_ALT = "Mattrax wordmark on a light tile.";
 
 export default function HomePage() {
+  onSettled(() => revealOnScroll());
+
   return (
     <>
       <Title>{TITLE}</Title>

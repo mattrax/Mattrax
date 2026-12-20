@@ -32,20 +32,7 @@ export default function Hero() {
       class="shell flex flex-col items-start gap-10 pb-16 pt-9 sm:gap-12 sm:pt-12 xl:flex-row xl:items-center xl:gap-14 xl:pb-[88px] xl:pt-[72px]"
     >
       <div class="flex w-full max-w-[600px] flex-col items-start gap-[26px] xl:w-[600px] xl:max-w-none xl:shrink-0">
-        <div
-          class="hero-enter inline-flex items-center gap-2 rounded-full px-3 py-1.5 outline outline-1 outline-offset-[-0.5px] outline-hairline"
-          style={enterStyle(0)}
-          data-anim="launch-pulse"
-        >
-          <span class="inline-flex size-[7px] shrink-0" aria-hidden="true">
-            <span class="hero-pulse block size-full rounded-full bg-ink" />
-          </span>
-          <span class="font-mono text-[12.5px] leading-none whitespace-nowrap text-muted">
-            Launching soon
-          </span>
-        </div>
-
-        <h1 id="hero-title" class="hero-title hero-enter" style={enterStyle(1)}>
+        <h1 id="hero-title" class="hero-title hero-enter" style={enterStyle(0)}>
           Your fleet,
           <br />
           observable
@@ -55,7 +42,7 @@ export default function Hero() {
 
         <p
           class="hero-enter max-w-[600px] text-[16px] leading-[25px] text-muted sm:text-[17px] sm:leading-[26px]"
-          style={enterStyle(2)}
+          style={enterStyle(1)}
         >
           Open-source device management for Windows, Apple and Android. Configuration lives in Git,
           every change is reviewed, and every device tells you exactly what state it's in.
@@ -63,9 +50,9 @@ export default function Hero() {
 
         <div
           class="hero-enter flex flex-wrap items-center gap-x-5 gap-y-2 pt-1.5"
-          style={enterStyle(3)}
+          style={enterStyle(2)}
         >
-          <PillButton href={GET_STARTED_URL} arrow>
+          <PillButton href={GET_STARTED_URL} arrow disabled tooltip="Launching soon">
             Get Started
           </PillButton>
           <a
@@ -87,7 +74,7 @@ export default function Hero() {
 
       <div
         class="hero-enter w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
-        style={enterStyle(4)}
+        style={enterStyle(3)}
       >
         <LiveLog />
       </div>

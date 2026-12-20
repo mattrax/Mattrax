@@ -77,7 +77,7 @@ export function createTilePlayer(duration: number): TilePlayer {
     };
 
     const replay = () => {
-      if (disposed || reduce) return;
+      if (disposed || reduce || !inViewport) return;
       const now = performance.now();
       if (now - lastReplay < 80) return;
       lastReplay = now;
@@ -145,7 +145,7 @@ export function createTilePlayer(duration: number): TilePlayer {
             run();
           }
         },
-        { threshold: 0.2 },
+        { threshold: 0.4, rootMargin: "0px 0px -10% 0px" },
       );
     } else {
       inViewport = true;

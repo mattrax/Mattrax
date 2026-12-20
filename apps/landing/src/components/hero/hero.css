@@ -23,7 +23,6 @@
     animation-delay: calc(60ms + var(--enter-index, 0) * 75ms);
   }
 
-  .hero-pulse,
   .live-dot {
     animation: matt-pulse 2s ease-in-out infinite;
   }

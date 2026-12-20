@@ -41,6 +41,8 @@
   }
 
   body {
+    display: flex;
+    flex-direction: column;
     min-height: 100svh;
     margin: 0;
     background-color: var(--color-page);
@@ -53,8 +55,11 @@
   }
 
   /* The footer owns the bottom safe area (including the home indicator in
-     standalone mode). The navigation owns its own top inset. */
+     standalone mode) and fills any extra viewport height so the dark closing
+     section always reaches the bottom of the page. The navigation owns its own
+     top inset. */
   footer {
+    flex: 1 0 auto;
     padding-bottom: var(--safe-bottom);
   }
 
@@ -188,6 +193,42 @@
       transform: scaleX(1);
     }
   }
+
+  /* Disabled pill CTA tooltip */
+  .pill-tooltip {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    z-index: 20;
+    padding: 6px 9px;
+    border-radius: 6px;
+    background-color: var(--color-ink);
+    color: #ffffff;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, -4px);
+    box-shadow: 0 4px 12px -4px rgb(10 10 10 / 0.35);
+    transition:
+      opacity 150ms ease-out,
+      transform 160ms var(--ease-swift);
+  }
+
+  .pill-tooltip-wrap[data-variant="light"] .pill-tooltip {
+    background-color: #ffffff;
+    color: var(--color-ink);
+  }
+
+  .pill-tooltip-wrap:hover .pill-tooltip,
+  .pill-tooltip-wrap:focus-within .pill-tooltip,
+  .pill-tooltip-wrap[data-tooltip-open="true"] .pill-tooltip {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 /* Shared keyframes. Component stylesheets reuse these rather than defining
@@ -288,19 +329,20 @@
     animation-delay: 40ms;
   }
 
+  /* Reveal elements start hidden only after the client marks them pending;
+     without JavaScript (or with reduced motion) they stay in their final,
+     visible state. JS triggers the animation once they scroll into view, so it
+     never finishes while offscreen on small screens. */
+  .reveal[data-reveal="pending"] {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  .reveal[data-reveal="visible"] {
+    animation: matt-reveal 640ms var(--ease-swift) both;
+  }
+
   @supports ((animation-timeline: view()) and (animation-range: entry)) {
-    /* Keep animation-timeline in a separate, more specific rule: CSS
-       minifiers otherwise fold it into the animation shorthand, which browsers
-       reject. */
-    .reveal {
-      animation: matt-reveal auto linear both;
-    }
-
-    :root .reveal {
-      animation-timeline: view(block);
-      animation-range: entry 0% entry 45%;
-    }
-
     .watermark-stage {
       view-timeline: --watermark block;
     }
@@ -377,7 +419,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .skip-link,
-  .footer-link-label::after {
+  .footer-link-label::after,
+  .pill-tooltip {
     transition: none;
   }
 }
