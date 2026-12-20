@@ -362,6 +362,10 @@
   @supports ((animation-timeline: view()) and (animation-range: entry)) {
     .watermark-stage {
       view-timeline: --watermark block;
+      /* Start the watermark timeline 4rem later in the scroll so the rise
+         finishes while the stage is fully in view instead of mostly below
+         the fold. Keep in sync with WATERMARK_INSET in cta.tsx. */
+      view-timeline-inset: 0 4rem;
     }
 
     .watermark-rise {

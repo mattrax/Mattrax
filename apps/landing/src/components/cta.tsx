@@ -3,6 +3,8 @@ import { GET_STARTED_URL } from "~/lib/links";
 import { PillButton } from "./button";
 
 const SCROLL_DRIVEN_SUPPORT = "(animation-timeline: view()) and (animation-range: entry)";
+// Matches `view-timeline-inset: 0 4rem` on .watermark-stage in app.css.
+const WATERMARK_INSET = 64;
 
 export default function Cta() {
   let sectionEl: HTMLElement | undefined;
@@ -22,11 +24,16 @@ export default function Cta() {
 
     section.dataset.watermarkFallback = "true";
 
-    const update = (top: number, viewportBottom: number) => {
+    const update = (top: number, timelineBottom: number) => {
       const distance = Math.max(stage.offsetHeight, 1);
-      const progress = Math.min(1, Math.max(0, (viewportBottom - top) / distance));
+      const progress = Math.min(1, Math.max(0, (timelineBottom - top) / distance));
       stage.style.setProperty("--watermark-progress", progress.toFixed(4));
     };
+
+    // Match the view timeline's bottom inset so the fallback is delayed by the
+    // same amount as the CSS scroll-driven version.
+    const insetMargin = `0px 0px -${WATERMARK_INSET}px 0px`;
+    const timelineBottom = () => window.innerHeight - WATERMARK_INSET;
 
     // The stage is at least 120px tall, so 2% thresholds give the fallback a
     // smooth ramp without a scroll listener.
@@ -34,16 +41,16 @@ export default function Cta() {
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const viewportBottom = entry.rootBounds?.bottom ?? window.innerHeight;
-          update(entry.boundingClientRect.top, viewportBottom);
+          const bottom = entry.rootBounds?.bottom ?? timelineBottom();
+          update(entry.boundingClientRect.top, bottom);
         }
       },
-      { threshold: thresholds },
+      { threshold: thresholds, rootMargin: insetMargin },
     );
     observer.observe(stage);
 
     const sync = () => {
-      update(stage.getBoundingClientRect().top, window.innerHeight);
+      update(stage.getBoundingClientRect().top, timelineBottom());
     };
     sync();
     window.addEventListener("resize", sync, { passive: true });
