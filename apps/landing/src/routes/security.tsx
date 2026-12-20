@@ -41,7 +41,7 @@ export default function SecurityPage() {
         <LegalList>
           <li>Mattrax open-source repositories and released binaries.</li>
           <li>The hosted Mattrax service and its APIs.</li>
-          <li>landing.mattrax.app and its public assets.</li>
+          <li>mattrax.app and its public assets.</li>
         </LegalList>
         <p>
           Reports about third-party services, social engineering, physical attacks, spam, or denial

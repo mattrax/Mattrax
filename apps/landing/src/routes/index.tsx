@@ -8,7 +8,7 @@ import Nav from "~/components/nav";
 import PlatformStrip from "~/components/platform-strip";
 import { revealOnScroll } from "~/lib/motion";
 
-const SITE_URL = "https://landing.mattrax.app";
+const SITE_URL = "https://mattrax.app";
 const TITLE = "Mattrax — Your fleet, observable and in Git.";
 const DESCRIPTION =
   "Open-source device management for Windows, Apple and Android. Configuration lives in Git, every change is reviewed, and every device tells you exactly what state it's in.";

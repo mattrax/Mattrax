@@ -114,12 +114,12 @@ jobs:
         run: |
           set -euo pipefail
           for url in \
-            "https://landing.mattrax.app/" \
-            "https://landing.mattrax.app/manifest.webmanifest" \
-            "https://landing.mattrax.app/privacy" \
-            "https://landing.mattrax.app/terms" \
-            "https://landing.mattrax.app/security" \
-            "https://landing.mattrax.app/.well-known/security.txt"; do
+            "https://mattrax.app/" \
+            "https://mattrax.app/manifest.webmanifest" \
+            "https://mattrax.app/privacy" \
+            "https://mattrax.app/terms" \
+            "https://mattrax.app/security" \
+            "https://mattrax.app/.well-known/security.txt"; do
             curl --fail --silent --show-error \
               --retry 5 --retry-all-errors --retry-delay 3 \
               --output /dev/null "$url"

@@ -7,7 +7,7 @@ export default defineConfig({
     entrypoint: "virtual:solid-ssr-handler",
     compatibilityDate: "2026-12-19",
     compatibilityFlags: ["nodejs_compat"],
-    domains: ["landing.mattrax.app"],
+    domains: ["mattrax.app"],
     workersDev: false,
     observability: { enabled: true },
   },
