@@ -76,21 +76,6 @@
   }
 }
 
-.bt-lede {
-  margin: 0;
-  max-width: 380px;
-  font-family: var(--bt-sans);
-  font-size: 15px;
-  line-height: 23px;
-  color: var(--bt-muted);
-}
-
-@media (min-width: 1024px) {
-  .bt-lede {
-    flex-shrink: 0;
-  }
-}
-
 /* Bento grid */
 .bt-row-1,
 .bt-row-2 {

@@ -14,9 +14,6 @@ export default function Bento() {
             Everything you need to
             <br class="bt-title-break" /> trust what's on your devices.
           </h2>
-          <p class="bt-lede">
-            Observability, review and rollback built into one tool, for every major OS.
-          </p>
         </div>
 
         <div class="bt-row-1">

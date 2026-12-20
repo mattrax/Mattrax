@@ -166,11 +166,16 @@
     width: 100%;
     max-width: 1328px;
     min-height: clamp(120px, 14.2vw, 205px);
+    overflow: clip;
+  }
+
+  .watermark-rise {
+    position: relative;
+    width: 100%;
   }
 
   .watermark {
     opacity: 0.12;
-    transform: translateY(0);
     pointer-events: none;
     user-select: none;
   }
@@ -182,6 +187,7 @@
   .footer-link-label {
     position: relative;
     display: inline-block;
+    line-height: 1;
   }
 
   .footer-link-label::after {
@@ -297,12 +303,14 @@
   }
 }
 
-@keyframes matt-watermark-fade {
+@keyframes matt-watermark-rise {
   from {
     opacity: 0;
+    transform: translateY(100%);
   }
   to {
-    opacity: 0.12;
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -358,11 +366,11 @@
       view-timeline: --watermark block;
     }
 
-    .watermark {
-      animation: matt-watermark-fade auto linear both;
+    .watermark-rise {
+      animation: matt-watermark-rise auto linear both;
     }
 
-    .watermark-stage > .watermark {
+    .watermark-stage .watermark-rise {
       animation-timeline: --watermark;
       animation-range: entry 0% entry 100%;
     }
@@ -386,7 +394,7 @@
       animation: matt-watermark-sheen-fade auto linear both;
     }
 
-    .watermark-stage > .watermark-sheen {
+    .watermark-stage .watermark-sheen {
       animation-timeline: --watermark;
       animation-range: entry 10% entry 100%;
     }
@@ -412,8 +420,9 @@
 
   /* Browsers without CSS scroll-driven animations get an IntersectionObserver
      driven progress value from cta.tsx. */
-  .cta-section[data-watermark-fallback="true"] .watermark {
-    opacity: calc(var(--watermark-progress, 0) * 0.12);
+  .cta-section[data-watermark-fallback="true"] .watermark-rise {
+    opacity: var(--watermark-progress, 0);
+    transform: translateY(calc((1 - var(--watermark-progress, 0)) * 100%));
   }
 
   @view-transition {

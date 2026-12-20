@@ -296,6 +296,7 @@
 
 /* Platform strip */
 .platform-item {
+  cursor: default;
   transition: background-color 150ms ease-out;
 }
 

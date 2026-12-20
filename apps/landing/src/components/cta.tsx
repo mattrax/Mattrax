@@ -89,19 +89,21 @@ export default function Cta() {
           }}
           class="watermark-stage"
         >
-          <img
-            src="/mattrax-white.png"
-            alt=""
-            width="922"
-            height="142"
-            class="watermark block h-auto w-full select-none"
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-          />
-          <span class="watermark-sheen">
-            <span class="watermark-sheen-beam" />
-          </span>
+          <div class="watermark-rise">
+            <img
+              src="/mattrax-white.png"
+              alt=""
+              width="922"
+              height="142"
+              class="watermark block h-auto w-full select-none"
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+            />
+            <span class="watermark-sheen">
+              <span class="watermark-sheen-beam" />
+            </span>
+          </div>
         </div>
       </div>
     </section>
