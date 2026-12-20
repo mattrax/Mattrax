@@ -26,7 +26,7 @@ pnpm --filter @mattrax/landing exec cf deploy --prebuilt             # deploy
 
 `pnpm --filter @mattrax/landing deploy` (`cf deploy`) builds and deploys in one step.
 
-The Worker (`mattrax-landing`) and its custom domain (`mattrax.app`) are
+The Worker (`mattrax`) and its custom domain (`mattrax.app`) are
 configured in `cloudflare.config.ts`. `vite build` writes the Build Output to
 `.cloudflare/output`. Static assets (logo, icons, manifest, OG image) are in `public/`.
 ## Links

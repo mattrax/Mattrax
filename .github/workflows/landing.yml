@@ -1,6 +1,6 @@
 name: Landing
 
-# Builds the landing page, deploys main to the mattrax-landing Worker, and
+# Builds the landing page, deploys main to the mattrax Worker, and
 # publishes a Cloudflare preview for pull requests (copied from the
 # oscartbeaumont/website workflow).
 
@@ -140,9 +140,9 @@ jobs:
           set -euo pipefail
           # The deployment that failed the probe is the newest one, so the
           # version before it is the one that was live beforehand.
-          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax-landing --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
+          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
           pnpm --filter @mattrax/landing exec cf workers deployments create \
-            --worker mattrax-landing \
+            --worker mattrax \
             --strategy percentage \
             --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
 
@@ -276,7 +276,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/workers/mattrax-landing/previews/pr-$PR_NUMBER"
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/workers/mattrax/previews/pr-$PR_NUMBER"
           status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api")"
 
@@ -284,7 +284,7 @@ jobs:
             200)
               pnpm --filter @mattrax/landing exec cf previews delete \
                 "pr-$PR_NUMBER" \
-                --worker mattrax-landing \
+                --worker mattrax \
                 --force
               ;;
             404)
