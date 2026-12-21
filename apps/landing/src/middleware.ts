@@ -1,9 +1,22 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
 import { handlePostHog, POSTHOG_PROXY_PREFIX } from "~/lib/posthog-proxy";
 
+const LEGACY_LEGAL_REDIRECTS: Record<string, string> = {
+  "/privacy": "/legal/privacy",
+  "/terms": "/legal/terms",
+  "/security": "/legal/security",
+};
+
 const middleware: StartMiddleware = async (event, next) => {
   const request = event.request;
   const url = new URL(request.url);
+  const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+  const legalRedirect = LEGACY_LEGAL_REDIRECTS[pathname];
+  if (legalRedirect) {
+    const target = new URL(legalRedirect, url);
+    target.search = url.search;
+    return Response.redirect(target, 301);
+  }
   if (
     url.pathname === POSTHOG_PROXY_PREFIX ||
     url.pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`)

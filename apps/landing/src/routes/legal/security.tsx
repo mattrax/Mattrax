@@ -10,6 +10,8 @@ export default function SecurityPage() {
       eyebrow="Trust"
       description="How to report a security vulnerability in Mattrax and how we handle coordinated disclosure."
       lastUpdated={LAST_UPDATED}
+      backHref="/legal"
+      backLabel="Back to legal"
     >
       <LegalSection title="Reporting a Vulnerability">
         <p>
@@ -72,8 +74,8 @@ export default function SecurityPage() {
       <LegalSection title="Legal">
         <p>
           For information about how we handle personal data, see our{" "}
-          <LegalLink href="/privacy">Privacy Policy</LegalLink>. For the terms governing use of the
-          service, see our <LegalLink href="/terms">Terms of Service</LegalLink>.
+          <LegalLink href="/legal/privacy">Privacy Policy</LegalLink>. For the terms governing use of the
+          service, see our <LegalLink href="/legal/terms">Terms of Service</LegalLink>.
         </p>
       </LegalSection>
     </LegalPage>

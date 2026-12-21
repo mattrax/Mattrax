@@ -9,6 +9,8 @@ export default function TermsPage() {
       title="Terms of Service"
       description="The terms governing access to and use of the Mattrax service."
       lastUpdated={LAST_UPDATED}
+      backHref="/legal"
+      backLabel="Back to legal"
     >
       <LegalSection title="Overview">
         <p>

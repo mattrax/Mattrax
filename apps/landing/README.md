@@ -65,14 +65,19 @@ Vite dev server proxies the same path.
 
 Every destination used on the landing page lives in `src/lib/links.ts`
 (`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`, `DOCS_URL`, `AUTHOR_URL`,
-plus the `SECURITY_URL`, `PRIVACY_URL` and `TERMS_URL` routes). Change
-`GET_STARTED_URL` there to update every "Get Started" button.
+plus the `LEGAL_URL` hub and its `SECURITY_URL`, `PRIVACY_URL` and
+`TERMS_URL` routes under `/legal/*`). Change `GET_STARTED_URL` there to
+update every "Get Started" button.
 
 ## Structure
 
 - `src/routes/index.tsx` — landing page shell, metadata and section order.
-- `src/routes/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and security
-  pages, sharing `src/components/legal-page.tsx`.
+- `src/routes/legal/index.tsx` — legal hub listing the policies.
+- `src/routes/legal/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and
+  security pages under `/legal/*`, sharing `src/components/legal-page.tsx`.
+- `public/_redirects` — redirects legacy `/privacy`, `/terms` and `/security`
+  URLs to `/legal/*` at the edge; `src/middleware.ts` mirrors them for local
+  dev and handles the PostHog reverse proxy.
 - `src/components/` — nav, hero + live console, platform strip, bento tiles, CTA
   and footer.
 - `src/styles/app.css` — Tailwind theme tokens, shared keyframes and the

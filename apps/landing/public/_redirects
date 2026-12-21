@@ -1,0 +1,7 @@
+# Legacy policy URLs moved under /legal/.
+/privacy /legal/privacy 301
+/privacy/ /legal/privacy 301
+/terms /legal/terms 301
+/terms/ /legal/terms 301
+/security /legal/security 301
+/security/ /legal/security 301

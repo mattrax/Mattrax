@@ -9,6 +9,8 @@ export default function PrivacyPage() {
       title="Privacy Policy"
       description="How Mattrax collects, uses and protects information when you use our service."
       lastUpdated={LAST_UPDATED}
+      backHref="/legal"
+      backLabel="Back to legal"
     >
       <LegalSection title="Overview">
         <p>
@@ -57,7 +59,7 @@ export default function PrivacyPage() {
       <LegalSection title="Security">
         <p>
           We take reasonable measures to protect your information, but no method of transmission or
-          storage is completely secure. See our <LegalLink href="/security">Security Policy</LegalLink>{" "}
+          storage is completely secure. See our <LegalLink href="/legal/security">Security Policy</LegalLink>{" "}
           for how to report a vulnerability.
         </p>
       </LegalSection>
