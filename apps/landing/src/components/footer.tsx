@@ -17,7 +17,7 @@ const discordLinkClass = `${linkClass} gap-[7px] text-[#a3a3a3] hover:text-[#586
 export default function Footer() {
   return (
     <footer class="border-t border-[#1f1f1f] bg-ink text-white" data-surface="dark">
-      <div class="shell flex flex-col-reverse items-center gap-3 py-5 text-center md:flex-row md:items-center md:justify-between md:gap-8 md:py-4 md:text-left">
+      <div class="shell flex flex-col-reverse items-center gap-3 pt-5 pb-2 text-center md:flex-row md:items-center md:justify-between md:gap-8 md:py-4 md:text-left">
         <p class="text-[12.5px] leading-[1.6] text-[#8a8a8a]">
           <span class="whitespace-nowrap">© {new Date().getFullYear()} Mattrax</span>
           <span aria-hidden="true" class="mx-1.5">
