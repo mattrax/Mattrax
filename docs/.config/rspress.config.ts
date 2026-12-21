@@ -102,6 +102,12 @@ export default defineConfig({
             { text: "Android DM bridge contract", link: "/android-dm-bridge" },
           ],
         },
+        {
+          text: "Operations",
+          collapsible: true,
+          collapsed: false,
+          items: [{ text: "Self-hosting", link: "/self-hosting" }],
+        },
       ],
     },
   },

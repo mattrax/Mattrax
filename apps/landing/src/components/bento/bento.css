@@ -643,154 +643,106 @@
 }
 
 /* Self-hosted tile */
-.bt-command-wrap {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-}
-
-.bt-command-box {
-  position: relative;
+.bt-self-host-link {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 12px;
   width: 100%;
-  min-height: 48px;
-  padding: 2px 5px 2px 14px;
-  overflow: clip;
+  min-width: 0;
+  margin-top: auto;
+  padding: 12px 14px;
   border-radius: 10px;
   background-color: #ffffff;
   outline: 1px solid var(--bt-hairline);
   outline-offset: -0.5px;
-}
-
-.bt-command-code {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  white-space: nowrap;
-  font-family: var(--bt-mono);
-  font-size: 13px;
-  line-height: 1.2;
   color: var(--bt-ink);
-  scrollbar-width: none;
-}
-
-.bt-command-code::-webkit-scrollbar {
-  display: none;
-}
-
-.bt-prompt {
-  user-select: none;
-}
-
-.bt-copy-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background-color: transparent;
-  color: var(--bt-muted);
-  font: inherit;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
+  text-decoration: none;
   transition:
-    color 140ms ease-out,
-    background-color 140ms ease-out,
-    scale 110ms ease-out;
+    outline-color 150ms ease-out,
+    background-color 140ms ease-out;
 }
 
 @media (hover: hover) {
-  .bt-copy-button:hover {
-    color: var(--bt-ink);
-    background-color: rgb(10 10 10 / 0.05);
+  .bt-self-host-link:hover {
+    outline-color: #cfcfcf;
+    background-color: #fcfcfc;
   }
 }
 
-.bt-copy-button:focus-visible {
+.bt-self-host-link:focus-visible {
   outline: 2px solid var(--bt-ink);
-  outline-offset: -2px;
+  outline-offset: 2px;
+}
+
+.bt-docker-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  background-color: var(--bt-tile);
   color: var(--bt-ink);
 }
 
-.bt-copy-button[data-copied],
-.bt-copy-button[data-failed] {
-  color: var(--bt-ink);
+.bt-docker-icon {
+  width: 20px;
+  height: 20px;
 }
 
-.bt-copy-button .bt-icon {
-  width: 14px;
-  height: 14px;
+.bt-docker-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
-.bt-copy-button[data-copied] .bt-icon,
-.bt-copy-button[data-failed] .bt-icon {
-  animation: bt-fade-in 150ms ease-out both;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .bt-copy-button:active {
-    scale: 0.94;
-  }
-
-  .bt-copy-button[data-copied] .bt-icon,
-  .bt-copy-button[data-failed] .bt-icon {
-    animation: bt-pop 200ms var(--bt-ease) both;
-  }
-}
-
-.bt-copy-tip {
-  position: absolute;
-  right: 6px;
-  bottom: calc(100% + 6px);
-  z-index: 2;
-  margin: 0;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background-color: var(--bt-ink);
-  color: #ffffff;
+.bt-docker-label {
   font-family: var(--bt-mono);
   font-size: 11px;
   line-height: 1;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--bt-muted);
+}
+
+.bt-docker-image {
+  overflow: hidden;
+  font-family: var(--bt-mono);
+  font-size: 12.5px;
+  line-height: 1.2;
+  color: var(--bt-ink);
+  text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 150ms ease-out;
 }
 
-.bt-copy-tip[data-visible="true"] {
-  opacity: 1;
+.bt-docker-arrow {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--bt-muted);
+  transition:
+    color 140ms ease-out,
+    transform 160ms var(--bt-ease);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .bt-copy-tip {
-    transform: translateY(4px);
-    transition:
-      opacity 150ms ease-out,
-      transform 160ms var(--bt-ease);
-  }
-
-  .bt-copy-tip[data-visible="true"] {
-    transform: translateY(0);
+@media (hover: hover) and (pointer: fine) {
+  .bt-self-host-link:hover .bt-docker-arrow {
+    color: var(--bt-ink);
+    transform: translateX(2px);
   }
 }
 
-.bt-command-sweep {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(100deg, transparent 25%, rgb(10 10 10 / 0.07) 50%, transparent 75%);
-  transform: translateX(-100%);
-  opacity: 0;
+@media (prefers-reduced-motion: reduce) {
+  .bt-docker-arrow {
+    transition: color 140ms ease-out;
+  }
+
+  .bt-self-host-link:hover .bt-docker-arrow {
+    transform: none;
+  }
 }
 
 /* Tile-only keyframes; shared motion lives in styles/app.css. */
@@ -813,25 +765,5 @@
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-@keyframes bt-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes bt-pop {
-  from {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
   }
 }

@@ -1,0 +1,71 @@
+# Self-hosting
+
+Mattrax ships as a single container image published to
+[GitHub Container Registry](https://github.com/mattrax/Mattrax/pkgs/container/mattrax):
+
+```bash
+docker pull ghcr.io/mattrax/mattrax:latest
+```
+
+The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
+runs without a database or object store. Point it at MySQL and S3 when you need
+shared or durable storage for a larger deployment.
+
+## Run the container
+
+```bash
+docker run -d --name mattrax \
+  -p 9005:9005 \
+  -v mattrax-data:/opt/mattrax \
+  -e MATTRAX_SECRET_KEY="$(openssl rand -base64 32)" \
+  -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
+  ghcr.io/mattrax/mattrax:latest
+```
+
+Set `MATTRAX_PUBLIC_URL` to the public HTTPS origin that devices and browsers
+use. Enrollment links and passkeys are tied to this origin. Put an HTTPS reverse
+proxy in front of the container and forward to port `9005`.
+
+The image includes a health check against `GET /api/v1/health`. If you manage
+Android devices, also publish the mTLS management listeners
+(`MATTRAX_MDM_LISTEN`, default `0.0.0.0:9443`) and renewal listener
+(`MATTRAX_MDM_RENEWAL_LISTEN`, default `0.0.0.0:9444`). See
+[Android device management](./android-dm.md).
+
+## Image tags
+
+| Tag | Tracks |
+| --- | --- |
+| `latest` | The newest stable release. |
+| `<version>` / `<major>.<minor>` | An immutable release tag. |
+| `main` | The latest build from `main`. |
+| `sha-<short>` | A specific commit build. |
+
+Images are built for `linux/amd64` and `linux/arm64`. The release workflow is
+the only publisher.
+
+## Configuration
+
+| Setting | Environment variable | Default |
+| --- | --- | --- |
+| Data directory | `MATTRAX_DATA_DIR` | `/opt/mattrax` |
+| Database | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
+| File storage | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
+| Listen address | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
+| Public origin | `MATTRAX_PUBLIC_URL` | — |
+| Encryption key | `MATTRAX_SECRET_KEY` | Required in release builds |
+| APNs signing service | `MATTRAX_SERVICES_URL` | `https://services.mattrax.app` |
+
+`MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
+`openssl rand -base64 32`. Keep it stable: it encrypts secrets and PKI keys at
+rest.
+
+Database URLs use `sqlite://<path>` or
+`mysql://<user>:<password>@<host>:<port>/<database>`. Storage URLs use
+`fs://<path>` (or `file://<path>`), `s3://<bucket>`, or an
+`http(s)://<endpoint>/<bucket>` S3-compatible endpoint. S3 credentials come from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`;
+`AWS_ENDPOINT_URL` overrides the endpoint and `AWS_REGION` sets the region.
+
+Back up the data directory, or the configured database and storage backend. The
+server creates missing database tables on startup.
