@@ -11,6 +11,7 @@ import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { BadRequest, Forbidden, ServiceUnavailable, TooManyRequests, Unauthorized } from "./api";
 import { BurstLimit, Mailer, ServicesConfig } from "./platform";
 import { AccountStore } from "./store";
+import { renderEmail } from "./email-layout";
 import { randomToken, sha256Hex } from "./vendor";
 
 const MINUTE = 60;
@@ -154,13 +155,15 @@ export const startEmailLogin = Effect.fn("accounts.startEmailLogin")(function* (
   const sent = yield* mailer
     .send({
       to: email,
-      subject: "Your Mattrax sign-in code",
-      text: [
-        `Your Mattrax sign-in code is ${code}`,
-        "",
-        "It expires in 10 minutes. If you did not ask for it, you can ignore this email.",
-        "",
-      ].join("\n"),
+      ...renderEmail({
+        subject: "Your Mattrax Services sign-in code",
+        preview: "Enter this code on mattrax.app to sign in.",
+        heading: "Sign in to Mattrax Services",
+        intro: ["Enter this code on mattrax.app to sign in. It expires in 10 minutes."],
+        code,
+        body: ["If you did not try to sign in, you can ignore this email. Nobody can sign in without the code."],
+        footer: ["Mattrax Services links self-hosted Mattrax servers and handles their billing."],
+      }),
     })
     .pipe(
       Effect.as(true),

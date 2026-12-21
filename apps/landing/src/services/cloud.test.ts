@@ -453,7 +453,7 @@ describe("cloud_device_limit template", () => {
     const rendered = renderTemplate(
       "cloud_device_limit",
       { active_devices: 7 },
-      { tenantName: "Acme", serverOrigin: "https://mdm.acme.test" },
+      { tenantName: "Acme", serverOrigin: "https://mdm.acme.test", hosted: true },
     );
     expect(rendered).not.toBeNull();
     expect(rendered!.subject).not.toContain("Acme");
@@ -464,7 +464,7 @@ describe("cloud_device_limit template", () => {
     expect(rendered!.text).toContain("$3 per month");
     for (const params of [{ active_devices: 0 }, { active_devices: -1 }, { active_devices: "7" }, {}]) {
       expect(
-        renderTemplate("cloud_device_limit", params, { tenantName: "Acme", serverOrigin: "https://mdm.acme.test" }),
+        renderTemplate("cloud_device_limit", params, { tenantName: "Acme", serverOrigin: "https://mdm.acme.test", hosted: true }),
       ).toBeNull();
     }
   });
@@ -478,6 +478,8 @@ describe("cloud_device_limit template", () => {
     });
     expect(response.status).toBe(200);
     expect(api.mails.at(-1)!.to).toBe("admin@acme.test");
+    expect(api.mails.at(-1)!.from).toEqual({ name: "Mattrax", address: "hello@mattrax.app" });
     expect(api.mails.at(-1)!.text).toContain("7 active devices");
+    expect(api.mails.at(-1)!.text).not.toContain("self-hosted");
   });
 });

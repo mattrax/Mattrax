@@ -9,7 +9,7 @@ long-lived secret.
 `template.yaml` defines:
 
 - the Cloudflare OIDC provider (`https://oidc.cloudflare.com/accounts/<account>/federated`);
-- the `mattrax-services-vendor` IAM role, trusting only `worker:<WorkerId>` from that issuer, allowed to sign with and read the key, send email through SES as `hello@mattrax.app`, and read CloudTrail events for the key;
+- the `mattrax-services-vendor` IAM role, trusting only `worker:<WorkerId>` from that issuer, allowed to sign with and read the key, send email through SES as `hello@mattrax.app` and `services@mattrax.app`, and read CloudTrail events for the key;
 - the multi-Region `RSA_2048` `SIGN_VERIFY` KMS key and its alias `alias/mattrax-services-vendor`. CloudFormation never deletes it. Its key policy denies `kms:Sign` to everyone but the role, and denies deletion, replication, primary region changes and grants to everyone but the break-glass role;
 - the `mattrax-services-vendor-breakglass` role, trusted by the account root (so account administrators can assume it) and allowed to manage only this key, for emergencies;
 - no CloudTrail trail or S3 bucket. The Worker's daily cron polls CloudTrail's built-in 90-day event history with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the key, records suspicious events in the D1 audit log, and emails `hello@mattrax.app` through SES.
@@ -41,7 +41,8 @@ Do these in the AWS account that should hold the key, in `us-east-1`.
 3. **Verify the sender in SES** in `us-east-1`: create a domain identity for
    `mattrax.app` and add its DKIM DNS records, then request production access
    for SES if the account is in the sandbox. The Worker role's policy allows
-   `ses:SendEmail` from `hello@mattrax.app` on the `mattrax.app` identity.
+   `ses:SendEmail` from `hello@mattrax.app` and `services@mattrax.app` on
+   the `mattrax.app` identity.
 4. **Point the Worker at the stack.** Copy the stack outputs into
    `../cloudflare.config.ts`: `WorkerRoleArn` into the `AWS` binding's
    `roleArn`, and `VendorKeyArn` into `VENDOR_KEY_ARN`. Push to `main`.

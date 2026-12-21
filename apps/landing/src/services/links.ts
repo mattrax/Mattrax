@@ -37,6 +37,7 @@ import { sendWorkerEmail } from "./email";
 import { keyFingerprint } from "./signing";
 import { authenticateNewKey } from "./signed";
 import { AuditStore } from "./store";
+import { renderEmail } from "./email-layout";
 import { Stripe } from "./stripe";
 
 /** A pending link expires an hour after it is created, and again an hour after approval. */
@@ -279,17 +280,19 @@ const emailRekeyNotice = (link: TenantLink, newOrigin: string) =>
     const page = `${yield* publicUrl}${tenantPagePath(link.id)}`;
     yield* sendWorkerEmail("link_rekeyed", {
       to: owner.email,
-      subject: "A Mattrax tenant moved to another server",
-      text: [
-        `${link.tenantName} is now linked to Mattrax Services from a different server.`,
-        "",
-        `Old server: ${link.serverOrigin}`,
-        `New server: ${newOrigin}`,
-        "",
-        "If you did not do this, revoke the link at once:",
-        page,
-        "",
-      ].join("\n"),
+      ...renderEmail({
+        subject: "A Mattrax tenant moved to another server",
+        preview: `${link.tenantName} is now linked from a different server.`,
+        heading: "A tenant moved to another server",
+        intro: [
+          `${link.tenantName} is now linked to Mattrax Services from a different server.`,
+          `Old server: ${link.serverOrigin}`,
+          `New server: ${newOrigin}`,
+        ],
+        action: { label: "Review the link", url: page },
+        body: ["If you did not do this, revoke the link at once from its page."],
+        footer: ["You get this email because the tenant is linked to your Mattrax Services account."],
+      }),
     }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the re-key notice failed", error.cause)));
   });
 

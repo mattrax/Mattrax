@@ -168,7 +168,7 @@ export interface SendEmailInput {
 
 const invalidTemplateParams = (message: string) => new BadRequest({ code: "invalid_template_params", message });
 
-/** `POST /tenants/me/email`: one templated email to one recipient, sent from Mattrax. */
+/** `POST /tenants/me/email`: one templated email to one recipient, sent through Mattrax. */
 export const sendEmail = Effect.fn("tenant.sendEmail")(function* (input: SendEmailInput) {
   const authenticated = yield* authenticateLink;
   const mailer = yield* Mailer;
@@ -179,7 +179,11 @@ export const sendEmail = Effect.fn("tenant.sendEmail")(function* (input: SendEma
   const link = loginCode ? authenticated.link : yield* requireBilling(authenticated.link);
   const to = normaliseEmail(input.to);
   if (!to) return yield* invalidRequest("to must be one email address.");
-  const mail = renderTemplate(templateId, input.params, { tenantName: link.tenantName, serverOrigin: link.serverOrigin });
+  const mail = renderTemplate(templateId, input.params, {
+    tenantName: link.tenantName,
+    serverOrigin: link.serverOrigin,
+    hosted: link.kind === "hosted",
+  });
   if (!mail) return yield* invalidTemplateParams(`The params do not match the ${templateId} template.`);
 
   return yield* idempotent({
@@ -190,7 +194,7 @@ export const sendEmail = Effect.fn("tenant.sendEmail")(function* (input: SendEma
     metadata: { template: templateId },
     caps: emailCaps(loginCode, link),
     run: (eventId) =>
-      mailer.send({ to, subject: mail.subject, text: mail.text }).pipe(
+      mailer.send({ to, ...mail }).pipe(
         Effect.map((messageId) => ({ result: { message_id: messageId ?? eventId }, outcome: messageId ?? eventId })),
         Effect.catchTag("MailError", (error) =>
           Effect.gen(function* () {

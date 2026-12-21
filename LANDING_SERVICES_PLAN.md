@@ -78,7 +78,7 @@ The Apple MDM vendor private key is generated inside KMS as a non-exportable `RS
 The key is a **multi-Region primary key** (`MultiRegion: true`, so its ID starts with `mrk-`). KMS only allows this to be set when a key is created, so we set it now. Today there is one copy, in `us-east-1`. Later we can add `AWS::KMS::ReplicaKey` copies in other regions. Each copy has the same key material, so a signature from any region verifies against the same vendor certificate, and the Worker can sign in the region nearest to it. The IAM role is global, and its policy can then list the replica ARNs.
 
 - The Worker uses a Cloudflare `federatedCredential` binding (`provider: "aws"`). Cloudflare exchanges the Worker's OIDC token for a 15-minute STS session and signs the request with SigV4 outside the Worker. The Worker never holds an AWS key, a JWT or temporary credentials.
-- The IAM role trusts `oidc.cloudflare.com/accounts/<account>/federated` with `sub = worker:<worker id>` and `sts:RoleAuthorizedByIdp = true`. Its permissions are `kms:Sign` and `kms:GetPublicKey` on the vendor key ARN, `ses:SendEmail` from `hello@mattrax.app` on the `mattrax.app` identity, and `cloudtrail:LookupEvents`. `GetPublicKey` is used only when building a CSR.
+- The IAM role trusts `oidc.cloudflare.com/accounts/<account>/federated` with `sub = worker:<worker id>` and `sts:RoleAuthorizedByIdp = true`. Its permissions are `kms:Sign` and `kms:GetPublicKey` on the vendor key ARN, `ses:SendEmail` from `hello@mattrax.app` and `services@mattrax.app` on the `mattrax.app` identity, and `cloudtrail:LookupEvents`. `GetPublicKey` is used only when building a CSR.
 - The Worker signs the SHA-256 digest of the tenant CSR with `RSASSA_PKCS1_V1_5_SHA_256` and `MessageType: DIGEST`. The signature is deterministic, so signing the same CSR twice gives the same plist.
 - The key ARN is a `text` binding. The vendor certificate is public and lives in D1 (see renewal below).
 - **Monitoring.** CloudTrail records every `kms:Sign` call, which gives an independent audit of vendor signing. The Worker's daily cron polls CloudTrail with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and for any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the vendor key, and emails `hello@mattrax.app` through SES. This replaces CloudWatch alarms and SNS. CloudTrail's default 90-day event history records the KMS events; no trail or S3 bucket is needed.
@@ -531,7 +531,9 @@ Services account login codes, re-key notices, vendor renewal reminders and quota
 
 `admin_invite` and `security_notice` come later. A breaking change to a template's params needs a new template ID.
 
-Tenant emails are sent from `hello@mattrax.app` with the display name "Mattrax" and no reply-to, so no tenant needs DNS setup. The tenant name appears only in the body, never in the sender name or subject. A tenant can choose its own name, and putting it in the sender would let someone send "PayPal Security" email from our domain.
+Self-hosted tenant emails are sent from `services@mattrax.app` with the display name "Self-hosted Mattrax" and no reply-to, so no tenant needs DNS setup. Their subjects say they come from a self-hosted Mattrax server, and the body opens with a notice naming the server and saying Mattrax does not run it, with an address for reporting abuse. Keeping them apart from `hello@mattrax.app` means they are never mistaken for Mattrax's own mail and cannot harm its reputation. Mattrax Cloud tenants send from `hello@mattrax.app` as "Mattrax", like the Worker's own email.
+
+The tenant name appears only in the body, never in the sender name or subject. A tenant can choose its own name, and putting it in the sender would let someone send "PayPal Security" email from our domain. Every email has an HTML part and a plain text part from one layout in `src/services/email-layout.ts`; tenant-chosen text is escaped and never becomes a link.
 
 ## Worker configuration
 
@@ -548,7 +550,7 @@ Tenant emails are sent from `hello@mattrax.app` with the display name "Mattrax" 
 | `BURST_LIMIT` | rate limit binding | per-IP bursts on the three open endpoints |
 | daily | cron trigger | renewal, vendor key check, cleanup, subscription re-sync |
 
-Non-secret deployment constants (`EMAIL_FROM`, `OPERATOR_EMAIL`, `APPLE_TEAM_ID`, `AWS_REGION`, `VENDOR_ROLE_NAME`) live in `src/services/constants.ts`.
+Non-secret deployment constants (`MATTRAX_SENDER`, `SELF_HOSTED_SENDER`, `OPERATOR_EMAIL`, `APPLE_TEAM_ID`, `AWS_REGION`, `VENDOR_ROLE_NAME`) live in `src/services/constants.ts`.
 
 ## Work order
 

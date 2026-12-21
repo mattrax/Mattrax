@@ -3,8 +3,14 @@
 /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
 export const APPLE_TEAM_ID = "68994Z5PT3";
 
-/** Mattrax Services' sender address, with the display name "Mattrax". */
-export const EMAIL_FROM = "hello@mattrax.app";
+/** Mattrax's own mail: Services sign-in, operator alerts and Mattrax Cloud tenants. */
+export const MATTRAX_SENDER = { name: "Mattrax", address: "hello@mattrax.app" } as const;
+
+/**
+ * Mail that self-hosted servers send through Services. A separate address and
+ * name keep it from being mistaken for Mattrax's own mail, or harming its reputation.
+ */
+export const SELF_HOSTED_SENDER = { name: "Self-hosted Mattrax", address: "services@mattrax.app" } as const;
 
 /** Who receives vendor renewal reminders and vendor key alerts. */
 export const OPERATOR_EMAIL = "hello@mattrax.app";

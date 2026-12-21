@@ -172,6 +172,19 @@ describe("SES email", () => {
       Destination: { ToAddresses: ["person@example.com"] },
       Content: { Simple: { Subject: { Data: "Hello" }, Body: { Text: { Data: "Body" } } } },
     });
+    expect(requests[0].body.Content.Simple.Body.Html).toBeUndefined();
+
+    await sendEmail(aws, {
+      to: "person@example.com",
+      subject: "Hello",
+      text: "Body",
+      html: "<p>Body</p>",
+      from: { name: "Self-hosted Mattrax", address: "services@mattrax.app" },
+    });
+    expect(requests[1].body).toMatchObject({
+      FromEmailAddress: "Self-hosted Mattrax <services@mattrax.app>",
+      Content: { Simple: { Body: { Text: { Data: "Body" }, Html: { Data: "<p>Body</p>" } } } },
+    });
   });
 });
 
@@ -209,7 +222,7 @@ describe("KMS vendor key", () => {
 });
 
 const AUTH = "/services/api/v1/auth";
-const latestCode = () => /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
+const latestCode = () => /^(\d{8})$/m.exec(api.mails.at(-1)!.text)![1];
 
 async function startLogin(email: string, options: RequestOptions = {}) {
   return api.request("POST", `${AUTH}/email/start`, { email }, options);

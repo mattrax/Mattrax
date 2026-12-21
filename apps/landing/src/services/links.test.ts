@@ -100,7 +100,7 @@ async function createLink(key?: Key, options: SignOptions = {}) {
 
 async function signIn(email: string) {
   const start = await api.request("POST", `${V1}/auth/email/start`, { email });
-  const code = /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
+  const code = /^(\d{8})$/m.exec(api.mails.at(-1)!.text)![1];
   const response = await api.request("POST", `${V1}/auth/email/verify`, { login_id: start.body.login_id, code });
   expect(response.status).toBe(200);
   return { cookie: response.headers.get("set-cookie")!.split(";")[0], accountId: response.body.id as string };
@@ -565,15 +565,20 @@ describe("tenant email", () => {
     for (let i = 0; i < count; i++) insert.run(`ae_${crypto.randomUUID()}`, api.now(), linkId, event, recipient);
   };
 
-  it("renders the template with the tenant name only in the body", async () => {
+  it("renders the template with the tenant name only in the body, from the self-hosted sender", async () => {
     const link = await activeTenant();
     const response = await send(link, "login_code", "Admin@Acme.test", { code: "4821-7730" });
     expect(response.status).toBe(200);
     expect(response.body.message_id).toMatch(/^msg_/);
     const mail = api.mails.at(-1)!;
     expect(mail.to).toBe("admin@acme.test");
+    expect(mail.from).toEqual({ name: "Self-hosted Mattrax", address: "services@mattrax.app" });
     expect(mail.subject).not.toContain("Acme");
-    expect(mail.text).toContain("Your sign-in code for Acme is 4821-7730");
+    expect(mail.subject).toContain("self-hosted");
+    expect(mail.text).toMatch(/^FROM A SELF-HOSTED MATTRAX SERVER\n/);
+    expect(mail.text).toContain("sign in to Acme");
+    expect(mail.text).toContain("\n4821-7730\n");
+    expect(mail.html).toContain("4821-7730");
     expect(
       api.sql.prepare("SELECT event, recipient, metadata, outcome FROM audit_events WHERE tenant_link_id = ? AND event = 'login_code_sent'").get(link.linkId),
     ).toEqual({ event: "login_code_sent", recipient: "admin@acme.test", metadata: '{"template":"login_code"}', outcome: response.body.message_id });

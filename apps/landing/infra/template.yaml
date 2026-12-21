@@ -84,7 +84,9 @@ Resources:
             Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/mattrax.app"
             Condition:
               StringEquals:
-                ses:FromAddress: hello@mattrax.app
+                ses:FromAddress:
+                  - hello@mattrax.app
+                  - services@mattrax.app
 
   BreakGlassRole:
     Type: AWS::IAM::Role

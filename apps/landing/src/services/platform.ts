@@ -2,7 +2,7 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { appleTrustStore, base64ToBytes, bytesToBase64 } from './apple';
 import type { TrustStore } from './apple';
-import { AWS_REGION, EMAIL_FROM } from "./constants";
+import { AWS_REGION, MATTRAX_SENDER } from "./constants";
 import { sha256HexBytes } from "./signing";
 
 export interface ServicesConfigShape {
@@ -30,10 +30,18 @@ export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConf
 
 export class MailError extends Data.TaggedError("MailError")<{ readonly cause: unknown }> {}
 
+export interface Sender {
+  readonly name: string;
+  readonly address: string;
+}
+
 export interface Mail {
   readonly to: string;
   readonly subject: string;
   readonly text: string;
+  readonly html?: string;
+  /** Defaults to Mattrax's own sender. */
+  readonly from?: Sender;
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -63,12 +71,15 @@ interface SesResponse {
  */
 export async function sendEmail(aws: AwsCredentialBinding, mail: Mail): Promise<string | null> {
   const body = JSON.stringify({
-    FromEmailAddress: `Mattrax <${EMAIL_FROM}>`,
+    FromEmailAddress: `${(mail.from ?? MATTRAX_SENDER).name} <${(mail.from ?? MATTRAX_SENDER).address}>`,
     Destination: { ToAddresses: [mail.to] },
     Content: {
       Simple: {
         Subject: { Data: mail.subject, Charset: "utf8" },
-        Body: { Text: { Data: mail.text, Charset: "utf8" } },
+        Body: {
+          Text: { Data: mail.text, Charset: "utf8" },
+          ...(mail.html === undefined ? null : { Html: { Data: mail.html, Charset: "utf8" } }),
+        },
       },
     },
   });
