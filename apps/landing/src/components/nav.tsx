@@ -4,7 +4,7 @@ import { PillButton } from "./button";
 export default function Nav() {
   return (
     <header class="site-nav bg-page">
-      <nav aria-label="Primary" class="shell flex items-center justify-between gap-4">
+      <nav aria-label="Primary" class="shell flex items-center justify-between gap-2 sm:gap-4">
         <a
           href="/"
           aria-label="Mattrax home"
@@ -15,19 +15,26 @@ export default function Nav() {
             alt="Mattrax"
             width="922"
             height="142"
-            class="h-[18px] w-auto"
+            class="h-4 w-auto sm:h-[18px]"
             fetchpriority="high"
             decoding="async"
           />
         </a>
-        <div class="flex items-center gap-3">
+        <div class="flex shrink-0 items-center gap-2 sm:gap-3">
           <a
             href={DOCS_URL}
-            class="footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm px-2 text-[14px] font-medium text-ink outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+            target="_self"
+            class="footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm px-1.5 text-[14px] font-medium text-ink outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:px-2"
           >
             <span class="footer-link-label">Docs</span>
           </a>
-          <PillButton href={GET_STARTED_URL} size="sm" class="px-4" disabled tooltip="Launching soon">
+          <PillButton
+            href={GET_STARTED_URL}
+            size="sm"
+            class="max-sm:px-3"
+            disabled
+            tooltip="Launching soon"
+          >
             Get Started
           </PillButton>
         </div>

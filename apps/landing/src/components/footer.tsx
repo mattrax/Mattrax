@@ -52,7 +52,7 @@ export default function Footer() {
               </h2>
               <ul aria-labelledby="footer-resources" class={listClass}>
                 <li>
-                  <a href={DOCS_URL} class={mutedLinkClass}>
+                  <a href={DOCS_URL} target="_self" class={mutedLinkClass}>
                     <span class="footer-link-label">Docs</span>
                   </a>
                 </li>
