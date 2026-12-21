@@ -5,12 +5,20 @@
  * signed. The vendor signs the tenant's CSR DER with its private key
  * (PKCS#1 v1.5, SHA-256) and wraps the CSR, signature and vendor certificate
  * chain in a plist that the tenant uploads to Apple's Push Certificates Portal.
+ *
+ * The vendor certificate itself is issued by Apple for a CSR we build from the
+ * KMS key, and is checked here before it goes live.
  */
 import {
   bitString,
-  concat,
   DerError,
   encode,
+  encodeBitString,
+  encodeNull,
+  encodeOid,
+  encodeSequence,
+  encodeSet,
+  encodeUtf8,
   expectUniversal,
   oid,
   parseExact,
@@ -19,6 +27,15 @@ import {
   type Tlv,
   unsignedInteger,
 } from "./der";
+import {
+  bytesEqual,
+  type Certificate,
+  isCa,
+  issuedBy,
+  OID_COMMON_NAME,
+  parseCertificate,
+  spkiKeyBits,
+} from "./x509";
 
 export const MIN_RSA_BITS = 2048;
 export const MAX_CSR_DER_BYTES = 16 * 1024;
@@ -33,7 +50,10 @@ const CSR_SIGNATURE_HASHES: Record<string, string> = {
   "1.2.840.113549.1.1.13": "SHA-512",
 };
 
-export const APPLE_WWDR_CA_PEM = `-----BEGIN CERTIFICATE-----
+/** Apple Worldwide Developer Relations intermediates that may issue the vendor certificate. */
+const APPLE_WWDR_PEMS = [
+  // G3, G4 and G5 are RSA and chain to Apple Root CA.
+  `-----BEGIN CERTIFICATE-----
 MIIEUTCCAzmgAwIBAgIQfK9pCiW3Of57m0R6wXjF7jANBgkqhkiG9w0BAQsFADBi
 MQswCQYDVQQGEwJVUzETMBEGA1UEChMKQXBwbGUgSW5jLjEmMCQGA1UECxMdQXBw
 bGUgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkxFjAUBgNVBAMTDUFwcGxlIFJvb3Qg
@@ -58,9 +78,84 @@ XXIDMUacrptAGvr04NM++i+MZp+XxFRZ79JI9AeZSWBZGcfdlNHAwWx/eCHvDOs7
 bJmCS1JgOLU5gm3sUjFTvg+RTElJdI+mUcuER04ddSduvfnSXPN/wmwLCTbiZOTC
 NwMUGdXqapSqqdv+9poIZ4vvK7iqF0mDr8/LvOnP6pVxsLRFoszlh6oKw0E6eVza
 UDSdlTs=
------END CERTIFICATE-----`;
+-----END CERTIFICATE-----`,
+  `-----BEGIN CERTIFICATE-----
+MIIEVTCCAz2gAwIBAgIUE9x3lVJx5T3GMujM/+Uh88zFztIwDQYJKoZIhvcNAQEL
+BQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxlIEluYy4xJjAkBgNVBAsT
+HUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRYwFAYDVQQDEw1BcHBsZSBS
+b290IENBMB4XDTIwMTIxNjE5MzYwNFoXDTMwMTIxMDAwMDAwMFowdTFEMEIGA1UE
+Aww7QXBwbGUgV29ybGR3aWRlIERldmVsb3BlciBSZWxhdGlvbnMgQ2VydGlmaWNh
+dGlvbiBBdXRob3JpdHkxCzAJBgNVBAsMAkc0MRMwEQYDVQQKDApBcHBsZSBJbmMu
+MQswCQYDVQQGEwJVUzCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANAf
+eKp6JzKwRl/nF3bYoJ0OKY6tPTKlxGs3yeRBkWq3eXFdDDQEYHX3rkOPR8SGHgjo
+v9Y5Ui8eZ/xx8YJtPH4GUnadLLzVQ+mxtLxAOnhRXVGhJeG+bJGdayFZGEHVD41t
+QSo5SiHgkJ9OE0/QjJoyuNdqkh4laqQyziIZhQVg3AJK8lrrd3kCfcCXVGySjnYB
+5kaP5eYq+6KwrRitbTOFOCOL6oqW7Z+uZk+jDEAnbZXQYojZQykn/e2kv1MukBVl
+PNkuYmQzHWxq3Y4hqqRfFcYw7V/mjDaSlLfcOQIA+2SM1AyB8j/VNJeHdSbCb64D
+YyEMe9QbsWLFApy9/a8CAwEAAaOB7zCB7DASBgNVHRMBAf8ECDAGAQH/AgEAMB8G
+A1UdIwQYMBaAFCvQaUeUdgn+9GuNLkCm90dNfwheMEQGCCsGAQUFBwEBBDgwNjA0
+BggrBgEFBQcwAYYoaHR0cDovL29jc3AuYXBwbGUuY29tL29jc3AwMy1hcHBsZXJv
+b3RjYTAuBgNVHR8EJzAlMCOgIaAfhh1odHRwOi8vY3JsLmFwcGxlLmNvbS9yb290
+LmNybDAdBgNVHQ4EFgQUW9n6HeeaGgujmXYiUIY+kchbd6gwDgYDVR0PAQH/BAQD
+AgEGMBAGCiqGSIb3Y2QGAgEEAgUAMA0GCSqGSIb3DQEBCwUAA4IBAQA/Vj2e5bbD
+eeZFIGi9v3OLLBKeAuOugCKMBB7DUshwgKj7zqew1UJEggOCTwb8O0kU+9h0UoWv
+p50h5wESA5/NQFjQAde/MoMrU1goPO6cn1R2PWQnxn6NHThNLa6B5rmluJyJlPef
+x4elUWY0GzlxOSTjh2fvpbFoe4zuPfeutnvi0v/fYcZqdUmVIkSoBPyUuAsuORFJ
+EtHlgepZAE9bPFo22noicwkJac3AfOriJP6YRLj477JxPxpd1F1+M02cHSS+APCQ
+A1iZQT0xWmJArzmoUUOSqwSonMJNsUvSq3xKX+udO7xPiEAGE/+QF4oIRynoYpgp
+pU8RBWk6z/Kf
+-----END CERTIFICATE-----`,
+  `-----BEGIN CERTIFICATE-----
+MIIEVTCCAz2gAwIBAgIUO36ACu7TAqHm7NuX2cqsKJzxaZQwDQYJKoZIhvcNAQEL
+BQAwYjELMAkGA1UEBhMCVVMxEzARBgNVBAoTCkFwcGxlIEluYy4xJjAkBgNVBAsT
+HUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9yaXR5MRYwFAYDVQQDEw1BcHBsZSBS
+b290IENBMB4XDTIwMTIxNjE5Mzg1NloXDTMwMTIxMDAwMDAwMFowdTFEMEIGA1UE
+Aww7QXBwbGUgV29ybGR3aWRlIERldmVsb3BlciBSZWxhdGlvbnMgQ2VydGlmaWNh
+dGlvbiBBdXRob3JpdHkxCzAJBgNVBAsMAkc1MRMwEQYDVQQKDApBcHBsZSBJbmMu
+MQswCQYDVQQGEwJVUzCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAJ9d
+2h/7+rzQSyI8x9Ym+hf39J8ePmQRZprvXr6rNL2qLCFu1h6UIYUsdMEOEGGqPGNK
+fkrjyHXWz8KcCEh7arkpsclm/ciKFtGyBDyCuoBs4v8Kcuus/jtvSL6eixFNlX2y
+e5AvAhxO/Em+12+1T754xtress3J2WYRO1rpCUVziVDUTuJoBX7adZxLAa7a489t
+dE3eU9DVGjiCOtCd410pe7GB6iknC/tgfIYS+/BiTwbnTNEf2W2e7XPaeCENnXDZ
+RleQX2eEwXN3CqhiYraucIa7dSOJrXn25qTU/YMmMgo7JJJbIKGc0S+AGJvdPAvn
+tf3sgFcPF54/K4cnu/cCAwEAAaOB7zCB7DASBgNVHRMBAf8ECDAGAQH/AgEAMB8G
+A1UdIwQYMBaAFCvQaUeUdgn+9GuNLkCm90dNfwheMEQGCCsGAQUFBwEBBDgwNjA0
+BggrBgEFBQcwAYYoaHR0cDovL29jc3AuYXBwbGUuY29tL29jc3AwMy1hcHBsZXJv
+b3RjYTAuBgNVHR8EJzAlMCOgIaAfhh1odHRwOi8vY3JsLmFwcGxlLmNvbS9yb290
+LmNybDAdBgNVHQ4EFgQUGYuXjUpbYXhX9KVcNRKKOQjjsHUwDgYDVR0PAQH/BAQD
+AgEGMBAGCiqGSIb3Y2QGAgEEAgUAMA0GCSqGSIb3DQEBCwUAA4IBAQBaxDWi2eYK
+nlKiAIIid81yL5D5Iq8UJcyqCkJgksK9dR3rTMoV5X5rQBBe+1tFdA3wen2Ikc7e
+Y4tCidIY30GzWJ4GCIdI3UCvI9Xt6yxg5eukfxzpnIPWlF9MYjmKTq4TjX1DuNxe
+rL4YQPLmDyxdE5Pxe2WowmhI3v+0lpsM+zI2np4NlV84CouW0hJst4sLjtc+7G8B
+qs5NRWDbhHFmYuUZZTDNiv9FU/tu+4h3Q8NIY/n3UbNyXnniVs+8u4S5OFp4rhFI
+UrsNNYuU3sx0mmj1SWCUrPKosxWGkNDMMEOG0+VwAlG0gcCol9Tq6rCMCUDvOJOy
+zSID62dDZchF
+-----END CERTIFICATE-----`,
+  // G6 is ECDSA P-384 and chains to Apple Root CA - G3.
+  `-----BEGIN CERTIFICATE-----
+MIIDFjCCApygAwIBAgIUIsGhRwp0c2nvU4YSycafPTjzbNcwCgYIKoZIzj0EAwMw
+ZzEbMBkGA1UEAwwSQXBwbGUgUm9vdCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBD
+ZXJ0aWZpY2F0aW9uIEF1dGhvcml0eTETMBEGA1UECgwKQXBwbGUgSW5jLjELMAkG
+A1UEBhMCVVMwHhcNMjEwMzE3MjAzNzEwWhcNMzYwMzE5MDAwMDAwWjB1MUQwQgYD
+VQQDDDtBcHBsZSBXb3JsZHdpZGUgRGV2ZWxvcGVyIFJlbGF0aW9ucyBDZXJ0aWZp
+Y2F0aW9uIEF1dGhvcml0eTELMAkGA1UECwwCRzYxEzARBgNVBAoMCkFwcGxlIElu
+Yy4xCzAJBgNVBAYTAlVTMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEbsQKC94PrlWm
+ZXnXgtxzdVJL8T0SGYngDRGpngn3N6PT8JMEb7FDi4bBmPhCnZ3/sq6PF/cGcKXW
+sL5vOteRhyJ45x3ASP7cOB+aao90fcpxSv/EZFbniAbNgZGhIhpIo4H6MIH3MBIG
+A1UdEwEB/wQIMAYBAf8CAQAwHwYDVR0jBBgwFoAUu7DeoVgziJqkipnevr3rr9rL
+JKswRgYIKwYBBQUHAQEEOjA4MDYGCCsGAQUFBzABhipodHRwOi8vb2NzcC5hcHBs
+ZS5jb20vb2NzcDAzLWFwcGxlcm9vdGNhZzMwNwYDVR0fBDAwLjAsoCqgKIYmaHR0
+cDovL2NybC5hcHBsZS5jb20vYXBwbGVyb290Y2FnMy5jcmwwHQYDVR0OBBYEFD8v
+lCNR01DJmig97bB85c+lkGKZMA4GA1UdDwEB/wQEAwIBBjAQBgoqhkiG92NkBgIB
+BAIFADAKBggqhkjOPQQDAwNoADBlAjBAXhSq5IyKogMCPtw490BaB677CaEGJXuf
+QB/EqZGd6CSjiCtOnuMTbXVXmxxcxfkCMQDTSPxarZXvNrkxU3TkUMI33yzvFVVR
+T4wxWJC994OsdcZ4+RGNsYDyR5gmdr0nDGg=
+-----END CERTIFICATE-----`,
+];
 
-export const APPLE_ROOT_CA_PEM = `-----BEGIN CERTIFICATE-----
+const APPLE_ROOT_PEMS = [
+  // Apple Root CA
+  `-----BEGIN CERTIFICATE-----
 MIIEuzCCA6OgAwIBAgIBAjANBgkqhkiG9w0BAQUFADBiMQswCQYDVQQGEwJVUzET
 MBEGA1UEChMKQXBwbGUgSW5jLjEmMCQGA1UECxMdQXBwbGUgQ2VydGlmaWNhdGlv
 biBBdXRob3JpdHkxFjAUBgNVBAMTDUFwcGxlIFJvb3QgQ0EwHhcNMDYwNDI1MjE0
@@ -87,7 +182,24 @@ R6PVbyTi69G3cN8PReEnyvFteO3ntRcXqNx+IjXKJdXZD9Zr1KIkIxH3oayPc4Fg
 xhtbCS+SsvhESPBgOJ4V9T0mZyCKM2r3DYLP3uujL/lTaltkwGMzd/c6ByxW69oP
 IQ7aunMZT7XZNn/Bh1XZp5m5MkL72NVxnn6hUrcbvZNCJBIqxw8dtk2cXmPIS4AX
 UKqK1drk/NAJBzewdXUh
------END CERTIFICATE-----`;
+-----END CERTIFICATE-----`,
+  // Apple Root CA - G3
+  `-----BEGIN CERTIFICATE-----
+MIICQzCCAcmgAwIBAgIILcX8iNLFS5UwCgYIKoZIzj0EAwMwZzEbMBkGA1UEAwwS
+QXBwbGUgUm9vdCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBDZXJ0aWZpY2F0aW9u
+IEF1dGhvcml0eTETMBEGA1UECgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwHhcN
+MTQwNDMwMTgxOTA2WhcNMzkwNDMwMTgxOTA2WjBnMRswGQYDVQQDDBJBcHBsZSBS
+b290IENBIC0gRzMxJjAkBgNVBAsMHUFwcGxlIENlcnRpZmljYXRpb24gQXV0aG9y
+aXR5MRMwEQYDVQQKDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzB2MBAGByqGSM49
+AgEGBSuBBAAiA2IABJjpLz1AcqTtkyJygRMc3RCV8cWjTnHcFBbZDuWmBSp3ZHtf
+TjjTuxxEtX/1H7YyYl3J6YRbTzBPEVoA/VhYDKX1DyxNB0cTddqXl5dvMVztK517
+IDvYuVTZXpmkOlEKMaNCMEAwHQYDVR0OBBYEFLuw3qFYM4iapIqZ3r6966/ayySr
+MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMDA2gA
+MGUCMQCD6cHEFl4aXTQY2e3v9GwOAEZLuN+yRhHFD/3meoyhpmvOwgPUnPWTxnS4
+at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkLF1vLUagM
+6BgD56KyKA==
+-----END CERTIFICATE-----`,
+];
 
 export class InvalidCsr extends Error {}
 
@@ -169,84 +281,147 @@ export function decodePem(pem: string): PemBlock[] {
   return blocks;
 }
 
-function encodePem(label: string, der: Uint8Array<ArrayBuffer>): string {
+export function encodePem(label: string, der: Uint8Array<ArrayBuffer>): string {
   const lines = bytesToBase64(der).match(/.{1,64}/g) ?? [];
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----`;
 }
 
-/** The SubjectPublicKeyInfo of an X.509 certificate. */
-function certificateSpki(certDer: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const certificate = sequence(parseExact(certDer));
-  if (certificate.length !== 3) throw new DerError("invalid Certificate");
-  const tbs = sequence(certificate[0]!);
-  // TBSCertificate: [0] version (optional), serialNumber, signature, issuer,
-  // validity, subject, subjectPublicKeyInfo, ...
-  const offset = tbs[0]!.tagClass === 2 && tbs[0]!.tagNumber === 0 ? 1 : 0;
-  const spki = tbs[offset + 5];
-  if (!spki) throw new DerError("certificate has no public key");
+// --- Vendor CSR -------------------------------------------------------------
+
+const SHA256_WITH_RSA_OID = "1.2.840.113549.1.1.11";
+const ORGANIZATION_OID = "2.5.4.10";
+
+/** The SubjectPublicKeyInfo DER in a PKCS#10 CSR. */
+export function csrPublicKey(csrDer: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  const [info] = sequence(parseExact(csrDer));
+  const spki = sequence(info!)[2];
+  if (!spki) throw new DerError("CSR has no public key");
   return expectUniversal(spki, 16, true).raw;
 }
 
-const RSA_ALGORITHM_IDENTIFIER = new Uint8Array([
-  0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
-]);
-
-/** Wrap a PKCS#1 RSAPrivateKey in PKCS#8 so WebCrypto can import it. */
-function pkcs1ToPkcs8(pkcs1: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const version = encode(TAG_INTEGER, new Uint8Array([0]));
-  return encode(0x30, concat(version, RSA_ALGORITHM_IDENTIFIER, encode(0x04, pkcs1)));
+/** The CertificationRequestInfo for the vendor key. Apple ignores the subject and names the certificate itself. */
+export function vendorCsrInfo(spki: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  const attribute = (type: string, value: string) => encodeSet(encodeSequence(encodeOid(type), encodeUtf8(value)));
+  return encodeSequence(
+    encode(TAG_INTEGER, new Uint8Array([0])),
+    encodeSequence(attribute(ORGANIZATION_OID, "Mattrax"), attribute(OID_COMMON_NAME, "Mattrax MDM Vendor")),
+    spki,
+    // Empty attributes, which PKCS#10 requires to be present.
+    encode(0xa0, new Uint8Array()),
+  );
 }
+
+/** Wrap a CertificationRequestInfo and its SHA-256 RSA signature into a CSR. */
+export function assembleCsr(info: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  return encodeSequence(info, encodeSequence(encodeOid(SHA256_WITH_RSA_OID), encodeNull()), encodeBitString(signature));
+}
+
+// --- Vendor certificate ------------------------------------------------------
+
+export interface TrustStore {
+  readonly intermediates: readonly Certificate[];
+  readonly roots: readonly Certificate[];
+}
+
+const certificateFromPem = (pem: string) => parseCertificate(decodePem(pem)[0]!.der);
+
+/** The bundled Apple WWDR intermediates and roots. */
+export const appleTrustStore = (): TrustStore => ({
+  intermediates: APPLE_WWDR_PEMS.map(certificateFromPem),
+  roots: APPLE_ROOT_PEMS.map(certificateFromPem),
+});
+
+/** Apple names vendor certificates "MDM Vendor: <company>". */
+export const MDM_VENDOR_COMMON_NAME_PREFIX = "MDM Vendor:";
 
 /**
- * The Apple MDM vendor certificate and private key. Construct it with
- * {@link VendorIdentity.fromPem}, which checks that the two match.
+ * The Apple extension that marks an MDM vendor certificate. It is not
+ * documented and we have not seen a real certificate yet, so it is not
+ * checked. Confirm it against the first real certificate (the upload logs
+ * every Apple extension OID it sees) and set it here; the check then requires it.
  */
-export class VendorIdentity {
-  private constructor(
-    private readonly certificateDer: Uint8Array<ArrayBuffer>,
-    private readonly key: CryptoKey,
-  ) {}
+export const MDM_VENDOR_EXTENSION_OID: string | null = null;
 
-  static async fromPem(certificatePem: string, keyPem: string): Promise<VendorIdentity> {
-    const certificate = decodePem(certificatePem).find((block) => block.label === "CERTIFICATE");
-    if (!certificate) throw new Error("vendor certificate is not a PEM certificate");
-    const keyBlock = decodePem(keyPem).find(
-      (block) => block.label === "PRIVATE KEY" || block.label === "RSA PRIVATE KEY",
-    );
-    if (!keyBlock) throw new Error("vendor key is not a PEM RSA private key");
-    const pkcs8 = keyBlock.label === "RSA PRIVATE KEY" ? pkcs1ToPkcs8(keyBlock.der) : keyBlock.der;
+const APPLE_OID_PREFIX = "1.2.840.113635.";
 
-    const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-    const key = await crypto.subtle.importKey("pkcs8", pkcs8, algorithm, true, ["sign"]);
-    const publicKey = await crypto.subtle.importKey(
-      "spki",
-      certificateSpki(certificate.der),
-      algorithm,
-      true,
-      ["verify"],
-    );
-    const [privateJwk, publicJwk] = await Promise.all([
-      crypto.subtle.exportKey("jwk", key),
-      crypto.subtle.exportKey("jwk", publicKey),
-    ]);
-    if (privateJwk.n !== publicJwk.n || privateJwk.e !== publicJwk.e) {
-      throw new Error("vendor key does not match the vendor certificate");
-    }
-    return new VendorIdentity(certificate.der, key);
-  }
+export class InvalidVendorCertificate extends Error {}
 
-  /** The vendor certificate followed by Apple's WWDR intermediate and root. */
-  chainPem(): string {
-    return [encodePem("CERTIFICATE", this.certificateDer), APPLE_WWDR_CA_PEM, APPLE_ROOT_CA_PEM].join("\n");
-  }
-
-  /** Sign `csrDer` and build the plist uploaded to Apple's Push Certificates Portal. */
-  async signPushCsr(csrDer: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
-    const signature = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", this.key, csrDer));
-    return new TextEncoder().encode(pushCsrPlist(this.chainPem(), csrDer, signature));
-  }
+export interface VendorCertificateCheck {
+  /** The pending CSR the certificate must be for. */
+  readonly csrDer: Uint8Array<ArrayBuffer>;
+  /** Expiry of the live certificate, if there is one. */
+  readonly liveNotAfter: number | null;
+  readonly teamId: string;
+  readonly now: number;
+  readonly trust: TrustStore;
 }
 
+export interface AcceptedVendorCertificate {
+  readonly certificate: Certificate;
+  /** The vendor certificate, its intermediate and root, as the plist carries them. */
+  readonly chain: readonly Certificate[];
+  /** Apple extension OIDs on the certificate, logged until the vendor OID is confirmed. */
+  readonly appleExtensions: readonly string[];
+}
+
+/** The vendor certificate, the bundled intermediate that issued it and that intermediate's root. */
+export async function appleChain(certificate: Certificate, trust: TrustStore, now: number): Promise<Certificate[] | null> {
+  for (const intermediate of trust.intermediates) {
+    if (intermediate.notAfter <= now || !(await issuedBy(certificate, intermediate))) continue;
+    for (const root of trust.roots) {
+      if (await issuedBy(intermediate, root)) return [certificate, intermediate, root];
+    }
+  }
+  return null;
+}
+
+/** Check an uploaded vendor certificate before it goes live. Throws `InvalidVendorCertificate` with the reason. */
+export async function checkVendorCertificate(
+  der: Uint8Array<ArrayBuffer>,
+  check: VendorCertificateCheck,
+): Promise<AcceptedVendorCertificate> {
+  const fail = (message: string) => new InvalidVendorCertificate(message);
+  let certificate: Certificate;
+  try {
+    certificate = parseCertificate(der);
+  } catch {
+    throw fail("The file is not a DER or PEM X.509 certificate.");
+  }
+  if (isCa(certificate)) throw fail("The certificate is a CA certificate.");
+
+  const chain = await appleChain(certificate, check.trust, check.now);
+  if (!chain) throw fail("The certificate was not issued by an Apple Worldwide Developer Relations CA.");
+
+  const commonName = certificate.subject.find((attribute) => attribute.type === OID_COMMON_NAME)?.value ?? "";
+  if (!commonName.startsWith(MDM_VENDOR_COMMON_NAME_PREFIX)) {
+    throw fail(`The certificate is not an MDM vendor certificate (its name is "${commonName}").`);
+  }
+  const appleExtensions = certificate.extensions.map((item) => item.oid).filter((item) => item.startsWith(APPLE_OID_PREFIX));
+  if (MDM_VENDOR_EXTENSION_OID !== null && !appleExtensions.includes(MDM_VENDOR_EXTENSION_OID)) {
+    throw fail("The certificate is missing Apple's MDM vendor extension.");
+  }
+  // The CSR is public, so another Apple team could get a certificate for our key.
+  if (!certificate.subject.some((attribute) => attribute.value === check.teamId)) {
+    throw fail(`The certificate does not belong to Apple team ${check.teamId}.`);
+  }
+
+  const certificateKey = spkiKeyBits(certificate.spki);
+  const csrKey = spkiKeyBits(csrPublicKey(check.csrDer));
+  if (certificateKey.algorithm !== csrKey.algorithm || !bytesEqual(certificateKey.key, csrKey.key)) {
+    throw fail("The certificate is not for the pending CSR's key.");
+  }
+
+  if (certificate.notBefore > check.now) throw fail("The certificate is not valid yet.");
+  if (certificate.notAfter <= check.now) throw fail("The certificate has expired.");
+  if (check.liveNotAfter !== null && certificate.notAfter <= check.liveNotAfter) {
+    throw fail("The certificate expires no later than the live one.");
+  }
+  return { certificate, chain, appleExtensions };
+}
+
+/** The certificate chain PEM the push CSR plist carries. */
+export const chainPem = (chain: readonly Certificate[]) =>
+  chain.map((certificate) => encodePem("CERTIFICATE", certificate.der)).join("\n");
 function escapeXml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }

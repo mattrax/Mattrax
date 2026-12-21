@@ -1,0 +1,2 @@
+# Changes here control who can sign with the Apple MDM vendor key.
+/apps/landing/infra/ @oscartbeaumont

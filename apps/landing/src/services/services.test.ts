@@ -1,94 +1,210 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { Clock, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import { concat, encode } from "./der";
-import { validateServerOrigin } from "./apns";
-import { base64ToBytes, bytesToBase64 } from "./apple";
-import { Mailer, MailError, ServicesConfig, Turnstile, Vendor } from "./platform";
+import {
+  appleTrustStore,
+  assembleCsr,
+  base64ToBytes,
+  bytesToBase64,
+  csrPublicKey,
+  decodePem,
+  type TrustStore,
+  validateRsaCsr,
+  vendorCsrInfo,
+} from "./apple";
+import {
+  concat,
+  encode,
+  encodeBitString,
+  encodeNull,
+  encodeOid,
+  encodeSequence,
+  encodeSet,
+  encodeUtf8,
+} from "./der";
+import { BurstLimit, Mailer, type Mail, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { ServicesRoutes } from "./server";
-import { Database } from "./store";
+import { Database, VendorStore } from "./store";
+import { renewVendorCertificate, signPushCsr } from "./vendor";
+import { issuedBy, parseCertificate } from "./x509";
 
 /** Just enough of D1's API over node:sqlite to run the real migrations and queries. */
 function sqliteD1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(new URL("../../migrations/0001_services_apns.sql", import.meta.url), "utf8"));
-  const prepare = (sql: string) => {
-    const make = (args: unknown[]) => ({
-      bind: (...next: unknown[]) => make(next),
-      first: async () => (db.prepare(sql).get(...(args as never[])) as unknown) ?? null,
-      all: async () => ({ results: db.prepare(sql).all(...(args as never[])) }),
-      run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
-    });
-    return make([]);
+  const migrations = new URL("../../migrations/", import.meta.url);
+  for (const file of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) {
+    db.exec(readFileSync(new URL(file, migrations), "utf8"));
+  }
+  const statement = (sql: string, args: unknown[]) => ({
+    sql,
+    args,
+    bind: (...next: unknown[]) => statement(sql, next),
+    first: async () => (db.prepare(sql).get(...(args as never[])) as unknown) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...(args as never[])) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
+  });
+  const batch = async (statements: ReturnType<typeof statement>[]) => {
+    db.exec("BEGIN");
+    try {
+      const results = [];
+      for (const item of statements) results.push(await item.run());
+      db.exec("COMMIT");
+      return results;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   };
-  return { prepare } as unknown as D1Database;
+  return { prepare: (sql: string) => statement(sql, []), batch } as unknown as D1Database;
 }
 
-// --- Minimal X.509 and PKCS#10 builders for test keys ----------------------
+// --- Test keys and certificates ------------------------------------------------
 
-const seq = (...parts: Uint8Array<ArrayBuffer>[]) => encode(0x30, concat(...parts));
-const int = (value: number) => encode(0x02, new Uint8Array([value]));
-const sha256WithRsa = seq(
-  encode(0x06, new Uint8Array([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])),
-  encode(0x05, new Uint8Array()),
-);
-const bitString = (bytes: Uint8Array<ArrayBuffer>) => encode(0x03, concat(new Uint8Array([0]), bytes));
-const utcTime = (value: string) => encode(0x17, new TextEncoder().encode(value));
-const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", publicExponent: new Uint8Array([1, 0, 1]) };
+const DAY = 24 * 60 * 60;
+const TEAM_ID = "TEAM123456";
+const START = Date.UTC(2026, 11, 21) / 1000;
+const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 
-async function rsaKey(bits = 2048) {
-  const pair = (await crypto.subtle.generateKey({ ...rsa, modulusLength: bits }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
-  return { ...pair, spki };
+const rsaKey = async (bits = 2048) =>
+  (await crypto.subtle.generateKey({ ...rsa, modulusLength: bits, publicExponent: new Uint8Array([1, 0, 1]) }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+const p384Key = async () =>
+  (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"])) as CryptoKeyPair;
+const spkiOf = async (key: CryptoKey) => new Uint8Array(await crypto.subtle.exportKey("spki", key));
+
+const name = (...attributes: [string, string][]) =>
+  encodeSequence(...attributes.map(([type, value]) => encodeSet(encodeSequence(encodeOid(type), encodeUtf8(value)))));
+const CN = "2.5.4.3";
+const OU = "2.5.4.11";
+const O = "2.5.4.10";
+
+function utcTime(seconds: number) {
+  const iso = new Date(seconds * 1000).toISOString();
+  const text = `${iso.slice(2, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
+  return encode(0x17, new TextEncoder().encode(text));
 }
 
-async function signed(key: CryptoKey, tbs: Uint8Array<ArrayBuffer>) {
-  const signature = new Uint8Array(await crypto.subtle.sign(rsa.name, key, tbs));
-  return seq(tbs, sha256WithRsa, bitString(signature));
+/** ECDSA in WebCrypto is `r || s`; X.509 wants `SEQUENCE { r, s }`. */
+function ecdsaDer(raw: Uint8Array) {
+  const integer = (bytes: Uint8Array) => {
+    let start = 0;
+    while (start < bytes.length - 1 && bytes[start] === 0) start++;
+    const trimmed = bytes.subarray(start);
+    return encode(0x02, trimmed[0]! & 0x80 ? concat(new Uint8Array([0]), trimmed) : concat(trimmed));
+  };
+  const half = raw.length / 2;
+  return encodeSequence(integer(raw.subarray(0, half)), integer(raw.subarray(half)));
+}
+
+interface Issuer {
+  readonly key: CryptoKey;
+  readonly name: Uint8Array<ArrayBuffer>;
+}
+
+async function issue(options: {
+  issuer: Issuer;
+  subject: Uint8Array<ArrayBuffer>;
+  spki: Uint8Array<ArrayBuffer>;
+  notBefore: number;
+  notAfter: number;
+  ca?: boolean;
+}) {
+  const ecdsa = options.issuer.key.algorithm.name === "ECDSA";
+  const algorithm = ecdsa
+    ? encodeSequence(encodeOid("1.2.840.10045.4.3.3"))
+    : encodeSequence(encodeOid("1.2.840.113549.1.1.11"), encodeNull());
+  const basicConstraints = encodeSequence(
+    encodeOid("2.5.29.19"),
+    encode(0x04, options.ca ? encodeSequence(encode(0x01, new Uint8Array([0xff]))) : encodeSequence()),
+  );
+  const tbs = encodeSequence(
+    encode(0xa0, encode(0x02, new Uint8Array([2]))),
+    encode(0x02, crypto.getRandomValues(new Uint8Array(8)).map((byte, i) => (i === 0 ? byte & 0x7f : byte))),
+    algorithm,
+    options.issuer.name,
+    encodeSequence(utcTime(options.notBefore), utcTime(options.notAfter)),
+    options.subject,
+    options.spki,
+    encode(0xa3, encodeSequence(basicConstraints)),
+  );
+  const raw = new Uint8Array(
+    await crypto.subtle.sign(ecdsa ? { name: "ECDSA", hash: "SHA-384" } : rsa.name, options.issuer.key, tbs),
+  );
+  return encodeSequence(tbs, algorithm, encodeBitString(ecdsa ? ecdsaDer(raw) : raw));
+}
+
+// An RSA root and an ECDSA P-384 intermediate, like Apple Root CA and WWDR G6's mix.
+const vendorKey = await rsaKey();
+const rootKey = await rsaKey();
+const root: Issuer = { key: rootKey.privateKey, name: name([CN, "Test Root CA"]) };
+const intermediateKey = await p384Key();
+const intermediate: Issuer = { key: intermediateKey.privateKey, name: name([CN, "Test WWDR"], [OU, "G6"]) };
+const trust: TrustStore = {
+  roots: [
+    parseCertificate(
+      await issue({ issuer: root, subject: root.name, spki: await spkiOf(rootKey.publicKey), notBefore: 0, notAfter: START + 3650 * DAY, ca: true }),
+    ),
+  ],
+  intermediates: [
+    parseCertificate(
+      await issue({
+        issuer: root,
+        subject: intermediate.name,
+        spki: await spkiOf(intermediateKey.publicKey),
+        notBefore: 0,
+        notAfter: START + 3650 * DAY,
+        ca: true,
+      }),
+    ),
+  ],
+};
+
+interface VendorCertificateOptions {
+  issuer?: Issuer;
+  subject?: Uint8Array<ArrayBuffer>;
+  spki?: Uint8Array<ArrayBuffer>;
+  notBefore?: number;
+  notAfter?: number;
+}
+
+const vendorSubject = (teamId = TEAM_ID, commonName = "MDM Vendor: Mattrax") => name([CN, commonName], [OU, teamId], [O, "Mattrax"]);
+
+async function vendorCertificate(now: number, options: VendorCertificateOptions = {}) {
+  return issue({
+    issuer: options.issuer ?? intermediate,
+    subject: options.subject ?? vendorSubject(),
+    spki: options.spki ?? (await spkiOf(vendorKey.publicKey)),
+    notBefore: options.notBefore ?? now - DAY,
+    notAfter: options.notAfter ?? now + 365 * DAY,
+  });
 }
 
 async function makeCsr(bits = 2048) {
   const key = await rsaKey(bits);
-  const info = seq(int(0), seq(), key.spki, encode(0xa0, new Uint8Array()));
-  return signed(key.privateKey, info);
+  const info = vendorCsrInfo(await spkiOf(key.publicKey));
+  return assembleCsr(info, new Uint8Array(await crypto.subtle.sign(rsa.name, key.privateKey, info)));
 }
 
-const pem = (label: string, der: Uint8Array<ArrayBuffer>) =>
-  `-----BEGIN ${label}-----\n${bytesToBase64(der).match(/.{1,64}/g)!.join("\n")}\n-----END ${label}-----\n`;
-
-async function makeVendor() {
-  const key = await rsaKey();
-  const tbs = seq(
-    encode(0xa0, int(2)),
-    int(1),
-    sha256WithRsa,
-    seq(),
-    seq(utcTime("260101000000Z"), utcTime("360101000000Z")),
-    seq(),
-    key.spki,
-  );
-  const certificate = await signed(key.privateKey, tbs);
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", key.privateKey));
-  return { certificatePem: pem("CERTIFICATE", certificate), keyPem: pem("PRIVATE KEY", pkcs8), publicKey: key.publicKey };
-}
-
-// --- Harness ---------------------------------------------------------------
-
-const vendor = await makeVendor();
+// --- Harness -------------------------------------------------------------------
 
 interface Harness {
-  request(method: string, path: string, body?: unknown, ip?: string): Promise<{ status: number; body: any }>;
-  emails: { to: string; code: string }[];
+  now(): number;
   advance(seconds: number): void;
-  failEmail(fail: boolean): void;
+  mails: Mail[];
+  burstAllowed: { value: boolean };
+  request(method: string, path: string, body?: unknown, raw?: string): Promise<{ status: number; body: any; text: string }>;
+  cron(): Promise<void>;
+  run<A, E>(effect: Effect.Effect<A, E, VendorStore | Vendor | VendorTrust>): Promise<A>;
 }
 
 function harness(): Harness {
-  let now = Date.UTC(2026, 11, 21);
-  let emailFails = false;
-  const emails: { to: string; code: string }[] = [];
+  let now = START * 1000;
+  const mails: Mail[] = [];
+  const burstAllowed = { value: true };
   const clock: Clock.Clock = {
     currentTimeMillisUnsafe: () => now,
     currentTimeMillis: Effect.sync(() => now),
@@ -98,34 +214,40 @@ function harness(): Harness {
     monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
     sleep: () => Effect.void,
   };
-  const app = ServicesRoutes.pipe(
-    Layer.provide([
-      Layer.succeed(Database, sqliteD1()),
-      Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", turnstileSiteKey: "site-key" }),
-      Layer.succeed(Mailer, {
-        sendCode: ({ to, code }) =>
-          emailFails ? Effect.fail(new MailError({ cause: "down" })) : Effect.sync(() => void emails.push({ to, code })),
-      }),
-      Layer.succeed(Turnstile, { verify: (token) => Effect.succeed(token === "pass") }),
-      Vendor.layerPem(vendor.certificatePem, vendor.keyPem),
-      Layer.succeed(Clock.Clock, clock),
-    ]),
+  const services = Layer.mergeAll(
+    Layer.succeed(Database, sqliteD1()),
+    Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", appleTeamId: TEAM_ID, operatorEmail: "ops@mattrax.test" }),
+    Layer.succeed(Mailer, { send: (mail) => Effect.sync(() => void mails.push(mail)) }),
+    Layer.succeed(BurstLimit, { allow: () => Effect.sync(() => burstAllowed.value) }),
+    Layer.succeed(VendorTrust, trust),
+    Vendor.layerMemory(vendorKey),
+    Layer.succeed(Clock.Clock, clock),
   );
-  const { handler } = HttpRouter.toWebHandler(app, { disableLogger: true });
+  const { handler } = HttpRouter.toWebHandler(ServicesRoutes.pipe(Layer.provide(services)), { disableLogger: true });
+  const cronLayer = VendorStore.layer.pipe(Layer.provideMerge(services));
+  const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(cronLayer), Effect.provideService(Clock.Clock, clock)) as Effect.Effect<A, E>);
   return {
-    emails,
+    now: () => Math.floor(now / 1000),
     advance: (seconds) => (now += seconds * 1000),
-    failEmail: (fail) => (emailFails = fail),
-    async request(method, path, body, ip = "192.0.2.1") {
+    mails,
+    burstAllowed,
+    cron: () => run(renewVendorCertificate()),
+    run,
+    async request(method, path, body, raw) {
       const response = await handler(
-        new Request(`https://mattrax.test/services/api${path}`, {
+        new Request(`https://mattrax.test${path}`, {
           method,
-          headers: { "content-type": "application/json", "cf-connecting-ip": ip },
-          body: body === undefined ? undefined : JSON.stringify(body),
+          headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
+          body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
         }),
       );
       const text = await response.text();
-      return { status: response.status, body: text ? JSON.parse(text) : null };
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {}
+      return { status: response.status, body: parsed, text };
     },
   };
 }
@@ -135,161 +257,183 @@ beforeEach(() => {
   api = harness();
 });
 
-async function createLink() {
-  const csr = await makeCsr();
-  const { status, body } = await api.request("POST", "/v1/apns/links", {
-    csr_der: bytesToBase64(csr),
-    tenant_name: "Acme School",
-    server_origin: "https://mdm.acme.example/",
-  });
-  expect(status).toBe(200);
-  return { csr, ...(body as { link_id: string; poll_token: string; verification_url: string }) };
+const latestToken = () => /#token=([A-Za-z0-9_-]+)/.exec(api.mails.at(-1)!.text)![1]!;
+const upload = (certificate: Uint8Array<ArrayBuffer>, token = latestToken()) =>
+  api.request("POST", "/services/vendor/certificate", { token, certificate: bytesToBase64(certificate) });
+const health = () => api.request("GET", "/services/api/v1/health");
+
+/** Run the first cron and upload a valid certificate for its CSR. */
+async function goLive() {
+  await api.cron();
+  const response = await upload(await vendorCertificate(api.now()));
+  expect(response.status).toBe(200);
+  return response.body.not_after as number;
 }
 
-async function verifiedSession(linkId: string, email = "admin@acme.example") {
-  expect((await api.request("POST", `/v1/apns/links/${linkId}/email`, { email, turnstile_token: "pass" })).status).toBe(200);
-  const code = api.emails.at(-1)!.code;
-  const verified = await api.request("POST", `/v1/apns/links/${linkId}/verify`, { email, code, turnstile_token: "pass" });
-  expect(verified.status).toBe(200);
-  return verified.body.session_token as string;
-}
+describe("vendor certificate renewal", () => {
+  it("builds a CSR for the vendor key and emails the operator an upload link", async () => {
+    expect((await health()).status).toBe(503);
+    await api.cron();
 
-describe("APNs signing links", () => {
-  it("signs a CSR after email verification and returns the plist to the poller", async () => {
-    const link = await createLink();
-    expect(link.verification_url).toBe(`https://mattrax.test/services/link/${link.link_id}`);
+    expect(api.mails).toHaveLength(1);
+    expect(api.mails[0]!.to).toBe("ops@mattrax.test");
+    expect(api.mails[0]!.text).toContain("https://mattrax.test/services/vendor#token=");
 
-    const summary = await api.request("GET", `/v1/apns/links/${link.link_id}/summary`);
-    expect(summary.body).toMatchObject({ state: "pending", server_origin: "https://mdm.acme.example" });
+    const csr = await api.request("GET", "/services/vendor/csr");
+    expect(csr.status).toBe(200);
+    const der = decodePem(csr.text).find((block) => block.label === "CERTIFICATE REQUEST")!.der;
+    await validateRsaCsr(der);
+    expect(bytesToBase64(csrPublicKey(der))).toBe(bytesToBase64(await spkiOf(vendorKey.publicKey)));
 
-    const session = await verifiedSession(link.link_id, "Admin@Acme.example");
-    expect(api.emails[0]!.to).toBe("admin@acme.example");
-    const approved = await api.request("POST", `/v1/apns/links/${link.link_id}/approve`, { session_token: session });
-    expect(approved.body).toEqual({ state: "signed" });
-    // Approving again is a no-op.
-    expect((await api.request("POST", `/v1/apns/links/${link.link_id}/approve`, { session_token: session })).body).toEqual({
-      state: "signed",
-    });
-
-    const status = await api.request("GET", `/v1/apns/links/${link.link_id}?poll_token=${link.poll_token}`);
-    expect(status.body).toMatchObject({ state: "signed", verified_email: "admin@acme.example" });
-    const plist = new TextDecoder().decode(base64ToBytes(status.body.plist));
-    const [csr, signature] = [...plist.matchAll(/<data>([^<]+)<\/data>/g)].map((match) => base64ToBytes(match[1]!));
-    expect(bytesToBase64(csr!)).toBe(bytesToBase64(link.csr));
-    expect(await crypto.subtle.verify(rsa.name, vendor.publicKey, signature!, link.csr)).toBe(true);
-    expect(plist).toContain(vendor.certificatePem.split("\n")[1]);
+    // While pending, each day gets a fresh link for the same CSR.
+    const firstToken = latestToken();
+    await api.cron();
+    expect(api.mails).toHaveLength(2);
+    expect(latestToken()).not.toBe(firstToken);
+    expect((await api.request("GET", "/services/vendor/csr")).text).toBe(csr.text);
   });
 
-  it("requires the poll token to read a link", async () => {
-    const link = await createLink();
-    const wrong = await api.request("GET", `/v1/apns/links/${link.link_id}?poll_token=nope`);
-    expect(wrong.status).toBe(403);
+  it("makes an accepted certificate live and retires the upload links", async () => {
+    await api.cron();
+    const token = latestToken();
+    const response = await upload(await vendorCertificate(api.now()), token);
+    expect(response.status).toBe(200);
+    expect(response.body.not_after).toBe(api.now() + 365 * DAY);
+
+    expect((await health()).body).toEqual({ ok: true });
+    expect(api.mails.at(-1)!.subject).toBe("Mattrax MDM vendor certificate renewed");
+    expect((await api.request("GET", "/services/vendor/csr")).status).toBe(404);
+    expect((await upload(await vendorCertificate(api.now()), token)).body.code).toBe("code_invalid");
   });
 
-  it("rejects weak and malformed CSRs", async () => {
-    const weak = await makeCsr(1024);
-    for (const csr_der of [bytesToBase64(weak), "bm90IGEgY3Ny", "%%%"]) {
-      const response = await api.request("POST", "/v1/apns/links", {
-        csr_der,
-        tenant_name: "Acme",
-        server_origin: "https://mdm.acme.example",
-      });
-      expect(response.status).toBe(400);
-      expect(response.body.code).toBe("invalid_csr");
-    }
+  it.each<[string, (now: number) => Promise<Uint8Array<ArrayBuffer>>, string]>([
+    ["another Apple team", (now) => vendorCertificate(now, { subject: vendorSubject("OTHERTEAM1") }), "team"],
+    ["another key", async (now) => vendorCertificate(now, { spki: await spkiOf((await rsaKey()).publicKey) }), "pending CSR"],
+    ["an untrusted issuer", async (now) => vendorCertificate(now, { issuer: { key: (await p384Key()).privateKey, name: intermediate.name } }), "Apple"],
+    ["a certificate that is not valid yet", (now) => vendorCertificate(now, { notBefore: now + DAY }), "not valid yet"],
+    ["another certificate type", (now) => vendorCertificate(now, { subject: vendorSubject(TEAM_ID, "Apple Development: Mattrax") }), "MDM vendor"],
+  ])("rejects %s", async (_, make, message) => {
+    await api.cron();
+    const response = await upload(await make(api.now()));
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe("invalid_request");
+    expect(response.body.message).toContain(message);
+    expect((await health()).status).toBe(503);
   });
 
-  it("locks a code after five wrong attempts", async () => {
-    const { link_id } = await createLink();
-    const email = "admin@acme.example";
-    await api.request("POST", `/v1/apns/links/${link_id}/email`, { email, turnstile_token: "pass" });
-    const code = api.emails[0]!.code;
-    const wrongCode = code === "000000" ? "000001" : "000000";
-    const verify = (value: string) =>
-      api.request("POST", `/v1/apns/links/${link_id}/verify`, { email, code: value, turnstile_token: "pass" });
-
-    for (let attempt = 1; attempt < 5; attempt++) {
-      expect((await verify(wrongCode)).body.message).toBe(`Incorrect code. ${5 - attempt} attempts remaining.`);
-    }
-    expect((await verify(wrongCode)).body.code).toBe("too_many_attempts");
-    expect((await verify(code)).body.message).toMatch(/invalid or has expired/);
+  it("requires an unexpired upload token", async () => {
+    await api.cron();
+    const certificate = await vendorCertificate(api.now());
+    expect((await upload(certificate, "not-a-token")).status).toBe(403);
+    api.advance(3 * DAY);
+    expect((await upload(certificate)).body.code).toBe("code_invalid");
   });
 
-  it("checks Turnstile before spending email quota", async () => {
-    const { link_id } = await createLink();
-    const send = (turnstile_token: string) =>
-      api.request("POST", `/v1/apns/links/${link_id}/email`, { email: "a@acme.example", turnstile_token });
-    for (let i = 0; i < 10; i++) expect((await send("fail")).status).toBe(403);
-    for (let i = 0; i < 5; i++) expect((await send("pass")).status).toBe(200);
-    expect((await send("pass")).body.code).toBe("rate_limited");
+  it("limits the upload's size and bursts", async () => {
+    await api.cron();
+    const large = await api.request("POST", "/services/vendor/certificate", undefined, JSON.stringify({ token: latestToken(), certificate: "A".repeat(20_000) }));
+    expect(large.status).toBe(413);
+    api.burstAllowed.value = false;
+    expect((await upload(await vendorCertificate(api.now()))).status).toBe(429);
   });
 
-  it("rate limits link creation per IP", async () => {
-    const csr_der = bytesToBase64(await makeCsr());
-    const create = (ip: string) =>
-      api.request("POST", "/v1/apns/links", { csr_der, tenant_name: "Acme", server_origin: "https://a.example" }, ip);
-    for (let i = 0; i < 20; i++) expect((await create("192.0.2.1")).status).toBe(200);
-    expect((await create("192.0.2.1")).status).toBe(429);
-    expect((await create("192.0.2.2")).status).toBe(200);
-    api.advance(60 * 60);
-    expect((await create("192.0.2.1")).status).toBe(200);
-  });
+  it("renews 30 days ahead, fails health 7 days ahead and only accepts a later certificate", async () => {
+    const notAfter = await goLive();
+    const mailsAfterLive = api.mails.length;
 
-  it("expires links and sessions", async () => {
-    const link = await createLink();
-    const session = await verifiedSession(link.link_id);
-    api.advance(16 * 60);
-    const late = await api.request("POST", `/v1/apns/links/${link.link_id}/approve`, { session_token: session });
-    expect(late.body.code).toBe("session_expired");
+    api.advance(notAfter - api.now() - 31 * DAY);
+    await api.cron();
+    expect(api.mails).toHaveLength(mailsAfterLive);
 
-    api.advance(15 * 60);
-    const email = await api.request("POST", `/v1/apns/links/${link.link_id}/email`, {
-      email: "a@acme.example",
-      turnstile_token: "pass",
-    });
-    expect(email.status).toBe(410);
-    const status = await api.request("GET", `/v1/apns/links/${link.link_id}?poll_token=${link.poll_token}`);
-    expect(status.body.state).toBe("expired");
-  });
+    api.advance(2 * DAY);
+    await api.cron();
+    expect(api.mails.at(-1)!.subject).toContain("Renew");
+    expect((await health()).status).toBe(200);
 
-  it("does not accept a session from another link", async () => {
-    const first = await createLink();
-    const second = await createLink();
-    const session = await verifiedSession(first.link_id);
-    const response = await api.request("POST", `/v1/apns/links/${second.link_id}/approve`, { session_token: session });
-    expect(response.status).toBe(401);
-  });
+    const sooner = await upload(await vendorCertificate(api.now(), { notAfter }));
+    expect(sooner.body.message).toContain("no later than the live one");
 
-  it("invalidates the code when the email cannot be sent", async () => {
-    const { link_id } = await createLink();
-    api.failEmail(true);
-    const response = await api.request("POST", `/v1/apns/links/${link_id}/email`, {
-      email: "a@acme.example",
-      turnstile_token: "pass",
-    });
-    expect(response.status).toBe(502);
-    expect(response.body.code).toBe("email_failed");
-  });
+    api.advance(23 * DAY);
+    expect((await health()).status).toBe(503);
 
-  it("reports health from the vendor identity", async () => {
-    expect((await api.request("GET", "/health")).body).toEqual({ ok: true });
+    // The earlier links have expired by now; the daily email carries a fresh one.
+    await api.cron();
+    expect((await upload(await vendorCertificate(api.now()))).status).toBe(200);
+    expect((await health()).status).toBe(200);
   });
 });
 
-describe("validateServerOrigin", () => {
-  it.each([
-    ["https://mdm.acme.example/", "https://mdm.acme.example"],
-    ["http://localhost:9005", "http://localhost:9005"],
-    ["https://[::1]:8443", "https://[::1]:8443"],
-  ])("accepts %s", (input, expected) => expect(validateServerOrigin(input)).toBe(expected));
+describe("APNs CSR signing", () => {
+  it("is unavailable until a vendor certificate is live", async () => {
+    const exit = await api.run(Effect.exit(signPushCsr(await makeCsr())));
+    expect(JSON.stringify(exit)).toContain("services_unavailable");
+  });
 
-  it.each([
-    "ftp://acme.example",
-    "https://acme.example/path",
-    "https://user@acme.example",
-    "https://acme.example:0",
-    "https://acme.example:70000",
-    "https://-acme.example",
-    "https://acme.example?x=1",
-  ])("rejects %s", (input) => expect(validateServerOrigin(input)).toBeNull());
+  it("signs with the vendor key and carries the chain that issued the live certificate", async () => {
+    await goLive();
+    const csr = await makeCsr();
+    const plist = new TextDecoder().decode(await api.run(signPushCsr(csr)));
+    const [csrData, signature] = [...plist.matchAll(/<data>([^<]+)<\/data>/g)].map((match) => base64ToBytes(match[1]!));
+    expect(bytesToBase64(csrData!)).toBe(bytesToBase64(csr));
+    expect(await crypto.subtle.verify(rsa.name, vendorKey.publicKey, signature!, csr)).toBe(true);
+    const chain = decodePem(plist.replace(/&#10;/g, "\n")).map((block) => parseCertificate(block.der));
+    expect(chain.map((certificate) => certificate.subjectDer.length)).toEqual([
+      chain[0]!.subjectDer.length,
+      trust.intermediates[0]!.subjectDer.length,
+      trust.roots[0]!.subjectDer.length,
+    ]);
+    expect(await issuedBy(chain[0]!, trust.intermediates[0]!)).toBe(true);
+  });
+
+  it("rejects weak CSRs", async () => {
+    await goLive();
+    const exit = await api.run(Effect.exit(signPushCsr(await makeCsr(1024))));
+    expect(JSON.stringify(exit)).toContain("invalid_request");
+  });
+});
+
+describe("KMS vendor key", () => {
+  it("signs the SHA-256 digest with PKCS#1 v1.5 in the key's region", async () => {
+    const requests: { url: string; target: string | null; body: any }[] = [];
+    const aws = {
+      fetch: async (url: string, init: RequestInit) => {
+        requests.push({ url, target: new Headers(init.headers).get("x-amz-target"), body: JSON.parse(init.body as string) });
+        return Response.json({ Signature: bytesToBase64(new Uint8Array([1, 2, 3])) });
+      },
+    } as unknown as AwsCredentialBinding;
+    const keyArn = "arn:aws:kms:us-east-1:123456789012:key/mrk-1234";
+    const message = new TextEncoder().encode("csr");
+    const signature = await Effect.runPromise(
+      Effect.gen(function* () {
+        const vendor = yield* Vendor;
+        return yield* vendor.sign(message);
+      }).pipe(Effect.provide(Vendor.layerKms(aws, keyArn))),
+    );
+    expect([...signature]).toEqual([1, 2, 3]);
+    expect(requests).toEqual([
+      {
+        url: "https://kms.us-east-1.amazonaws.com/",
+        target: "TrentService.Sign",
+        body: {
+          KeyId: keyArn,
+          Message: bytesToBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", message))),
+          MessageType: "DIGEST",
+          SigningAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256",
+        },
+      },
+    ]);
+  });
+});
+
+it("bundles Apple WWDR intermediates that chain to the bundled roots", async () => {
+  const { intermediates, roots } = appleTrustStore();
+  for (const certificate of intermediates) {
+    const issuers = await Promise.all(roots.map((candidate) => issuedBy(certificate, candidate)));
+    expect(issuers).toContain(true);
+  }
+});
+
+it("no longer serves the anonymous APNs signing flow", async () => {
+  expect((await api.request("POST", "/services/api/v1/apns/links", {})).status).toBe(404);
+  expect((await api.request("GET", "/services/api/health")).status).toBe(404);
 });

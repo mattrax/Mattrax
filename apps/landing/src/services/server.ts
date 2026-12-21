@@ -1,15 +1,17 @@
 /**
  * Web handler for the services API at `/services/api/*`, with the OpenAPI
  * document at `/services/api/openapi.json` and Scalar docs at
- * `/services/api/docs`.
+ * `/services/api/docs`, plus the vendor certificate renewal endpoints under
+ * `/services/vendor`, which are outside the versioned API.
  */
 import { Clock, Effect, Layer } from "effect";
-import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
-import { API_PREFIX, ServiceUnavailable, ServicesApi } from "./api";
-import * as Apns from "./apns";
-import { Mailer, ServicesConfig, Turnstile, Vendor } from "./platform";
-import { ApnsStore } from "./store";
+import { API_PREFIX, BadRequest, ServicesApi, type ApiError } from "./api";
+import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
+import { BurstLimit, Mailer, ServicesConfig, VendorTrust } from "./platform";
+import { VendorStore } from "./store";
+import { pendingCsrPem, uploadVendorCertificate, vendorHealth } from "./vendor";
 
 /** Requests with larger bodies are rejected before they are read. */
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -18,51 +20,72 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const SCALAR_VERSION = "1.88.2";
 const SCALAR_INTEGRITY = "sha384-vKVX4PnhFVREy/cOisjGw8WYNsEQEIeg9rgRioa/oWYHDcL2dwfuvOcr5KPzWbnN";
 
-const remoteIp = Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
-  const ip = request.headers["cf-connecting-ip"]?.trim();
-  return ip ? ip : null;
-});
+type RouteServices = VendorStore | ServicesConfig | Mailer | BurstLimit | VendorTrust;
 
-const ApnsHandlers = HttpApiBuilder.group(
-  ServicesApi,
-  "apns",
-  Effect.fn(function* (handlers) {
-    // Capture the services once, so each request only needs the request itself.
-    const services = yield* Effect.context<ApnsStore | ServicesConfig | Mailer | Turnstile | Vendor>();
-    const clock = yield* Clock.Clock;
-    const provide = <A, E>(effect: Effect.Effect<A, E, ApnsStore | ServicesConfig | Mailer | Turnstile | Vendor>) =>
-      effect.pipe(Effect.provideContext(services), Effect.provideService(Clock.Clock, clock));
-    return handlers
-      .handle("createLink", ({ payload }) => Effect.flatMap(remoteIp, (ip) => provide(Apns.createLink(payload, ip))))
-      .handle("sendEmail", ({ params, payload }) =>
-        Effect.flatMap(remoteIp, (ip) => provide(Apns.sendEmail(params.id, payload, ip))),
-      )
-      .handle("verifyCode", ({ params, payload }) =>
-        Effect.flatMap(remoteIp, (ip) => provide(Apns.verifyCode(params.id, payload, ip))),
-      )
-      .handle("approve", ({ params, payload }) => provide(Apns.approve(params.id, payload.session_token)))
-      .handle("getLink", ({ params, query }) => provide(Apns.getStatus(params.id, query.poll_token)))
-      .handle("getLinkSummary", ({ params }) => provide(Apns.getSummary(params.id)));
-  }),
-);
+/** Capture the services once, so each request only needs the request itself. */
+const captureServices = Effect.gen(function* () {
+  const services = yield* Effect.context<RouteServices>();
+  const clock = yield* Clock.Clock;
+  return <A, E>(effect: Effect.Effect<A, E, RouteServices>) =>
+    effect.pipe(Effect.provideContext(services), Effect.provideService(Clock.Clock, clock));
+});
 
 const SystemHandlers = HttpApiBuilder.group(
   ServicesApi,
   "system",
   Effect.fn(function* (handlers) {
-    const vendor = yield* Vendor;
-    return handlers.handle("health", () =>
-      vendor.identity.pipe(
-        Effect.tapError((error) => Effect.logError("Vendor identity is unavailable", error.cause)),
-        Effect.mapError(
-          () => new ServiceUnavailable({ code: "unhealthy", message: "Vendor identity is missing or invalid." }),
+    const provide = yield* captureServices;
+    return handlers.handle("health", () => provide(vendorHealth()));
+  }),
+);
+
+const ERROR_STATUS: Record<ApiError["_tag"], number> = {
+  BadRequest: 400,
+  Forbidden: 403,
+  NotFound: 404,
+  PayloadTooLarge: 413,
+  TooManyRequests: 429,
+  ServiceUnavailable: 503,
+};
+
+const errorResponse = (error: ApiError) =>
+  HttpServerResponse.jsonUnsafe({ _tag: error._tag, code: error.code, message: error.message }, { status: ERROR_STATUS[error._tag] });
+
+/** The renewal endpoints are plain routes: they are for the operator's page, not the SDK. */
+const VendorRoutes = Layer.unwrap(
+  Effect.gen(function* () {
+    const provide = yield* captureServices;
+    const respond = (effect: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, RouteServices>) =>
+      provide(effect).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))));
+    return Layer.mergeAll(
+      HttpRouter.add(
+        "GET",
+        VENDOR_CSR_PATH,
+        respond(
+          pendingCsrPem().pipe(
+            Effect.map((pem) =>
+              HttpServerResponse.text(pem, {
+                contentType: "application/pkcs10",
+                headers: { "content-disposition": 'attachment; filename="mattrax-vendor.certSigningRequest"' },
+              }),
+            ),
+          ),
         ),
-        Effect.as({ ok: true }),
+      ),
+      HttpRouter.add("POST", VENDOR_CERTIFICATE_PATH, (request) =>
+        respond(
+          Effect.gen(function* () {
+            const body = yield* request.text.pipe(
+              Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "Could not read the request body." })),
+            );
+            const ip = request.headers["cf-connecting-ip"]?.trim() || null;
+            return HttpServerResponse.jsonUnsafe(yield* uploadVendorCertificate(body, ip));
+          }),
+        ),
       ),
     );
   }),
 );
-
 const docsHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -88,14 +111,12 @@ const DocsRoute = HttpRouter.add(
   }),
 );
 
-/** The API routes. Needs the store, config, mailer, Turnstile and vendor services. */
+/** The API and renewal routes. Needs the database, config, mailer, burst limiter and trust store. */
 export const ServicesRoutes = Layer.mergeAll(
-  HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(
-    Layer.provide([ApnsHandlers, SystemHandlers]),
-    Layer.provide(ApnsStore.layer),
-  ),
+  HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(Layer.provide(SystemHandlers)),
+  VendorRoutes,
   DocsRoute,
-).pipe(Layer.provide(HttpServer.layerServices));
+).pipe(Layer.provide(VendorStore.layer), Layer.provide(HttpServer.layerServices));
 
 /**
  * Effect answers requests that fail decoding (400), unknown routes (404) and
@@ -132,7 +153,7 @@ export function bodyTooLarge(request: Request): Response | null {
   const length = Number(request.headers.get("content-length") ?? "0");
   if (!Number.isFinite(length) || length <= MAX_BODY_BYTES) return null;
   return Response.json(
-    { _tag: "PayloadTooLarge", code: "payload_too_large", message: "Request body is too large." },
+    { _tag: "PayloadTooLarge", code: "too_large", message: "Request body is too large." },
     { status: 413, headers: { "cache-control": "no-store" } },
   );
 }

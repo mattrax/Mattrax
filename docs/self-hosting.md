@@ -61,7 +61,7 @@ the only publisher.
 | Listen address | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
 | Public origin | `MATTRAX_PUBLIC_URL` | — |
 | Encryption key | `MATTRAX_SECRET_KEY` | Required in release builds |
-| APNs signing service | `MATTRAX_SERVICES_URL` | `https://mattrax.app` |
+| Mattrax Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app` |
 
 `MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
 `openssl rand -base64 32`. Keep it stable: it encrypts secrets and PKI keys at

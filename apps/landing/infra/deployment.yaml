@@ -1,0 +1,12 @@
+# CloudFormation Git sync deployment file. Git sync watches main and updates
+# the mattrax-services-vendor stack in us-east-1 when this file or the
+# template changes. See README.md.
+template-file-path: apps/landing/infra/template.yaml
+parameters:
+  CloudflareAccountId: f8b7c4b3e3ed4fb3d04a4264e21dd18e
+  # Placeholder: the mattrax Worker's ID, from `cf workers get mattrax`.
+  WorkerId: REPLACE_WITH_WORKER_ID
+  # Placeholder: an existing IAM role reserved for emergencies.
+  BreakGlassRoleArn: arn:aws:iam::000000000000:role/REPLACE_WITH_BREAK_GLASS_ROLE
+tags:
+  project: mattrax-services

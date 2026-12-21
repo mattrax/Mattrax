@@ -1,0 +1,339 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Mattrax Services vendor signing. The Apple MDM vendor key lives in KMS, and
+  only the mattrax.app Worker can sign with it, through Cloudflare's federated
+  OIDC issuer. Deployed by CloudFormation Git sync from apps/landing/infra.
+
+Parameters:
+  CloudflareAccountId:
+    Type: String
+    Description: Cloudflare account ID (32 hex characters) that owns the Worker.
+    AllowedPattern: "^[0-9a-f]{32}$"
+  WorkerId:
+    Type: String
+    Description: >-
+      Permanent ID of the mattrax Worker, from `cf workers get mattrax`. The
+      role trusts only the subject worker:<WorkerId>.
+    AllowedPattern: "^[0-9A-Za-z_-]+$"
+  BreakGlassRoleArn:
+    Type: String
+    Description: >-
+      The only principal that may schedule the key's deletion, replicate it,
+      move its primary region or create grants on it.
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:role/.+$"
+
+Mappings:
+  Names:
+    Worker:
+      # Fixed so the key policy can name the role without depending on it,
+      # which would make the role and key depend on each other.
+      RoleName: mattrax-services-vendor
+      TrailName: mattrax-services-vendor
+
+Resources:
+  CloudflareOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: !Sub "https://oidc.cloudflare.com/accounts/${CloudflareAccountId}/federated"
+      ClientIdList:
+        - sts.amazonaws.com
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !FindInMap [Names, Worker, RoleName]
+      Description: Assumed by the mattrax Worker's federated credential binding to sign with the vendor key.
+      MaxSessionDuration: 3600
+      # The condition keys contain the account ID, and YAML keys cannot use
+      # intrinsic functions, so the trust policy is a substituted JSON string.
+      AssumeRolePolicyDocument: !Sub
+        - |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Principal": { "Federated": "${ProviderArn}" },
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Condition": {
+                  "StringEquals": {
+                    "${Issuer}:aud": "sts.amazonaws.com",
+                    "${Issuer}:sub": "worker:${WorkerId}"
+                  },
+                  "Bool": { "sts:RoleAuthorizedByIdp": "true" }
+                }
+              }
+            ]
+          }
+        - ProviderArn: !Ref CloudflareOidcProvider
+          Issuer: !Sub "oidc.cloudflare.com/accounts/${CloudflareAccountId}/federated"
+
+  WorkerRolePolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref WorkerRole
+      PolicyName: vendor-key-sign
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - kms:Sign
+              - kms:GetPublicKey
+            Resource: !GetAtt VendorKey.Arn
+
+  VendorKey:
+    Type: AWS::KMS::Key
+    # The vendor certificate is bound to this key. Losing it means asking
+    # Apple for a new certificate, so CloudFormation never deletes it.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Apple MDM vendor CSR signing key for Mattrax Services.
+      KeySpec: RSA_2048
+      KeyUsage: SIGN_VERIFY
+      # Only settable at creation. Lets us add replicas with the same key
+      # material later, so one vendor certificate works in every region.
+      MultiRegion: true
+      Enabled: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootAdministers
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: "*"
+          - Sid: OnlyWorkerSigns
+            # An explicit deny, so an IAM grant elsewhere in the account
+            # cannot sign with the key.
+            Effect: Deny
+            Principal: "*"
+            Action: kms:Sign
+            Resource: "*"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Sub
+                  - "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${RoleName}"
+                  - RoleName: !FindInMap [Names, Worker, RoleName]
+          - Sid: OnlyBreakGlassDeletesReplicatesOrGrants
+            # A replica has its own key policy, so unrestricted replication
+            # would let someone sign with the same key material elsewhere.
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - kms:ScheduleKeyDeletion
+              - kms:ReplicateKey
+              - kms:UpdatePrimaryRegion
+              - kms:CreateGrant
+            Resource: "*"
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn: !Ref BreakGlassRoleArn
+
+  VendorKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/mattrax-services-vendor
+      TargetKeyId: !Ref VendorKey
+
+  # --- Audit: CloudTrail to S3 and CloudWatch Logs ---------------------------
+
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub
+                  - "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}"
+                  - TrailName: !FindInMap [Names, Worker, TrailName]
+          - Sid: CloudTrailWrite
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub
+                  - "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}"
+                  - TrailName: !FindInMap [Names, Worker, TrailName]
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt TrailBucket.Arn
+              - !Sub "${TrailBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  TrailLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: /mattrax/services/cloudtrail
+      RetentionInDays: 400
+
+  TrailLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets CloudTrail deliver the vendor key trail to CloudWatch Logs.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deliver-to-log-group
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "${TrailLogGroup.Arn}"
+
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: TrailBucketPolicy
+    Properties:
+      TrailName: !FindInMap [Names, Worker, TrailName]
+      IsLogging: true
+      # Replica keys in other regions log there, so record every region.
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      S3BucketName: !Ref TrailBucket
+      CloudWatchLogsLogGroupArn: !GetAtt TrailLogGroup.Arn
+      CloudWatchLogsRoleArn: !GetAtt TrailLogsRole.Arn
+      # KMS calls, including kms:Sign, are read and write management events.
+      EventSelectors:
+        - ReadWriteType: All
+          IncludeManagementEvents: true
+
+  # --- Alarms ------------------------------------------------------------------
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Mattrax vendor key alarms
+
+  AlarmEmail:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: hello@mattrax.app
+
+  UnexpectedSignerFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: !Sub
+        - >-
+          { ($.eventSource = "kms.amazonaws.com") && ($.eventName = "Sign")
+          && ($.resources[0].ARN = "${VendorKey.Arn}")
+          && ($.userIdentity.arn != "arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${RoleName}/*") }
+        - RoleName: !FindInMap [Names, Worker, RoleName]
+      MetricTransformations:
+        - MetricNamespace: Mattrax/Services
+          MetricName: VendorKeyUnexpectedSign
+          MetricValue: "1"
+          DefaultValue: 0
+
+  UnexpectedSignerAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: >-
+        kms:Sign on the vendor key by a caller other than the Worker's role.
+        Find the call in CloudTrail; if it is unexplained, treat the key as
+        misused and replace it.
+      Namespace: Mattrax/Services
+      MetricName: VendorKeyUnexpectedSign
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  KeyChangeFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: !Sub >-
+        { ($.eventSource = "kms.amazonaws.com")
+        && (($.eventName = "PutKeyPolicy") || ($.eventName = "ReplicateKey") || ($.eventName = "CreateGrant")
+        || ($.eventName = "ScheduleKeyDeletion") || ($.eventName = "DisableKey"))
+        && ($.resources[0].ARN = "${VendorKey.Arn}") }
+      MetricTransformations:
+        - MetricNamespace: Mattrax/Services
+          MetricName: VendorKeyChanged
+          MetricValue: "1"
+          DefaultValue: 0
+
+  KeyChangeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: >-
+        PutKeyPolicy, ReplicateKey, CreateGrant, ScheduleKeyDeletion or
+        DisableKey on the vendor key. A Git sync update of this stack also
+        calls PutKeyPolicy.
+      Namespace: Mattrax/Services
+      MetricName: VendorKeyChanged
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+Outputs:
+  VendorKeyArn:
+    Description: VENDOR_KEY_ARN for the Worker.
+    Value: !GetAtt VendorKey.Arn
+  WorkerRoleArn:
+    Description: roleArn of the Worker's AWS federated credential binding.
+    Value: !GetAtt WorkerRole.Arn

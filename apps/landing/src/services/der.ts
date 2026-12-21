@@ -1,6 +1,6 @@
 /**
- * A minimal DER reader for the few ASN.1 structures the services Worker
- * inspects: PKCS#10 CSRs, X.509 certificates and RSA keys. It accepts only
+ * A minimal DER reader and writer for the few ASN.1 structures the services
+ * Worker handles: PKCS#10 CSRs, X.509 certificates and RSA keys. It accepts only
  * definite lengths and rejects trailing bytes, so malformed input fails
  * instead of being partially read.
  */
@@ -144,6 +144,83 @@ export function encode(tag: number, content: Uint8Array<ArrayBuffer>): Uint8Arra
   out.set(header, 0);
   out.set(content, header.length);
   return out;
+}
+
+export const TAG_UTF8_STRING = 12;
+export const TAG_PRINTABLE_STRING = 19;
+export const TAG_IA5_STRING = 22;
+export const TAG_UTC_TIME = 23;
+export const TAG_GENERALIZED_TIME = 24;
+
+/** Encode a dotted OBJECT IDENTIFIER. */
+export function encodeOid(dotted: string): Uint8Array<ArrayBuffer> {
+  const arcs = dotted.split(".").map(Number);
+  if (arcs.length < 2 || arcs.some((arc) => !Number.isSafeInteger(arc) || arc < 0)) {
+    throw new DerError(`invalid object identifier ${dotted}`);
+  }
+  const bytes: number[] = [];
+  const push = (value: number) => {
+    const chunk = [value & 0x7f];
+    for (let rest = Math.floor(value / 128); rest > 0; rest = Math.floor(rest / 128)) chunk.unshift((rest & 0x7f) | 0x80);
+    bytes.push(...chunk);
+  };
+  push(arcs[0]! * 40 + arcs[1]!);
+  for (const arc of arcs.slice(2)) push(arc);
+  return encode(TAG_OID, new Uint8Array(bytes));
+}
+
+export const encodeSequence = (...parts: Uint8Array[]) => encode(0x20 | TAG_SEQUENCE, concat(...parts));
+export const encodeSet = (...parts: Uint8Array[]) => encode(0x31, concat(...parts));
+export const encodeUtf8 = (value: string) => encode(TAG_UTF8_STRING, new TextEncoder().encode(value));
+export const encodeNull = () => encode(TAG_NULL, new Uint8Array());
+/** A BIT STRING with no unused bits. */
+export const encodeBitString = (bytes: Uint8Array) => encode(TAG_BIT_STRING, concat(new Uint8Array([0]), bytes));
+
+/** Decode the string types X.509 names use. */
+export function decodeString(tlv: Tlv): string {
+  if (tlv.tagClass !== 0 || tlv.constructed) throw new DerError("expected a string");
+  switch (tlv.tagNumber) {
+    case TAG_UTF8_STRING:
+      return new TextDecoder("utf-8", { fatal: true }).decode(tlv.content);
+    case TAG_PRINTABLE_STRING:
+    case TAG_IA5_STRING:
+    case 20: // TeletexString, read as Latin-1 like most libraries do.
+      return String.fromCharCode(...tlv.content);
+    case 30: {
+      // BMPString is UTF-16BE.
+      let out = "";
+      for (let i = 0; i + 1 < tlv.content.length; i += 2) out += String.fromCharCode((tlv.content[i]! << 8) | tlv.content[i + 1]!);
+      return out;
+    }
+    default:
+      throw new DerError(`unsupported string tag ${tlv.tagNumber}`);
+  }
+}
+
+/** Decode a UTCTime or GeneralizedTime in Zulu form to Unix seconds. */
+export function decodeTime(tlv: Tlv): number {
+  const text = String.fromCharCode(...expectPrimitive(tlv).content);
+  let match: RegExpExecArray | null;
+  let year: number;
+  if (tlv.tagNumber === TAG_UTC_TIME && (match = /^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z$/.exec(text))) {
+    // RFC 5280: two-digit years 50-99 are 19xx.
+    const short = Number(match[1]);
+    year = short >= 50 ? 1900 + short : 2000 + short;
+  } else if (
+    tlv.tagNumber === TAG_GENERALIZED_TIME &&
+    (match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z$/.exec(text))
+  ) {
+    year = Number(match[1]);
+  } else {
+    throw new DerError("invalid time");
+  }
+  const [, , month, day, hour, minute, second] = match.map(Number) as number[];
+  return Date.UTC(year, month! - 1, day!, hour!, minute!, second!) / 1000;
+}
+
+function expectPrimitive(tlv: Tlv): Tlv {
+  if (tlv.tagClass !== 0 || tlv.constructed) throw new DerError("expected a primitive element");
+  return tlv;
 }
 
 export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {

@@ -27,7 +27,6 @@ apple-certs = { path = "../apple-certs" }
 apple-dm-policy = { path = "../apple-dm-policy" }
 apple-dm-protocol = { path = "../apple-dm-protocol" }
 scep = { path = "../scep" }
-services-sdk = { path = "../services-sdk" }
 plist = "1.8"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true

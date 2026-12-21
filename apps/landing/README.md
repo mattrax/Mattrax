@@ -75,14 +75,21 @@ traffic to `us-assets.i.posthog.com` and everything else to
 
 ## Hosted services
 
-The Worker also hosts the Mattrax services API under `/services/api`
+The Worker also hosts Mattrax Services: the API under `/services/api`
 (`src/services`, built with Effect's `HttpApi`) and its pages under
 `/services` (`src/routes/services`). Both run in the Worker on every request
-(`runWorkerFirst`) and are never prerendered or cached.
+(`runWorkerFirst`) and are never prerendered or cached. `src/entry.ts` wraps
+the Solid Start handler to add the daily cron.
 
-- `/services/api/v1/apns/*` signs Apple Push certificate requests after a
-  person verifies their email (see `docs/apple-mdm.md`).
-  `/services/link/:id` is the page where they do that.
+- `/services/api/v1/health` returns 503 when there is no live Apple MDM vendor
+  certificate or it expires within 7 days, so uptime monitoring catches a
+  missed renewal.
+- `/services/vendor` is the operator's renewal page. The daily cron
+  (`src/services/vendor.ts`) builds a CSR from the vendor key in AWS KMS and
+  emails `OPERATOR_EMAIL` a link to it, with a 3-day upload token in the URL
+  fragment, until the certificate Apple issues is uploaded through
+  `POST /services/vendor/certificate`. `GET /services/vendor/csr` serves the
+  pending CSR.
 - `/services/api/openapi.json` is the OpenAPI document and
   `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
   pinned version and SRI hash.
@@ -90,13 +97,14 @@ The Worker also hosts the Mattrax services API under `/services/api`
   document. `pnpm --filter @mattrax/landing test` fails when the committed
   copy is stale; see `crates/services-sdk/README.md`.
 
-Bindings and secrets are declared in `cloudflare.config.ts`: the `DB` D1
-database (schema in `migrations/`), the `EMAIL` Email Service binding
-sending as `hello@mattrax.app`, `TURNSTILE_SITE_KEY`, and the secrets
-`TURNSTILE_SECRET`, `APPLE_VENDOR_CERT` and `APPLE_VENDOR_KEY`. For local
-development, put the secrets in `.dev.vars` (use Turnstile's test secret
-`1x0000000000000000000000000000000AA` and a throwaway self-signed vendor
-certificate) and apply the migrations locally:
+Bindings are declared in `cloudflare.config.ts`: the `DB` D1 database (schema
+in `migrations/`), the `EMAIL` Email Service binding sending as
+`hello@mattrax.app`, the `AWS` federated credential and `VENDOR_KEY_ARN` for
+the KMS vendor key (set up in `infra/`, see `infra/README.md`),
+`APPLE_TEAM_ID`, `OPERATOR_EMAIL` and the `BURST_LIMIT` rate limiter. There are
+no secrets. Federated credentials only work in the deployed Worker, so
+development signs with a throwaway in-memory key. Apply the migrations locally
+and run the tests:
 
 ```sh
 pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id> --local
@@ -105,7 +113,6 @@ pnpm --filter @mattrax/landing test
 
 Apply new migrations to production before deploying code that needs them:
 `pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id>`.
-
 ## Links
 
 Every destination used on the landing page lives in `src/lib/links.ts`

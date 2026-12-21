@@ -1,12 +1,14 @@
 /** Side-effecting dependencies of the services API, as swappable Effect services. */
 import { Context, Data, Effect, Layer } from "effect";
-import { VendorIdentity } from "./apple";
+import { appleTrustStore, base64ToBytes, bytesToBase64, type TrustStore } from "./apple";
 
 export interface ServicesConfigShape {
-  /** Public origin the verification links point at, such as `https://mattrax.app`. */
+  /** Public origin that links in email point at, such as `https://mattrax.app`. */
   readonly publicUrl: string;
-  /** Public Turnstile site key rendered on the verification page. */
-  readonly turnstileSiteKey: string;
+  /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
+  readonly appleTeamId: string;
+  /** Who gets vendor certificate renewal reminders. */
+  readonly operatorEmail: string;
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(
@@ -15,94 +17,119 @@ export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConf
 
 export class MailError extends Data.TaggedError("MailError")<{ readonly cause: unknown }> {}
 
-export class Mailer extends Context.Service<
-  Mailer,
-  {
-    readonly sendCode: (options: {
-      readonly to: string;
-      readonly code: string;
-      readonly tenantName: string;
-      readonly verificationUrl: string;
-    }) => Effect.Effect<void, MailError>;
-  }
->()("mattrax/services/Mailer") {
+export interface Mail {
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+}
+
+export class Mailer extends Context.Service<Mailer, { readonly send: (mail: Mail) => Effect.Effect<void, MailError> }>()(
+  "mattrax/services/Mailer",
+) {
   /** Send through a Cloudflare Email Service `send_email` binding. */
   static readonly layerCloudflare = (binding: SendEmail, from: string) =>
     Layer.succeed(Mailer, {
-      sendCode: ({ to, code, tenantName, verificationUrl }) =>
+      send: ({ to, subject, text }) =>
         Effect.tryPromise({
-          try: () =>
-            binding.send({
-              from: { name: "Mattrax", email: from },
-              to,
-              subject: `Your Mattrax verification code for ${tenantName}`,
-              text: [
-                `Your verification code for ${tenantName} is: ${code}`,
-                "",
-                "Open this link to approve the Apple Push certificate request:",
-                verificationUrl,
-                "",
-                "The code expires in 10 minutes. If you did not request this, ignore this email.",
-                "",
-              ].join("\n"),
-            }),
+          try: () => binding.send({ from: { name: "Mattrax", email: from }, to, subject, text }),
           catch: (cause) => new MailError({ cause }),
         }).pipe(Effect.asVoid),
     });
 }
 
-export class TurnstileUnavailable extends Data.TaggedError("TurnstileUnavailable")<{ readonly cause: unknown }> {}
-
-export class Turnstile extends Context.Service<
-  Turnstile,
-  {
-    /** Whether Cloudflare accepts `token`. Fails only when the check itself could not run. */
-    readonly verify: (token: string, remoteIp: string | null) => Effect.Effect<boolean, TurnstileUnavailable>;
-  }
->()("mattrax/services/Turnstile") {
-  static readonly layerCloudflare = (secret: string | undefined) =>
-    Layer.succeed(Turnstile, {
-      verify: (token, remoteIp) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (!secret) throw new Error("TURNSTILE_SECRET is not configured");
-            const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ secret, response: token, ...(remoteIp ? { remoteip: remoteIp } : {}) }),
-            });
-            if (!response.ok) throw new Error(`siteverify returned ${response.status}`);
-            const verdict = (await response.json()) as { success?: unknown };
-            return verdict.success === true;
-          },
-          catch: (cause) => new TurnstileUnavailable({ cause }),
-        }),
+/** Per-IP burst limiting for open endpoints. */
+export class BurstLimit extends Context.Service<
+  BurstLimit,
+  { readonly allow: (key: string) => Effect.Effect<boolean> }
+>()("mattrax/services/BurstLimit") {
+  static readonly layerCloudflare = (binding: RateLimit) =>
+    Layer.succeed(BurstLimit, {
+      // If the limiter itself fails, let the request through: it only absorbs bursts.
+      allow: (key) =>
+        Effect.tryPromise(() => binding.limit({ key })).pipe(
+          Effect.map((outcome) => outcome.success),
+          Effect.catch((error) => Effect.logWarning("Burst limiter failed", error).pipe(Effect.as(true))),
+        ),
     });
+}
+
+/** The Apple CAs a vendor certificate must chain to. Tests swap in their own. */
+export class VendorTrust extends Context.Service<VendorTrust, TrustStore>()("mattrax/services/VendorTrust") {
+  static readonly layerApple = Layer.sync(VendorTrust, appleTrustStore);
 }
 
 export class VendorUnavailable extends Data.TaggedError("VendorUnavailable")<{ readonly cause: unknown }> {}
 
-/** The Apple MDM vendor identity that signs tenant CSRs. */
+/**
+ * The Apple MDM vendor private key. It signs with RSASSA-PKCS1-v1_5 and
+ * SHA-256, and never leaves its store.
+ */
 export class Vendor extends Context.Service<
   Vendor,
-  { readonly identity: Effect.Effect<VendorIdentity, VendorUnavailable> }
+  {
+    /** The key's SubjectPublicKeyInfo DER. */
+    readonly publicKey: Effect.Effect<Uint8Array<ArrayBuffer>, VendorUnavailable>;
+    readonly sign: (message: Uint8Array<ArrayBuffer>) => Effect.Effect<Uint8Array<ArrayBuffer>, VendorUnavailable>;
+  }
 >()("mattrax/services/Vendor") {
-  /** Load the identity from PEM secrets once and reuse it. A failed load is retried on the next call. */
-  static readonly layerPem = (certificatePem: string | undefined, keyPem: string | undefined) =>
+  /**
+   * The key in AWS KMS. `aws` is a federated credential binding, which signs
+   * each request with SigV4 outside the Worker. Only the SHA-256 digest is
+   * sent, and KMS signatures with PKCS#1 v1.5 are deterministic.
+   */
+  static readonly layerKms = (aws: AwsCredentialBinding, keyArn: string) =>
     Layer.sync(Vendor, () => {
-      let cached: Promise<VendorIdentity> | undefined;
-      const load = () => {
-        if (!certificatePem?.trim() || !keyPem?.trim()) {
-          return Promise.reject(new Error("APPLE_VENDOR_CERT or APPLE_VENDOR_KEY is not configured"));
-        }
-        cached ??= VendorIdentity.fromPem(certificatePem, keyPem).catch((error: unknown) => {
-          cached = undefined;
-          throw error;
+      // Sign in the key's own region, so a replica ARN works unchanged.
+      const region = /^arn:aws[a-z-]*:kms:([a-z0-9-]+):/.exec(keyArn)?.[1] ?? "us-east-1";
+      const call = <A>(operation: "Sign" | "GetPublicKey", body: object) =>
+        Effect.tryPromise({
+          try: async () => {
+            const response = await aws.fetch(`https://kms.${region}.amazonaws.com/`, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `TrentService.${operation}` },
+              body: JSON.stringify(body),
+            });
+            const text = await response.text();
+            if (!response.ok) throw new Error(`KMS ${operation} returned ${response.status}: ${text.slice(0, 500)}`);
+            return JSON.parse(text) as A;
+          },
+          catch: (cause) => new VendorUnavailable({ cause }),
         });
-        return cached;
-      };
       return {
-        identity: Effect.tryPromise({ try: load, catch: (cause) => new VendorUnavailable({ cause }) }),
+        publicKey: call<{ PublicKey: string }>("GetPublicKey", { KeyId: keyArn }).pipe(
+          Effect.map((result) => base64ToBytes(result.PublicKey)),
+        ),
+        sign: (message) =>
+          Effect.promise(() => crypto.subtle.digest("SHA-256", message)).pipe(
+            Effect.flatMap((digest) =>
+              call<{ Signature: string }>("Sign", {
+                KeyId: keyArn,
+                Message: bytesToBase64(new Uint8Array(digest)),
+                MessageType: "DIGEST",
+                SigningAlgorithm: "RSASSA_PKCS1_V1_5_SHA_256",
+              }),
+            ),
+            Effect.map((result) => base64ToBytes(result.Signature)),
+          ),
       };
     });
+
+  /** A key held in memory, for tests and local development. */
+  static readonly layerMemory = (key: CryptoKeyPair) =>
+    Layer.succeed(Vendor, {
+      publicKey: Effect.promise(async () => new Uint8Array(await crypto.subtle.exportKey("spki", key.publicKey))),
+      sign: (message) =>
+        Effect.promise(async () => new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.privateKey, message))),
+    });
+
+  /** A fresh in-memory key. Anything signed with it is useless once the isolate goes away. */
+  static readonly layerGenerated = Layer.unwrap(
+    Effect.promise(() =>
+      crypto.subtle.generateKey(
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
+        true,
+        ["sign", "verify"],
+      ),
+    ).pipe(Effect.map((key) => Vendor.layerMemory(key as CryptoKeyPair))),
+  );
 }

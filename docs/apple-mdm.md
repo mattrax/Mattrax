@@ -74,38 +74,24 @@ immediately, so a yearly renewal needs no deployment. The server pushes with
 the most recently imported certificate.
 
 Apple only accepts a push certificate request when it is signed by an Apple
-MDM vendor certificate. Mattrax hosts a signing service at
-`https://mattrax.app/services/api` which keeps the vendor key in the Worker and signs each tenant's public CSR after verifying a
-person by email code and Turnstile. The tenant's private key never leaves the
-tenant's server.
-
-1. `mttx apple apns setup` asks for the Apple ID (or reuses the active
-   certificate's Apple ID when renewing), generates an RSA-2048 key and CSR on
-   the server, and opens a verification link.
-2. In the browser, enter an email address, the emailed code, complete
-   Turnstile and approve the request after checking the tenant, server origin
-   and CSR fingerprint.
-3. The CLI writes `apple-apns-csr.plist`. Upload it at
-   <https://identity.apple.com/pushcert> with the same Apple ID. When renewing,
-   choose **Renew** on the existing certificate. Download the resulting
-   certificate.
-4. `mttx apple apns import cert.pem` validates the certificate chain, dates,
-   topic (`com.apple.mgmt.*`) and that it matches the pending key, then makes
-   it the active certificate.
-
+MDM vendor certificate. Mattrax Services (`https://mattrax.app`) will sign
+tenants' CSRs for tenants linked to it, with a vendor key held in AWS KMS; see
+`LANDING_SERVICES_PLAN.md`. Linking is not available yet, so
+`mttx apple apns setup` currently fails with `503 services-signing-unavailable`.
+Until then, sign the CSR with your own MDM vendor certificate, upload the
+resulting plist at <https://identity.apple.com/pushcert> and import the
+certificate with its key:
+`mttx apple apns import cert.pem --key key.pem --apple-id it@acme.example`.
+Import validates the certificate chain, dates, topic (`com.apple.mgmt.*`) and
+that it matches the key, then makes it the active certificate.
 The topic is fixed for the life of a tenant's devices: a certificate with a
 different topic means every enrolled device stops receiving pushes and has to
 re-enroll. Import refuses a topic change with `409 apns-topic-change`; the CLI
 explains this and asks before retrying with `--force`.
 
-An admin who already has a certificate and key can skip setup with
-`mttx apple apns import cert.pem --key key.pem --apple-id it@acme.example`.
-
 `mttx apple apns status` (and `GET /api/v1/tenants/:tenant/apple/apns`) shows
 the active certificate, any pending request and every imported certificate
-with who imported it and when. When a signing request is pending, the status
-endpoint polls the signing service on demand and the pending entry gains the
-base64-encoded signed `plist` (or an `error` if it failed). It warns when the
+with who imported it and when. It warns when the
 certificate expires within 30 days. `mttx validate` and
 `mttx deployment create` show the same warnings, and `mttx validate` warns when
 Apple is configured but no certificate has been imported. Starting a request or
@@ -118,10 +104,8 @@ The server talks to Apple directly over HTTP/2 for push notifications. Set:
 
 - `MATTRAX_PUBLIC_URL` to the public HTTPS origin of the server. This is used
   in enrollment profile URLs, DDM declaration URLs and asset URLs.
-- `MATTRAX_SERVICES_URL` to the CSR signing service. Defaults to
-  `https://mattrax.app`; the client calls `/services/api/v1/apns/*` under
-  it. Point it at your own deployment of `apps/landing` if you do not want to
-  use the hosted service.
+- `MATTRAX_SERVICES_URL` to Mattrax Services. Defaults to
+  `https://mattrax.app`.
 - `MATTRAX_DATABASE_URL` and `MATTRAX_STORAGE_URL` as usual. Apple CA keys,
   APNs pending keys and deployment declarations/assets are stored under
   `tenants/{tenant}/apple/`, so deleting a tenant removes them.
@@ -130,31 +114,15 @@ Each tenant gets its own RSA CA for Apple, generated on first use under a depot
 lease and valid for five years. Its key is encrypted with the server master
 key. When it rotates, old CAs stay trusted for existing identities.
 
-## Running the CSR signing service
+## Vendor signing in Mattrax Services
 
-The signing service is part of the landing Worker (`apps/landing`), under
-`/services/api`. It is written with Effect in `apps/landing/src/services` and
-uses a D1 database, a Cloudflare Email Service `send_email` binding and
-Turnstile. The API reference is at `/services/api/docs` and the OpenAPI
-document at `/services/api/openapi.json`. The server calls it through
-`crates/services-sdk`, which is generated from that document.
-
-1. Create a D1 database, put its ID in `apps/landing/cloudflare.config.ts`
-   and apply the migrations:
-   `cf d1 migrations apply <database-id>` from `apps/landing`.
-2. Configure the `EMAIL` binding's sender, `PUBLIC_URL` and the public
-   `TURNSTILE_SITE_KEY` in `cloudflare.config.ts`.
-3. Set the secrets `APPLE_VENDOR_CERT`, `APPLE_VENDOR_KEY` (PEM, PKCS#1 or
-   PKCS#8) and `TURNSTILE_SECRET` on the Worker. The vendor certificate and
-   key are the Apple MDM vendor identity that signs tenant CSRs; they never
-   leave the Worker.
-4. Deploy the landing Worker. Check `GET /services/api/health` returns 200;
-   it fails if the vendor identity is missing or invalid.
-
-The Worker rate limits link creation, email sends and code attempts per email,
-per link and per IP. Codes, poll tokens and session tokens are stored only as
-hashes, expire quickly, and are never logged.
-
+Mattrax Services is the hosted part of Mattrax, in the landing Worker
+(`apps/landing`, under `/services`). Its Apple MDM vendor key is a KMS key
+that only the Worker can use, defined in `apps/landing/infra` with the steps
+to set it up. The Worker renews the vendor certificate with a daily cron that
+emails the operator an upload link, and `GET /services/api/v1/health` fails
+when there is no live vendor certificate or it expires within 7 days.
+Self-hosting the Services Worker is not supported.
 ## Protocol routes
 
 Device-facing (outside bearer auth):
@@ -179,8 +147,7 @@ and transient server errors never unenroll a device.
 ## Observability
 
 - `GET /api/v1/tenants/:tenant/apple/apns` reports the active certificate,
-  expiry warnings, certificate history and the pending request, polling the signing service on demand
-  for its signed plist.
+  expiry warnings, certificate history and any pending request.
 - `GET /api/v1/tenants/:tenant/devices` shows Apple devices alongside Android
   devices, including their enrollment state, certificate, reported facts and
   device actions.
@@ -228,9 +195,6 @@ Manual checks on a real Mac and iPhone/iPad:
 - [ ] `mttx validate` passes, shows the unverified-profile warning for unsigned
       profiles, rejects bad conditions and warns when no APNs certificate is
       imported.
-- [ ] `mttx apple apns setup` opens the verification page; wrong code and
-      failed Turnstile are rejected; approval produces a plist that Apple's
-      Push Certificates Portal accepts.
 - [ ] `mttx apple apns import cert.pem` validates the certificate, activates
       it and prints the topic, fingerprint and dates.
 - [ ] After creating, approving and promoting a deployment, devices receive a

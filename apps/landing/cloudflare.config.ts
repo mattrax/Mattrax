@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 
 const EMAIL_FROM = "hello@mattrax.app";
 
@@ -7,7 +7,8 @@ export default defineConfig((ctx) => ({
   worker: {
     name: "mattrax",
     compatibilityDate: "2026-12-19",
-    compatibilityFlags: ["nodejs_compat"],
+    // webcrypto_modern_algorithms: ML-DSA-65 for signed Services requests.
+    compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
     domains: ["mattrax.app"],
     workersDev: false,
     observability: {
@@ -17,14 +18,17 @@ export default defineConfig((ctx) => ({
     // The site is prerendered into static assets. Cloudflare serves matching
     // pages and files from its edge cache; the Solid Start handler runs for the
     // PostHog reverse proxy, the hosted services under /services and any
-    // requests that do not match an asset.
-    entrypoint: "virtual:solid-ssr-handler",
+    // requests that do not match an asset. src/entry.ts wraps it to add the
+    // daily cron.
+    entrypoint: "./src/entry.ts",
     assets: {
       // In development there are no prerendered HTML assets, so unmatched
       // requests must reach the Solid Start dev handler instead of 404.html.
       notFoundHandling: ctx.mode === "development" ? "none" : "404-page",
       runWorkerFirst: ["/ph_4DkU/*", "/services/*"],
     },
+    // Vendor certificate renewal (see src/services/vendor.ts).
+    triggers: [triggers.scheduled({ schedule: "17 8 * * *" })],
     env: {
       // Hosted services (/services/api). Tables are created by the SQL files
       // in migrations/. The database's primary is in Eastern North America.
@@ -32,15 +36,25 @@ export default defineConfig((ctx) => ({
       EMAIL: bindings.sendEmail({ allowedSenderAddresses: [EMAIL_FROM] }),
       EMAIL_FROM: bindings.text(EMAIL_FROM),
       PUBLIC_URL: bindings.text(ctx.mode === "development" ? "http://localhost:9060" : "https://mattrax.app"),
-      // Public Turnstile site key. Development uses Cloudflare's always-pass test key.
-      TURNSTILE_SITE_KEY: bindings.text(
-        ctx.mode === "development" ? "1x00000000000000000000AA" : "0x4AAAAAAG6FkskcY_Q5y1aE",
+      // KMS calls for the Apple MDM vendor key, signed outside the Worker.
+      // The role and key come from the stack in infra/; copy its outputs here.
+      AWS: bindings.federatedCredential({
+        provider: "aws",
+        roleArn: "arn:aws:iam::AWS_ACCOUNT_ID:role/mattrax-services-vendor",
+        region: "us-east-1",
+      }),
+      // Federated credentials only work deployed, so development signs with a
+      // throwaway in-memory key (see src/services/worker.ts).
+      VENDOR_KEY_ARN: bindings.text(
+        ctx.mode === "development"
+          ? "in-memory"
+          : "arn:aws:kms:us-east-1:AWS_ACCOUNT_ID:key/mrk-REPLACE_WITH_KEY_ID",
       ),
-      TURNSTILE_SECRET: bindings.secret(),
-      // Apple MDM vendor certificate and its private key (PEM). They sign
-      // tenant push certificate requests and never leave the Worker.
-      APPLE_VENDOR_CERT: bindings.secret(),
-      APPLE_VENDOR_KEY: bindings.secret(),
+      // Placeholder: our Apple Developer Team ID. The vendor certificate's subject must carry it.
+      APPLE_TEAM_ID: bindings.text("REPLACE_WITH_APPLE_TEAM_ID"),
+      OPERATOR_EMAIL: bindings.text("hello@mattrax.app"),
+      // Per-IP bursts on open endpoints, such as the vendor certificate upload.
+      BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
     },
   },
 }));

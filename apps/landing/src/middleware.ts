@@ -1,6 +1,6 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
 import { handlePostHog, isPostHogProxyPath } from "~/lib/posthog-proxy";
-import { API_PREFIX } from "~/services/paths";
+import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
 
 const LEGACY_LEGAL_REDIRECTS: Record<string, string> = {
   "/privacy": "/legal/privacy",
@@ -19,14 +19,19 @@ const middleware: StartMiddleware = async (event, next) => {
     return Response.redirect(target, 301);
   }
   if (isPostHogProxyPath(url.pathname)) return await handlePostHog(request);
-  if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
+  if (
+    url.pathname === API_PREFIX ||
+    url.pathname.startsWith(`${API_PREFIX}/`) ||
+    url.pathname === VENDOR_CSR_PATH ||
+    url.pathname === VENDOR_CERTIFICATE_PATH
+  ) {
     const { handleServicesApi } = await import("~/services/worker");
     return await handleServicesApi(request);
   }
 
   const response = await next();
-  // Service pages carry link IDs in their URLs: keep them out of referrers,
-  // caches and frames.
+  // Service pages handle tokens and account state: keep them out of
+  // referrers, caches and frames.
   if (!url.pathname.startsWith("/services/")) return response;
   const headers = new Headers(response.headers);
   headers.set("cache-control", "no-store");
