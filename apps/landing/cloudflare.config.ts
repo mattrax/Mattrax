@@ -40,7 +40,7 @@ export default defineConfig((ctx) => ({
       // The role and key come from the stack in infra/; copy its outputs here.
       AWS: bindings.federatedCredential({
         provider: "aws",
-        roleArn: "arn:aws:iam::AWS_ACCOUNT_ID:role/mattrax-services-vendor",
+        roleArn: "arn:aws:iam::101829795063:role/mattrax-services-vendor",
         region: "us-east-1",
       }),
       // Federated credentials only work deployed, so development signs with a
@@ -48,7 +48,7 @@ export default defineConfig((ctx) => ({
       VENDOR_KEY_ARN: bindings.text(
         ctx.mode === "development"
           ? "in-memory"
-          : "arn:aws:kms:us-east-1:AWS_ACCOUNT_ID:key/mrk-REPLACE_WITH_KEY_ID",
+          : "arn:aws:kms:us-east-1:101829795063:key/mrk-70e91f38548f49bb922092f035768c23",
       ),
       // The vendor certificate's subject must carry our Team ID.
       APPLE_TEAM_ID: bindings.text("WHM4XRS262"),
