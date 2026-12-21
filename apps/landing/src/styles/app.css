@@ -85,6 +85,7 @@
   }
 
   main {
+    flex: 1 0 auto;
     background-color: var(--color-page);
   }
 
@@ -102,12 +103,11 @@
   }
 
   /* The footer owns the bottom safe area (including the home indicator in
-     standalone mode) and fills any extra viewport height so the dark closing
-     section always reaches the bottom of the page. The navigation owns its own
-     top inset. */
+     standalone mode). Main fills any extra viewport height so short pages keep
+     the footer compact at the bottom instead of stretching it. The navigation
+     owns its own top inset. */
   footer {
     display: flex;
-    flex: 1 0 auto;
     flex-direction: column;
     padding-bottom: max(12px, var(--safe-bottom));
   }
@@ -406,9 +406,10 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* Never fade a whole page container: its background would flash through
-     white on reload. Animate only content layers over their backgrounds. */
-  header,
+  /* Never fade a whole page container or the header itself: the transparent
+     background would flash through the dark body. Animate only content layers
+     inside the opaque header and main surfaces. */
+  .site-nav > nav,
   .page-enter {
     animation: matt-page-enter 400ms var(--ease-swift) backwards;
   }
