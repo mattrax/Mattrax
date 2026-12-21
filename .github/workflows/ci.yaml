@@ -1,0 +1,189 @@
+name: CI
+
+# Checks only: lint, landing typecheck/tests/build dry-run, and workspace
+# web/Rust checks. Deploys and releases run separately in release.yaml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CF_SEND_TELEMETRY: "false"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Each check job gets its own 4-core runner.
+  CARGO_BUILD_JOBS: "4"
+  RUST_BACKTRACE: "1"
+  # Pin the release toolchain so checks match published binaries.
+  RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+
+  # Runs in parallel with the other checks; never blocks deploys or previews.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # and are gitignored, so create them before type-aware linting.
+      - run: pnpm --filter @mattrax/landing exec cf workers types
+
+      - parallel:
+          - name: Lint
+            run: pnpm lint
+          - name: Lint rule tests
+            run: pnpm exec vp test run packages/tools/oxlint/landing/index.test.ts
+
+  landing:
+    name: Landing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # and are gitignored, so create them before typechecking.
+      - run: pnpm --filter @mattrax/landing exec cf workers types
+
+      - run: pnpm --filter @mattrax/landing typecheck
+
+      # Includes the check that crates/services-sdk/openapi.json is current.
+      - run: pnpm --filter @mattrax/landing test
+
+      # Build the landing page and Rspress docs, then copy docs into the
+      # Worker's static assets under /docs/.
+      - run: pnpm --filter @mattrax/landing build
+
+      # Validate the exact Build Output that release.yaml deploys.
+      - run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
+
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: mattrax_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+        with:
+          docker: false
+          apt: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.21.0
+          run_install: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck web UI
+        run: pnpm typecheck
+
+      - name: Build web UI
+        run: pnpm build
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        # The workspace lint table already sets `all = warn`; promoting every
+        # clippy warning with -D would fail on unrelated existing code whenever
+        # a new compiler adds lints.
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Check wasm32 services
+        # `mattrax-services` keeps its Worker dependencies behind
+        # `cfg(target_arch = "wasm32")`, so the native workspace build does not
+        # compile it. Check the wasm target explicitly.
+        run: |
+          cargo check -p mattrax-services --target wasm32-unknown-unknown --locked
+          cargo clippy -p mattrax-services --target wasm32-unknown-unknown --locked
+
+      - name: Guard against aws-lc-sys
+        # Host builds use rustls with ring. aws-lc-sys is a very heavy C/assembly
+        # build, so fail if a dependency accidentally reintroduces it.
+        run: |
+          if cargo tree --locked -i aws-lc-sys >/dev/null 2>&1; then
+            echo "::error::aws-lc-sys is back in the host dependency graph; keep TLS on ring"
+            exit 1
+          fi
+
+      - name: Test
+        env:
+          MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+        run: cargo test --workspace --locked
+

@@ -1,40 +1,22 @@
-name: Build and release
+name: Release
 
-# Builds every commit and publishes releases:
+# Deploys and publishes without depending on CI:
+
+# - pull requests: landing Cloudflare previews and release archives/Android;
+# - pushes to main: landing production deploy, archives and ghcr image tags;
+# - tags v*: GitHub Release archives, signed Android APK/AAB and image tags;
+# - workflow_dispatch: landing deploy on main, archives, optional Play upload.
 #
-# - pull requests: archives + checksums as run artifacts (no registry access);
-# - pushes to main: archives + ghcr.io/mattrax/mattrax:main and :sha-<short>;
-# - tags v*: GitHub Release (archives, signed Android APK + SHA256SUMS) and
-#   the versioned image (version, major.minor, latest for stable tags,
-#   sha-<short>);
-# - workflow_dispatch on main: archives + main/sha-<short> image tags;
-#   workflow_dispatch on any other branch builds archives only. Image
-#   publishing is restricted to main and v* tags so branch builds can never
-#   move a published tag.
-# - Google Play: the signed AAB is uploaded on pushes to main (internal track)
-#   or when workflow_dispatch sets publish_play_store=true (choose a track).
-#
-# Each Rust target and the Android JNI library build concurrently on their own
-# runner:
-#   Linux x86_64/aarch64   cargo-zigbuild on Linux (glibc 2.17 baseline)
-#   macOS x86_64/aarch64   cargo on a macOS runner (the Apple SDK provides the
-#                          Security and CoreFoundation frameworks that
-#                          rustls-platform-verifier links)
-#   Windows x86_64 (MSVC)  cargo-xwin on Linux
-#   Android arm64/armv7/x86_64  cargo-ndk `android-dm-jni` on Linux
-#
-# The Android job builds the JNI libraries and then the signed APK in the same
-# workspace, so it does not wait for the other target builds. The package job
-# only gathers the target artifacts for the Docker image and release jobs.
-#
-# Required repository setup: make the ghcr.io/mattrax/mattrax package public
-# once after its first publish.
+# Deploy and publish jobs never depend on the lint/check jobs in ci.yaml.
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    # `ready_for_review` lets a human trigger checks for a bot-authored draft
+    # pull request, and `closed` cleans up the preview deployment.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   workflow_dispatch:
     inputs:
       publish_play_store:
@@ -51,19 +33,20 @@ on:
           - production
         default: internal
 
-# A newer commit cancels in-flight PR/main builds. Tag runs are release runs
-# and are never cancelled.
+# Cancel superseded pull request runs; never interrupt a production deploy
+# or tag release so main/tag deploy runs stay in order.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('build-pr-{0}', github.event.pull_request.number) || format('build-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 env:
+  CF_SEND_TELEMETRY: "false"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Each build/check job gets its own 4-core runner.
+  # Each build/release job gets its own 4-core runner.
   CARGO_BUILD_JOBS: "4"
   RUST_BACKTRACE: "1"
   # Pin the release toolchain so published binaries come from a known compiler.
@@ -77,99 +60,350 @@ env:
   ANDROID_NDK_VERSION: "27.2.12479018"
 
 jobs:
-  check:
-    name: Check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services:
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: mattrax_test
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=20
-    steps:
-      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
-        with:
-          docker: false
-          apt: false
 
+  # Landing Worker deploy and PR previews.
+  landing-build:
+    # Closed pull requests only need cleanup; tag releases skip landing.
+    if: >-
+      github.event.action != 'closed' &&
+      (github.event_name != 'push' || github.ref_type != 'tag')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Keeps the Stripe product, price and webhook in sync and gives the build
+      # the self-hosted price ID. Pull requests do not touch live Stripe.
+      - name: Sync Stripe price
+        if: github.event_name != 'pull_request'
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
+            echo "::warning::STRIPE_SETUP_API_KEY is not set; building with the placeholder Stripe price."
+            exit 0
+          fi
+          node apps/landing/scripts/stripe-sync.mjs price
+
+      # Build the landing page and Rspress docs, then copy docs into the
+      # Worker's static assets under /docs/.
+      - run: pnpm --filter @mattrax/landing build
+
+      # Validate the exact Build Output that landing-deploy publishes.
+      - run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
+
+      # Production deploys are built from this output.
+      # Forked and Dependabot pull requests never deploy, so skip their upload.
+      - name: Upload build output
+        if: >-
+          github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-build
+          path: apps/landing/.cloudflare/output/v1
+          include-hidden-files: true
+          # Allow re-running a failed workflow with the same artifact name.
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  landing-deploy:
+    needs: landing-build
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.21.0
-          run_install: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
 
-      - name: Install web dependencies
-        run: pnpm install --frozen-lockfile
+      # Deploying existing Build Output only needs the `cf` binary and the
+      # configuration, so skip the install scripts.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Typecheck web UI
-        run: pnpm typecheck
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-build
+          path: apps/landing/.cloudflare/output/v1
 
-      - name: Lint web UI
-        run: pnpm lint
-
-      - name: Build web UI
-        run: pnpm build
-
-      - name: Install Rust
+      # Ensures the price ID matches the build and creates the webhook endpoint
+      # on first deploy, when Stripe returns its signing secret.
+      - name: Ensure Stripe price and webhook
+        id: stripe
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_TOOLCHAIN"
-          rustup target add wasm32-unknown-unknown
+          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
+            echo "::warning::STRIPE_SETUP_API_KEY is not set; using the placeholder Stripe price."
+            exit 0
+          fi
+          node apps/landing/scripts/stripe-sync.mjs price
+          node apps/landing/scripts/stripe-sync.mjs webhook
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: check
-          save-if: ${{ github.event_name != 'pull_request' }}
-
-      - name: Format
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        # The workspace lint table already sets `all = warn`; promoting every
-        # clippy warning with -D would fail on unrelated existing code whenever
-        # a new compiler adds lints.
-        run: cargo clippy --workspace --all-targets --locked
-
-      - name: Check wasm32 services
-        # `mattrax-services` keeps its Worker dependencies behind
-        # `cfg(target_arch = "wasm32")`, so the native workspace build does not
-        # compile it. Check the wasm target explicitly.
+      - name: Set Worker Stripe secrets
+        env:
+          STRIPE_API_KEY: ${{ secrets.STRIPE_API_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
+          STRIPE_WEBHOOK_CREATED: ${{ steps.stripe.outputs.webhook_created }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          cargo check -p mattrax-services --target wasm32-unknown-unknown --locked
-          cargo clippy -p mattrax-services --target wasm32-unknown-unknown --locked
-
-      - name: Guard against aws-lc-sys
-        # Host builds use rustls with ring. aws-lc-sys is a very heavy C/assembly
-        # build, so fail if a dependency accidentally reintroduces it.
-        run: |
-          if cargo tree --locked -i aws-lc-sys >/dev/null 2>&1; then
-            echo "::error::aws-lc-sys is back in the host dependency graph; keep TLS on ring"
-            exit 1
+          set -euo pipefail
+          if [ -z "$STRIPE_API_KEY" ]; then
+            echo "::warning::STRIPE_API_KEY is not set; the Worker cannot call Stripe yet."
+          else
+            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_API_KEY \
+              --worker mattrax --text "$STRIPE_API_KEY"
+          fi
+          if [ "$STRIPE_WEBHOOK_CREATED" = "true" ]; then
+            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
+              --worker mattrax --text "$STRIPE_WEBHOOK_SECRET"
           fi
 
-      - name: Test
+      # Migrations run before the new version takes traffic, so each one must
+      # keep working with the version that is live.
+      - name: Apply D1 migrations
+        run: pnpm --filter @mattrax/landing exec cf d1 migrations apply 989221c1-bf46-47f0-bf72-d05646773465
         env:
-          MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
-        run: cargo test --workspace --locked
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          for url in \
+            "https://mattrax.app/" \
+            "https://mattrax.app/docs/" \
+            "https://mattrax.app/docs/apple-mdm" \
+            "https://mattrax.app/docs/llms.txt" \
+            "https://mattrax.app/manifest.webmanifest" \
+            "https://mattrax.app/legal" \
+            "https://mattrax.app/legal/privacy" \
+            "https://mattrax.app/legal/terms" \
+            "https://mattrax.app/legal/security" \
+            "https://mattrax.app/.well-known/security.txt"; do
+            curl --fail --silent --show-error \
+              --retry 5 --retry-all-errors --retry-delay 3 \
+              --output /dev/null "$url"
+            echo "OK $url"
+          done
+
+      # `cf deploy` switches traffic before the smoke test runs, so a failed
+      # probe leaves the previous version live only after restoring it. `cf`
+      # has no rollback command yet, so create a deployment for the previous
+      # version instead.
+      - name: Roll back if the smoke test fails
+        if: failure() && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # The deployment that failed the probe is the newest one, so the
+          # version before it is the one that was live beforehand.
+          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
+          pnpm --filter @mattrax/landing exec cf workers deployments create \
+            --worker mattrax \
+            --strategy percentage \
+            --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
+
+  preview-deploy:
+    needs: landing-build
+    # Secrets are unavailable to forked pull requests, and Dependabot runs get a
+    # read-only token, so those never deploy a preview.
+    if: >-
+      github.event.action != 'closed' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      url: ${{ steps.preview.outputs.url }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      # `cf previews deploy` builds with `isPreview` set, so this job needs the
+      # full toolchain even though the build job already validated the site.
+      - run: pnpm install --frozen-lockfile
+
+      - name: Publish preview
+        id: preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          output="$(pnpm --filter @mattrax/landing exec cf previews deploy \
+            --preview-name "pr-$PR_NUMBER")"
+          printf '%s\n' "$output"
+          url="$(printf '%s' "$output" | jq -er '.preview_urls[0]')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  preview-comment:
+    needs: preview-deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # This job never runs repository code, so it is the only one that gets
+    # permission to write to the pull request.
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment preview URL
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PREVIEW_URL: ${{ needs.preview-deploy.outputs.url }}
+        with:
+          script: |
+            const marker = "<!-- cloudflare-preview -->";
+            const body = [
+              marker,
+              "### Cloudflare preview",
+              "",
+              `**${process.env.PREVIEW_URL}**`,
+              "",
+              `Commit \`${context.payload.pull_request.head.sha.slice(0, 7)}\` · updated on every push to this pull request.`,
+            ].join("\n");
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 },
+            );
+            const existing = comments.find(
+              (comment) =>
+                comment.user?.login === "github-actions[bot]" &&
+                comment.body?.includes(marker),
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+  preview-cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request ref is deleted when an unmerged pull request
+          # closes, so read the configuration from the base branch instead.
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Delete preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/workers/mattrax/previews/pr-$PR_NUMBER"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api")"
+
+          case "$status" in
+            200)
+              pnpm --filter @mattrax/landing exec cf previews delete \
+                "pr-$PR_NUMBER" \
+                --worker mattrax \
+                --force
+              ;;
+            404)
+              echo "No preview exists for PR #$PR_NUMBER."
+              ;;
+            *)
+              echo "Unexpected Cloudflare API response for the preview: HTTP $status" >&2
+              exit 1
+              ;;
+          esac
+
+  # Desktop/server binaries, Android, Docker image and GitHub releases.
   build:
+    if: github.event.action != 'closed'
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -442,6 +676,7 @@ jobs:
           retention-days: 14
 
   android:
+    if: github.event.action != 'closed'
     name: Android APK
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -616,7 +851,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [check, package]
+    needs: [package]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
       (github.ref == 'refs/heads/main' ||
@@ -736,7 +971,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [check, package, android]
+    needs: [package, android]
     if: >-
       github.repository == 'mattrax/Mattrax' &&
       github.ref_type == 'tag' &&
