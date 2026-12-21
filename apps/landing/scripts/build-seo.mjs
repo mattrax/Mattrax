@@ -4,10 +4,15 @@
 //   page's own title, description and canonical URL, so tags and images
 //   cannot drift apart. The layout matches the "OG — Docs (template)" frame
 //   in the landing design file.
+// - adds `?v=<content hash>` to every page's og:image and twitter:image URL.
+//   Link-preview services cache images by URL, so a changed image needs a new
+//   URL to show up. The query string keeps the file path stable, so previews
+//   already cached with an older URL still load.
 // - writes `/sitemap.xml` from the canonical URL of every indexable page.
 //
 // Images that already exist, like the hand-designed `public/og/home.png`,
 // are left alone.
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -137,33 +142,51 @@ const exists = (file) => readFile(file).then(() => true, () => false);
 const sitemap = [];
 let rendered = 0;
 
-for await (const file of htmlFiles(assets)) {
-  const { meta, links } = readHead(await readFile(file, "utf8"));
-  const canonical = links.get("canonical");
-  if (canonical && !/noindex/.test(meta.get("robots") ?? "")) sitemap.push(canonical);
-
-  const image = meta.get("og:image");
-  if (!image?.startsWith(OG_PREFIX)) continue;
-  const target = path.join(assets, "og", image.slice(OG_PREFIX.length));
-  if (await exists(target)) continue;
-
-  const title = meta.get("og:title");
-  if (!canonical || !title) {
-    throw new Error(`${path.relative(assets, file)} has og:image but no canonical link or og:title`);
-  }
-
+async function renderImage(target, { canonical, title, description }) {
   const svg = await satori(
     pageCard({
       section: new URL(canonical).pathname.split("/").filter(Boolean)[0]?.toUpperCase() ?? "MATTRAX",
       url: canonical,
       title: title.replace(/\s+[—|-]\s+Mattrax( Docs)?$/, ""),
-      description: meta.get("og:description") ?? meta.get("description"),
+      description,
     }),
     { width: 1200, height: 630, fonts },
   );
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, new Resvg(svg, { fitTo: { mode: "original" } }).render().asPng());
   rendered++;
+}
+
+const versions = new Map();
+const versionOf = async (target) => {
+  if (!versions.has(target)) {
+    versions.set(target, createHash("sha256").update(await readFile(target)).digest("hex").slice(0, 10));
+  }
+  return versions.get(target);
+};
+
+for await (const file of htmlFiles(assets)) {
+  const html = await readFile(file, "utf8");
+  const { meta, links } = readHead(html);
+  const canonical = links.get("canonical");
+  if (canonical && !/noindex/.test(meta.get("robots") ?? "")) sitemap.push(canonical);
+
+  // Drop any version from an earlier run so the script can run twice.
+  const image = meta.get("og:image")?.replace(/\?v=\w+$/, "");
+  if (!image?.startsWith(OG_PREFIX)) continue;
+  const target = path.join(assets, "og", image.slice(OG_PREFIX.length));
+  if (!(await exists(target))) {
+    const title = meta.get("og:title");
+    if (!canonical || !title) {
+      throw new Error(`${path.relative(assets, file)} has og:image but no canonical link or og:title`);
+    }
+    await renderImage(target, { canonical, title, description: meta.get("og:description") ?? meta.get("description") });
+  }
+
+  // og:image and twitter:image share the URL; rewrite every attribute holding it.
+  const versioned = `${image}?v=${await versionOf(target)}`;
+  const pattern = new RegExp(`"${image.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\?v=\\w+)?"`, "g");
+  await writeFile(file, html.replaceAll(pattern, `"${versioned}"`));
 }
 
 sitemap.sort();
