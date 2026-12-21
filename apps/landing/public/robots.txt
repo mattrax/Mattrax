@@ -1,6 +1,5 @@
 User-agent: *
 Allow: /
-# PostHog reverse proxy, not content.
 Disallow: /ph_4DkU/
 
 Sitemap: https://mattrax.app/sitemap.xml
