@@ -8,13 +8,6 @@ import solid from "virtual:solid-ssr-handler";
 export default {
   fetch: (request) => solid.fetch(request),
   scheduled(_controller, _env, ctx) {
-    ctx.waitUntil(
-      import("~/services/worker")
-        .then(({ runDailyCron }) => runDailyCron())
-        .catch((error) => {
-          console.error("Mattrax daily cron failed", error);
-          throw error;
-        }),
-    );
+    ctx.waitUntil(import("~/services/worker").then(({ runDailyCron }) => runDailyCron()));
   },
 } satisfies ExportedHandler<Env>;
