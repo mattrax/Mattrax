@@ -184,7 +184,7 @@ jobs:
           set -euo pipefail
           if [ "$STRIPE_WEBHOOK_CREATED" = "true" ]; then
             pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
-              --worker mattrax --text "$STRIPE_WEBHOOK_SECRET"
+              --worker mattrax --type secret_text --text "$STRIPE_WEBHOOK_SECRET"
           fi
 
       # Migrations run before the new version takes traffic, so each one must

@@ -138,6 +138,11 @@ jobs:
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
 
+      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # and are gitignored, so create them before typechecking.
+      - name: Generate Worker types
+        run: pnpm --filter @mattrax/landing exec cf workers types
+
       - name: Typecheck web UI
         run: pnpm typecheck
 
