@@ -111,13 +111,12 @@ export const activateFromSession = Effect.fn("billing.activateFromSession")(func
   const subscription = yield* stripe.getSubscription(session.subscription);
   if (!subscription) return;
   const link = yield* links.get(linkId);
-  if (
-    !link ||
-    link.kind !== "self_hosted" ||
-    link.status === "revoked" ||
-    link.accountId === null ||
-    link.checkoutSessionId !== session.id
-  ) {
+  const eligible =
+    link &&
+    link.status !== "revoked" &&
+    link.checkoutSessionId === session.id &&
+    (link.kind === "hosted" || (link.kind === "self_hosted" && link.accountId !== null));
+  if (!eligible) {
     // Already activated, or for a link that is gone or revoked.
     return yield* syncSubscription(subscription);
   }
@@ -131,7 +130,7 @@ export const activateFromSession = Effect.fn("billing.activateFromSession")(func
     }
   }
   if (yield* links.activate(link.id, session.id, subscription.id, subscription.status)) {
-    yield* audit(link.status === "pending" ? "link_activated" : "subscription_started", link.id, "stripe", {
+    yield* audit(link.kind === "hosted" || link.status === "active" ? "subscription_started" : "link_activated", link.id, "stripe", {
       subscription: subscription.id,
     });
   }
@@ -191,7 +190,10 @@ const ensureCustomer = Effect.fn("billing.ensureCustomer")(function* (account: B
   const links = yield* LinkStore;
   const stripe = yield* Stripe;
   // The idempotency key and the guarded UPDATE together mean two approvals cannot leave two customers.
-  const customer = yield* stripe.createCustomer({ email: account.email, accountId: account.id }, `customer:${account.id}`);
+  const customer = yield* stripe.createCustomer(
+    { email: account.email, metadata: { account_id: account.id } },
+    `customer:${account.id}`,
+  );
   yield* links.setAccountCustomer(account.id, customer.id);
   return (yield* links.billingAccount(account.id))?.stripeCustomerId ?? customer.id;
 });
@@ -231,6 +233,7 @@ export const checkoutUrl = Effect.fn("billing.checkoutUrl")(function* (
       customer,
       price: config.stripePriceSelfHosted,
       linkId: link.id,
+      quantity: 1,
       trialDays: options.trial ? FREE_DAYS : null,
       expiresAt,
       successUrl: `${base}/services/checkout/return?session_id={CHECKOUT_SESSION_ID}`,

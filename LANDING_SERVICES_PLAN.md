@@ -542,7 +542,7 @@ Tenant emails are sent from `hello@mattrax.app` with the display name "Mattrax" 
 | `PUBLIC_URL` | text | links in email and the `Origin` check |
 | `AWS` | federated credential (`aws`, `us-east-1`) | KMS, SES and CloudTrail calls |
 | `VENDOR_KEY_ARN` | text | the multi-Region KMS key |
-| `PLATFORM_KEYS` | json | up to two Cloud platform public keys, by key ID |
+| `PLATFORM_KEYS` | text (JSON object) | up to two Cloud platform public keys, by key ID |
 | `STRIPE_PRICE_SELF_HOSTED`, `STRIPE_PRICE_CLOUD_DEVICE` | text | Stripe price IDs |
 | `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | the two Stripe secrets |
 | `BURST_LIMIT` | rate limit binding | per-IP bursts on the three open endpoints |

@@ -1,7 +1,7 @@
 /** An in-memory Stripe for tests. Only the calls billing makes, with the state they read back. */
 import { Effect, Layer } from "effect";
 import { Stripe, StripeError } from './stripe';
-import type { NewCheckoutSession, StripeCheckoutSession, StripeSubscription } from './stripe';
+import type { NewCheckoutSession, NewMeterEvent, StripeCheckoutSession, StripeSubscription } from './stripe';
 
 interface FakeSession extends StripeCheckoutSession, NewCheckoutSession {}
 
@@ -9,7 +9,9 @@ export interface FakeStripe {
   readonly layer: Layer.Layer<Stripe>;
   readonly sessions: Map<string, FakeSession>;
   readonly subscriptions: Map<string, StripeSubscription>;
-  readonly customers: Map<string, { readonly email: string; readonly idempotencyKey: string }>;
+  readonly customers: Map<string, { readonly email: string | null; readonly idempotencyKey: string; readonly metadata: Readonly<Record<string, string>> }>;
+  readonly meterEvents: NewMeterEvent[];
+  readonly portalSessions: { readonly customer: string; readonly returnUrl: string }[];
   /** Every call, such as `getSubscription sub_1`. */
   readonly calls: string[];
   /** While true, every call fails like an outage. */
@@ -21,12 +23,16 @@ export interface FakeStripe {
   /** Add a subscription Checkout did not create, such as a duplicate. */
   addSubscription(linkId: string, status: string): StripeSubscription;
   setStatus(subscriptionId: string, status: string): void;
+  /** Move a subscription's current billing period. */
+  setPeriod(subscriptionId: string, start: number, end: number): void;
 }
 
 export function fakeStripe(now: () => number): FakeStripe {
   const sessions = new Map<string, FakeSession>();
   const subscriptions = new Map<string, StripeSubscription>();
-  const customers = new Map<string, { email: string; idempotencyKey: string }>();
+  const customers = new Map<string, { email: string | null; idempotencyKey: string; metadata: Readonly<Record<string, string>> }>();
+  const meterEvents: NewMeterEvent[] = [];
+  const portalSessions: { customer: string; returnUrl: string }[] = [];
   const calls: string[] = [];
   const down = { value: false };
   const pageSize = { value: 100 };
@@ -41,25 +47,27 @@ export function fakeStripe(now: () => number): FakeStripe {
     });
 
   const addSubscription = (linkId: string, status: string, customer = "cus_unknown", trialDays: number | null = null) => {
+    const start = now();
     const subscription: StripeSubscription = {
       id: next("sub"),
       status,
       customer,
       metadata: { link_id: linkId },
       cancel_at_period_end: false,
-      trial_end: trialDays ? now() + trialDays * 86_400 : null,
-      current_period_end: now() + (trialDays ?? 30) * 86_400,
+      trial_end: trialDays ? start + trialDays * 86_400 : null,
+      current_period_start: start,
+      current_period_end: start + (trialDays ?? 30) * 86_400,
     };
     subscriptions.set(subscription.id, subscription);
     return subscription;
   };
 
   const layer = Layer.succeed(Stripe, {
-    createCustomer: ({ email }, idempotencyKey) =>
+    createCustomer: ({ email, metadata }, idempotencyKey) =>
       call(`createCustomer ${idempotencyKey}`, () => {
         for (const [id, customer] of customers) if (customer.idempotencyKey === idempotencyKey) return { id };
         const id = next("cus");
-        customers.set(id, { email, idempotencyKey });
+        customers.set(id, { email, idempotencyKey, metadata });
         return { id };
       }),
     createCheckoutSession: (params) =>
@@ -111,7 +119,15 @@ export function fakeStripe(now: () => number): FakeStripe {
         const data = all.slice(start, start + pageSize.value);
         return { data, hasMore: start + data.length < all.length };
       }),
-    createPortalSession: ({ customer }) => call(`createPortalSession ${customer}`, () => ({ url: `https://billing.stripe.test/${customer}` })),
+    createPortalSession: ({ customer, returnUrl }) =>
+      call(`createPortalSession ${customer}`, () => {
+        portalSessions.push({ customer, returnUrl });
+        return { url: `https://billing.stripe.test/${customer}` };
+      }),
+    reportMeterEvent: (params) =>
+      call("reportMeterEvent", () => {
+        meterEvents.push(params);
+      }),
   });
 
   return {
@@ -119,6 +135,8 @@ export function fakeStripe(now: () => number): FakeStripe {
     sessions,
     subscriptions,
     customers,
+    meterEvents,
+    portalSessions,
     calls,
     down,
     pageSize,
@@ -134,6 +152,11 @@ export function fakeStripe(now: () => number): FakeStripe {
       const subscription = subscriptions.get(subscriptionId);
       if (!subscription) throw new Error(`no subscription ${subscriptionId}`);
       subscriptions.set(subscriptionId, { ...subscription, status });
+    },
+    setPeriod(subscriptionId, start, end) {
+      const subscription = subscriptions.get(subscriptionId);
+      if (!subscription) throw new Error(`no subscription ${subscriptionId}`);
+      subscriptions.set(subscriptionId, { ...subscription, current_period_start: start, current_period_end: end });
     },
   };
 }

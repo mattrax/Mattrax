@@ -28,6 +28,8 @@ const shared = Layer.mergeAll(
     operatorEmail: OPERATOR_EMAIL,
     vendorKeyArn: env.VENDOR_KEY_ARN,
     stripePriceSelfHosted: env.STRIPE_PRICE_SELF_HOSTED,
+    stripePriceCloudDevice: env.STRIPE_PRICE_CLOUD_DEVICE,
+    platformKeys: env.PLATFORM_KEYS,
     // Unset in development unless .dev.vars has it; webhooks then never verify.
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
   }),

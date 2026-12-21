@@ -3,7 +3,7 @@
   "info": {
     "title": "Mattrax Services API",
     "version": "1",
-    "description": "Hosted services for self-hosted and cloud Mattrax servers: tenant linking, billing, Apple push certificate signing and email.\n\n## Authentication\n\nEach endpoint's description names the scheme it uses.\n\n- **Session cookie.** mattrax.app's own pages sign in with *Start email sign-in* and *Verify email sign-in code*, which set an HttpOnly cookie. POST requests must also carry an `Origin` header equal to the Services origin.\n- **Signed requests.** A Mattrax server signs each request with its tenant link's ML-DSA-65 key.\n- **None.** A few endpoints are public.\n\n## Signed requests\n\nA signed request carries these headers:\n\n- `X-Mattrax-Key-Id`: `tl_...` for the link's current key, or `sha256:<hex>` for the fingerprint of the key in the body when creating or re-keying a link.\n- `X-Mattrax-Request-Id`: a unique ID for the request, reused only to retry it.\n- `X-Mattrax-Timestamp`: Unix seconds, within 5 minutes of Services' clock.\n- `X-Mattrax-Server-Version` (optional): the server's Mattrax version.\n- `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`: the signature.\n\nThe signature covers these lines joined by `\\n`: `MATTRAX-SERVICES-SIG-V1`, the uppercase method, the raw path and query, the timestamp, the request ID, the lowercase hex SHA-256 of the body, and the key ID.\n\nResponses to *Linked tenant* endpoints carry a `Mattrax-Billing-Status` header with the tenant's subscription status.\n\n## Errors\n\nEvery error has the same body: a stable `code` to branch on and a `message` that can be shown to people. Any endpoint can answer 400 `invalid_request` for a malformed request and 413 `too_large` for an oversized body. Rate-limited responses (429) carry `retry-after` in seconds."
+    "description": "Hosted services for self-hosted and cloud Mattrax servers: tenant linking, billing, Apple push certificate signing and email.\n\n## Authentication\n\nEach endpoint's description names the scheme it uses.\n\n- **Session cookie.** mattrax.app's own pages sign in with *Start email sign-in* and *Verify email sign-in code*, which set an HttpOnly cookie. POST requests must also carry an `Origin` header equal to the Services origin.\n- **Signed requests.** A Mattrax server signs each request with its tenant link's ML-DSA-65 key.\n- **None.** A few endpoints are public.\n\n## Signed requests\n\nA signed request carries these headers:\n\n- `X-Mattrax-Key-Id`: `tl_...` for the link's current key, `sha256:<hex>` for the fingerprint of the key in the body when creating or re-keying a link, or `platform:1` / `platform:2` for the Cloud platform key.\n- `X-Mattrax-Request-Id`: a unique ID for the request, reused only to retry it.\n- `X-Mattrax-Timestamp`: Unix seconds, within 5 minutes of Services' clock.\n- `X-Mattrax-Server-Version` (optional): the server's Mattrax version.\n- `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`: the signature.\n\nThe signature covers these lines joined by `\\n`: `MATTRAX-SERVICES-SIG-V1`, the uppercase method, the raw path and query, the timestamp, the request ID, the lowercase hex SHA-256 of the body, and the key ID.\n\nResponses to *Linked tenant* endpoints and Cloud endpoints for a known tenant link carry a `Mattrax-Billing-Status` header with the tenant's subscription status.\n\n## Errors\n\nEvery error has the same body: a stable `code` to branch on and a `message` that can be shown to people. Any endpoint can answer 400 `invalid_request` for a malformed request and 413 `too_large` for an oversized body. Rate-limited responses (429) carry `retry-after` in seconds."
   },
   "paths": {
     "/services/api/v1/health": {
@@ -1379,6 +1379,446 @@
           "required": true
         }
       }
+    },
+    "/services/api/v1/internal/cloud/tenants": {
+      "post": {
+        "tags": [
+          "Cloud platform"
+        ],
+        "operationId": "createHostedLink",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The active hosted link. Repeating the call with the same public key returns the same link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateHostedLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or a field is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request clashes with existing state or an earlier request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Creates an active hosted link for a Mattrax Cloud tenant, with no Services account and no subscription. A repeated call with the same public key returns the same link.\n\n**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `forbidden`: the request is not signed with a configured Cloud platform key.\n- 400 `invalid_request`: a field is invalid or `public_key` is not a raw 1952-byte ML-DSA-65 public key in base64.\n- 409 `public_key_in_use`: the key belongs to another link, including a self-hosted link.",
+        "summary": "Create hosted link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHostedLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/internal/cloud/tenants/{id}/checkout": {
+      "post": {
+        "tags": [
+          "Cloud platform"
+        ],
+        "operationId": "createHostedCheckout",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Where to send the person next.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or a field is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or the caller cannot see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Returns a Stripe Checkout URL for adding billing to a Cloud tenant, reusing its open Checkout session. The session uses the metered Cloud device price with no trial, and returns to the tenant's server origin.\n\n**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `forbidden`: the request is not signed with a configured Cloud platform key.\n- 403 `link_revoked`: the hosted link was revoked.\n- 404 `link_not_found`: the hosted link does not exist.\n- 503 `services_unavailable`: Stripe is unavailable.",
+        "summary": "Start hosted checkout"
+      }
+    },
+    "/services/api/v1/internal/cloud/tenants/{id}/portal": {
+      "post": {
+        "tags": [
+          "Cloud platform"
+        ],
+        "operationId": "createHostedPortal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "A billing portal session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or a field is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or the caller cannot see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Creates a Stripe Customer Portal session for a Cloud tenant, returning to the tenant's server origin.\n\n**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `forbidden`: the request is not signed with a configured Cloud platform key.\n- 403 `link_revoked`: the hosted link was revoked.\n- 404 `link_not_found`: the hosted link does not exist.\n- 503 `services_unavailable`: Stripe is unavailable.",
+        "summary": "Open hosted billing portal"
+      }
+    },
+    "/services/api/v1/internal/cloud/tenants/{id}/rekey": {
+      "post": {
+        "tags": [
+          "Cloud platform"
+        ],
+        "operationId": "rekeyHostedLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The link now belongs to the new key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RekeyLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or a field is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or the caller cannot see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request clashes with existing state or an earlier request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Moves an active hosted link to a new device key when `replaces` matches its current key's fingerprint. A retry whose key is already installed succeeds; the old key then answers 403 `link_key_replaced`.\n\n**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `forbidden`: the request is not signed with a configured Cloud platform key.\n- 400 `invalid_request`: `public_key` is invalid or `replaces` is not a fingerprint.\n- 403 `link_revoked`: the hosted link was revoked.\n- 404 `link_not_found`: the hosted link does not exist.\n- 409 `key_mismatch`: `replaces` is not the link's current key fingerprint.\n- 409 `public_key_in_use`: the new key belongs to another link.",
+        "summary": "Re-key hosted link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RekeyHostedLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/internal/cloud/tenants/{id}/usage": {
+      "put": {
+        "tags": [
+          "Cloud platform"
+        ],
+        "operationId": "reportHostedUsage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The current billing period from Stripe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportHostedUsageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or a field is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "The tenant has no active Mattrax Services subscription.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or the caller cannot see it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Reports a Cloud tenant's count of active devices to Stripe's metered price for a billing period. `period_start` must be the current period start or an earlier start within the last 35 days; the meter event is timestamped no later than one second before that period ended.\n\n**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `forbidden`: the request is not signed with a configured Cloud platform key.\n- 400 `invalid_request`: `active_devices` is negative, `period_start` is too old or in the future, or another field is invalid.\n- 402 `billing_required`: the hosted tenant has no billing subscription.\n- 403 `link_revoked`: the hosted link was revoked.\n- 404 `link_not_found`: the hosted link does not exist.\n- 503 `services_unavailable`: Stripe is unavailable or did not return the billing period.",
+        "summary": "Report hosted usage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportHostedUsageRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
     }
   },
   "components": {
@@ -1466,6 +1906,52 @@
           "checkout_url"
         ],
         "description": "Where to send the person next."
+      },
+      "CreateHostedLinkRequest": {
+        "type": "object",
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "description": "Base64 of the server's new raw 1952-byte ML-DSA-65 public key."
+          },
+          "local_tenant_id": {
+            "type": "string",
+            "description": "The tenant's ID on its own Mattrax server. 1-128 printable ASCII characters."
+          },
+          "tenant_name": {
+            "type": "string",
+            "description": "The tenant's display name. 1-64 printable characters. Shown in emails."
+          },
+          "server_origin": {
+            "type": "string",
+            "description": "The server's origin, such as `https://mdm.example.com`, with no path."
+          },
+          "server_version": {
+            "type": "string",
+            "description": "The server's Mattrax version."
+          }
+        },
+        "required": [
+          "public_key",
+          "local_tenant_id",
+          "tenant_name",
+          "server_origin",
+          "server_version"
+        ],
+        "description": "The Cloud tenant and server asking for a hosted link."
+      },
+      "CreateHostedLinkResponse": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
+          }
+        },
+        "required": [
+          "link_id"
+        ],
+        "description": "The active hosted link. Repeating the call with the same public key returns the same link."
       },
       "CreateLinkRequest": {
         "type": "object",
@@ -1624,6 +2110,24 @@
         ],
         "description": "A new re-key code."
       },
+      "RekeyHostedLinkRequest": {
+        "type": "object",
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "description": "Base64 of the server's new raw 1952-byte ML-DSA-65 public key."
+          },
+          "replaces": {
+            "type": "string",
+            "description": "`sha256:<hex>` fingerprint of the hosted link's current public key."
+          }
+        },
+        "required": [
+          "public_key",
+          "replaces"
+        ],
+        "description": "The new key and the key it replaces."
+      },
       "RekeyLinkRequest": {
         "type": "object",
         "properties": {
@@ -1665,12 +2169,48 @@
         ],
         "description": "The link now belongs to the new key."
       },
+      "ReportHostedUsageRequest": {
+        "type": "object",
+        "properties": {
+          "period_start": {
+            "type": "integer",
+            "description": "Start of the billing period being reported. Unix seconds."
+          },
+          "active_devices": {
+            "type": "integer",
+            "description": "Distinct devices active in the period. A non-negative integer."
+          }
+        },
+        "required": [
+          "period_start",
+          "active_devices"
+        ],
+        "description": "A Cloud tenant's active device count for a billing period."
+      },
+      "ReportHostedUsageResponse": {
+        "type": "object",
+        "properties": {
+          "period_start": {
+            "type": "integer",
+            "description": "Start of the current billing period, read from the Stripe subscription item. Unix seconds."
+          },
+          "period_end": {
+            "type": "integer",
+            "description": "End of the current billing period, read from the Stripe subscription item. Unix seconds."
+          }
+        },
+        "required": [
+          "period_start",
+          "period_end"
+        ],
+        "description": "The current billing period from Stripe."
+      },
       "SendEmailRequest": {
         "type": "object",
         "properties": {
           "template_id": {
             "type": "string",
-            "description": "The email template: `login_code` or `apns_certificate_expiring`."
+            "description": "The email template: `login_code`, `apns_certificate_expiring` or `cloud_device_limit`."
           },
           "to": {
             "type": "string",
@@ -1678,7 +2218,7 @@
           },
           "params": {
             "type": "object",
-            "description": "The template's parameters: `{ code }` for `login_code`, and `{ expires_at }` in Unix seconds for `apns_certificate_expiring`."
+            "description": "The template's parameters: `{ code }` for `login_code`, `{ expires_at }` in Unix seconds for `apns_certificate_expiring`, and `{ active_devices }` as a positive count for `cloud_device_limit`."
           }
         },
         "required": [
@@ -2016,6 +2556,10 @@
     {
       "name": "Linked tenant",
       "description": "Called by a Mattrax server about its own tenant link, signed with the link's key."
+    },
+    {
+      "name": "Cloud platform",
+      "description": "Called by the Mattrax Cloud platform for hosted tenants, signed with the platform key."
     }
   ]
 }

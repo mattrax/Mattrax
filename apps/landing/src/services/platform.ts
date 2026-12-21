@@ -16,6 +16,10 @@ export interface ServicesConfigShape {
   readonly vendorKeyArn: string;
   /** The Stripe price for a self-hosted tenant's monthly subscription. */
   readonly stripePriceSelfHosted: string;
+  /** The metered Stripe price for active Cloud devices beyond the free tier. */
+  readonly stripePriceCloudDevice: string;
+  /** JSON map of platform key IDs to standard base64 raw ML-DSA-65 public keys. */
+  readonly platformKeys: string;
   /** Verifies `Stripe-Signature` on webhooks. */
   readonly stripeWebhookSecret: string;
 }

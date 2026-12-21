@@ -89,6 +89,13 @@ export function decodePublicKey(value: string): Uint8Array<ArrayBuffer> | null {
   }
 }
 
+export const publicKeyFrom = (value: string) => {
+  const key = decodePublicKey(value);
+  return key
+    ? Effect.succeed(key)
+    : Effect.fail(invalidRequest("public_key must be base64 of a raw 1952-byte ML-DSA-65 public key."));
+};
+
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }

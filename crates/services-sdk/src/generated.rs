@@ -63,6 +63,31 @@ pub mod types {
         pub checkout_url: ::std::string::String,
     }
 
+    ///The Cloud tenant and server asking for a hosted link.
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct CreateHostedLinkRequest {
+        ///The tenant's ID on its own Mattrax server. 1-128 printable ASCII
+        /// characters.
+        pub local_tenant_id: ::std::string::String,
+        ///Base64 of the server's new raw 1952-byte ML-DSA-65 public key.
+        pub public_key: ::std::string::String,
+        ///The server's origin, such as `https://mdm.example.com`, with no path.
+        pub server_origin: ::std::string::String,
+        ///The server's Mattrax version.
+        pub server_version: ::std::string::String,
+        ///The tenant's display name. 1-64 printable characters. Shown in
+        /// emails.
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///The active hosted link. Repeating the call with the same public key
+    /// returns the same link.
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct CreateHostedLinkResponse {
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
+        pub link_id: ::std::string::String,
+    }
+
     ///The server and tenant asking to be linked.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct CreateLinkRequest {
@@ -151,6 +176,15 @@ pub mod types {
         pub expires_at: i64,
     }
 
+    ///The new key and the key it replaces.
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct RekeyHostedLinkRequest {
+        ///Base64 of the server's new raw 1952-byte ML-DSA-65 public key.
+        pub public_key: ::std::string::String,
+        ///`sha256:<hex>` fingerprint of the hosted link's current public key.
+        pub replaces: ::std::string::String,
+    }
+
     ///The new key and server taking over the link.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct RekeyLinkRequest {
@@ -172,13 +206,35 @@ pub mod types {
         pub link_id: ::std::string::String,
     }
 
+    ///A Cloud tenant's active device count for a billing period.
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct ReportHostedUsageRequest {
+        ///Distinct devices active in the period. A non-negative integer.
+        pub active_devices: i64,
+        ///Start of the billing period being reported. Unix seconds.
+        pub period_start: i64,
+    }
+
+    ///The current billing period from Stripe.
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct ReportHostedUsageResponse {
+        ///End of the current billing period, read from the Stripe subscription
+        /// item. Unix seconds.
+        pub period_end: i64,
+        ///Start of the current billing period, read from the Stripe
+        /// subscription item. Unix seconds.
+        pub period_start: i64,
+    }
+
     ///A templated email to send.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct SendEmailRequest {
-        ///The template's parameters: `{ code }` for `login_code`, and `{
-        /// expires_at }` in Unix seconds for `apns_certificate_expiring`.
+        ///The template's parameters: `{ code }` for `login_code`, `{
+        /// expires_at }` in Unix seconds for `apns_certificate_expiring`, and
+        /// `{ active_devices }` as a positive count for `cloud_device_limit`.
         pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-        ///The email template: `login_code` or `apns_certificate_expiring`.
+        ///The email template: `login_code`, `apns_certificate_expiring` or
+        /// `cloud_device_limit`.
         pub template_id: ::std::string::String,
         ///The one recipient's email address.
         pub to: ::std::string::String,
@@ -625,9 +681,9 @@ pub mod types {
 ///
 ///A signed request carries these headers:
 ///
-/// - `X-Mattrax-Key-Id`: `tl_...` for the link's current key, or `sha256:<hex>`
+/// - `X-Mattrax-Key-Id`: `tl_...` for the link's current key, `sha256:<hex>`
 ///   for the fingerprint of the key in the body when creating or re-keying a
-///   link.
+///   link, or `platform:1` / `platform:2` for the Cloud platform key.
 /// - `X-Mattrax-Request-Id`: a unique ID for the request, reused only to retry
 ///   it.
 /// - `X-Mattrax-Timestamp`: Unix seconds, within 5 minutes of Services' clock.
@@ -638,8 +694,9 @@ pub mod types {
 /// the uppercase method, the raw path and query, the timestamp, the request ID,
 /// the lowercase hex SHA-256 of the body, and the key ID.
 ///
-///Responses to *Linked tenant* endpoints carry a `Mattrax-Billing-Status`
-/// header with the tenant's subscription status.
+///Responses to *Linked tenant* endpoints and Cloud endpoints for a known
+/// tenant link carry a `Mattrax-Billing-Status` header with the tenant's
+/// subscription status.
 ///
 ///## Errors
 ///
@@ -2037,6 +2094,390 @@ impl Client {
                 ResponseValue::from_response(response).await?,
             )),
             429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Create hosted link
+    ///
+    ///Creates an active hosted link for a Mattrax Cloud tenant, with no
+    /// Services account and no subscription. A repeated call with the same
+    /// public key returns the same link.
+    ///
+    ///**Authentication:** signed by the Cloud platform key, with
+    /// `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*.
+    /// Every response for a known tenant link carries the
+    /// `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `forbidden`: the request is not signed with a configured Cloud
+    ///   platform key.
+    /// - 400 `invalid_request`: a field is invalid or `public_key` is not a raw
+    ///   1952-byte ML-DSA-65 public key in base64.
+    /// - 409 `public_key_in_use`: the key belongs to another link, including a
+    ///   self-hosted link.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/internal/cloud/tenants`
+    pub async fn create_hosted_link<'a>(
+        &'a self,
+        body: &'a types::CreateHostedLinkRequest,
+    ) -> Result<ResponseValue<types::CreateHostedLinkResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/internal/cloud/tenants", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_hosted_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Start hosted checkout
+    ///
+    ///Returns a Stripe Checkout URL for adding billing to a Cloud tenant,
+    /// reusing its open Checkout session. The session uses the metered Cloud
+    /// device price with no trial, and returns to the tenant's server origin.
+    ///
+    ///**Authentication:** signed by the Cloud platform key, with
+    /// `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*.
+    /// Every response for a known tenant link carries the
+    /// `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `forbidden`: the request is not signed with a configured Cloud
+    ///   platform key.
+    /// - 403 `link_revoked`: the hosted link was revoked.
+    /// - 404 `link_not_found`: the hosted link does not exist.
+    /// - 503 `services_unavailable`: Stripe is unavailable.
+    ///
+    ///Sends a `POST` request to
+    /// `/services/api/v1/internal/cloud/tenants/{id}/checkout`
+    pub async fn create_hosted_checkout<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::CheckoutResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/internal/cloud/tenants/{}/checkout",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_hosted_checkout",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Open hosted billing portal
+    ///
+    ///Creates a Stripe Customer Portal session for a Cloud tenant, returning
+    /// to the tenant's server origin.
+    ///
+    ///**Authentication:** signed by the Cloud platform key, with
+    /// `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*.
+    /// Every response for a known tenant link carries the
+    /// `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `forbidden`: the request is not signed with a configured Cloud
+    ///   platform key.
+    /// - 403 `link_revoked`: the hosted link was revoked.
+    /// - 404 `link_not_found`: the hosted link does not exist.
+    /// - 503 `services_unavailable`: Stripe is unavailable.
+    ///
+    ///Sends a `POST` request to
+    /// `/services/api/v1/internal/cloud/tenants/{id}/portal`
+    pub async fn create_hosted_portal<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::PortalResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/internal/cloud/tenants/{}/portal",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_hosted_portal",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Re-key hosted link
+    ///
+    ///Moves an active hosted link to a new device key when `replaces` matches
+    /// its current key's fingerprint. A retry whose key is already installed
+    /// succeeds; the old key then answers 403 `link_key_replaced`.
+    ///
+    ///**Authentication:** signed by the Cloud platform key, with
+    /// `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*.
+    /// Every response for a known tenant link carries the
+    /// `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `forbidden`: the request is not signed with a configured Cloud
+    ///   platform key.
+    /// - 400 `invalid_request`: `public_key` is invalid or `replaces` is not a
+    ///   fingerprint.
+    /// - 403 `link_revoked`: the hosted link was revoked.
+    /// - 404 `link_not_found`: the hosted link does not exist.
+    /// - 409 `key_mismatch`: `replaces` is not the link's current key
+    ///   fingerprint.
+    /// - 409 `public_key_in_use`: the new key belongs to another link.
+    ///
+    ///Sends a `POST` request to
+    /// `/services/api/v1/internal/cloud/tenants/{id}/rekey`
+    pub async fn rekey_hosted_link<'a>(
+        &'a self,
+        id: &'a str,
+        body: &'a types::RekeyHostedLinkRequest,
+    ) -> Result<ResponseValue<types::RekeyLinkResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/internal/cloud/tenants/{}/rekey",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "rekey_hosted_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Report hosted usage
+    ///
+    ///Reports a Cloud tenant's count of active devices to Stripe's metered
+    /// price for a billing period. `period_start` must be the current period
+    /// start or an earlier start within the last 35 days; the meter event is
+    /// timestamped no later than one second before that period ended.
+    ///
+    ///**Authentication:** signed by the Cloud platform key, with
+    /// `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*.
+    /// Every response for a known tenant link carries the
+    /// `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `forbidden`: the request is not signed with a configured Cloud
+    ///   platform key.
+    /// - 400 `invalid_request`: `active_devices` is negative, `period_start` is
+    ///   too old or in the future, or another field is invalid.
+    /// - 402 `billing_required`: the hosted tenant has no billing subscription.
+    /// - 403 `link_revoked`: the hosted link was revoked.
+    /// - 404 `link_not_found`: the hosted link does not exist.
+    /// - 503 `services_unavailable`: Stripe is unavailable or did not return
+    ///   the billing period.
+    ///
+    ///Sends a `PUT` request to
+    /// `/services/api/v1/internal/cloud/tenants/{id}/usage`
+    pub async fn report_hosted_usage<'a>(
+        &'a self,
+        id: &'a str,
+        body: &'a types::ReportHostedUsageRequest,
+    ) -> Result<ResponseValue<types::ReportHostedUsageResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/internal/cloud/tenants/{}/usage",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .put(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "report_hosted_usage",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            402u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
                 ResponseValue::from_response(response).await?,
             )),
             503u16 => Err(Error::ErrorResponse(

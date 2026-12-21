@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { Clock, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { assembleCsr, vendorCsrInfo } from './apple';
+import { assembleCsr, bytesToBase64, vendorCsrInfo } from './apple';
 import type { TrustStore } from './apple';
 import {
   concat,
@@ -18,7 +18,7 @@ import {
 import { BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { KeyAuditEvent, Mail, MailError } from "./platform";
 import { dailyCron } from "./cron";
-import { ServicesRoutes } from "./server";
+import { finishApiResponse, ServicesRoutes } from "./server";
 import { AccountStore, AuditStore, Database, VendorStore } from "./store";
 import { LinkStore } from "./link-store";
 import { fakeStripe } from './stripe.fake';
@@ -63,12 +63,27 @@ export function sqliteD1(db: DatabaseSync): D1Database {
 
 export const DAY = 24 * 60 * 60;
 export const WEBHOOK_SECRET = "whsec_test";
+
+/** A generated ML-DSA-65 platform key, configured as `platform:1` in tests. */
+export const platformKeyPair = (await crypto.subtle.generateKey({ name: "ML-DSA-65" }, true, ["sign", "verify"])) as CryptoKeyPair;
+export const platformPublicKey = new Uint8Array(
+  await crypto.subtle.exportKey("raw-public" as "raw", platformKeyPair.publicKey),
+);
+export const platformKey = {
+  keyId: "platform:1",
+  privateKey: platformKeyPair.privateKey,
+  raw: platformPublicKey,
+  base64: bytesToBase64(platformPublicKey),
+};
+
 export const TEST_CONFIG = {
   publicUrl: "https://mattrax.test",
   appleTeamId: "TEAM123456",
   operatorEmail: "ops@mattrax.test",
   vendorKeyArn: "arn:aws:kms:us-east-1:123456789012:key/test",
   stripePriceSelfHosted: "price_self_hosted",
+  stripePriceCloudDevice: "price_cloud_device",
+  platformKeys: JSON.stringify({ [platformKey.keyId]: platformKey.base64 }),
   stripeWebhookSecret: WEBHOOK_SECRET,
 };
 export const TEAM_ID = "TEAM123456";
@@ -279,12 +294,14 @@ export function harness(): Harness {
       if (origin !== null) headers.set("origin", origin);
       if (options.cookie) headers.set("cookie", options.cookie);
       for (const [key, value] of Object.entries(options.headers ?? {})) headers.set(key, value);
-      const response = await handler(
-        new Request(`https://mattrax.test${path}`, {
-          method,
-          headers,
-          body: options.raw ?? (body === undefined ? undefined : JSON.stringify(body)),
-        }),
+      const response = await finishApiResponse(
+        await handler(
+          new Request(`https://mattrax.test${path}`, {
+            method,
+            headers,
+            body: options.raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+          }),
+        ),
       );
       const text = await response.text();
       let parsed: unknown = null;

@@ -7,8 +7,19 @@
 import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { resolveExpiredLink, setBillingHeader } from "./billing";
-import { forbidden, invalidRequest, linkKeyReplaced, linkNotActive, linkNotFound, linkRevoked, nowSeconds, signatureInvalid } from "./common";
+import {
+  decodePublicKey,
+  forbidden,
+  invalidRequest,
+  linkKeyReplaced,
+  linkNotActive,
+  linkNotFound,
+  linkRevoked,
+  nowSeconds,
+  signatureInvalid,
+} from "./common";
 import { LinkStore } from "./link-store";
+import { ServicesConfig } from "./platform";
 import {
   canonicalRequest,
   HEADER_KEY_ID,
@@ -86,6 +97,32 @@ export const authenticateNewKey = Effect.fn("signed.authenticateNewKey")(functio
   if (signed.keyId !== (yield* Effect.promise(() => keyFingerprint(publicKey)))) {
     return yield* signatureInvalid("The key ID is not the fingerprint of the public key in the body.");
   }
+  if (!(yield* verify(publicKey, signed))) return yield* signatureInvalid();
+  return signed;
+});
+
+function platformPublicKey(json: string, keyId: string): Uint8Array<ArrayBuffer> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const encoded = (parsed as Record<string, string>)[keyId];
+  return typeof encoded === "string" ? decodePublicKey(encoded) : null;
+}
+
+/**
+ * For `/internal/cloud/*`: the request must be signed by one of the configured
+ * platform keys. Tenant and new-key IDs are forbidden here.
+ */
+export const authenticatePlatform = Effect.fn("signed.authenticatePlatform")(function* () {
+  const signed = yield* readSignedRequest;
+  if (!signed.keyId.startsWith("platform:")) return yield* forbidden("This key cannot call Cloud endpoints.");
+  const config = yield* ServicesConfig;
+  const publicKey = platformPublicKey(config.platformKeys, signed.keyId);
+  if (!publicKey) return yield* forbidden("This Cloud platform key is not configured.");
   if (!(yield* verify(publicKey, signed))) return yield* signatureInvalid();
   return signed;
 });

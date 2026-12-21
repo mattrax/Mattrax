@@ -256,7 +256,9 @@ describe("linking a self-hosted tenant", () => {
       expiresAt: api.now() + 50 * 60,
       successUrl: "https://mattrax.test/services/checkout/return?session_id={CHECKOUT_SESSION_ID}",
     });
-    expect([...api.stripe.customers.values()]).toEqual([{ email: "owner@example.com", idempotencyKey: `customer:${owner.accountId}` }]);
+    expect([...api.stripe.customers.values()]).toEqual([
+      { email: "owner@example.com", idempotencyKey: `customer:${owner.accountId}`, metadata: { account_id: owner.accountId } },
+    ]);
 
     // Coming back to the authorize page reuses the session, without the code.
     expect((await approve(link.linkId, owner.cookie)).body.checkout_url).toBe(session.url);

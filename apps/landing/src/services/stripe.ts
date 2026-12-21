@@ -34,6 +34,7 @@ export interface StripeSubscription {
   readonly cancel_at_period_end: boolean;
   readonly trial_end: number | null;
   /** Read from the first item: newer API versions keep the period there. */
+  readonly current_period_start: number | null;
   readonly current_period_end: number | null;
 }
 
@@ -49,6 +50,8 @@ export interface NewCheckoutSession {
   readonly customer: string;
   readonly price: string;
   readonly linkId: string;
+  /** Quantity for a per-unit price; null omits it for a metered price. */
+  readonly quantity: number | null;
   /** Days free before the first charge, or null for none. */
   readonly trialDays: number | null;
   readonly expiresAt: number;
@@ -56,9 +59,25 @@ export interface NewCheckoutSession {
   readonly cancelUrl: string;
 }
 
+export interface NewCustomer {
+  /** Null for hosted Cloud tenants, which have no Services account. */
+  readonly email: string | null;
+  readonly metadata: Readonly<Record<string, string>>;
+}
+
+export interface NewMeterEvent {
+  readonly event_name: string;
+  readonly payload: {
+    readonly stripe_customer_id: string;
+    readonly value: number;
+  };
+  readonly identifier: string;
+  readonly timestamp: number;
+}
+
 export interface StripeShape {
   readonly createCustomer: (
-    params: { readonly email: string; readonly accountId: string },
+    params: NewCustomer,
     idempotencyKey: string,
   ) => Effect.Effect<{ readonly id: string }, StripeError>;
   readonly createCheckoutSession: (params: NewCheckoutSession) => Effect.Effect<StripeCheckoutSession, StripeError>;
@@ -75,6 +94,7 @@ export interface StripeShape {
     readonly customer: string;
     readonly returnUrl: string;
   }) => Effect.Effect<{ readonly url: string }, StripeError>;
+  readonly reportMeterEvent: (params: NewMeterEvent) => Effect.Effect<void, StripeError>;
 }
 
 export class Stripe extends Context.Service<Stripe, StripeShape>()("mattrax/services/Stripe") {
@@ -106,8 +126,14 @@ interface StripeRawSubscription {
   readonly metadata?: Record<string, string> | null;
   readonly cancel_at_period_end?: boolean | null;
   readonly trial_end?: number | null;
+  readonly current_period_start?: number | null;
   readonly current_period_end?: number | null;
-  readonly items?: { readonly data?: readonly { readonly current_period_end?: number | null }[] } | null;
+  readonly items?: {
+    readonly data?: readonly {
+      readonly current_period_start?: number | null;
+      readonly current_period_end?: number | null;
+    }[];
+  } | null;
 }
 
 interface StripeRawSubscriptionList {
@@ -128,6 +154,7 @@ interface StripeErrorBody {
 }
 
 function subscriptionFrom(raw: StripeRawSubscription): StripeSubscription {
+  const item = raw.items?.data?.[0];
   return {
     id: raw.id,
     status: raw.status,
@@ -135,7 +162,8 @@ function subscriptionFrom(raw: StripeRawSubscription): StripeSubscription {
     metadata: raw.metadata ?? {},
     cancel_at_period_end: Boolean(raw.cancel_at_period_end),
     trial_end: raw.trial_end ?? null,
-    current_period_end: raw.items?.data?.[0]?.current_period_end ?? raw.current_period_end ?? null,
+    current_period_start: item?.current_period_start ?? raw.current_period_start ?? null,
+    current_period_end: item?.current_period_end ?? raw.current_period_end ?? null,
   };
 }
 
@@ -184,16 +212,21 @@ function makeFetchClient(apiKey: string): StripeShape {
     });
 
   return {
-    createCustomer: ({ email, accountId }, idempotencyKey) =>
-      call<{ id: string }>("POST", "/v1/customers", { email, metadata: { account_id: accountId } }, idempotencyKey).pipe(
-        Effect.map((raw) => ({ id: raw.id })),
-      ),
+    createCustomer: ({ email, metadata }, idempotencyKey) =>
+      call<{ id: string }>(
+        "POST",
+        "/v1/customers",
+        { email: email ?? undefined, metadata: { ...metadata } },
+        idempotencyKey,
+      ).pipe(Effect.map((raw) => ({ id: raw.id }))),
     createCheckoutSession: (params) =>
       call<StripeRawCheckoutSession>("POST", "/v1/checkout/sessions", {
         mode: "subscription",
         customer: params.customer,
         client_reference_id: params.linkId,
-        line_items: [{ price: params.price, quantity: 1 }],
+        line_items: [
+          params.quantity === null ? { price: params.price } : { price: params.price, quantity: params.quantity },
+        ],
         subscription_data: {
           metadata: { link_id: params.linkId },
           trial_period_days: params.trialDays ?? undefined,
@@ -242,6 +275,13 @@ function makeFetchClient(apiKey: string): StripeShape {
       call<{ url: string }>("POST", "/v1/billing_portal/sessions", { customer, return_url: returnUrl }).pipe(
         Effect.map((raw) => ({ url: raw.url })),
       ),
+    reportMeterEvent: (params) =>
+      call("POST", "/v1/billing/meter_events", {
+        event_name: params.event_name,
+        payload: params.payload,
+        identifier: params.identifier,
+        timestamp: params.timestamp,
+      }).pipe(Effect.asVoid),
   };
 }
 

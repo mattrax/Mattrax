@@ -16,6 +16,7 @@ export interface TenantLink {
   readonly id: string;
   readonly kind: LinkKind;
   readonly accountId: string | null;
+  readonly stripeCustomerId: string | null;
   readonly localTenantId: string;
   readonly tenantName: string;
   readonly serverOrigin: string;
@@ -47,6 +48,15 @@ export interface NewPendingLink {
   readonly ipPrefix: string;
 }
 
+export interface NewHostedLink {
+  readonly id: string;
+  readonly localTenantId: string;
+  readonly tenantName: string;
+  readonly serverOrigin: string;
+  readonly serverVersion: string;
+  readonly publicKey: Uint8Array<ArrayBuffer>;
+}
+
 export interface BillingAccount {
   readonly id: string;
   readonly email: string;
@@ -57,6 +67,7 @@ interface TenantLinkRow {
   readonly id: string;
   readonly kind: LinkKind;
   readonly account_id: string | null;
+  readonly stripe_customer_id: string | null;
   readonly local_tenant_id: string;
   readonly tenant_name: string;
   readonly server_origin: string;
@@ -80,6 +91,7 @@ const fromRow = (row: TenantLinkRow): TenantLink => ({
   id: row.id,
   kind: row.kind,
   accountId: row.account_id,
+  stripeCustomerId: row.stripe_customer_id,
   localTenantId: row.local_tenant_id,
   tenantName: row.tenant_name,
   serverOrigin: row.server_origin,
@@ -116,10 +128,31 @@ const make = Effect.gen(function* () {
       Effect.map((row) => (row ? fromRow(row) : null)),
     );
 
+  const getHosted = (id: string) =>
+    run(() =>
+      db.prepare("SELECT * FROM tenant_links WHERE id = ?1 AND kind = 'hosted'").bind(id).first<TenantLinkRow>(),
+    ).pipe(Effect.map((row) => (row ? fromRow(row) : null)));
+
   const getByPublicKey = (publicKey: Uint8Array<ArrayBuffer>) =>
     run(() =>
       db.prepare("SELECT * FROM tenant_links WHERE public_key = ?1").bind(publicKey).first<TenantLinkRow>(),
     ).pipe(Effect.map((row) => (row ? fromRow(row) : null)));
+
+  /** Insert an active hosted link unless the key is already taken. */
+  const createHosted = (link: NewHostedLink, now: number) =>
+    changed(
+      `INSERT INTO tenant_links (id, kind, local_tenant_id, tenant_name, server_origin, server_version, public_key,
+         status, created_ip_prefix, created_at)
+       VALUES (?1, 'hosted', ?2, ?3, ?4, ?5, ?6, 'active', 'platform', ?7)
+       ON CONFLICT(public_key) DO NOTHING`,
+      link.id,
+      link.localTenantId,
+      link.tenantName,
+      link.serverOrigin,
+      link.serverVersion,
+      link.publicKey,
+      now,
+    );
 
   /** Insert a pending self-hosted link unless a cap is full, in one statement. */
   const createPending = (link: NewPendingLink, now: number) => {
@@ -228,8 +261,9 @@ const make = Effect.gen(function* () {
     changed(
       `UPDATE tenant_links SET status = 'active', checkout_session_id = NULL, user_code_hash = NULL, expires_at = NULL,
          stripe_subscription_id = ?3, stripe_status = ?4
-       WHERE id = ?1 AND kind = 'self_hosted' AND status IN ('pending', 'active') AND account_id IS NOT NULL
-         AND checkout_session_id = ?2`,
+       WHERE id = ?1 AND checkout_session_id = ?2
+         AND ((kind = 'hosted' AND status = 'active')
+           OR (kind = 'self_hosted' AND status IN ('pending', 'active') AND account_id IS NOT NULL))`,
       id,
       sessionId,
       subscriptionId,
@@ -268,6 +302,14 @@ const make = Effect.gen(function* () {
       id,
       now,
       now - interval,
+    );
+
+  /** Store a hosted link's Stripe customer unless one is already stored. */
+  const setHostedCustomer = (id: string, customerId: string) =>
+    changed(
+      "UPDATE tenant_links SET stripe_customer_id = ?2 WHERE id = ?1 AND kind = 'hosted' AND stripe_customer_id IS NULL",
+      id,
+      customerId,
     );
 
   const setServerVersion = (id: string, version: string) =>
@@ -311,6 +353,23 @@ const make = Effect.gen(function* () {
       input.localTenantId,
       input.serverVersion,
       now,
+    );
+
+  /** Swap a hosted link's key in one step if its current key is still `expectedPublicKey`. */
+  const swapHostedKey = (
+    id: string,
+    expectedPublicKey: Uint8Array<ArrayBuffer>,
+    publicKey: Uint8Array<ArrayBuffer>,
+    serverVersion: string | null,
+  ) =>
+    changed(
+      `UPDATE tenant_links SET public_key = ?3, previous_public_key = public_key,
+         server_version = coalesce(?4, server_version)
+       WHERE id = ?1 AND kind = 'hosted' AND status = 'active' AND public_key = ?2`,
+      id,
+      expectedPublicKey,
+      publicKey,
+      serverVersion,
     );
 
   const revoke = (id: string) =>
@@ -364,8 +423,10 @@ const make = Effect.gen(function* () {
 
   return {
     get,
+    getHosted,
     getByPublicKey,
     createPending,
+    createHosted,
     pendingRetryAfter,
     resetUserCode,
     approve,
@@ -377,9 +438,11 @@ const make = Effect.gen(function* () {
     setSubscription,
     setStripeStatus,
     claimStripeCheck,
+    setHostedCustomer,
     setServerVersion,
     setRekeyCode,
     swapKey,
+    swapHostedKey,
     revoke,
     listForAccount,
     deleteExpired,

@@ -89,6 +89,8 @@ const linkAuth =
   "**Authentication:** signed by the tenant link's current key, with `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response carries the `Mattrax-Billing-Status` header.";
 const newKeyAuth =
   "**Authentication:** signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body. See *Signed requests*.";
+const platformAuth =
+  "**Authentication:** signed by the Cloud platform key, with `X-Mattrax-Key-Id: platform:1` or `platform:2`. See *Signed requests*. Every response for a known tenant link carries the `Mattrax-Billing-Status` header.";
 const idempotent =
   "**Idempotency:** keyed by `X-Mattrax-Request-Id`. A retry with the same body returns the first result and does not count against limits.";
 
@@ -109,6 +111,10 @@ const linkErrors = [
 const idempotencyErrors = [
   "409 `request_id_reused`: the request ID was used before with a different body.",
   "409 `request_in_progress`: the first request with this ID is still running. Retry after `retry-after`.",
+];
+const platformErrors = [
+  ...signatureErrors,
+  "403 `forbidden`: the request is not signed with a configured Cloud platform key.",
 ];
 
 const unixSeconds = (description: string) => Schema.Int.annotate({ description: `${description} Unix seconds.` });
@@ -291,6 +297,15 @@ const CheckoutResponse = Schema.Struct({
   }),
 }).annotate({ identifier: "CheckoutResponse", description: "Where to send the person next." });
 
+const PortalResponse = Schema.Struct({
+  url: Schema.String.annotate({ description: "Stripe Customer Portal URL to send the person to." }),
+}).annotate({ identifier: "PortalResponse", description: "A billing portal session." });
+
+const RekeyLinkResponse = Schema.Struct({ link_id: linkId }).annotate({
+  identifier: "RekeyLinkResponse",
+  description: "The link now belongs to the new key.",
+});
+
 export class AccountGroup extends HttpApiGroup.make("account")
   .add(
     HttpApiEndpoint.get("getAccount", "/account", {
@@ -324,9 +339,7 @@ export class AccountGroup extends HttpApiGroup.make("account")
   )
   .add(
     HttpApiEndpoint.post("createPortalSession", "/account/portal", {
-      success: Schema.Struct({
-        url: Schema.String.annotate({ description: "Stripe Customer Portal URL to send the person to." }),
-      }).annotate({ identifier: "PortalResponse", description: "A billing portal session." }),
+      success: PortalResponse,
       error: [BadRequest, Unauthorized, Forbidden, ServiceUnavailable],
     }).annotateMerge(
       docs(
@@ -527,10 +540,7 @@ export class LinksGroup extends HttpApiGroup.make("links")
         server_origin: newServerOrigin,
         local_tenant_id: newLocalTenantId,
       }).annotate({ identifier: "RekeyLinkRequest", description: "The new key and server taking over the link." }),
-      success: Schema.Struct({ link_id: linkId }).annotate({
-        identifier: "RekeyLinkResponse",
-        description: "The link now belongs to the new key.",
-      }),
+      success: RekeyLinkResponse,
       error: [BadRequest, Unauthorized, Forbidden, NotFound, Conflict, TooManyRequests],
     }).annotateMerge(
       docs(
@@ -616,12 +626,12 @@ export class TenantGroup extends HttpApiGroup.make("tenant")
     HttpApiEndpoint.post("sendEmail", "/tenants/me/email", {
       payload: Schema.Struct({
         template_id: Schema.String.check(Schema.isMaxLength(64)).annotate({
-          description: "The email template: `login_code` or `apns_certificate_expiring`.",
+          description: "The email template: `login_code`, `apns_certificate_expiring` or `cloud_device_limit`.",
         }),
         to: Schema.String.check(Schema.isMaxLength(320)).annotate({ description: "The one recipient's email address." }),
         params: Schema.Record(Schema.String, Schema.Unknown).annotate({
           description:
-            "The template's parameters: `{ code }` for `login_code`, and `{ expires_at }` in Unix seconds for `apns_certificate_expiring`.",
+            "The template's parameters: `{ code }` for `login_code`, `{ expires_at }` in Unix seconds for `apns_certificate_expiring`, and `{ active_devices }` as a positive count for `cloud_device_limit`.",
         }),
       }).annotate({ identifier: "SendEmailRequest", description: "A templated email to send." }),
       success: Schema.Struct({
@@ -665,6 +675,149 @@ export class TenantGroup extends HttpApiGroup.make("tenant")
     }),
   ) {}
 
+const CreateHostedLinkRequest = Schema.Struct({
+  public_key: publicKey,
+  local_tenant_id: newLocalTenantId,
+  tenant_name: Schema.String.check(Schema.isMaxLength(256)).annotate({
+    description: "The tenant's display name. 1-64 printable characters. Shown in emails.",
+  }),
+  server_origin: newServerOrigin,
+  server_version: Schema.String.check(Schema.isMaxLength(64)).annotate({ description: "The server's Mattrax version." }),
+}).annotate({ identifier: "CreateHostedLinkRequest", description: "The Cloud tenant and server asking for a hosted link." });
+
+const CreateHostedLinkResponse = Schema.Struct({ link_id: linkId }).annotate({
+  identifier: "CreateHostedLinkResponse",
+  description: "The active hosted link. Repeating the call with the same public key returns the same link.",
+});
+
+const RekeyHostedLinkRequest = Schema.Struct({
+  public_key: publicKey,
+  replaces: Schema.String.check(Schema.isMaxLength(128)).annotate({
+    description: "`sha256:<hex>` fingerprint of the hosted link's current public key.",
+  }),
+}).annotate({ identifier: "RekeyHostedLinkRequest", description: "The new key and the key it replaces." });
+
+const ReportHostedUsageRequest = Schema.Struct({
+  period_start: unixSeconds("Start of the billing period being reported."),
+  active_devices: Schema.Int.annotate({
+    description: "Distinct devices active in the period. A non-negative integer.",
+  }),
+}).annotate({ identifier: "ReportHostedUsageRequest", description: "A Cloud tenant's active device count for a billing period." });
+
+const ReportHostedUsageResponse = Schema.Struct({
+  period_start: unixSeconds("Start of the current billing period, read from the Stripe subscription item."),
+  period_end: unixSeconds("End of the current billing period, read from the Stripe subscription item."),
+}).annotate({ identifier: "ReportHostedUsageResponse", description: "The current billing period from Stripe." });
+
+export class CloudGroup extends HttpApiGroup.make("cloud")
+  .add(
+    HttpApiEndpoint.post("createHostedLink", "/internal/cloud/tenants", {
+      payload: CreateHostedLinkRequest,
+      success: CreateHostedLinkResponse,
+      error: [BadRequest, Unauthorized, Forbidden, Conflict],
+    }).annotateMerge(
+      docs(
+        "Create hosted link",
+        "Creates an active hosted link for a Mattrax Cloud tenant, with no Services account and no subscription. A repeated call with the same public key returns the same link.",
+        platformAuth,
+        errors(
+          ...platformErrors,
+          "400 `invalid_request`: a field is invalid or `public_key` is not a raw 1952-byte ML-DSA-65 public key in base64.",
+          "409 `public_key_in_use`: the key belongs to another link, including a self-hosted link.",
+        ),
+      ),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("createHostedCheckout", "/internal/cloud/tenants/:id/checkout", {
+      ...linkIdParam,
+      success: CheckoutResponse,
+      error: [BadRequest, Unauthorized, Forbidden, NotFound, ServiceUnavailable],
+    }).annotateMerge(
+      docs(
+        "Start hosted checkout",
+        "Returns a Stripe Checkout URL for adding billing to a Cloud tenant, reusing its open Checkout session. The session uses the metered Cloud device price with no trial, and returns to the tenant's server origin.",
+        platformAuth,
+        errors(
+          ...platformErrors,
+          "403 `link_revoked`: the hosted link was revoked.",
+          "404 `link_not_found`: the hosted link does not exist.",
+          "503 `services_unavailable`: Stripe is unavailable.",
+        ),
+      ),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("createHostedPortal", "/internal/cloud/tenants/:id/portal", {
+      ...linkIdParam,
+      success: PortalResponse,
+      error: [BadRequest, Unauthorized, Forbidden, NotFound, ServiceUnavailable],
+    }).annotateMerge(
+      docs(
+        "Open hosted billing portal",
+        "Creates a Stripe Customer Portal session for a Cloud tenant, returning to the tenant's server origin.",
+        platformAuth,
+        errors(
+          ...platformErrors,
+          "403 `link_revoked`: the hosted link was revoked.",
+          "404 `link_not_found`: the hosted link does not exist.",
+          "503 `services_unavailable`: Stripe is unavailable.",
+        ),
+      ),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("rekeyHostedLink", "/internal/cloud/tenants/:id/rekey", {
+      ...linkIdParam,
+      payload: RekeyHostedLinkRequest,
+      success: RekeyLinkResponse,
+      error: [BadRequest, Unauthorized, Forbidden, NotFound, Conflict],
+    }).annotateMerge(
+      docs(
+        "Re-key hosted link",
+        "Moves an active hosted link to a new device key when `replaces` matches its current key's fingerprint. A retry whose key is already installed succeeds; the old key then answers 403 `link_key_replaced`.",
+        platformAuth,
+        errors(
+          ...platformErrors,
+          "400 `invalid_request`: `public_key` is invalid or `replaces` is not a fingerprint.",
+          "403 `link_revoked`: the hosted link was revoked.",
+          "404 `link_not_found`: the hosted link does not exist.",
+          "409 `key_mismatch`: `replaces` is not the link's current key fingerprint.",
+          "409 `public_key_in_use`: the new key belongs to another link.",
+        ),
+      ),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.put("reportHostedUsage", "/internal/cloud/tenants/:id/usage", {
+      ...linkIdParam,
+      payload: ReportHostedUsageRequest,
+      success: ReportHostedUsageResponse,
+      error: [BadRequest, Unauthorized, PaymentRequired, Forbidden, NotFound, ServiceUnavailable],
+    }).annotateMerge(
+      docs(
+        "Report hosted usage",
+        "Reports a Cloud tenant's count of active devices to Stripe's metered price for a billing period. `period_start` must be the current period start or an earlier start within the last 35 days; the meter event is timestamped no later than one second before that period ended.",
+        platformAuth,
+        errors(
+          ...platformErrors,
+          "400 `invalid_request`: `active_devices` is negative, `period_start` is too old or in the future, or another field is invalid.",
+          "402 `billing_required`: the hosted tenant has no billing subscription.",
+          "403 `link_revoked`: the hosted link was revoked.",
+          "404 `link_not_found`: the hosted link does not exist.",
+          "503 `services_unavailable`: Stripe is unavailable or did not return the billing period.",
+        ),
+      ),
+    ),
+  )
+  .prefix("/v1")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Cloud platform",
+      description: "Called by the Mattrax Cloud platform for hosted tenants, signed with the platform key.",
+    }),
+  ) {}
+
 const apiDescription = `Hosted services for self-hosted and cloud Mattrax servers: tenant linking, billing, Apple push certificate signing and email.
 
 ## Authentication
@@ -679,7 +832,7 @@ Each endpoint's description names the scheme it uses.
 
 A signed request carries these headers:
 
-- \`X-Mattrax-Key-Id\`: \`tl_...\` for the link's current key, or \`sha256:<hex>\` for the fingerprint of the key in the body when creating or re-keying a link.
+- \`X-Mattrax-Key-Id\`: \`tl_...\` for the link's current key, \`sha256:<hex>\` for the fingerprint of the key in the body when creating or re-keying a link, or \`platform:1\` / \`platform:2\` for the Cloud platform key.
 - \`X-Mattrax-Request-Id\`: a unique ID for the request, reused only to retry it.
 - \`X-Mattrax-Timestamp\`: Unix seconds, within 5 minutes of Services' clock.
 - \`X-Mattrax-Server-Version\` (optional): the server's Mattrax version.
@@ -687,7 +840,7 @@ A signed request carries these headers:
 
 The signature covers these lines joined by \`\\n\`: \`MATTRAX-SERVICES-SIG-V1\`, the uppercase method, the raw path and query, the timestamp, the request ID, the lowercase hex SHA-256 of the body, and the key ID.
 
-Responses to *Linked tenant* endpoints carry a \`Mattrax-Billing-Status\` header with the tenant's subscription status.
+Responses to *Linked tenant* endpoints and Cloud endpoints for a known tenant link carry a \`Mattrax-Billing-Status\` header with the tenant's subscription status.
 
 ## Errors
 
@@ -699,6 +852,7 @@ export class ServicesApi extends HttpApi.make("services")
   .add(AccountGroup)
   .add(LinksGroup)
   .add(TenantGroup)
+  .add(CloudGroup)
   .prefix(API_PREFIX)
   .annotateMerge(
     OpenApi.annotations({

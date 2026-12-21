@@ -101,16 +101,26 @@ the Solid Start handler to add the daily cron.
   and goes through Stripe Checkout, which activates it. Owners manage tenants
   on `/services/account/tenants/<id>`: billing portal, resubscribing,
   re-key codes and revocation.
+- Hosted Mattrax Cloud tenants use `/services/api/v1/internal/cloud/*`
+  (`src/services/cloud.ts`), signed by a Cloud platform key from
+  `PLATFORM_KEYS`. The Cloud platform creates active hosted links, starts
+  Checkout and Customer Portal sessions for them (returning to the tenant's
+  server origin rather than mattrax.app), re-keys them, and reports active
+  device counts to Stripe's `mattrax_cloud_active_devices` meter for the
+  graduated price (first 5 free, $3 per device per month). Hosted links always
+  stay usable on the free tier.
 - Server requests are signed (`src/services/signing.ts` builds the canonical
   string, `signed.ts` verifies it). `crates/services-sdk/tests/fixtures/request_signature.json`
   holds test vectors that the Rust signer must match.
 - The signed tenant API (`src/services/tenant.ts`) signs APNs CSRs and sends
-  templated email (`templates.ts`). Both are idempotent by request ID and
-  capped per tenant through audit event reservations.
+  templated email (`templates.ts`, including `cloud_device_limit`). Both are
+  idempotent by request ID and capped per tenant through audit event
+  reservations.
 - Billing (`src/services/billing.ts`, `stripe.ts`) mirrors Stripe. Every
   stored status is fetched from Stripe; the webhook at
   `/services/api/v1/stripe/webhook` only says what to fetch, and
-  `/services/checkout/return` is Checkout's success URL.
+  `/services/checkout/return` is Checkout's success URL. Cloud usage is
+  reported through Stripe's billing meter events API.
 - The daily cron (`src/services/cron.ts`) also polls CloudTrail for
   unexpected signers or changes to the vendor key (`src/services/alerts.ts`),
   re-syncs every subscription and deletes expired sessions, old login codes and
@@ -126,20 +136,25 @@ the Solid Start handler to add the daily cron.
 Bindings are declared in `cloudflare.config.ts`: the `DB` D1 database (schema
 in `migrations/`), the `AWS` federated credential and `VENDOR_KEY_ARN` used
 for the KMS vendor key, SES email and CloudTrail polling (set up in
-`infra/`, see `infra/README.md`), `STRIPE_PRICE_SELF_HOSTED` and the
-`BURST_LIMIT` rate limiter. The sender address, operator address and Apple
+`infra/`, see `infra/README.md`), `STRIPE_PRICE_SELF_HOSTED`,
+`STRIPE_PRICE_CLOUD_DEVICE`, `PLATFORM_KEYS` (a text JSON map of key ID to
+standard base64 raw ML-DSA-65 platform public key) and the `BURST_LIMIT`
+rate limiter. The sender address, operator address and Apple
 Team ID are non-secret constants in `src/services/constants.ts`. All outgoing
 email goes through `sendEmail` in `src/services/platform.ts`, which calls the
 SES v2 API with the AWS binding. The Worker's secrets are `STRIPE_API_KEY` (a
-restricted runtime key: Customers, Checkout Sessions, Subscriptions and
-Customer Portal write) and `STRIPE_WEBHOOK_SECRET`. Set the runtime key
-directly as a Cloudflare Worker secret; set both in `.dev.vars` for
-development. In CI, `scripts/stripe-sync.mjs` uses the GitHub Actions secret
-`STRIPE_API_KEY`, which holds the setup restricted key (Products, Prices and
-Webhook Endpoints write), to ensure the self-hosted product, $10/month price and
-production webhook exist and passes the price ID into the build. When it creates
-the webhook, the deploy workflow stores its signing secret on the Worker.
-Checkout accepts promotion codes created in the Stripe Dashboard for testing. Federated
+restricted runtime key: Customers, Checkout Sessions, Subscriptions,
+Billing Meter Events and Customer Portal write) and `STRIPE_WEBHOOK_SECRET`.
+Set the runtime key directly as a Cloudflare Worker secret; set both in
+`.dev.vars` for development. In CI, `scripts/stripe-sync.mjs` uses the GitHub
+Actions secret `STRIPE_API_KEY`, which holds the setup restricted key
+(Products, Prices, Billing Meters, Meter Events and Webhook Endpoints write),
+to ensure the self-hosted product and $10/month price, the Cloud product,
+`mattrax_cloud_active_devices` Billing Meter and graduated metered price
+(first 5 free, then $3/device/month), and production webhook exist, and passes
+both price IDs into the build. When it creates the webhook, the deploy workflow
+stores its signing secret on the Worker. Checkout accepts promotion codes
+created in the Stripe Dashboard for testing. Federated
 credentials only work in the deployed Worker, so development signs with a
 throwaway in-memory key. Apply the migrations locally and run the tests:
 

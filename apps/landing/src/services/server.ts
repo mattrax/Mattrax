@@ -17,6 +17,13 @@ import { CHECKOUT_RETURN_PATH, STRIPE_WEBHOOK_PATH, VENDOR_CERTIFICATE_PATH, VEN
 import type { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { logout, requireAccount, requireSameOrigin, startEmailLogin, verifyEmailLogin } from "./accounts";
 import { checkoutReturn, handleStripeWebhook } from "./billing";
+import {
+  createHostedCheckout,
+  createHostedLink,
+  createHostedPortal,
+  rekeyHostedLink,
+  reportHostedUsage,
+} from "./cloud";
 import { LinkStore } from "./link-store";
 import {
   approveLink,
@@ -138,6 +145,20 @@ const TenantHandlers = HttpApiBuilder.group(
   }),
 );
 
+const CloudHandlers = HttpApiBuilder.group(
+  ServicesApi,
+  "cloud",
+  Effect.fn(function* (handlers) {
+    const provide = yield* captureServices;
+    return handlers
+      .handle("createHostedLink", ({ payload }) => provide(createHostedLink(payload)))
+      .handle("createHostedCheckout", ({ params }) => provide(createHostedCheckout(params.id)))
+      .handle("createHostedPortal", ({ params }) => provide(createHostedPortal(params.id)))
+      .handle("rekeyHostedLink", ({ params, payload }) => provide(rekeyHostedLink(params.id, payload)))
+      .handle("reportHostedUsage", ({ params, payload }) => provide(reportHostedUsage(params.id, payload)));
+  }),
+);
+
 const ERROR_STATUS: Record<ApiError["_tag"], number> = {
   BadRequest: 400,
   Unauthorized: 401,
@@ -234,7 +255,7 @@ const DocsRoute = HttpRouter.add(
 /** The API and renewal routes. Needs the database, config, mailer, burst limiter, trust store, vendor key and Stripe. */
 export const ServicesRoutes = Layer.mergeAll(
   HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(
-    Layer.provide([SystemHandlers, AuthHandlers, AccountHandlers, LinksHandlers, TenantHandlers]),
+    Layer.provide([SystemHandlers, AuthHandlers, AccountHandlers, LinksHandlers, TenantHandlers, CloudHandlers]),
   ),
   VendorRoutes,
   DocsRoute,

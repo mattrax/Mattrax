@@ -39,6 +39,22 @@ export const TEMPLATES = {
       ].join("\n"),
     }),
   }),
+  cloud_device_limit: define({
+    params: Schema.Struct({
+      /** Number of distinct active devices in the current billing period. */
+      active_devices: Schema.Int.check(Schema.isGreaterThan(0)),
+    }),
+    render: ({ active_devices }, { tenantName, serverOrigin }) => ({
+      subject: "Your Mattrax Cloud tenant has more than 5 active devices",
+      text: [
+        `${tenantName} at ${serverOrigin} has ${active_devices} active devices this billing period.`,
+        "",
+        "The first 5 active devices on a Mattrax Cloud tenant are free. Each additional device costs $3 per month.",
+        "Add billing in Mattrax Cloud to cover devices beyond the free tier. Devices are never blocked from enrolling.",
+        "",
+      ].join("\n"),
+    }),
+  }),
   apns_certificate_expiring: define({
     params: Schema.Struct({
       /** Unix seconds. */

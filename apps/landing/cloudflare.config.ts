@@ -51,11 +51,18 @@ export default defineConfig((ctx) => ({
       // STRIPE_WEBHOOK_SECRET is the webhook signing secret.
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
-      // The $10/month self-hosted price. The deploy workflow syncs Stripe and
-      // passes its ID here; local builds fall back to the placeholder.
+      // The $10/month self-hosted price and the metered Cloud device price. The
+      // deploy workflow syncs Stripe and passes their IDs here; local builds
+      // fall back to placeholders.
       STRIPE_PRICE_SELF_HOSTED: bindings.text(
         process.env.STRIPE_PRICE_SELF_HOSTED ?? "price_REPLACE_WITH_SELF_HOSTED_PRICE_ID",
       ),
+      STRIPE_PRICE_CLOUD_DEVICE: bindings.text(
+        process.env.STRIPE_PRICE_CLOUD_DEVICE ?? "price_REPLACE_WITH_CLOUD_DEVICE_PRICE_ID",
+      ),
+      // JSON map of platform key ID to standard base64 raw ML-DSA-65 public key,
+      // such as {"platform:1":"..."}. Platform keys sign /internal/cloud/* calls.
+      PLATFORM_KEYS: bindings.text(process.env.PLATFORM_KEYS ?? "{}"),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
     },

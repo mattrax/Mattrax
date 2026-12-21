@@ -11,7 +11,6 @@ import {
   codeHash,
   codeInvalid,
   conflict,
-  decodePublicKey,
   forbidden,
   HOUR,
   invalidRequest,
@@ -24,6 +23,7 @@ import {
   normaliseOrigin,
   normaliseTenantName,
   nowSeconds,
+  publicKeyFrom,
   rateLimited,
   requestIpPrefix,
   servicesUnavailable,
@@ -60,11 +60,6 @@ const burst = (name: string) =>
       return yield* rateLimited(60, "Too many requests. Try again in a minute.");
     }
   });
-
-const publicKeyFrom = (value: string) => {
-  const key = decodePublicKey(value);
-  return key ? Effect.succeed(key) : Effect.fail(invalidRequest("public_key must be base64 of a raw 1952-byte ML-DSA-65 public key."));
-};
 
 export interface CreateLinkInput {
   readonly public_key: string;

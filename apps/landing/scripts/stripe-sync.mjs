@@ -3,13 +3,16 @@
  * Ensures the Stripe billing setup the Worker uses exists, idempotently.
  *
  * Modes:
- *   price    - ensure the self-hosted product and $10/month price; writes
- *              STRIPE_PRICE_SELF_HOSTED to $GITHUB_ENV.
+ *   price    - ensure the self-hosted product and $10/month price, the Cloud
+ *              product, its active-device Billing Meter and graduated metered
+ *              price; writes STRIPE_PRICE_SELF_HOSTED and
+ *              STRIPE_PRICE_CLOUD_DEVICE to $GITHUB_ENV.
  *   webhook  - ensure the production webhook endpoint; when it is created its
  *              signing secret is written to $GITHUB_OUTPUT (masked).
  *
- * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices and
- * Webhook Endpoints write access. The Worker's own runtime key is separate.
+ * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices,
+ * Billing Meters and Webhook Endpoints write access. The Worker's own runtime
+ * key is separate and also needs Billing Meter Events write access.
  */
 import { appendFileSync } from "node:fs";
 
@@ -27,9 +30,6 @@ if (mode !== "price" && mode !== "webhook") {
   process.exit(2);
 }
 
-const PRODUCT_NAME = "Mattrax Self-Hosted";
-const LOOKUP_KEY = "mattrax_self_hosted_monthly";
-const UNIT_AMOUNT = 1000; // $10.00 a month
 const CURRENCY = "usd";
 const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/api/v1/stripe/webhook";
 const WEBHOOK_EVENTS = [
@@ -38,6 +38,23 @@ const WEBHOOK_EVENTS = [
   "customer.subscription.updated",
   "customer.subscription.deleted",
 ];
+
+const SELF_HOSTED = {
+  service: "self_hosted",
+  productName: "Mattrax Self-Hosted",
+  description: "Mattrax Services for one self-hosted tenant",
+  lookupKey: "mattrax_self_hosted_monthly",
+  unitAmount: 1000, // $10.00 a month
+};
+const CLOUD_DEVICES = {
+  service: "cloud_device",
+  productName: "Mattrax Cloud Devices",
+  description: "Metered active devices for a Mattrax Cloud tenant",
+  lookupKey: "mattrax_cloud_device_monthly",
+  freeDevices: 5,
+  unitAmount: 300, // $3.00 per active device a month
+  meterEventName: "mattrax_cloud_active_devices",
+};
 
 function formEncode(prefix, value, out) {
   if (value === null || value === undefined) return;
@@ -88,27 +105,27 @@ function emitOutput(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
-async function ensureProduct() {
+async function ensureProduct(config) {
   const products = await stripe("GET", "/v1/products", { active: true, limit: 100 });
-  let product = products.data.find((item) => item.metadata?.mattrax_service === "self_hosted");
+  let product = products.data.find((item) => item.metadata?.mattrax_service === config.service);
   if (!product) {
     product = await stripe("POST", "/v1/products", {
-      name: PRODUCT_NAME,
-      description: "Mattrax Services for one self-hosted tenant",
-      metadata: { mattrax_service: "self_hosted" },
+      name: config.productName,
+      description: config.description,
+      metadata: { mattrax_service: config.service },
     });
     console.log(`Created Stripe product ${product.id}`);
   }
   return product;
 }
 
-async function ensurePrice(product) {
-  const prices = await stripe("GET", "/v1/prices", { lookup_keys: [LOOKUP_KEY], active: true, limit: 10 });
+async function ensureSelfHostedPrice(product) {
+  const prices = await stripe("GET", "/v1/prices", { lookup_keys: [SELF_HOSTED.lookupKey], active: true, limit: 10 });
   let price = prices.data.find(
     (item) =>
       item.product === product.id &&
       item.currency === CURRENCY &&
-      item.unit_amount === UNIT_AMOUNT &&
+      item.unit_amount === SELF_HOSTED.unitAmount &&
       item.recurring?.interval === "month" &&
       item.recurring?.interval_count === 1,
   );
@@ -125,10 +142,89 @@ async function ensurePrice(product) {
     price = await stripe("POST", "/v1/prices", {
       product: product.id,
       currency: CURRENCY,
-      unit_amount: UNIT_AMOUNT,
+      unit_amount: SELF_HOSTED.unitAmount,
       recurring: { interval: "month", interval_count: 1 },
-      lookup_key: LOOKUP_KEY,
-      metadata: { mattrax_service: "self_hosted" },
+      lookup_key: SELF_HOSTED.lookupKey,
+      metadata: { mattrax_service: SELF_HOSTED.service },
+    });
+    await stripe("POST", `/v1/products/${product.id}`, { default_price: price.id });
+    console.log(`Created Stripe price ${price.id}`);
+  }
+  return price;
+}
+
+async function ensureMeter() {
+  let startingAfter;
+  let meter = null;
+  for (;;) {
+    const params = { status: "active", limit: 100 };
+    if (startingAfter) params.starting_after = startingAfter;
+    const page = await stripe("GET", "/v1/billing/meters", params);
+    meter = page.data?.find((item) => item.event_name === CLOUD_DEVICES.meterEventName) ?? null;
+    if (meter || !page.has_more || !page.data?.length) break;
+    const last = page.data.at(-1);
+    if (!last) break;
+    startingAfter = last.id;
+  }
+  if (!meter) {
+    meter = await stripe("POST", "/v1/billing/meters", {
+      display_name: "Mattrax Cloud active devices",
+      event_name: CLOUD_DEVICES.meterEventName,
+      default_aggregation: { formula: "last" },
+      customer_mapping: { type: "by_id", event_payload_key: "stripe_customer_id" },
+      value_settings: { event_payload_key: "value" },
+    });
+    console.log(`Created Stripe billing meter ${meter.id}`);
+  }
+  return meter;
+}
+
+function matchesCloudPrice(price, productId, meterId) {
+  const tiers = price.tiers ?? [];
+  const first = tiers.at(0);
+  const second = tiers.at(1);
+  const infinite = second?.up_to === null || second?.up_to === "inf";
+  return (
+    price.product === productId &&
+    price.currency === CURRENCY &&
+    price.billing_scheme === "tiered" &&
+    price.tiers_mode === "graduated" &&
+    price.recurring?.interval === "month" &&
+    price.recurring?.interval_count === 1 &&
+    price.recurring?.usage_type === "metered" &&
+    price.recurring?.meter === meterId &&
+    tiers.length === 2 &&
+    first?.up_to === CLOUD_DEVICES.freeDevices &&
+    first?.unit_amount === 0 &&
+    infinite &&
+    second?.unit_amount === CLOUD_DEVICES.unitAmount
+  );
+}
+
+async function ensureCloudPrice(product, meter) {
+  const prices = await stripe("GET", "/v1/prices", { lookup_keys: [CLOUD_DEVICES.lookupKey], active: true, limit: 10 });
+  let price = prices.data.find((item) => matchesCloudPrice(item, product.id, meter.id));
+
+  if (!price && prices.data.length > 0) {
+    for (const old of prices.data) {
+      await stripe("POST", `/v1/prices/${old.id}`, { active: false, lookup_key: "" });
+      console.log(`Retired stale Stripe price ${old.id}`);
+    }
+  }
+
+  if (!price) {
+    price = await stripe("POST", "/v1/prices", {
+      product: product.id,
+      currency: CURRENCY,
+      billing_scheme: "tiered",
+      tiers_mode: "graduated",
+      tiers: [
+        { up_to: CLOUD_DEVICES.freeDevices, unit_amount: 0 },
+        { up_to: "inf", unit_amount: CLOUD_DEVICES.unitAmount },
+      ],
+      recurring: { interval: "month", interval_count: 1, usage_type: "metered", meter: meter.id },
+      lookup_key: CLOUD_DEVICES.lookupKey,
+      metadata: { mattrax_service: CLOUD_DEVICES.service },
     });
     await stripe("POST", `/v1/products/${product.id}`, { default_price: price.id });
     console.log(`Created Stripe price ${price.id}`);
@@ -168,10 +264,16 @@ async function ensureWebhook() {
 }
 
 if (mode === "price") {
-  const product = await ensureProduct();
-  const price = await ensurePrice(product);
-  emitEnv("STRIPE_PRICE_SELF_HOSTED", price.id);
-  console.log(`Using Stripe price ${price.id}`);
+  const selfHostedProduct = await ensureProduct(SELF_HOSTED);
+  const selfHostedPrice = await ensureSelfHostedPrice(selfHostedProduct);
+  emitEnv("STRIPE_PRICE_SELF_HOSTED", selfHostedPrice.id);
+
+  const cloudProduct = await ensureProduct(CLOUD_DEVICES);
+  const meter = await ensureMeter();
+  const cloudPrice = await ensureCloudPrice(cloudProduct, meter);
+  emitEnv("STRIPE_PRICE_CLOUD_DEVICE", cloudPrice.id);
+
+  console.log(`Using Stripe prices ${selfHostedPrice.id} and ${cloudPrice.id}`);
 } else {
   await ensureWebhook();
 }
