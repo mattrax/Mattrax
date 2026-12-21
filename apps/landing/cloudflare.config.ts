@@ -62,7 +62,7 @@ export default defineConfig((ctx) => ({
       ),
       // JSON map of platform key ID to standard base64 raw ML-DSA-65 public key,
       // such as {"platform:1":"..."}. Platform keys sign /internal/cloud/* calls.
-      PLATFORM_KEYS: bindings.text(process.env.PLATFORM_KEYS ?? "{}"),
+      PLATFORM_KEYS: bindings.text(process.env.PLATFORM_KEYS || "{}"),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
     },

@@ -64,6 +64,9 @@ jobs:
   # Landing Worker deploy and PR previews.
   landing-build:
     name: Landing build
+    env:
+      # JSON map of Cloud platform public keys, from repository variable.
+      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
     # Closed pull requests only need cleanup; tag releases skip landing.
     if: >-
       github.event.action != 'closed' &&
@@ -136,6 +139,8 @@ jobs:
 
   landing-deploy:
     name: Landing deploy
+    env:
+      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
     needs: landing-build
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&

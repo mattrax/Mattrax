@@ -140,7 +140,9 @@ for the KMS vendor key, SES email and CloudTrail polling (set up in
 `STRIPE_PRICE_CLOUD_DEVICE`, `PLATFORM_KEYS` (a text JSON map of key ID to
 standard base64 raw ML-DSA-65 platform public key) and the `BURST_LIMIT`
 rate limiter. The sender address, operator address and Apple
-Team ID are non-secret constants in `src/services/constants.ts`. All outgoing
+Team ID are non-secret constants in `src/services/constants.ts`. `PLATFORM_KEYS`
+is a JSON map of Cloud platform public keys from the GitHub Actions variable of
+the same name (defaults to `{}`). All outgoing
 email goes through `sendEmail` in `src/services/platform.ts`, which calls the
 SES v2 API with the AWS binding. The Worker's secrets are `STRIPE_API_KEY` (a
 restricted runtime key: Customers, Checkout Sessions, Subscriptions,
