@@ -235,6 +235,7 @@ snapshots:
 					"specifier": "^2.1.1",
 					"version": "2.1.1",
 				},
+				"effect": "4.2.1",
 				"posthog-js": {
 					"specifier": "^1.467.2",
 					"version": "1.467.2",
@@ -302,10 +303,12 @@ snapshots:
 			"dependencies": {
 				"@fontsource-variable/geist": "catalog:",
 				"@fontsource-variable/jetbrains-mono": "catalog:",
+				"@mattrax/ui": "workspace:*",
 				"@solidjs/meta": "catalog:",
 				"@solidjs/router": "catalog:",
 				"@solidjs/web": "catalog:",
 				"@tailwindcss/vite": "catalog:",
+				"effect": "catalog:",
 				"posthog-js": "catalog:",
 				"solid-js": "catalog:",
 				"tailwindcss": "catalog:",
@@ -3382,6 +3385,10 @@ snapshots:
 			"optionalDependencies": {
 				"@types/trusted-types": "2.0.7",
 			},
+		},
+
+		"effect@4.2.1": {
+			"integrity": "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==",
 		},
 
 		"emoji-regex-xs@2.0.1": {

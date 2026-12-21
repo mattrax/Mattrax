@@ -142,7 +142,7 @@ impl ApiState {
             Arc::clone(&clock),
         );
         let services_url = env_trimmed("MATTRAX_SERVICES_URL")
-            .unwrap_or_else(|| "https://services.mattrax.app".to_owned())
+            .unwrap_or_else(|| "https://mattrax.app".to_owned())
             .trim_end_matches('/')
             .to_owned();
         let apns_url = env_trimmed("MATTRAX_APNS_URL")
@@ -187,7 +187,7 @@ impl ApiState {
             public_url,
             admin_token,
             registration,
-            "https://services.mattrax.app".to_owned(),
+            "https://mattrax.app".to_owned(),
             "https://api.push.apple.com".to_owned(),
         )
     }

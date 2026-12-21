@@ -38,7 +38,7 @@ export default function Hero() {
         </h1>
 
         <p
-          class="hero-enter max-w-[600px] text-[16px] leading-[25px] text-muted sm:text-[17px] sm:leading-[26px]"
+          class="hero-enter max-w-[600px] text-[16px] leading-[25px] text-ink-muted sm:text-[17px] sm:leading-[26px]"
           style={enterStyle(1)}
         >
           Mattrax is open-source device management for IT teams. See what a change will do before it
@@ -57,7 +57,7 @@ export default function Hero() {
             href="#bento"
             target="_self"
             onClick={scrollToBento}
-            class="group inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm text-[15px] leading-none text-muted outline-none transition-colors duration-150 ease-out hover:text-ink active:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+            class="group inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm text-[15px] leading-none text-ink-muted outline-none transition-colors duration-150 ease-out hover:text-ink active:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
           >
             See how it works
             <span

@@ -1,5 +1,5 @@
 import { createRouter, defineRoutes } from "@solidjs/router";
-import { onSettled } from "solid-js";
+import { lazy, onSettled } from "solid-js";
 import SiteLayout from "~/components/site-layout";
 import { initAnalytics } from "~/lib/analytics";
 import HomePage from "~/routes/index";
@@ -12,12 +12,17 @@ import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
 import "~/styles/app.css";
 
+// Service pages use @mattrax/ui; load them only on /services so the marketing
+// pages do not ship it.
+const ServicesLinkPage = lazy(() => import("~/routes/services/link"));
+
 const routes = defineRoutes([
   { path: "/", component: HomePage },
   { path: "/legal", component: LegalPageIndex },
   { path: "/legal/privacy", component: PrivacyPage },
   { path: "/legal/terms", component: TermsPage },
   { path: "/legal/security", component: SecurityPage },
+  { path: "/services/link/:id", component: ServicesLinkPage },
   { path: "*404", component: NotFoundPage },
 ]);
 

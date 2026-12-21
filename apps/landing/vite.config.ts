@@ -5,9 +5,12 @@ import { prerender } from "prerender-crawler/vite";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
+// Unit tests run in Node and inject their own bindings.
+const isTest = process.env.VITEST !== undefined;
+
 export default defineConfig({
   plugins: [
-    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    !isTest && cloudflare({ viteEnvironment: { name: "ssr" } }),
     solid({ start: { middleware: "./src/middleware.ts" }, ssr: true }),
     tailwindcss(),
     prerender({
@@ -19,7 +22,9 @@ export default defineConfig({
       // /docs/* is the Rspress site, copied in after the build. Rendering the
       // nav's /docs link here would write the 404 page to docs.html, which
       // Cloudflare would then serve at /docs.
-      filter: (path) => path !== "/docs" && !path.startsWith("/docs/"),
+      // /services/* pages are rendered on demand by the Worker.
+      filter: (path) =>
+        path !== "/docs" && !path.startsWith("/docs/") && !path.startsWith("/services/"),
       // Cloudflare serves 404.html for any path without an asset. The
       // catch-all route renders the same page so hydration matches.
       pages: ["/", { path: "/404", filename: "404.html" }],
@@ -44,5 +49,11 @@ export default defineConfig({
   build: {
     target: "esnext",
     assetsInlineLimit: 0,
+    // PERF_KIT=1 builds the sourcemaps and Rolldown report @rolldown/perf-kit reads.
+    ...(process.env.PERF_KIT && {
+      sourcemap: true,
+      manifest: true,
+      rolldownOptions: { devtools: { mode: "report" } },
+    }),
   },
 });

@@ -19,7 +19,7 @@ export default function NotFoundPage() {
           <h1 class="text-[24px] leading-[1.15] font-semibold tracking-[-0.02em] text-ink text-balance sm:text-[28px]">
             Page not found.
           </h1>
-          <p class="text-[16px] leading-[1.55] text-muted text-pretty sm:text-[17px]">
+          <p class="text-[16px] leading-[1.55] text-ink-muted text-pretty sm:text-[17px]">
             We asked every device in the fleet. None of them have it.
           </p>
         </div>

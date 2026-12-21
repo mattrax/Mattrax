@@ -1,9 +1,14 @@
 @import "tailwindcss";
+/* Shared Mattrax UI tokens and components, used by the /services pages. The
+   landing theme below keeps its own names so it does not change their
+   meaning: `ink-muted` is landing's grey text and `canvas` its white page. */
+@import "@mattrax/ui/styles.css";
+@source "../../../../packages/ui/src";
 
 @theme {
-  --color-page: #ffffff;
+  --color-canvas: #ffffff;
   --color-ink: #0a0a0a;
-  --color-muted: #6b6b6b;
+  --color-ink-muted: #6b6b6b;
   --color-subtle: #a3a3a3;
   --color-hairline: #e8e8e8;
   --color-tile: #f5f5f5;
@@ -38,8 +43,8 @@
     --safe-left: env(safe-area-inset-left);
     --edge-top-height: 0px;
     --edge-bottom-height: 0px;
-    --edge-top-color: var(--color-page);
-    --edge-bottom-color: var(--color-page);
+    --edge-top-color: var(--color-canvas);
+    --edge-bottom-color: var(--color-canvas);
   }
 
   :root[data-edge-top="dark"] {
@@ -82,6 +87,9 @@
     background-color: var(--color-ink);
     color: var(--color-ink);
     font-family: var(--font-sans);
+    /* @mattrax/ui sets a compact 13px console base; landing pages use 16px. */
+    font-size: 1rem;
+    letter-spacing: normal;
     font-size-adjust: from-font;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -90,7 +98,7 @@
 
   main {
     flex: 1 0 auto;
-    background-color: var(--color-page);
+    background-color: var(--color-canvas);
   }
 
   @supports (animation-timeline: scroll()) {
@@ -367,7 +375,7 @@
 
 @keyframes matt-canvas-color {
   from {
-    background-color: var(--color-page);
+    background-color: var(--color-canvas);
   }
   to {
     background-color: var(--color-ink);
@@ -464,8 +472,8 @@
       overflow: clip;
       opacity: 0;
       pointer-events: none;
-      -webkit-mask-image: url("/mattrax-white.png");
-      mask-image: url("/mattrax-white.png");
+      -webkit-mask-image: url("../assets/mattrax-white.webp");
+      mask-image: url("../assets/mattrax-white.webp");
       -webkit-mask-repeat: no-repeat;
       mask-repeat: no-repeat;
       -webkit-mask-size: 100% 100%;

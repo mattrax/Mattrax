@@ -26,7 +26,7 @@ export function LegalPage(props: LegalPageProps) {
         <div class="mx-auto w-full max-w-[760px]">
           <a
             href={props.backHref ?? "/"}
-            class="group mb-6 inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase outline-none transition-colors duration-150 ease-out hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:mb-8"
+            class="group mb-6 inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm font-mono text-[12px] leading-none tracking-[1.5px] text-ink-muted uppercase outline-none transition-colors duration-150 ease-out hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:mb-8"
           >
             <span
               aria-hidden="true"
@@ -37,19 +37,19 @@ export function LegalPage(props: LegalPageProps) {
             {props.backLabel ?? "Back to home"}
           </a>
           <header class="border-b border-hairline pb-8 sm:pb-10">
-            <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase">
+            <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-ink-muted uppercase">
               {props.eyebrow ?? "Legal"}
             </p>
             <h1 class="mt-5 text-[32px] leading-[1.05] font-bold tracking-[-0.045em] text-ink sm:text-[42px] lg:text-[48px]">
               {props.title}
             </h1>
             {props.intro && (
-              <p class="mt-4 max-w-[600px] text-[15px] leading-[1.7] text-muted sm:text-[16px]">
+              <p class="mt-4 max-w-[600px] text-[15px] leading-[1.7] text-ink-muted sm:text-[16px]">
                 {props.intro}
               </p>
             )}
             {props.lastUpdated && (
-              <p class="mt-4 text-[14px] leading-none text-muted">
+              <p class="mt-4 text-[14px] leading-none text-ink-muted">
                 Last updated {props.lastUpdated}
               </p>
             )}
@@ -68,7 +68,7 @@ export function LegalSection(props: { title: string; children: JSX.Element }) {
       <h2 class="text-[18px] leading-snug font-semibold tracking-[-0.01em] text-ink sm:text-[19px]">
         {props.title}
       </h2>
-      <div class="mt-3 flex flex-col gap-2.5 text-[15px] leading-[1.75] text-muted sm:mt-4 sm:text-[16px]">
+      <div class="mt-3 flex flex-col gap-2.5 text-[15px] leading-[1.75] text-ink-muted sm:mt-4 sm:text-[16px]">
         {props.children}
       </div>
     </section>
@@ -107,10 +107,10 @@ export function LegalDocumentLink(props: LegalDocumentLinkProps) {
         <span class="text-[18px] leading-snug font-semibold tracking-[-0.01em] text-ink decoration-hairline underline-offset-4 transition-colors duration-150 ease-out group-hover:underline group-hover:decoration-ink sm:text-[19px]">
           {props.title}
         </span>
-        <span class="text-[15px] leading-[1.75] text-muted sm:text-[16px]">
+        <span class="text-[15px] leading-[1.75] text-ink-muted sm:text-[16px]">
           {props.description}
         </span>
-        <span class="mt-1 font-mono text-[11px] leading-none tracking-[1.5px] text-muted uppercase">
+        <span class="mt-1 font-mono text-[11px] leading-none tracking-[1.5px] text-ink-muted uppercase">
           Last updated {props.lastUpdated}
         </span>
       </span>

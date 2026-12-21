@@ -17,7 +17,7 @@ export default function PlatformStrip() {
   return (
     <div class="border-y border-hairline">
       <div class="shell flex flex-col items-center justify-center gap-2 py-3.5 sm:flex-row sm:gap-x-4 sm:py-[17px] lg:gap-x-9">
-        <p class="shrink-0 font-mono text-[13px] leading-none whitespace-nowrap text-muted">
+        <p class="shrink-0 font-mono text-[13px] leading-none whitespace-nowrap text-ink-muted">
           Works with
         </p>
         <ul
@@ -27,7 +27,7 @@ export default function PlatformStrip() {
           <For each={PLATFORMS}>
             {(platform) => (
               <li class="platform-item flex items-center gap-2.5 rounded-full px-2.5 py-1.5 sm:px-3">
-                <platform.icon class="platform-icon size-[17px] shrink-0 text-muted" />
+                <platform.icon class="platform-icon size-[17px] shrink-0 text-ink-muted" />
                 <span class="font-sans text-[16px] leading-none font-medium whitespace-nowrap text-ink">
                   {platform.name}
                 </span>

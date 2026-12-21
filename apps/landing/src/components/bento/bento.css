@@ -1,7 +1,7 @@
 /* Bento section — self-contained styles owned by components/bento. */
 .bt-bento {
   --bt-ink: var(--color-ink, #0a0a0a);
-  --bt-muted: var(--color-muted, #6b6b6b);
+  --bt-muted: var(--color-ink-muted, #6b6b6b);
   --bt-subtle: var(--color-subtle, #a3a3a3);
   --bt-hairline: var(--color-hairline, #e8e8e8);
   --bt-tile: var(--color-tile, #f5f5f5);

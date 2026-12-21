@@ -39,7 +39,7 @@ async fn start_request(server: &TestServer, services: &FakeHttp, apple: &AppleTe
         &serde_json::json!({
             "link_id": "link-1",
             "poll_token": "poll-1",
-            "verification_url": "https://services.test/link/link-1",
+            "verification_url": "https://services.test/services/link/link-1",
             "expires_at": 4_000_000_000i64,
         }),
     ));
@@ -147,7 +147,7 @@ async fn starting_a_request_sends_the_csr_to_the_signing_service() {
     start_request(&server, &services, &apple).await;
 
     let request = &services.requests()[0];
-    assert_eq!(request.path, "/v1/apns/links");
+    assert_eq!(request.path, "/services/api/v1/apns/links");
     let body = request.json();
     assert_eq!(body["tenant_name"], "Acme");
     assert!(!body["csr_der"].as_str().unwrap().is_empty());
@@ -197,7 +197,10 @@ async fn status_polls_a_pending_request_until_it_is_signed() {
         .filter(|request| request.method == http::Method::GET)
         .collect();
     assert_eq!(polls.len(), 2);
-    assert_eq!(polls[0].path, "/v1/apns/links/link-1?poll_token=poll-1");
+    assert_eq!(
+        polls[0].path,
+        "/services/api/v1/apns/links/link-1?poll_token=poll-1"
+    );
 
     // Once signed, the stored plist is served without polling again.
     let third = status(&server, &apple).await.pending.unwrap();

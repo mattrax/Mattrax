@@ -74,8 +74,8 @@ immediately, so a yearly renewal needs no deployment. The server pushes with
 the most recently imported certificate.
 
 Apple only accepts a push certificate request when it is signed by an Apple
-MDM vendor certificate. Mattrax hosts `services.mattrax.app` which keeps the
-vendor key in the Worker and signs each tenant's public CSR after verifying a
+MDM vendor certificate. Mattrax hosts a signing service at
+`https://mattrax.app/services/api` which keeps the vendor key in the Worker and signs each tenant's public CSR after verifying a
 person by email code and Turnstile. The tenant's private key never leaves the
 tenant's server.
 
@@ -119,8 +119,9 @@ The server talks to Apple directly over HTTP/2 for push notifications. Set:
 - `MATTRAX_PUBLIC_URL` to the public HTTPS origin of the server. This is used
   in enrollment profile URLs, DDM declaration URLs and asset URLs.
 - `MATTRAX_SERVICES_URL` to the CSR signing service. Defaults to
-  `https://services.mattrax.app`. Point it at your own deployment of
-  `apps/services` if you do not want to use the hosted service.
+  `https://mattrax.app`; the client calls `/services/api/v1/apns/*` under
+  it. Point it at your own deployment of `apps/landing` if you do not want to
+  use the hosted service.
 - `MATTRAX_DATABASE_URL` and `MATTRAX_STORAGE_URL` as usual. Apple CA keys,
   APNs pending keys and deployment declarations/assets are stored under
   `tenants/{tenant}/apple/`, so deleting a tenant removes them.
@@ -129,25 +130,26 @@ Each tenant gets its own RSA CA for Apple, generated on first use under a depot
 lease and valid for five years. Its key is encrypted with the server master
 key. When it rotates, old CAs stay trusted for existing identities.
 
-## Running the CSR signing Worker
+## Running the CSR signing service
 
-The Worker lives in `apps/services` and uses a D1 database, Cloudflare
-`send_email` binding and Turnstile. Its code is shared through
-`crates/services-api`, `crates/services-backend` and
-`crates/services-client`.
+The signing service is part of the landing Worker (`apps/landing`), under
+`/services/api`. It is written with Effect in `apps/landing/src/services` and
+uses a D1 database, a Cloudflare Email Service `send_email` binding and
+Turnstile. The API reference is at `/services/api/docs` and the OpenAPI
+document at `/services/api/openapi.json`. The server calls it through
+`crates/services-sdk`, which is generated from that document.
 
-1. Create a D1 database and apply `apps/services/migrations/0001_init.sql`.
-2. Configure the bindings in `apps/services/wrangler.toml` (`DB` D1 binding,
-   `EMAIL` send_email binding, and the public `TURNSTILE_SITE_KEY` and
-   `PUBLIC_URL` vars).
-3. Set secrets:
-   `wrangler secret put APPLE_VENDOR_CERT`,
-   `wrangler secret put APPLE_VENDOR_KEY`,
-   `wrangler secret put TURNSTILE_SECRET`.
-   The vendor certificate and key are the Apple MDM vendor identity that signs
-   tenant CSRs; they never leave the Worker.
-4. Deploy with `wrangler deploy` from `apps/services`. Check `GET /health`
-   returns 200; it fails if the vendor identity is missing or invalid.
+1. Create a D1 database, put its ID in `apps/landing/cloudflare.config.ts`
+   and apply the migrations:
+   `cf d1 migrations apply <database-id>` from `apps/landing`.
+2. Configure the `EMAIL` binding's sender, `PUBLIC_URL` and the public
+   `TURNSTILE_SITE_KEY` in `cloudflare.config.ts`.
+3. Set the secrets `APPLE_VENDOR_CERT`, `APPLE_VENDOR_KEY` (PEM, PKCS#1 or
+   PKCS#8) and `TURNSTILE_SECRET` on the Worker. The vendor certificate and
+   key are the Apple MDM vendor identity that signs tenant CSRs; they never
+   leave the Worker.
+4. Deploy the landing Worker. Check `GET /services/api/health` returns 200;
+   it fails if the vendor identity is missing or invalid.
 
 The Worker rate limits link creation, email sends and code attempts per email,
 per link and per IP. Codes, poll tokens and session tokens are stored only as

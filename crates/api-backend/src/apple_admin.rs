@@ -16,7 +16,7 @@ use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
 use mttx_domain::{Sha256, Timestamp};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
-use services_api::{CreateLinkRequest, LinkStatusResponse};
+use services_sdk::types::{CreateLinkRequest, LinkStatusResponse};
 
 use crate::apple_push::{active_record, key_purpose};
 use crate::auth::{TenantScopeLayer, internal, problem, tenant_not_found};
@@ -85,7 +85,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 )
                 .map_err(internal)?;
             let base = state.base_url(&req.raw().headers);
-            let client = services_client::ServicesClient::new(&state.services_url);
+            let client = services_sdk::client(&state.services_url);
             let created = client
                 .create_link(&CreateLinkRequest {
                     csr_der: base64::engine::general_purpose::STANDARD.encode(&csr),
@@ -93,6 +93,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     server_origin: base,
                 })
                 .await
+                .map(services_sdk::ResponseValue::into_inner)
                 .map_err(|error| {
                     problem(
                         StatusCode::BAD_GATEWAY,
@@ -322,16 +323,19 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     && record.state == AppleApnsRequestState::Pending.as_str()
                     && record.plist.is_none()
                 {
-                    let client = services_client::ServicesClient::new(&state.services_url);
-                    let status: LinkStatusResponse =
-                        client.get_link(link_id, poll_token).await.map_err(|error| {
+                    let client = services_sdk::client(&state.services_url);
+                    let status: LinkStatusResponse = client
+                        .get_link(link_id, poll_token)
+                        .await
+                        .map(services_sdk::ResponseValue::into_inner)
+                        .map_err(|error| {
                             problem(
                                 StatusCode::BAD_GATEWAY,
                                 "services-unavailable",
                                 format!("could not poll APNs signing request: {error}"),
                             )
                         })?;
-                    let next = match AppleApnsRequestState::parse(&status.state) {
+                    let next = match AppleApnsRequestState::parse(&status.state.to_string()) {
                         Some(AppleApnsRequestState::Signed) => status
                             .plist
                             .as_deref()

@@ -55,6 +55,9 @@ jobs:
 
       - run: pnpm --filter @mattrax/landing typecheck
 
+      # Includes the check that crates/services-sdk/openapi.json is current.
+      - run: pnpm --filter @mattrax/landing test
+
       # Build the landing page and Rspress docs, then copy docs into the
       # Worker's static assets under /docs/.
       - run: pnpm --filter @mattrax/landing build
@@ -106,6 +109,14 @@ jobs:
         with:
           name: worker-build
           path: apps/landing/.cloudflare/output/v1
+
+      # Migrations run before the new version takes traffic, so each one must
+      # keep working with the version that is live.
+      - name: Apply D1 migrations
+        run: pnpm --filter @mattrax/landing exec cf d1 migrations apply 989221c1-bf46-47f0-bf72-d05646773465
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy to Cloudflare Workers
         id: deploy

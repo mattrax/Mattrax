@@ -37,7 +37,8 @@ The Worker (`mattrax`) and its custom domain (`mattrax.app`) are
 configured in `cloudflare.config.ts`. The build prerenders every route into
 static HTML, so Cloudflare serves pages from its edge cache without invoking
 the Worker. The Worker script runs only for the PostHog reverse proxy
-(`/ph_4DkU/*`) and requests that do not match an asset. `vite build` writes
+(`/ph_4DkU/*`), the hosted services (`/services/*`) and requests that do not
+match an asset. `vite build` writes
 the Build Output to `.cloudflare/output`.
 
 The build runs `rspress build` into the repository-root `doc_build/`,
@@ -71,6 +72,39 @@ base64url segment (`/ph_4DkU/L2kvdjAvZS8` for `/i/v0/e/`) and the proxy
 decodes it (`src/lib/posthog-path.ts`). The proxy forwards static/array
 traffic to `us-assets.i.posthog.com` and everything else to
 `us.i.posthog.com`. The same middleware handles the proxy in `vite dev`.
+
+## Hosted services
+
+The Worker also hosts the Mattrax services API under `/services/api`
+(`src/services`, built with Effect's `HttpApi`) and its pages under
+`/services` (`src/routes/services`). Both run in the Worker on every request
+(`runWorkerFirst`) and are never prerendered or cached.
+
+- `/services/api/v1/apns/*` signs Apple Push certificate requests after a
+  person verifies their email (see `docs/apple-mdm.md`).
+  `/services/link/:id` is the page where they do that.
+- `/services/api/openapi.json` is the OpenAPI document and
+  `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
+  pinned version and SRI hash.
+- `crates/services-sdk` is the Rust client, generated from the OpenAPI
+  document. `pnpm --filter @mattrax/landing test` fails when the committed
+  copy is stale; see `crates/services-sdk/README.md`.
+
+Bindings and secrets are declared in `cloudflare.config.ts`: the `DB` D1
+database (schema in `migrations/`), the `EMAIL` Email Service binding
+sending as `hello@mattrax.app`, `TURNSTILE_SITE_KEY`, and the secrets
+`TURNSTILE_SECRET`, `APPLE_VENDOR_CERT` and `APPLE_VENDOR_KEY`. For local
+development, put the secrets in `.dev.vars` (use Turnstile's test secret
+`1x0000000000000000000000000000000AA` and a throwaway self-signed vendor
+certificate) and apply the migrations locally:
+
+```sh
+pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id> --local
+pnpm --filter @mattrax/landing test
+```
+
+Apply new migrations to production before deploying code that needs them:
+`pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id>`.
 
 ## Links
 

@@ -163,7 +163,7 @@ pub async fn setup(
         admin_token,
         mailer,
         initial_time,
-        "https://services.mattrax.app".to_owned(),
+        "https://mattrax.app".to_owned(),
         "https://api.push.apple.com".to_owned(),
     )
     .await

@@ -1970,7 +1970,7 @@ pub const START_APPLE_APNS_REQUEST: Endpoint<
 )
 .annotate(OpenAPI::Summary("Start an Apple APNs signing request"))
 .annotate(OpenAPI::Description(
-    "Generates a tenant RSA key and CSR and starts a verification link at services.mattrax.app.",
+    "Generates a tenant RSA key and CSR and starts a verification link with the Mattrax hosted services.",
 ))
 .responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
 

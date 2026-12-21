@@ -16,6 +16,8 @@ const POSTHOG_UI_HOST = "https://us.posthog.com";
  */
 export function initAnalytics(): void {
   if (typeof window === "undefined") return;
+  // Service links are capabilities: their URLs must not reach analytics.
+  if (window.location.pathname.startsWith("/services/")) return;
 
   const whenIdle = () => {
     if ("requestIdleCallback" in window) requestIdleCallback(loadPostHog, { timeout: 3000 });
@@ -34,7 +36,6 @@ function loadPostHog(): void {
   // import and must load before init.
   void Promise.all([
     import("posthog-js/dist/module.no-external"),
-    import("posthog-js/dist/surveys"),
     import("posthog-js/dist/exception-autocapture"),
     import("posthog-js/dist/web-vitals-with-attribution"),
   ])
@@ -52,6 +53,10 @@ function loadPostHog(): void {
         defaults: "2026-08-30",
         disable_external_dependency_loading: true,
         person_profiles: "identified_only",
+        // The site has no surveys or feature flags. Without these PostHog still
+        // asks the API for them after it loads.
+        disable_surveys: true,
+        advanced_disable_flags: true,
         capture_exceptions: true,
         capture_performance: { web_vitals: true },
       });

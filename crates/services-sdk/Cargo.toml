@@ -1,0 +1,15 @@
+[package]
+name = "services-sdk"
+description = "Typed client for the hosted Mattrax services API, generated from its OpenAPI document"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+progenitor-client = "0.17.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }

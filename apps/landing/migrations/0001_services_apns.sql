@@ -1,4 +1,4 @@
--- Hosted services APNs CSR signing tables.
+-- Hosted services: APNs CSR signing links (/services/api/v1/apns).
 
 CREATE TABLE IF NOT EXISTS services_apns_links (
     id TEXT PRIMARY KEY,
