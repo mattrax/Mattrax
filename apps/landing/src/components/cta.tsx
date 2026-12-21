@@ -1,5 +1,6 @@
 import { onCleanup, onSettled } from "solid-js";
 import { BOOK_CALL_URL, GET_STARTED_URL } from "~/lib/links";
+import watermark from "~/assets/mattrax-white.webp";
 import { PillButton } from "./button";
 
 const SCROLL_DRIVEN_SUPPORT = "(animation-timeline: view()) and (animation-range: entry)";
@@ -105,7 +106,7 @@ export default function Cta() {
         >
           <div class="watermark-rise">
             <img
-              src="/mattrax-white.png"
+              src={watermark}
               alt=""
               width="922"
               height="142"

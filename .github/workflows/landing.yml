@@ -53,6 +53,10 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # and are gitignored, so create them before typechecking.
+      - run: pnpm --filter @mattrax/landing exec cf workers types
+
       - run: pnpm --filter @mattrax/landing typecheck
 
       # Includes the check that crates/services-sdk/openapi.json is current.

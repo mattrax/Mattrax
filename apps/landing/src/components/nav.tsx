@@ -1,4 +1,5 @@
 import { DOCS_URL, GET_STARTED_URL } from "~/lib/links";
+import wordmark from "~/assets/mattrax.webp";
 import { PillButton } from "./button";
 
 export default function Nav() {
@@ -11,10 +12,10 @@ export default function Nav() {
           class="inline-flex min-h-11 shrink-0 touch-manipulation items-center rounded-sm outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
         >
           <img
-            src="/mattrax.png"
+            src={wordmark}
             alt="Mattrax"
-            width="922"
-            height="142"
+            width="354"
+            height="54"
             class="h-4 w-auto sm:h-[18px]"
             fetchpriority="high"
             decoding="async"

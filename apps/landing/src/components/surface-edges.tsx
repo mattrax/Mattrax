@@ -30,15 +30,21 @@ export default function SurfaceEdges() {
         const rect = surface.getBoundingClientRect();
         return rect.top <= topProbe && rect.bottom > topProbe;
       });
-      const bottomDark = surfaces.some((surface) => {
-        const rect = surface.getBoundingClientRect();
-        return rect.top <= bottomProbe && rect.bottom > bottomProbe;
-      });
+      // During bottom rubber-band overscroll the footer can move up out of the
+      // bottom probe. Keep the page-end colour pinned while at the end of the
+      // document so the bottom edge never flips back to white mid-bounce.
+      const atPageEnd =
+        window.scrollY + viewportHeight >= document.documentElement.scrollHeight - 1;
+      const bottomDark =
+        atPageEnd ||
+        surfaces.some((surface) => {
+          const rect = surface.getBoundingClientRect();
+          return rect.top <= bottomProbe && rect.bottom > bottomProbe;
+        });
 
       if (topDark) root.dataset.edgeTop = "dark";
       else delete root.dataset.edgeTop;
-      if (bottomDark) root.dataset.edgeBottom = "dark";
-      else delete root.dataset.edgeBottom;
+      root.dataset.edgeBottom = bottomDark ? "dark" : "light";
     };
 
     const schedule = () => {

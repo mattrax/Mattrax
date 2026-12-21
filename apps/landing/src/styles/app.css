@@ -56,18 +56,20 @@
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
-     the end of the page. Default it to the footer colour so bottom overscroll
-     is dark, then blend from the light page colour at the top to the footer
-     colour at the bottom with a scroll-driven animation. The page content
-     keeps its own opaque surface so the canvas only shows in the overscroll
-     area. */
+     the end of the page. Colour only <body>: giving <html> a background too
+     leaves a hairline of its colour at the bottom edge while bouncing, and
+     Safari propagates <body>'s background to the canvas. SurfaceEdges sets
+     data-edge-bottom to "light" while the bottom edge is on the light page
+     and "dark" once the dark closing sections reach it (or the page end is
+     reached), so the body always matches the edge being overscrolled. The
+     page content keeps its own opaque surface so the canvas only shows in
+     the overscroll area. */
   html {
     /* Always reserve the classic scrollbar so short pages (404, legal) lay
        out at the same width as long ones and the nav does not shift between
        them. Overlay scrollbars (macOS default, touch) are unaffected. */
     overflow-y: scroll;
     min-height: 100%;
-    background-color: var(--color-ink);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     scroll-padding-top: calc(var(--safe-top) + 1rem);
@@ -96,22 +98,16 @@
     overflow-x: clip;
   }
 
-  main {
-    flex: 1 0 auto;
+  /* Until SurfaceEdges measures the page, keep the canvas the footer colour so
+     bottom overscroll is dark even without JavaScript. At the top of the page
+     it switches to the light canvas colour. */
+  :root[data-edge-bottom="light"] body {
     background-color: var(--color-canvas);
   }
 
-  @supports (animation-timeline: scroll()) {
-    /* Longhands keep Lightning CSS from folding the timeline into the
-       animation shorthand, which Safari does not support. */
-    html,
-    body {
-      animation-name: matt-canvas-color;
-      animation-duration: auto;
-      animation-timing-function: linear;
-      animation-fill-mode: both;
-      animation-timeline: scroll(root);
-    }
+  main {
+    flex: 1 0 auto;
+    background-color: var(--color-canvas);
   }
 
   /* The footer owns the bottom safe area (including the home indicator in
@@ -370,15 +366,6 @@
   }
   to {
     opacity: 1;
-  }
-}
-
-@keyframes matt-canvas-color {
-  from {
-    background-color: var(--color-canvas);
-  }
-  to {
-    background-color: var(--color-ink);
   }
 }
 
