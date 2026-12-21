@@ -113,10 +113,9 @@ the Solid Start handler to add the daily cron.
   `/services/checkout/return` is Checkout's success URL.
 - The daily cron (`src/services/cron.ts`) also polls CloudTrail for
   unexpected signers or changes to the vendor key (`src/services/alerts.ts`),
-  re-syncs every subscription, deletes expired sessions, old login codes and
+  re-syncs every subscription and deletes expired sessions, old login codes and
   audit events, pending links a day after they expire and expired re-key
-  codes, and emails the operator when the last 24 hours' email passes 70% of
-  `EMAIL_DAILY_QUOTA` in `src/services/email.ts`.
+  codes.
 - `/services/api/openapi.json` is the OpenAPI document and
   `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
   pinned version and SRI hash.

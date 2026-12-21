@@ -48,7 +48,7 @@ export async function handleServicesApi(request: Request): Promise<Response> {
   return finishApiResponse(await handler(request));
 }
 
-/** The daily cron: vendor certificate renewal, the email quota check, subscription re-sync and cleanup. */
+/** The daily cron: vendor certificate renewal, vendor key check, subscription re-sync and cleanup. */
 export function runDailyCron(): Promise<void> {
   return Effect.runPromise(
     dailyCron().pipe(

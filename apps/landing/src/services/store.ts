@@ -295,7 +295,7 @@ const makeAccounts = Effect.gen(function* () {
 
   /**
    * Expired sessions go at once. Login codes stay for a day after they are
-   * created, because the caps and the email quota check count them.
+   * created, because the caps count them.
    */
   const deleteExpired = (now: number) =>
     run(() =>
@@ -504,18 +504,6 @@ const makeAudit = Effect.gen(function* () {
    * Every email sent since `since`: email audit events (including reserved
    * ones, which are being sent) and Services login codes.
    */
-  const emailsSentSince = (since: number) =>
-    run(() =>
-      db
-        .prepare(
-          `SELECT
-             (SELECT count(*) FROM audit_events WHERE occurred_at > ?1 AND recipient IS NOT NULL)
-           + (SELECT count(*) FROM account_login_codes WHERE created_at > ?1) AS total`,
-        )
-        .bind(since)
-        .first<{ total: number }>(),
-    ).pipe(Effect.map((row) => row?.total ?? 0));
-
   const latestEventAt = (event: string) =>
     run(() =>
       db
@@ -535,7 +523,7 @@ const makeAudit = Effect.gen(function* () {
         .run(),
     ).pipe(Effect.asVoid);
 
-  return { recordEmail, record, findRequest, reserve, capRetryAfter, takeOver, complete, release, emailsSentSince, latestEventAt, deleteOld } as const;
+  return { recordEmail, record, findRequest, reserve, capRetryAfter, takeOver, complete, release, latestEventAt, deleteOld } as const;
 });
 
 export class AuditStore extends Context.Service<AuditStore, Effect.Success<typeof makeAudit>>()(

@@ -1,24 +1,13 @@
 /**
- * The Worker's own emails (vendor renewal reminders and alerts), recorded as
- * audit events so the daily quota check can count them. Services login codes
- * are counted from `account_login_codes` instead, so they are not recorded
- * here.
+ * The Worker's own emails (vendor renewal reminders and key alerts), recorded
+ * as audit events. Services login codes are counted from `account_login_codes`
+ * instead, so they are not recorded here.
  */
 import { Clock, Effect } from "effect";
-import { Mailer, ServicesConfig } from './platform';
+import { Mailer } from './platform';
 import type { Mail } from './platform';
 import { AuditStore } from "./store";
 import { randomToken } from "./vendor";
-
-const DAY = 24 * 60 * 60;
-
-/**
- * The account's SES daily sending quota (currently 50,000, from AWS SES
- * GetAccount). Update this if AWS changes the limit.
- */
-export const EMAIL_DAILY_QUOTA = 50_000;
-/** The operator is alerted once a day's sends pass this share of the quota. */
-export const EMAIL_QUOTA_ALERT_RATIO = 0.7;
 
 const nowSeconds = Effect.map(Clock.currentTimeMillis, (millis) => Math.floor(millis / 1000));
 
@@ -42,26 +31,3 @@ export const sendWorkerEmail = Effect.fn("email.sendWorkerEmail")(function* (tem
     yield* nowSeconds,
   );
 });
-
-/**
- * Daily: email the operator when the last 24 hours' sends pass 70% of the
- * quota. The quota is shared by every tenant, so running out is an outage.
- */
-export const checkEmailQuota = Effect.fn("email.checkQuota")(function* () {
-  const audit = yield* AuditStore;
-  const config = yield* ServicesConfig;
-  const now = yield* nowSeconds;
-  const sent = yield* audit.emailsSentSince(now - DAY);
-  if (sent <= EMAIL_DAILY_QUOTA * EMAIL_QUOTA_ALERT_RATIO) return;
-  yield* sendWorkerEmail("email_quota_alert", {
-    to: config.operatorEmail,
-    subject: "Mattrax Services is close to its daily email quota",
-    text: [
-      `Mattrax Services sent ${sent} emails in the last 24 hours. The assumed SES quota is ${EMAIL_DAILY_QUOTA} a day.`,
-      "",
-      "Once the quota runs out, tenant email and Services sign-in codes fail until the quota resets. Request a quota increase in AWS SES.",
-      "",
-    ].join("\n"),
-  }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the email quota alert failed", error.cause)));
-});
-

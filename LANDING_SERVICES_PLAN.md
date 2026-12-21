@@ -69,8 +69,7 @@ A request over a cap gets `429 rate_limited` with `retry-after` and stays queued
 
 **The SES daily sending quota is shared by every tenant**, so it is an outage risk, not only an abuse risk.
 - If SES reports a quota or throttling error, the Worker answers `503 services_unavailable` with a `retry-after` at the next UTC midnight, so queued emails wait rather than fail.
-- The Worker records every email it sends as an audit event, including its own (re-key notices, renewal reminders, alerts), and Services login codes are rows in `account_login_codes`. The daily cron adds these up and emails the operator when the day's total passes 70% of the quota. This needs no extra AWS API call.
-- Before launch we request production access for SES and raise the quota in AWS when needed.
+- The Worker records every email it sends as an audit event, including its own (re-key notices, renewal reminders, alerts). We raise the SES quota in AWS if it ever becomes an issue.
 
 ### Vendor key in AWS KMS
 
@@ -547,7 +546,7 @@ Tenant emails are sent from `hello@mattrax.app` with the display name "Mattrax" 
 | `STRIPE_PRICE_SELF_HOSTED`, `STRIPE_PRICE_CLOUD_DEVICE` | text | Stripe price IDs |
 | `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | the two Stripe secrets |
 | `BURST_LIMIT` | rate limit binding | per-IP bursts on the three open endpoints |
-| daily | cron trigger | renewal, vendor key check, cleanup, quota check, subscription re-sync |
+| daily | cron trigger | renewal, vendor key check, cleanup, subscription re-sync |
 
 Non-secret deployment constants (`EMAIL_FROM`, `OPERATOR_EMAIL`, `APPLE_TEAM_ID`, `AWS_REGION`, `VENDOR_ROLE_NAME`) live in `src/services/constants.ts`.
 

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { appleTrustStore, base64ToBytes, bytesToBase64, csrPublicKey, decodePem, validateRsaCsr } from "./apple";
 import { BurstLimit, MailError, Mailer, ServicesConfig, sendEmail, Vendor, VendorTrust } from "./platform";
 import { servicesNextPath } from "./paths";
-import { EMAIL_DAILY_QUOTA } from "./email";
 import { ServicesRoutes } from "./server";
 import { Database } from "./store";
 import { signPushCsr } from "./vendor";
@@ -467,33 +466,13 @@ describe("login attempt limits", () => {
 });
 
 describe("daily cron", () => {
-  it("records the Worker's own emails and alerts the operator near the email quota", async () => {
+  it("records the Worker's own emails", async () => {
     await api.cron();
     expect(
       api.sql.prepare("SELECT actor, event, recipient, metadata FROM audit_events WHERE event = 'email_sent'").all(),
     ).toEqual([
       { actor: "system", event: "email_sent", recipient: "ops@mattrax.test", metadata: '{"template":"vendor_renewal_reminder"}' },
     ]);
-    expect(api.mails.some((mail) => mail.subject.includes("quota"))).toBe(false);
-
-    // Login codes count too, and stay counted after the cron's cleanup.
-    await requestCode("person@example.com");
-    const insert = api.sql.prepare(
-      "INSERT INTO audit_events (id, occurred_at, actor, event, recipient) VALUES (?, ?, 'server:tl_x', 'email_sent', 'a@example.com')",
-    );
-    const threshold = EMAIL_DAILY_QUOTA * 0.7;
-    // Each cron also sends a renewal reminder while the CSR is pending.
-    for (let i = 0; i < threshold - 3; i++) insert.run(`ae_${i}`, api.now());
-    api.advance(60 * 60);
-    await api.cron();
-    expect(api.mails.some((mail) => mail.subject.includes("quota"))).toBe(false);
-
-    insert.run("ae_last", api.now());
-    api.advance(60 * 60);
-    await api.cron();
-    const alert = api.mails.find((mail) => mail.subject.includes("quota"))!;
-    expect(alert.to).toBe("ops@mattrax.test");
-    expect(alert.text).toContain(`${threshold + 2} emails`);
   });
 
   it("emails the operator about an unexpected vendor key signer or change", async () => {

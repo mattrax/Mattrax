@@ -10,7 +10,7 @@ export interface ServicesConfigShape {
   readonly publicUrl: string;
   /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
   readonly appleTeamId: string;
-  /** Who gets vendor certificate renewal reminders and email quota alerts. */
+  /** Who gets vendor certificate renewal reminders and vendor key alerts. */
   readonly operatorEmail: string;
   /** The KMS key ARN, or the in-memory sentinel during development. */
   readonly vendorKeyArn: string;

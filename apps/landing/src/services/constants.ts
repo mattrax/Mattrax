@@ -6,7 +6,7 @@ export const APPLE_TEAM_ID = "WHM4XRS262";
 /** Mattrax Services' sender address, with the display name "Mattrax". */
 export const EMAIL_FROM = "hello@mattrax.app";
 
-/** Who receives vendor renewal reminders, vendor key alerts and quota alerts. */
+/** Who receives vendor renewal reminders and vendor key alerts. */
 export const OPERATOR_EMAIL = "hello@mattrax.app";
 
 /** AWS region of the vendor KMS key's home, the CloudTrail trail and SES. */
