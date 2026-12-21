@@ -529,11 +529,11 @@ async fn signed_link_stays_signed_and_pollable_after_its_ttl() {
         .get_status(&link.link_id, &link.poll_token)
         .await
         .unwrap();
-    assert_eq!(status.state, LINK_STATE_SIGNED);
+    assert_eq!(status.state.as_str(), LinkState::Signed.as_str());
     assert!(status.plist.is_some());
     assert_eq!(
         h.store.link(&link.link_id).unwrap().state,
-        LINK_STATE_SIGNED
+        LinkState::Signed
     );
 }
 
@@ -580,7 +580,7 @@ async fn link_marked_expired_by_polling_refuses_a_live_session() {
         .get_status(&link.link_id, &link.poll_token)
         .await
         .unwrap();
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
+    assert_eq!(status.state.as_str(), LinkState::Expired.as_str());
 
     let err = h.approve(&link.link_id, &session).await.unwrap_err();
     assert_error(&err, 410, "link_expired");
@@ -668,7 +668,7 @@ async fn approve_can_be_retried_after_a_signing_failure() {
 
     h.signer.set_fail(false);
     let approved = h.approve(&link.link_id, &session).await.unwrap();
-    assert_eq!(approved.state, LINK_STATE_SIGNED);
+    assert_eq!(approved.state.as_str(), LinkState::Signed.as_str());
     assert!(h.store.link(&link.link_id).unwrap().plist.is_some());
 }
 

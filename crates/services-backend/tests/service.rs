@@ -21,7 +21,7 @@ async fn create_link_validates_and_stores_only_token_hashes() {
     assert_eq!(response.expires_at, START_TIME + LINK_TTL_SECONDS);
 
     let link = h.store.link(&response.link_id).expect("stored link");
-    assert_eq!(link.state, LINK_STATE_PENDING);
+    assert_eq!(link.state, LinkState::Pending);
     assert_eq!(link.csr_der, test_csr_der());
     assert_eq!(link.csr_sha256, sha256_hex(test_csr_der()));
     assert_eq!(link.tenant_name, "Acme School");
@@ -397,7 +397,7 @@ async fn approve_signs_once_and_status_requires_poll_token() {
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("pending status");
-    assert_eq!(pending.state, LINK_STATE_PENDING);
+    assert_eq!(pending.state.as_str(), LinkState::Pending.as_str());
     assert!(pending.plist.is_none());
     assert!(pending.verified_email.is_none());
 
@@ -437,11 +437,11 @@ async fn approve_signs_once_and_status_requires_poll_token() {
         .approve(&link.link_id, &session.session_token)
         .await
         .expect("approve");
-    assert_eq!(approved.state, LINK_STATE_SIGNED);
+    assert_eq!(approved.state.as_str(), LinkState::Signed.as_str());
     assert_eq!(h.signer.calls(), 1);
 
     let stored = h.store.link(&link.link_id).expect("link");
-    assert_eq!(stored.state, LINK_STATE_SIGNED);
+    assert_eq!(stored.state, LinkState::Signed);
     assert_eq!(stored.signed_at, Some(START_TIME));
     assert_eq!(stored.verified_email.as_deref(), Some("admin@example.com"));
     let expected_plist =
@@ -453,7 +453,7 @@ async fn approve_signs_once_and_status_requires_poll_token() {
         .approve(&link.link_id, &session.session_token)
         .await
         .expect("approve idempotent");
-    assert_eq!(again.state, LINK_STATE_SIGNED);
+    assert_eq!(again.state.as_str(), LinkState::Signed.as_str());
     assert_eq!(h.signer.calls(), 1);
     assert_eq!(
         h.store.link(&link.link_id).expect("link").plist,
@@ -466,7 +466,7 @@ async fn approve_signs_once_and_status_requires_poll_token() {
         .await
         .expect("signed status");
     assert_eq!(status.id, link.link_id);
-    assert_eq!(status.state, LINK_STATE_SIGNED);
+    assert_eq!(status.state.as_str(), LinkState::Signed.as_str());
     assert_eq!(status.tenant_name, "Acme School");
     assert_eq!(status.server_origin, "https://mdm.acme.example");
     assert_eq!(status.csr_fingerprint, sha256_hex(test_csr_der()));
@@ -523,7 +523,7 @@ async fn approve_rejects_expired_link_with_valid_session() {
     assert_eq!(h.signer.calls(), 0);
     assert_eq!(
         h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
+        LinkState::Expired
     );
 }
 
@@ -540,7 +540,7 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
     assert_eq!(err.code, "link_expired");
     assert_eq!(
         h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
+        LinkState::Expired
     );
     assert!(h.email.sent().is_empty());
 
@@ -549,7 +549,7 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("expired status");
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
+    assert_eq!(status.state.as_str(), LinkState::Expired.as_str());
     assert!(status.plist.is_none());
 
     let h = harness();
@@ -560,10 +560,10 @@ async fn expired_link_is_marked_expired_and_refuses_sending() {
         .get_status(&link.link_id, &link.poll_token)
         .await
         .expect("status marks expired");
-    assert_eq!(status.state, LINK_STATE_EXPIRED);
+    assert_eq!(status.state.as_str(), LinkState::Expired.as_str());
     assert_eq!(
         h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_EXPIRED
+        LinkState::Expired
     );
 }
 
@@ -584,7 +584,7 @@ async fn approve_propagates_signer_failure_without_signing() {
     assert_eq!(err.code, "signing_failed");
     assert_eq!(
         h.store.link(&link.link_id).expect("link").state,
-        LINK_STATE_PENDING
+        LinkState::Pending
     );
 }
 

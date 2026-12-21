@@ -269,17 +269,17 @@ impl ApnsLinkStore for TestStore {
     async fn link_set_state(
         &self,
         id: &str,
-        state: &str,
+        state: LinkState,
         plist: Option<&[u8]>,
         now: i64,
     ) -> StoreResult<()> {
         let mut state_guard = self.state.lock().expect("store lock");
         if let Some(link) = state_guard.links.get_mut(id) {
-            link.state = state.to_string();
+            link.state = state;
             if let Some(plist) = plist {
                 link.plist = Some(plist.to_vec());
             }
-            if state == LINK_STATE_SIGNED {
+            if state == LinkState::Signed {
                 link.signed_at = Some(now);
             }
         }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,10 +17,10 @@ use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
-    Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, NameIdFormat,
-    PeerCryptoPolicy, ReplayMode, ServiceProvider, ServiceProviderConfig, SignatureAlgorithm,
-    SpLogoutSigning, SpLogoutWantSigned, SpWantSigned, SsoResponseBinding, SsoResponseEndpoint,
-    StartLogin,
+    Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
+    NameIdFormat, PeerCryptoPolicy, ReplayMode, ServiceProvider, ServiceProviderConfig,
+    SignatureAlgorithm, SpLogoutSigning, SpLogoutWantSigned, SpWantSigned, SsoResponseBinding,
+    SsoResponseEndpoint, StartLogin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,10 +28,20 @@ use sha2::{Digest as _, Sha256};
 
 use crate::auth::internal;
 use crate::auth_ui::{create_browser_session_with, session_cookie};
+use crate::crypto;
 use crate::oauth::{parse_form, redirect_response};
 use crate::state::ApiState;
 
 const STATE_TTL_SECONDS: i64 = 600;
+
+fn system_time(timestamp: Timestamp) -> SystemTime {
+    let seconds = timestamp.unix_timestamp();
+    if seconds >= 0 {
+        UNIX_EPOCH + Duration::from_secs(seconds as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs())
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ResolvedSaml {
@@ -73,16 +83,39 @@ struct SsoState {
     next: String,
     enrollment: Option<String>,
     exp: i64,
+    #[serde(default)]
+    saml_tracker: Option<String>,
 }
 
-fn sign_state(state: &ApiState, value: &SsoState) -> String {
-    let payload = serde_json::to_vec(value).unwrap_or_default();
+const SAML_TRACKER_KEY_INFO: &[u8] = b"mattrax saml login tracker v1";
+
+fn saml_tracker_key(state: &ApiState) -> [u8; 32] {
+    state
+        .crypto
+        .hmac(SAML_TRACKER_KEY_INFO, b"login tracker key")
+}
+
+fn attach_relay_state(dispatch: Dispatch, relay_state: &str) -> Result<Dispatch, String> {
+    match dispatch {
+        Dispatch::Redirect(mut url) => {
+            url.query_pairs_mut().append_pair("RelayState", relay_state);
+            Ok(Dispatch::Redirect(url))
+        }
+        Dispatch::Post(mut form) => {
+            form.relay_state = Some(relay_state.to_owned());
+            Ok(Dispatch::Post(form))
+        }
+    }
+}
+
+fn sign_state(state: &ApiState, value: &SsoState) -> Result<String, String> {
+    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let mac = state.crypto.hmac(b"mattrax sso state v1", &payload);
-    format!(
+    Ok(format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(payload),
         URL_SAFE_NO_PAD.encode(mac)
-    )
+    ))
 }
 
 fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
@@ -96,7 +129,7 @@ fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
         return None;
     }
     let value: SsoState = serde_json::from_slice(&payload).ok()?;
-    if Timestamp::now().unix_timestamp() > value.exp {
+    if state.now().unix_timestamp() > value.exp {
         return None;
     }
     Some(value)
@@ -399,7 +432,7 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                 providers.extend(
                     tenant_providers(&state, &tenant.id)
                         .await
-                        .unwrap_or_default(),
+                        .map_err(internal)?,
                 );
             }
             providers.extend(env_providers());
@@ -563,17 +596,9 @@ async fn start_inner(
         .as_deref()
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let pkce_verifier = URL_SAFE_NO_PAD.encode(rand_bytes(32));
-    let nonce = URL_SAFE_NO_PAD.encode(rand_bytes(16));
-    let sso_state = SsoState {
-        provider: key.to_owned(),
-        nonce: nonce.clone(),
-        pkce: (provider.protocol == SsoProtocol::Oidc).then(|| pkce_verifier.clone()),
-        next,
-        enrollment,
-        exp: Timestamp::now().unix_timestamp() + STATE_TTL_SECONDS,
-    };
-    let signed = sign_state(state, &sso_state);
+    let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
+    let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
+    let exp = state.now().unix_timestamp() + STATE_TTL_SECONDS;
     match provider.protocol {
         SsoProtocol::Saml => {
             let saml = provider
@@ -586,7 +611,7 @@ async fn start_inner(
                 .start_login(
                     &idp,
                     StartLogin {
-                        relay_state: Some(&signed),
+                        relay_state: None,
                         binding: Binding::HttpRedirect,
                         force_authn: false,
                         is_passive: false,
@@ -598,7 +623,23 @@ async fn start_inner(
                     },
                 )
                 .map_err(|error| error.to_string())?;
-            Ok(match result.dispatch {
+            let tracker = result
+                .tracker
+                .to_payload()
+                .seal(&saml_tracker_key(state))
+                .map_err(|error| error.to_string())?;
+            let sso_state = SsoState {
+                provider: key.to_owned(),
+                nonce,
+                pkce: None,
+                next,
+                enrollment,
+                exp,
+                saml_tracker: Some(tracker),
+            };
+            let signed = sign_state(state, &sso_state)?;
+            let dispatch = attach_relay_state(result.dispatch, &signed)?;
+            Ok(match dispatch {
                 Dispatch::Redirect(url) => redirect_response(url.as_str()),
                 Dispatch::Post(form) => {
                     let input = hidden_input("SAMLRequest", form.saml_request);
@@ -625,6 +666,16 @@ async fn start_inner(
                 .ok_or_else(|| "OIDC discovery has no authorization_endpoint".to_owned())?;
             let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce_verifier.as_bytes()));
             let redirect_uri = format!("{base}/auth/sso/{key}/callback");
+            let sso_state = SsoState {
+                provider: key.to_owned(),
+                nonce: nonce.clone(),
+                pkce: Some(pkce_verifier),
+                next,
+                enrollment,
+                exp,
+                saml_tracker: None,
+            };
+            let signed = sign_state(state, &sso_state)?;
             let url = crate::auth::append_query(
                 authorization_endpoint,
                 &[
@@ -659,13 +710,6 @@ fn start(state: Arc<ApiState>) -> Handled<Sso> {
             Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
-}
-
-fn rand_bytes(len: usize) -> Vec<u8> {
-    use rand::Rng as _;
-    let mut bytes = vec![0u8; len];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
 }
 
 async fn principal_for_email(
@@ -762,6 +806,17 @@ async fn acs_inner(
         .saml
         .as_ref()
         .ok_or_else(|| "SAML is not configured".to_owned())?;
+    let tracker_blob = sso_state
+        .saml_tracker
+        .as_deref()
+        .ok_or_else(|| "missing SAML login tracker".to_owned())?;
+    let tracker = LoginTracker::open(
+        tracker_blob,
+        &saml_tracker_key(state),
+        SystemTime::now(),
+        Duration::from_secs(STATE_TTL_SECONDS as u64),
+    )
+    .map_err(|error| format!("invalid SAML login tracker: {error}"))?;
     let idp = idp_descriptor(saml).await?;
     let sp = service_provider(base, key)?;
     let acs_url = format!("{base}/auth/sso/{key}/acs");
@@ -772,9 +827,9 @@ async fn acs_inner(
             saml_response: &response_xml,
             binding: SsoResponseBinding::HttpPost,
             relay_state: Some(relay_state),
-            tracker: None,
+            tracker: Some(&tracker),
             expected_destination: &acs_url,
-            now: SystemTime::now(),
+            now: system_time(state.now()),
             clock_skew: Duration::from_secs(60),
             replay_cache: None,
             replay_mode: ReplayMode::All,
@@ -783,15 +838,14 @@ async fn acs_inner(
         .map_err(|error| error.to_string())?;
     {
         let assertion_id = identity.assertion_id().to_owned();
-        let mut replays = state
-            .oauth
-            .sso_replays
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if replays.contains_key(&assertion_id) {
+        let now = state.now();
+        if !state.oauth.sso_replays.insert_if_absent(
+            assertion_id,
+            now.add_seconds(STATE_TTL_SECONDS),
+            now,
+        ) {
             return Err("SAML assertion replay detected".to_owned());
         }
-        replays.insert(assertion_id, Instant::now());
     }
     let attr = |name: &str| -> Option<String> {
         identity
@@ -1012,6 +1066,7 @@ mod tests {
             next: "/".to_owned(),
             enrollment: None,
             exp,
+            saml_tracker: None,
         }
     }
 
@@ -1051,8 +1106,8 @@ mod tests {
     #[tokio::test]
     async fn state_must_be_signed_by_this_server_and_unexpired() {
         let state = api_state(1).await;
-        let future = Timestamp::now().unix_timestamp() + 60;
-        let signed = sign_state(&state, &sso_state(future));
+        let future = state.now().unix_timestamp() + 60;
+        let signed = sign_state(&state, &sso_state(future)).unwrap();
         assert_eq!(verify_state(&state, &signed).unwrap().nonce, "nonce");
 
         let other_server = api_state(2).await;
@@ -1070,7 +1125,7 @@ mod tests {
         assert!(verify_state(&state, payload).is_none());
         assert!(verify_state(&state, "").is_none());
 
-        let expired = sign_state(&state, &sso_state(Timestamp::now().unix_timestamp() - 1));
+        let expired = sign_state(&state, &sso_state(state.now().unix_timestamp() - 1)).unwrap();
         assert!(verify_state(&state, &expired).is_none());
     }
 

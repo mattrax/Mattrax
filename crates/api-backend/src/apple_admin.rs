@@ -112,7 +112,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     poll_token: Some(created.poll_token),
                     verification_url: Some(created.verification_url.clone()),
                     created_by: caller.actor(),
-                    created_at: Timestamp::now(),
+                    created_at: state.now(),
                 })
                 .await
                 .map_err(internal)?;
@@ -132,7 +132,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
         async move {
             let tenant = req.path.tenant.clone();
             let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
-            let now = Timestamp::now();
+            let now = state.now();
             let records = state
                 .depot
                 .apple_apns_request_list(&tenant)
@@ -302,7 +302,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
         async move {
             let tenant = req.path.tenant.clone();
             let _caller: &mttx_api::TenantCaller<ApnsRead> = req.provided.get();
-            let now = Timestamp::now();
+            let now = state.now();
             let mut records = state
                 .depot
                 .apple_apns_request_list(&tenant)

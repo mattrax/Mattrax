@@ -8,7 +8,7 @@ use mttx_api::{
     TenantList, TenantPath, Tenants, TenantsRead, TenantsWrite,
 };
 use mttx_depot::{NewTenant, TenantCreate, TenantDelete, TenantRestore};
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -109,7 +109,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             };
 
             let id = TenantId::generate();
-            let now = Timestamp::now();
+            let now = state.now();
             let result = state
                 .depot
                 .tenant_create(

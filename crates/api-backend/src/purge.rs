@@ -20,7 +20,7 @@ pub async fn run(state: Arc<ApiState>) {
 
 /// Claim and purge due tenants once.
 pub async fn purge_once(state: &ApiState) {
-    purge_due(state, Timestamp::now()).await;
+    purge_due(state, state.now()).await;
 }
 
 /// Claim and purge the tenants whose restore window has passed at `now`.

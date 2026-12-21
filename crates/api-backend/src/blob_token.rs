@@ -59,14 +59,14 @@ impl TokenError {
     }
 }
 
-fn sign_json<T: Serialize>(crypto: &SecretCrypto, value: &T) -> String {
-    let payload = serde_json::to_vec(value).unwrap_or_default();
+fn sign_json<T: Serialize>(crypto: &SecretCrypto, value: &T) -> Result<String, String> {
+    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let mac = crypto.hmac(BLOB_KEY_INFO, &payload);
-    format!(
+    Ok(format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(&payload),
         URL_SAFE_NO_PAD.encode(mac)
-    )
+    ))
 }
 
 fn verify_json<T: for<'de> Deserialize<'de>>(
@@ -87,34 +87,42 @@ fn verify_json<T: for<'de> Deserialize<'de>>(
 }
 
 /// Sign a blob URL token.
-pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> String {
+pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }
 
 /// Verify and decode a blob URL token.
-pub fn verify_blob(crypto: &SecretCrypto, token: &str) -> Result<BlobPayload, TokenError> {
+pub fn verify_blob(
+    crypto: &SecretCrypto,
+    token: &str,
+    now: Timestamp,
+) -> Result<BlobPayload, TokenError> {
     let payload: BlobPayload = verify_json(crypto, token)?;
     if payload.kind != "blob" {
         return Err(TokenError::Invalid);
     }
-    if Timestamp::now().unix_timestamp() > payload.exp {
+    if now.unix_timestamp() > payload.exp {
         return Err(TokenError::Expired);
     }
     Ok(payload)
 }
 
 /// Sign a multipart upload token.
-pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> String {
+pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }
 
 /// Verify and decode a multipart upload token.
-pub fn verify_upload(crypto: &SecretCrypto, token: &str) -> Result<UploadPayload, TokenError> {
+pub fn verify_upload(
+    crypto: &SecretCrypto,
+    token: &str,
+    now: Timestamp,
+) -> Result<UploadPayload, TokenError> {
     let payload: UploadPayload = verify_json(crypto, token)?;
     if payload.kind != "upload" {
         return Err(TokenError::Invalid);
     }
-    if Timestamp::now().unix_timestamp() > payload.exp {
+    if now.unix_timestamp() > payload.exp {
         return Err(TokenError::Expired);
     }
     Ok(payload)
@@ -161,17 +169,20 @@ mod tests {
     #[test]
     fn signed_tokens_verify_with_the_same_key() {
         let payload = blob(in_a_minute());
-        let token = sign_blob(&crypto(), &payload);
-        assert_eq!(verify_blob(&crypto(), &token), Ok(payload));
+        let token = sign_blob(&crypto(), &payload).unwrap();
         assert_eq!(
-            verify_blob(&SecretCrypto::new([2; 32]), &token),
+            verify_blob(&crypto(), &token, Timestamp::now()),
+            Ok(payload)
+        );
+        assert_eq!(
+            verify_blob(&SecretCrypto::new([2; 32]), &token, Timestamp::now()),
             Err(TokenError::Invalid)
         );
     }
 
     #[test]
     fn changing_any_part_of_a_token_invalidates_it() {
-        let token = sign_blob(&crypto(), &blob(in_a_minute()));
+        let token = sign_blob(&crypto(), &blob(in_a_minute())).unwrap();
         let (payload, mac) = token.split_once('.').unwrap();
 
         let mut changed: BlobPayload =
@@ -195,7 +206,7 @@ mod tests {
             "!.!".to_owned(),
         ] {
             assert_eq!(
-                verify_blob(&crypto(), &token),
+                verify_blob(&crypto(), &token, Timestamp::now()),
                 Err(TokenError::Invalid),
                 "{token}"
             );
@@ -206,25 +217,33 @@ mod tests {
     fn expired_tokens_are_rejected_as_expired() {
         let past = Timestamp::now().unix_timestamp() - 1;
         assert_eq!(
-            verify_blob(&crypto(), &sign_blob(&crypto(), &blob(past))),
+            verify_blob(
+                &crypto(),
+                &sign_blob(&crypto(), &blob(past)).unwrap(),
+                Timestamp::now()
+            ),
             Err(TokenError::Expired)
         );
         assert_eq!(
-            verify_upload(&crypto(), &sign_upload(&crypto(), &upload(past))),
+            verify_upload(
+                &crypto(),
+                &sign_upload(&crypto(), &upload(past)).unwrap(),
+                Timestamp::now()
+            ),
             Err(TokenError::Expired)
         );
     }
 
     #[test]
     fn blob_and_upload_tokens_are_not_interchangeable() {
-        let upload_token = sign_upload(&crypto(), &upload(in_a_minute()));
-        let blob_token = sign_blob(&crypto(), &blob(in_a_minute()));
+        let upload_token = sign_upload(&crypto(), &upload(in_a_minute())).unwrap();
+        let blob_token = sign_blob(&crypto(), &blob(in_a_minute())).unwrap();
         assert_eq!(
-            verify_blob(&crypto(), &upload_token),
+            verify_blob(&crypto(), &upload_token, Timestamp::now()),
             Err(TokenError::Invalid)
         );
         assert_eq!(
-            verify_upload(&crypto(), &blob_token),
+            verify_upload(&crypto(), &blob_token, Timestamp::now()),
             Err(TokenError::Invalid)
         );
 
@@ -234,7 +253,11 @@ mod tests {
             ..blob(in_a_minute())
         };
         assert_eq!(
-            verify_blob(&crypto(), &sign_blob(&crypto(), &mismatched)),
+            verify_blob(
+                &crypto(),
+                &sign_blob(&crypto(), &mismatched).unwrap(),
+                Timestamp::now()
+            ),
             Err(TokenError::Invalid)
         );
     }

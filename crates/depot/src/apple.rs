@@ -37,6 +37,47 @@ impl AppleDeviceState {
     }
 }
 
+impl AppleDeviceState {
+    /// Devices in these states count as managed and may be unenrolled.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Enrolling | Self::Enrolled)
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Unenrolled | Self::Revoked)
+    }
+
+    /// Explicit lifecycle edges. Re-authentication is handled separately and
+    /// may reset an existing device to `Enrolling`.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        if self == next {
+            return true;
+        }
+        matches!(
+            (self, next),
+            (Self::Enrolling, Self::Enrolled | Self::Unenrolling)
+                | (Self::Enrolled, Self::Unenrolling)
+                | (Self::Enrolled | Self::Unenrolling, Self::Enrolled)
+                | (
+                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
+                    Self::Unenrolled
+                )
+                | (
+                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
+                    Self::Revoked
+                )
+        )
+    }
+}
+
+/// The outcome of setting an Apple device's lifecycle state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppleDeviceStateUpdate {
+    Updated(AppleDeviceRecord),
+    NotFound,
+    InvalidTransition(AppleDeviceRecord),
+}
+
 /// A managed Apple device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleDeviceRecord {

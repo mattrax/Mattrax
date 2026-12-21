@@ -81,6 +81,19 @@ jobs:
     name: Check
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: mattrax_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
       - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
         with:
@@ -149,6 +162,8 @@ jobs:
           fi
 
       - name: Test
+        env:
+          MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
         run: cargo test --workspace --locked
 
   build:

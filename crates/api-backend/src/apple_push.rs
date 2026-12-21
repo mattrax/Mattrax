@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use mttx_depot::{AppleApnsRequestRecord, AppleDeviceFilter, AppleDeviceRecord};
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::TenantId;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::state::ApiState;
@@ -61,7 +61,7 @@ pub async fn active_credentials(
         .ok_or_else(|| "imported APNs certificate has no topic".to_owned())?;
     if record
         .not_after
-        .is_some_and(|not_after| not_after <= Timestamp::now())
+        .is_some_and(|not_after| not_after <= state.now())
     {
         return Err("APNs certificate has expired".to_owned());
     }
@@ -215,7 +215,7 @@ pub async fn push_sync(
     action_id: &str,
 ) {
     let result = push_device(state, tenant, device).await;
-    let now = Timestamp::now();
+    let now = state.now();
     let recorded = match &result {
         Ok(()) => {
             state

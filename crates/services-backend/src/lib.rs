@@ -15,9 +15,8 @@ pub use service::{
     SESSION_TTL_SECONDS, ServiceError, max_code_attempts,
 };
 pub use store::{
-    ApnsLinkStore, CodeRecord, LINK_STATE_DENIED, LINK_STATE_EXPIRED, LINK_STATE_PENDING,
-    LINK_STATE_SIGNED, LinkRecord, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession, SessionRecord,
-    StoreError, StoreResult, VerifyOutcome,
+    ApnsLinkStore, CodeRecord, LinkRecord, LinkState, MAX_CODE_ATTEMPTS, NewCode, NewLink,
+    NewSession, SessionRecord, StoreError, StoreResult, VerifyOutcome,
 };
 pub use traits::{Clock, EmailSender, Turnstile, VendorSigner};
 pub use util::{constant_time_eq, hash_code, hash_token, sha256_hex};

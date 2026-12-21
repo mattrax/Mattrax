@@ -13,7 +13,7 @@ use mttx_api::{
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{NewAppleEnrollment, NewEnrollmentToken};
-use mttx_domain::{Account, Timestamp};
+use mttx_domain::Account;
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -88,7 +88,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                         .map(i64::from)
                         .unwrap_or(state.mdm.enrollment_ttl_minutes);
                     let ttl_minutes = ttl_minutes(expires_in_seconds, default_ttl);
-                    let now = Timestamp::now();
+                    let now = state.now();
                     let expires_at = now.add_minutes(ttl_minutes);
                     let token = format!("mtenr_{}", crypto::generate_secret());
                     let hash = crypto::hash_secret(&token);
@@ -145,7 +145,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                         ));
                     };
                     let ttl_minutes = ttl_minutes(expires_in_seconds, 60);
-                    let now = Timestamp::now();
+                    let now = state.now();
                     let expires_at = now.add_minutes(ttl_minutes);
                     let token = format!("aple_{}", crypto::generate_secret());
                     let hash = crypto::hash_secret(&token);
@@ -272,7 +272,7 @@ async fn load_session(
             "this enrollment session has already been completed",
         ));
     }
-    if Timestamp::now() > session.expires_at {
+    if state.now() > session.expires_at {
         return Err(gone(
             "session-expired",
             "this enrollment session has expired",
@@ -373,7 +373,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                     status: DecisionStatus::Denied,
                 }));
             }
-            let now = Timestamp::now();
+            let now = state.now();
             let code = enrollment_code(&state, &enrollment.id);
             let hash = enrollment_code_hash(&code);
             let Some(_) = state

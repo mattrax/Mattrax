@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use mttx_depot::{Depot, NewIssuedCertificate, PkiStateRecord};
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::{Clock, TenantId, Timestamp};
 use mttx_storage::Storage;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
@@ -22,12 +22,14 @@ use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Sha256Digest};
 use time::OffsetDateTime;
 use x509_parser::prelude::FromDer;
 
-use crate::crypto::SecretCrypto;
+use crate::crypto::{SecretCrypto, random_bytes};
+use crate::lease::LeaseGuard;
 
 /// A PKI operation failed.
 #[derive(Debug)]
@@ -49,27 +51,12 @@ impl std::error::Error for PkiError {}
 
 type PkiResult<T> = Result<T, PkiError>;
 
-fn b64url(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn random_bytes<const N: usize>() -> [u8; N] {
-    use rand::Rng as _;
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
-}
-
 fn to_dt(ts: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(ts.unix_timestamp()).unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
 fn from_dt(dt: OffsetDateTime) -> Timestamp {
     Timestamp::from_unix_timestamp(dt.unix_timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
-fn now_dt() -> OffsetDateTime {
-    to_dt(Timestamp::now())
 }
 
 fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
@@ -96,11 +83,28 @@ fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }
 
+/// Extract the DER bytes of the first certificate in a PEM chain.
+pub fn certificate_chain_leaf_der(pem: &str) -> PkiResult<Vec<u8>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let start = pem
+        .find(BEGIN)
+        .ok_or_else(|| PkiError::new("certificate chain has no certificate"))?;
+    let rest = &pem[start..];
+    let end = rest
+        .find(END)
+        .map(|index| index + END.len())
+        .ok_or_else(|| PkiError::new("certificate chain has an unclosed certificate"))?;
+    pem_to_der(&rest[..end])
+}
+
 /// Compute the unpadded base64url SHA-256 of a certificate's SPKI.
 pub fn certificate_spki_pin(der: &[u8]) -> PkiResult<String> {
     let (_, cert) = x509_parser::parse_x509_certificate(der)
         .map_err(|error| PkiError::new(format!("invalid certificate: {error}")))?;
-    Ok(b64url(&Sha256Digest::digest(cert.public_key().raw)))
+    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
+        cert.public_key().raw,
+    )))
 }
 
 /// Extract the issuer common name and serial from a DER certificate.
@@ -136,7 +140,7 @@ pub struct CertificateIdentity {
 pub fn csr_spki_pin(csr_der: &[u8]) -> PkiResult<String> {
     let (_, csr) = x509_parser::certification_request::X509CertificationRequest::from_der(csr_der)
         .map_err(|error| PkiError::new(format!("invalid CSR: {error}")))?;
-    Ok(b64url(&Sha256Digest::digest(
+    Ok(SecretCrypto::base64url(&Sha256Digest::digest(
         csr.certification_request_info.subject_pki.raw,
     )))
 }
@@ -206,6 +210,7 @@ pub struct Pki {
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
     hostnames: Vec<String>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Pki {
@@ -214,6 +219,7 @@ impl Pki {
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
         hostnames: Vec<String>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         let hostnames = if hostnames.is_empty() {
             vec!["localhost".to_owned()]
@@ -225,6 +231,7 @@ impl Pki {
             depot,
             crypto,
             hostnames,
+            clock,
         }
     }
 
@@ -234,6 +241,7 @@ impl Pki {
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         let mut hostnames = Vec::new();
         if let Ok(host) = std::env::var("MATTRAX_MDM_HOSTNAME")
@@ -252,7 +260,7 @@ impl Pki {
         if hostnames.is_empty() {
             hostnames.push("localhost".to_owned());
         }
-        Self::new(storage, depot, crypto, hostnames)
+        Self::new(storage, depot, crypto, hostnames, clock)
     }
 
     async fn state_get(&self, key: &str) -> PkiResult<Option<String>> {
@@ -266,29 +274,45 @@ impl Pki {
 
     async fn state_put(&self, key: &str, value: &str) -> PkiResult<()> {
         self.depot
-            .pki_state_put(key, value, Timestamp::now())
+            .pki_state_put(key, value, self.clock.now())
             .await
             .map_err(|error| PkiError::new(error.to_string()))
     }
 
-    async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
-        let holder = format!("srv-{}", ulid::Ulid::generate());
-        let now = Timestamp::now();
-        let expires_at = now.add_seconds(duration_seconds);
-        let acquired = self
-            .depot
-            .lease_acquire(name, &holder, now, expires_at)
-            .await
-            .map_err(|error| PkiError::new(error.to_string()))?;
-        if acquired {
-            Ok(Some(LeaseGuard {
-                depot: Arc::clone(&self.depot),
-                name: name.to_owned(),
-                holder,
-            }))
-        } else {
-            Ok(None)
+    async fn state_get_json<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        description: &str,
+    ) -> PkiResult<Option<T>> {
+        match self.state_get(key).await? {
+            Some(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|error| PkiError::new(format!("invalid {description}: {error}"))),
+            None => Ok(None),
         }
+    }
+
+    async fn state_put_json<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+        description: &str,
+    ) -> PkiResult<()> {
+        let text = serde_json::to_string(value)
+            .map_err(|error| PkiError::new(format!("encode {description}: {error}")))?;
+        self.state_put(key, &text).await
+    }
+
+    async fn try_lease(&self, name: &str, duration_seconds: i64) -> PkiResult<Option<LeaseGuard>> {
+        LeaseGuard::try_acquire(
+            &self.depot,
+            self.clock.as_ref(),
+            "srv",
+            name,
+            duration_seconds,
+        )
+        .await
+        .map_err(|error| PkiError::new(error.to_string()))
     }
 
     async fn store_key(&self, key: &str, purpose: &str, key_pem: &str) -> PkiResult<()> {
@@ -338,7 +362,7 @@ impl Pki {
         let key_id = format!("root-{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate root key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, "Mattrax Root CA 1");
@@ -370,21 +394,13 @@ impl Pki {
             created_at: from_dt(now),
             not_after: from_dt(params.not_after),
         };
-        self.state_put(
-            ROOT_STATE_KEY,
-            &serde_json::to_string(&state).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(ROOT_STATE_KEY, &state, "root PKI state")
+            .await?;
         Ok(state)
     }
 
     pub async fn root_state(&self) -> PkiResult<Option<RootState>> {
-        match self.state_get(ROOT_STATE_KEY).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid root PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(ROOT_STATE_KEY, "root PKI state").await
     }
 
     async fn root_issuer(&self) -> PkiResult<(RootState, Issuer<'static, KeyPair>)> {
@@ -405,7 +421,7 @@ impl Pki {
         if let Some(state) = &state {
             let current = &state.current;
             let renew_at = current.created_at.add_days(ISSUER_RENEW_FRACTION_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current.clone());
             }
         }
@@ -423,7 +439,7 @@ impl Pki {
         if let Some(state) = &existing {
             let current = &state.current;
             let renew_at = current.created_at.add_days(ISSUER_RENEW_FRACTION_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < current.not_after {
+            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
                 return Ok(current.clone());
             }
         }
@@ -437,7 +453,7 @@ impl Pki {
         let issuer_id = format!("iss_{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate issuer key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, &issuer_id);
@@ -484,21 +500,14 @@ impl Pki {
             current: current.clone(),
             history,
         };
-        self.state_put(
-            &issuer_state_key(tenant),
-            &serde_json::to_string(&next).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(&issuer_state_key(tenant), &next, "issuer PKI state")
+            .await?;
         Ok(current)
     }
 
     async fn tenant_issuer_state(&self, tenant: &TenantId) -> PkiResult<Option<TenantIssuerState>> {
-        match self.state_get(&issuer_state_key(tenant)).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid issuer PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(&issuer_state_key(tenant), "issuer PKI state")
+            .await
     }
 
     async fn tenant_issuer(
@@ -518,7 +527,7 @@ impl Pki {
     pub async fn ensure_server_certificate(&self) -> PkiResult<ServerCertificateState> {
         if let Some(state) = self.server_certificate_state().await? {
             let renew_at = state.issued_at.add_days(SERVER_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < state.expires_at {
+            if self.clock.now() < renew_at && self.clock.now() < state.expires_at {
                 return Ok(state);
             }
         }
@@ -532,14 +541,14 @@ impl Pki {
         };
         if let Some(state) = self.server_certificate_state().await? {
             let renew_at = state.issued_at.add_days(SERVER_RENEW_AFTER_DAYS);
-            if Timestamp::now() < renew_at && Timestamp::now() < state.expires_at {
+            if self.clock.now() < renew_at && self.clock.now() < state.expires_at {
                 return Ok(state);
             }
         }
         let (_, root_issuer) = self.root_issuer().await?;
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate server key: {error}")))?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(
@@ -588,21 +597,14 @@ impl Pki {
             issued_at: from_dt(now),
             expires_at: from_dt(params.not_after),
         };
-        self.state_put(
-            SERVER_STATE_KEY,
-            &serde_json::to_string(&state).unwrap_or_default(),
-        )
-        .await?;
+        self.state_put_json(SERVER_STATE_KEY, &state, "server PKI state")
+            .await?;
         Ok(state)
     }
 
     pub async fn server_certificate_state(&self) -> PkiResult<Option<ServerCertificateState>> {
-        match self.state_get(SERVER_STATE_KEY).await? {
-            Some(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|error| PkiError::new(format!("invalid server PKI state: {error}"))),
-            None => Ok(None),
-        }
+        self.state_get_json(SERVER_STATE_KEY, "server PKI state")
+            .await
     }
 
     /// Issue a device certificate from a CSR signed via the device's Keystore.
@@ -618,7 +620,7 @@ impl Pki {
             |error| PkiError::new(format!("invalid certificate signing request: {error}")),
         )?;
         let csr_pin = csr_spki_pin(csr_der)?;
-        let now = now_dt();
+        let now = to_dt(self.clock.now());
         let serial_bytes = random_bytes::<16>();
         let mut params = csr.params;
         let mut dn = DistinguishedName::new();
@@ -717,25 +719,6 @@ impl Pki {
             .map_err(|error| PkiError::new(format!("renewal TLS config: {error}")))?;
 
         Ok((Arc::new(normal), Arc::new(renewal)))
-    }
-}
-
-struct LeaseGuard {
-    depot: Arc<dyn Depot>,
-    name: String,
-    holder: String,
-}
-
-impl Drop for LeaseGuard {
-    fn drop(&mut self) {
-        let depot = Arc::clone(&self.depot);
-        let name = self.name.clone();
-        let holder = self.holder.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = depot.lease_release(&name, &holder).await;
-            });
-        }
     }
 }
 

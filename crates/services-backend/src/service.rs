@@ -10,8 +10,8 @@ use services_api::{
 };
 
 use crate::store::{
-    ApnsLinkStore, LINK_STATE_DENIED, LINK_STATE_EXPIRED, LINK_STATE_PENDING, LINK_STATE_SIGNED,
-    LinkRecord, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession, VerifyOutcome,
+    ApnsLinkStore, LinkRecord, LinkState, MAX_CODE_ATTEMPTS, NewCode, NewLink, NewSession,
+    VerifyOutcome,
 };
 use crate::traits::{Clock, EmailSender, Turnstile, VendorSigner};
 use crate::util::{constant_time_eq, hash_code, hash_token, sha256_hex};
@@ -183,7 +183,7 @@ where
                 tenant_name,
                 server_origin,
                 poll_token_hash,
-                state: LINK_STATE_PENDING.to_string(),
+                state: LinkState::Pending,
                 created_at: now,
                 expires_at,
             })
@@ -398,34 +398,27 @@ where
             .map_err(|_| internal_error())?
             .ok_or_else(not_found_error)?;
 
-        if link.state == LINK_STATE_SIGNED {
-            return Ok(ApproveResponse {
-                state: LINK_STATE_SIGNED.to_string(),
-            });
-        }
-        match link.state.as_str() {
-            LINK_STATE_PENDING => {
+        match link.state {
+            LinkState::Signed => {
+                return Ok(ApproveResponse {
+                    state: LinkState::Signed.as_str().to_owned(),
+                });
+            }
+            LinkState::Pending => {
                 if now >= link.expires_at {
                     let _ = self
                         .store
-                        .link_set_state(&link.id, LINK_STATE_EXPIRED, None, now)
+                        .link_set_state(&link.id, LinkState::Expired, None, now)
                         .await;
                     return Err(expired_error());
                 }
             }
-            LINK_STATE_EXPIRED => return Err(expired_error()),
-            LINK_STATE_DENIED => {
+            LinkState::Expired => return Err(expired_error()),
+            LinkState::Denied => {
                 return Err(ServiceError::new(
                     409,
                     "link_not_pending",
                     "This request has been denied.",
-                ));
-            }
-            _ => {
-                return Err(ServiceError::new(
-                    409,
-                    "link_not_pending",
-                    "This request can no longer be signed.",
                 ));
             }
         }
@@ -459,12 +452,12 @@ where
             })?;
 
         self.store
-            .link_set_state(&link.id, LINK_STATE_SIGNED, Some(&plist), now)
+            .link_set_state(&link.id, LinkState::Signed, Some(&plist), now)
             .await
             .map_err(|_| internal_error())?;
 
         Ok(ApproveResponse {
-            state: LINK_STATE_SIGNED.to_string(),
+            state: LinkState::Signed.as_str().to_owned(),
         })
     }
 
@@ -496,18 +489,18 @@ where
             return Err(forbidden());
         }
 
-        if link.state == LINK_STATE_PENDING && now >= link.expires_at {
+        if link.state == LinkState::Pending && now >= link.expires_at {
             let _ = self
                 .store
-                .link_set_state(&link.id, LINK_STATE_EXPIRED, None, now)
+                .link_set_state(&link.id, LinkState::Expired, None, now)
                 .await;
-            link.state = LINK_STATE_EXPIRED.to_string();
+            link.state = LinkState::Expired;
         }
 
         let plist = link.plist.as_ref().map(|bytes| STANDARD.encode(bytes));
         Ok(LinkStatusResponse {
             id: link.id,
-            state: link.state,
+            state: link.state.as_str().to_owned(),
             tenant_name: link.tenant_name,
             server_origin: link.server_origin,
             csr_fingerprint: link.csr_sha256,
@@ -524,29 +517,29 @@ where
             .await
             .map_err(|_| internal_error())?
             .ok_or_else(not_found_error)?;
-        match link.state.as_str() {
-            LINK_STATE_PENDING => {
+        match link.state {
+            LinkState::Pending => {
                 if now >= link.expires_at {
                     let _ = self
                         .store
-                        .link_set_state(&link.id, LINK_STATE_EXPIRED, None, now)
+                        .link_set_state(&link.id, LinkState::Expired, None, now)
                         .await;
                     Err(expired_error())
                 } else {
                     Ok(link)
                 }
             }
-            LINK_STATE_SIGNED => Err(ServiceError::new(
+            LinkState::Signed => Err(ServiceError::new(
                 409,
                 "link_not_pending",
                 "This request has already been signed.",
             )),
-            LINK_STATE_DENIED => Err(ServiceError::new(
+            LinkState::Denied => Err(ServiceError::new(
                 409,
                 "link_not_pending",
                 "This request has been denied.",
             )),
-            _ => Err(expired_error()),
+            LinkState::Expired => Err(expired_error()),
         }
     }
 

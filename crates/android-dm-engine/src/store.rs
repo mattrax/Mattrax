@@ -65,8 +65,8 @@ impl Store {
         &self,
         json: &str,
         declarations: &[(String, String, String)],
+        updated_at: &str,
     ) -> Result<(), EngineError> {
-        let updated_at = mttx_domain::Timestamp::now().to_string();
         let tx = self.conn.unchecked_transaction().map_err(|error| {
             EngineError::new(
                 "storage_write",

@@ -10,7 +10,7 @@ use mttx_api::{
     TenantsWrite, normalize_granted_scopes,
 };
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Email, SessionId, TenantId, TokenId, TokenInfo};
+use mttx_domain::{Email, SessionId, TenantId, TokenInfo};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
@@ -223,19 +223,6 @@ fn token_allows(scopes: &[String], scope: &str) -> bool {
 }
 
 impl ApiState {
-    async fn token_info(&self, id: &TokenId) -> TokenInfo {
-        self.depot
-            .token_get(id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| TokenInfo {
-                id: id.clone(),
-                expires_at: mttx_domain::Timestamp::now(),
-                last_used_at: None,
-            })
-    }
-
     async fn bearer_account(
         &self,
         headers: &http::HeaderMap,
@@ -273,8 +260,13 @@ impl ApiState {
             .map_err(internal)?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
         let session = caller.session;
-        let info = self.token_info(&parsed.id).await;
-        let idp = self.session_idp(Some(&session)).await;
+        let info = self
+            .depot
+            .token_get(&parsed.id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
+        let idp = self.session_idp(Some(&session)).await.map_err(internal)?;
         Ok((
             caller.email,
             info,
@@ -284,14 +276,20 @@ impl ApiState {
         ))
     }
 
-    pub(crate) async fn session_idp(&self, session_id: Option<&SessionId>) -> Option<String> {
-        let session_id = session_id?;
-        self.depot
+    /// Return the SSO provider that created a session. Errors are propagated
+    /// so an unavailable depot cannot silently bypass tenant SSO restrictions.
+    pub(crate) async fn session_idp(
+        &self,
+        session_id: Option<&SessionId>,
+    ) -> Result<Option<String>, mttx_depot::Error> {
+        let Some(session_id) = session_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .depot
             .session_get(session_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|session| session.idp)
+            .await?
+            .and_then(|session| session.idp))
     }
 
     pub async fn authenticate_account_scoped<S: Scope>(
@@ -443,16 +441,7 @@ impl ApiState {
             )
         })?;
         let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
-        let left = token.as_bytes();
-        let right = expected.as_bytes();
-        let mut diff = left.len() ^ right.len();
-        let max = left.len().max(right.len());
-        for i in 0..max {
-            let a = left.get(i).copied().unwrap_or(0);
-            let b = right.get(i).copied().unwrap_or(0);
-            diff |= usize::from(a ^ b);
-        }
-        if diff == 0 {
+        if crypto::constant_time_eq(token.as_bytes(), expected.as_bytes()) {
             Ok(())
         } else {
             Err(unauthorized("invalid admin token"))

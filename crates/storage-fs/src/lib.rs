@@ -121,17 +121,35 @@ impl Storage for FsStorage {
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), Error> {
         validate_key(key)?;
         let path = self.path_for(key);
-
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|error| Error::backend("create filesystem storage directory", error))?;
-        }
-
-        fs::write(&path, bytes)
+        let parent = path.parent().ok_or_else(|| {
+            Error::backend(
+                "write to filesystem storage",
+                invalid_input("key has no parent directory"),
+            )
+        })?;
+        fs::create_dir_all(parent)
             .await
-            .map_err(|error| Error::backend("write to filesystem storage", error))?;
+            .map_err(|error| Error::backend("create filesystem storage directory", error))?;
 
+        let (temp_path, mut file) = create_temp_file(parent)
+            .await
+            .map_err(|error| Error::backend("create temporary filesystem storage file", error))?;
+        if let Err(error) = file.write_all(bytes).await {
+            cleanup_temp(&temp_path, file).await;
+            return Err(Error::backend("write to filesystem storage", error));
+        }
+        if let Err(error) = file.flush().await {
+            cleanup_temp(&temp_path, file).await;
+            return Err(Error::backend("flush filesystem storage file", error));
+        }
+        drop(file);
+        if let Err(error) = fs::rename(&temp_path, &path).await {
+            let _ = fs::remove_file(&temp_path).await;
+            return Err(Error::backend(
+                "move filesystem storage file into place",
+                error,
+            ));
+        }
         Ok(())
     }
 

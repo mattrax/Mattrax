@@ -249,11 +249,7 @@ macro_rules! oauth_depot_sql {
                 now: Timestamp,
             ) -> Result<Option<OAuthRequestRecord>, Error> {
                 const OP: &str = "approve oauth request";
-                let status = if code_hash.is_some() {
-                    OAuthRequestStatus::CodeIssued
-                } else {
-                    OAuthRequestStatus::Approved
-                };
+                let status = OAuthRequestStatus::approved_status(code_hash.is_some());
                 let result = sqlx::query(
                     "UPDATE oauth_requests
                      SET status = ?, session_id = ?, approved_by = ?, approved_at = ?,

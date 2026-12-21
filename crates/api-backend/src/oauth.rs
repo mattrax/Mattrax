@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -18,7 +18,6 @@ use mttx_domain::{
     NewOAuthClient, NewOAuthRequest, OAuthClientRecord, OAuthClientSource, OAuthRequestRecord,
     OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId,
 };
-use rand::Rng as _;
 use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -28,6 +27,7 @@ use url::Url;
 
 use crate::auth::{PublicLayer, append_query, client_ip, percent_encode};
 use crate::crypto::{self, TokenPrefix};
+use crate::expiring::ExpiringMap;
 use crate::state::{ApiState, RATE_WINDOW};
 
 const CLIENT_WEB: &str = "mttx-web";
@@ -45,9 +45,9 @@ const SESSION_DAYS: i64 = 30;
 
 pub struct OAuthService {
     pub(crate) public_client: reqwest::Client,
-    pub(crate) cache: Mutex<HashMap<String, (Instant, ClientInfo)>>,
-    pub(crate) passkey_challenges: Mutex<HashMap<String, (Instant, PasskeyChallenge)>>,
-    pub(crate) sso_replays: Mutex<HashMap<String, Instant>>,
+    pub(crate) cache: ExpiringMap<String, ClientInfo>,
+    pub(crate) passkey_challenges: ExpiringMap<String, PasskeyChallenge>,
+    pub(crate) sso_replays: ExpiringMap<String, ()>,
 }
 
 pub(crate) enum PasskeyChallenge {
@@ -74,9 +74,9 @@ impl OAuthService {
             .unwrap_or(false);
         Self {
             public_client: build_client(allow_private),
-            cache: Mutex::new(HashMap::new()),
-            passkey_challenges: Mutex::new(HashMap::new()),
-            sso_replays: Mutex::new(HashMap::new()),
+            cache: ExpiringMap::new(1024),
+            passkey_challenges: ExpiringMap::new(4096),
+            sso_replays: ExpiringMap::new(8192),
         }
     }
 }
@@ -137,6 +137,8 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || octets[0] == 0
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
         || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
         || octets[0] >= 240)
 }
 
@@ -145,19 +147,35 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         return false;
     }
     let segments = ip.segments();
-    if (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80 {
+    if (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xffc0) == 0xfec0
+    {
         return false;
     }
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_public_v4(v4);
     }
-    // NAT64 (64:ff9b::/96) and the deprecated IPv4-compatible form (::/96)
-    // embed an IPv4 address that may be private.
-    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || segments[..6] == [0, 0, 0, 0, 0, 0] {
+    // IPv4-compatible (::a.b.c.d), NAT64, discard-only, 6to4, Teredo,
+    // documentation and benchmarking prefixes are not routable public
+    // destinations for metadata fetches.
+    if segments[..6] == [0, 0, 0, 0, 0, 0] {
+        return false;
+    }
+    // NAT64 embeds an IPv4 address; allow it only when that address is public.
+    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
         let octets = ip.octets();
         return is_public_v4(Ipv4Addr::new(
             octets[12], octets[13], octets[14], octets[15],
         ));
+    }
+    if segments[0] == 0x0100 && segments[1..4] == [0, 0, 0] {
+        return false;
+    }
+    if segments[0] == 0x2002
+        || (segments[0] == 0x2001 && matches!(segments[1], 0x0000 | 0x0002 | 0x0db8))
+    {
+        return false;
     }
     true
 }
@@ -435,15 +453,8 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
 async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, String> {
     let url = validate_client_id_cimd(client_id)?;
     {
-        let cache = state
-            .oauth
-            .cache
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some((stored_at, info)) = cache.get(client_id)
-            && stored_at.elapsed() < CIMD_CACHE_TTL
-        {
-            return Ok(info.clone());
+        if let Some(info) = state.oauth.cache.get(&client_id.to_owned(), state.now()) {
+            return Ok(info);
         }
     }
     let mut response = state
@@ -515,12 +526,13 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
         redirect_uris,
         native_loopback: false,
     };
-    let mut cache = state
-        .oauth
-        .cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    cache.insert(client_id.to_owned(), (Instant::now(), info.clone()));
+    let now = state.now();
+    state.oauth.cache.insert(
+        client_id.to_owned(),
+        info.clone(),
+        now.add_seconds(CIMD_CACHE_TTL.as_secs() as i64),
+        now,
+    );
     Ok(info)
 }
 
@@ -639,9 +651,7 @@ fn valid_pkce_challenge(value: &str) -> bool {
 
 fn issue_user_code() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut bytes = [0u8; 8];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
+    crypto::random_bytes::<8>()
         .iter()
         .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
         .collect()
@@ -717,7 +727,7 @@ pub(crate) async fn create_oauth_session(
     scopes: &[String],
     idp: Option<String>,
 ) -> Result<IssuedTokens, String> {
-    let now = Timestamp::now();
+    let now = state.now();
     let session_id = SessionId::generate();
     let (access_id, access_token, access_hash) = new_token(TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
@@ -904,7 +914,7 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                     "unsupported prompt value",
                 )));
             }
-            let now = Timestamp::now();
+            let now = state.now();
             let request_id = format!("oar_{}", ulid::Ulid::generate());
             if let Err(error) = state
                 .depot
@@ -998,28 +1008,24 @@ async fn exchange_authorization_code(
     let redirect_uri = require!(form, "redirect_uri");
     let verifier = require!(form, "code_verifier");
     let hash = crypto::hash_secret(code);
-    let Some(request) = state
-        .depot
-        .oauth_request_find_by_code_hash(&hash)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return bad("invalid_grant", "invalid authorization code");
+    let request = match state.depot.oauth_request_find_by_code_hash(&hash).await {
+        Ok(Some(request)) => request,
+        Ok(None) => return bad("invalid_grant", "invalid authorization code"),
+        Err(error) => return server_error(&error.to_string()),
     };
-    if request.status == OAuthRequestStatus::Consumed {
+    if request.status.is_terminal() {
         if let Some(session_id) = request.issued_session_id.clone() {
             let _ = state
                 .depot
-                .session_revoke_by_id(&session_id, Timestamp::now())
+                .session_revoke_by_id(&session_id, state.now())
                 .await;
         }
         return bad("invalid_grant", "authorization code was already used");
     }
-    if request.status != OAuthRequestStatus::CodeIssued {
+    if !request.status.accepts_authorization_code() {
         return bad("invalid_grant", "authorization code is not valid");
     }
-    let now = Timestamp::now();
+    let now = state.now();
     if request.code_expires_at.is_none_or(|expires| expires <= now) || request.expires_at <= now {
         return bad("invalid_grant", "authorization code has expired");
     }
@@ -1044,7 +1050,10 @@ async fn complete_approved_request(
         return bad("invalid_client", "client no longer exists");
     };
     let scopes = normalize_granted_scopes(request.scope_list());
-    let idp = state.session_idp(request.session_id.as_ref()).await;
+    let idp = match state.session_idp(request.session_id.as_ref()).await {
+        Ok(idp) => idp,
+        Err(error) => return server_error(&error.to_string()),
+    };
     let issued = match create_oauth_session(state, &email, &client, &scopes, idp).await {
         Ok(issued) => issued,
         Err(message) => {
@@ -1093,14 +1102,14 @@ async fn exchange_refresh_token(
         return bad("invalid_grant", "invalid refresh token");
     };
     let secret_hash = crypto::hash_secret(&parsed.secret);
-    let session = state
+    let session = match state
         .depot
         .refresh_token_session(&parsed.id, &secret_hash)
         .await
-        .ok()
-        .flatten();
-    let Some(session) = session else {
-        return bad("invalid_grant", "invalid refresh token");
+    {
+        Ok(Some(session)) => session,
+        Ok(None) => return bad("invalid_grant", "invalid refresh token"),
+        Err(error) => return server_error(&error.to_string()),
     };
     if let Some(client_id) = form.get("client_id").filter(|value| !value.is_empty())
         && session.client_id != *client_id
@@ -1110,7 +1119,7 @@ async fn exchange_refresh_token(
             "refresh token does not belong to this client",
         );
     }
-    let now = Timestamp::now();
+    let now = state.now();
     let (next_refresh_id, next_refresh_token, next_refresh_hash) = new_token(TokenPrefix::Refresh);
     let (next_access_id, next_access_token, next_access_hash) = new_token(TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
@@ -1157,16 +1166,16 @@ async fn exchange_device_code(
     let device_code = require!(form, "device_code");
     let client_id = require!(form, "client_id");
     let hash = crypto::hash_secret(device_code);
-    let Some(request) = state
+    let request = match state
         .depot
         .oauth_request_find_by_device_code_hash(&hash)
         .await
-        .ok()
-        .flatten()
-    else {
-        return bad("invalid_grant", "invalid device code");
+    {
+        Ok(Some(request)) => request,
+        Ok(None) => return bad("invalid_grant", "invalid device code"),
+        Err(error) => return server_error(&error.to_string()),
     };
-    let now = Timestamp::now();
+    let now = state.now();
     if request.expires_at <= now {
         return bad("expired_token", "the device code has expired");
     }
@@ -1182,10 +1191,14 @@ async fn exchange_device_code(
             if let Some(last) = request.last_polled_at
                 && now < last.add_seconds(interval)
             {
-                let _ = state.depot.oauth_request_touch_poll(&request.id, now).await;
+                if let Err(error) = state.depot.oauth_request_touch_poll(&request.id, now).await {
+                    return server_error(&error.to_string());
+                }
                 return bad("slow_down", "polling too frequently");
             }
-            let _ = state.depot.oauth_request_touch_poll(&request.id, now).await;
+            if let Err(error) = state.depot.oauth_request_touch_poll(&request.id, now).await {
+                return server_error(&error.to_string());
+            }
             bad(
                 "authorization_pending",
                 "the user has not approved this device yet",
@@ -1219,18 +1232,26 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
     };
     let secret_hash = crypto::hash_secret(&parsed.secret);
     let session = match parsed.kind {
-        TokenPrefix::Access => state
-            .depot
-            .access_token_session(&parsed.id, &secret_hash)
-            .await
-            .ok()
-            .flatten(),
-        TokenPrefix::Refresh => state
-            .depot
-            .refresh_token_session(&parsed.id, &secret_hash)
-            .await
-            .ok()
-            .flatten(),
+        TokenPrefix::Access => {
+            match state
+                .depot
+                .access_token_session(&parsed.id, &secret_hash)
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => return server_error(&error.to_string()),
+            }
+        }
+        TokenPrefix::Refresh => {
+            match state
+                .depot
+                .refresh_token_session(&parsed.id, &secret_hash)
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => return server_error(&error.to_string()),
+            }
+        }
     };
     let Some(session) = session else {
         return empty_no_store();
@@ -1240,10 +1261,13 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
     {
         return empty_no_store();
     }
-    let _ = state
+    if let Err(error) = state
         .depot
-        .session_revoke_by_id(&session.id, Timestamp::now())
-        .await;
+        .session_revoke_by_id(&session.id, state.now())
+        .await
+    {
+        return server_error(&error.to_string());
+    }
     empty_no_store()
 }
 
@@ -1281,7 +1305,7 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                     return Ok(Responses::raw(bad("invalid_scope", &message)));
                 }
             };
-            let now = Timestamp::now();
+            let now = state.now();
             let device_code = crypto::generate_secret();
             let device_hash = crypto::hash_secret(&device_code);
             let user_code = issue_user_code();
@@ -1449,7 +1473,7 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
     }
     let metadata_string = Value::Object(metadata).to_string();
     let uris_string = serde_json::to_string(&uris).unwrap_or_else(|_| "[]".to_owned());
-    let now = Timestamp::now();
+    let now = state.now();
     if let Err(error) = state
         .depot
         .oauth_client_create(NewOAuthClient {
@@ -1484,6 +1508,40 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn cimd_resolver_rejects_non_public_destinations() {
+        for address in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "192.88.99.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
+            "2001:db8::1",
+            "2001::1",
+            "2002:a00:1::1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = address.parse().expect("valid test address");
+            assert!(!is_public_ip(ip), "{address} should not be public");
+        }
+        for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            let ip: IpAddr = address.parse().expect("valid test address");
+            assert!(is_public_ip(ip), "{address} should be public");
+        }
+    }
 
     fn dcr(redirect_uris: &[&str]) -> ClientInfo {
         ClientInfo {

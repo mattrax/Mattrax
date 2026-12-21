@@ -19,7 +19,10 @@ pub mod actions;
 pub mod android;
 pub mod apple;
 pub mod conformance;
+pub mod lifecycle;
 mod oauth_sql;
+pub mod sql;
+mod sql_impl;
 
 pub use actions::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
@@ -38,9 +41,9 @@ use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
     AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
-    AppleEnrollmentRecord, AppleIssuedCertificateRecord, AppleScepChallengeRecord,
-    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
+    AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
+    AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
+    NewAppleCa, NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
     NewAppleScepChallenge, NewAppleUserChannel,
 };
 
@@ -775,7 +778,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         state: AppleDeviceState,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
+    ) -> Result<AppleDeviceStateUpdate, Error> {
         let _ = (tenant, device_id, state, now);
         Err(unsupported("apple device set state"))
     }

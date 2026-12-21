@@ -14,7 +14,7 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use specta::Type;
 use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime};
+use time::{Date, Duration, OffsetDateTime, Time};
 
 /// An error parsing a domain value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,23 +521,38 @@ impl Timestamp {
         self.0.checked_add(duration).map(Self)
     }
 
-    /// Add days, saturating at the earliest or latest representable time.
-    pub fn add_days(self, days: i64) -> Self {
-        self.add_seconds(days.saturating_mul(86_400))
-    }
-
-    /// Add minutes, saturating at the earliest or latest representable time.
-    pub fn add_minutes(self, minutes: i64) -> Self {
-        self.add_seconds(minutes.saturating_mul(60))
-    }
-
-    /// Add seconds, saturating at the earliest or latest representable time.
-    pub fn add_seconds(self, seconds: i64) -> Self {
-        match self.0.checked_add(Duration::seconds(seconds)) {
+    /// Add a duration, saturating at the representable timestamp bounds.
+    fn saturating_add(self, duration: Duration) -> Self {
+        match self.0.checked_add(duration) {
             Some(value) => Self(value),
-            None if seconds < 0 => Self(time::PrimitiveDateTime::MIN.assume_utc()),
-            None => Self(time::PrimitiveDateTime::MAX.assume_utc()),
+            None if duration.is_negative() => {
+                Self(OffsetDateTime::new_utc(Date::MIN, Time::MIDNIGHT))
+            }
+            None => Self(OffsetDateTime::new_utc(Date::MAX, Time::MAX)),
         }
+    }
+
+    /// Add days, saturating rather than panicking on overflow.
+    pub fn add_days(self, days: i64) -> Self {
+        match days.checked_mul(86_400) {
+            Some(seconds) => self.add_seconds(seconds),
+            None if days < 0 => self.saturating_add(Duration::seconds(i64::MIN)),
+            None => self.saturating_add(Duration::seconds(i64::MAX)),
+        }
+    }
+
+    /// Add minutes, saturating rather than panicking on overflow.
+    pub fn add_minutes(self, minutes: i64) -> Self {
+        match minutes.checked_mul(60) {
+            Some(seconds) => self.add_seconds(seconds),
+            None if minutes < 0 => self.saturating_add(Duration::seconds(i64::MIN)),
+            None => self.saturating_add(Duration::seconds(i64::MAX)),
+        }
+    }
+
+    /// Add seconds, saturating rather than panicking on overflow.
+    pub fn add_seconds(self, seconds: i64) -> Self {
+        self.saturating_add(Duration::seconds(seconds))
     }
 
     /// Parse an RFC 3339 string, converting it to UTC.
@@ -637,6 +652,24 @@ impl<'de> Deserialize<'de> for Email {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = String::deserialize(deserializer)?;
         Self::parse(value).map_err(DeError::custom)
+    }
+}
+
+/// A source of the current wall-clock time.
+///
+/// Services take a `Clock` so tests and simulations can advance time without
+/// sleeping or depending on the host clock.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Timestamp;
+}
+
+/// The real system clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 }
 
@@ -922,4 +955,42 @@ pub struct PartUpload {
     pub headers: std::collections::BTreeMap<String, String>,
     /// When the URL stops working.
     pub expires_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_arithmetic_saturates_at_bounds() {
+        let epoch = Timestamp::UNIX_EPOCH;
+        assert_eq!(epoch.add_seconds(90).unix_timestamp(), 90);
+        assert_eq!(epoch.add_minutes(2).unix_timestamp(), 120);
+        assert_eq!(epoch.add_days(1).unix_timestamp(), 86_400);
+
+        let future = epoch.add_days(i64::MAX);
+        assert!(future > epoch.add_days(1));
+        assert_eq!(future, future.add_days(i64::MAX));
+        let past = epoch.add_days(i64::MIN);
+        assert!(past < epoch.add_days(-1));
+        assert_eq!(past, past.add_days(i64::MIN));
+        assert_eq!(epoch.add_minutes(i64::MAX), epoch.add_seconds(i64::MAX));
+        assert_eq!(epoch.add_minutes(i64::MIN), epoch.add_seconds(i64::MIN));
+        assert_eq!(
+            epoch.add_seconds(i64::MAX).add_seconds(1),
+            epoch.add_seconds(i64::MAX)
+        );
+        assert_eq!(
+            epoch.add_seconds(i64::MIN).add_seconds(-1),
+            epoch.add_seconds(i64::MIN)
+        );
+    }
+
+    #[test]
+    fn timestamp_round_trips_rfc3339() {
+        let original = Timestamp::parse("2026-12-18T01:02:03Z").expect("parse timestamp");
+        let encoded = original.to_string();
+        assert_eq!(Timestamp::parse(&encoded), Ok(original));
+        assert!(Timestamp::parse("not-a-timestamp").is_err());
+    }
 }

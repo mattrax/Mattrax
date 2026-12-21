@@ -3,8 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mttx_domain::Timestamp;
-
 use crate::management::ManagementTls;
 use crate::state::ApiState;
 
@@ -54,7 +52,7 @@ pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
     }
     // The cleanup below bounds expired enrollments, pending certificates and
     // old manifests and finishes unconfirmed unenrolls.
-    let now = Timestamp::now();
+    let now = state.now();
     let pending_cutoff = now.add_days(-PENDING_CERT_CUTOFF_DAYS);
     let unenroll_cutoff =
         now.add_minutes(-(state.mdm.unenroll_unconfirmed_hours.clamp(1, 24 * 365) * 60));

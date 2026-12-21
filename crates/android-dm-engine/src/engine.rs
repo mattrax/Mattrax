@@ -28,7 +28,7 @@ use android_dm_protocol::{
     UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT,
     parse_enroll_callback, parse_enroll_uri,
 };
-use mttx_domain::{Email, Sha256, TenantId, Timestamp};
+use mttx_domain::{Clock, Email, Sha256, SystemClock, TenantId, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +158,7 @@ pub(crate) struct PersistedState {
 
 struct Inner {
     platform: Arc<dyn Platform>,
+    clock: Arc<dyn Clock>,
     runtime: tokio::runtime::Runtime,
     store: Mutex<Store>,
     state: Mutex<PersistedState>,
@@ -180,6 +181,15 @@ pub struct Engine {
 impl Engine {
     /// Open the engine with app-private storage under `data_dir`.
     pub fn new(data_dir: PathBuf, platform: Arc<dyn Platform>) -> Result<Self, EngineError> {
+        Self::new_with_clock(data_dir, platform, Arc::new(SystemClock))
+    }
+
+    /// Open the engine with an injected clock for deterministic testing.
+    pub fn new_with_clock(
+        data_dir: PathBuf,
+        platform: Arc<dyn Platform>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, EngineError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -211,6 +221,7 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(Inner {
                 platform,
+                clock,
                 runtime,
                 store: Mutex::new(store),
                 state: Mutex::new(state),
@@ -399,7 +410,8 @@ impl Inner {
                 serde_json::to_string(declaration)?,
             ));
         }
-        self.lock_store()?.save_manifest_state(&json, &rows)
+        self.lock_store()?
+            .save_manifest_state(&json, &rows, &self.clock.now().to_string())
     }
 
     fn update_state<R>(&self, f: impl FnOnce(&mut PersistedState) -> R) -> Result<R, EngineError> {
@@ -749,24 +761,13 @@ impl Inner {
                 state.reported_status_token = Some(token.clone());
             }
             state.force_status_report = response.request_status;
-            state.last_sync_at = Some(Timestamp::now());
+            state.last_sync_at = Some(self.clock.now());
             state.last_error = None;
             state.last_error_detail = None;
         })?;
 
-        let mut manifest_changed = false;
         match &response.manifest {
-            WireManifestChange::Unchanged { token } => {
-                let state = self.state_clone()?;
-                if state
-                    .manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.token != *token)
-                {
-                    // The server says unchanged for the token we reported; keep
-                    // the cached manifest.
-                }
-            }
+            WireManifestChange::Unchanged { .. } => {}
             WireManifestChange::Changed {
                 manifest,
                 declarations,
@@ -812,10 +813,8 @@ impl Inner {
                     current.manifest = Some(manifest.clone());
                     current.declarations = new_cache;
                 })?;
-                manifest_changed = true;
             }
         }
-        let _ = manifest_changed;
 
         let (sync_commands, device_commands): (Vec<&Command>, Vec<&Command>) = response
             .commands
@@ -939,10 +938,7 @@ impl Inner {
 
         // Release settings that are no longer desired.
         for (key, entry) in &previous_ledger {
-            if outcome.merged.contains_key(key) && !key.starts_with("management.") {
-                continue;
-            }
-            if key.starts_with("management.") {
+            if outcome.merged.contains_key(key) || key.starts_with("management.") {
                 continue;
             }
             let Some(spec) = setting(key) else {
@@ -1057,17 +1053,6 @@ impl Inner {
             };
             let scope = command_scope(spec, mode);
             let existing = previous_ledger.get(key);
-            if let Some(existing) = existing
-                && existing.applied
-                && existing.value == *value
-                && existing.scope == scope
-                && existing
-                    .declaration_id
-                    .as_deref()
-                    .is_none_or(|id| declaration_id.as_deref() == Some(id))
-            {
-                continue;
-            }
             if existing
                 .is_some_and(|entry| entry.applied && entry.value == *value && entry.scope == scope)
             {
@@ -1528,7 +1513,7 @@ impl Inner {
         }
         if pending
             .expires_at
-            .is_some_and(|expires_at| expires_at <= Timestamp::now())
+            .is_some_and(|expires_at| expires_at <= self.clock.now())
         {
             self.cleanup_pending_enrollment().await;
             return Err(EngineError::new(
@@ -2117,9 +2102,9 @@ impl Inner {
                 restore: None,
             };
             let _ = self.platform.dpm_release(&command).await;
-            let _ = self.update_state(|state| {
+            self.update_state(|state| {
                 state.ledger.remove(&setting_key);
-            });
+            })?;
         }
         Ok(())
     }
@@ -2167,7 +2152,7 @@ impl Inner {
         let Some(enrollment) = state.enrollment.clone() else {
             return Ok(());
         };
-        let now = Timestamp::now();
+        let now = self.clock.now();
         if let Some(pending) = state.pending_certificate.clone() {
             if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
                 return Ok(());
@@ -2303,7 +2288,7 @@ impl Inner {
         self.update_state(|state| {
             state.certificate_retry_attempts = state.certificate_retry_attempts.saturating_add(1);
             let seconds = retry_backoff_seconds(state.certificate_retry_attempts);
-            state.next_renewal_attempt_at = Some(Timestamp::now().add_seconds(seconds));
+            state.next_renewal_attempt_at = Some(self.clock.now().add_seconds(seconds));
             state.last_error = Some(error.code.clone());
             state.last_error_detail =
                 Some(error.message.clone()).filter(|message| !message.is_empty());
@@ -2715,13 +2700,12 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
 }
 
 fn renewal_time(issued_at: Timestamp, expires_at: Timestamp) -> Timestamp {
-    let lifetime = expires_at
-        .unix_timestamp()
-        .saturating_sub(issued_at.unix_timestamp());
+    let lifetime = i128::from(expires_at.unix_timestamp()) - i128::from(issued_at.unix_timestamp());
     if lifetime <= 0 {
         return issued_at;
     }
-    let offset = lifetime * RENEWAL_NUMERATOR / RENEWAL_DENOMINATOR;
+    let offset = lifetime * i128::from(RENEWAL_NUMERATOR) / i128::from(RENEWAL_DENOMINATOR);
+    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
     issued_at.add_seconds(offset)
 }
 

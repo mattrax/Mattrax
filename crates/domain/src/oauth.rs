@@ -51,6 +51,63 @@ string_enum! {
     }
 }
 
+impl OAuthRequestStatus {
+    /// Terminal statuses never accept further transitions.
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Denied | Self::Consumed)
+    }
+
+    pub const fn can_be_approved(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+
+    pub const fn can_be_consumed(self) -> bool {
+        matches!(self, Self::Approved | Self::CodeIssued)
+    }
+
+    pub const fn accepts_authorization_code(self) -> bool {
+        matches!(self, Self::CodeIssued)
+    }
+
+    pub const fn accepts_device_code(self) -> bool {
+        matches!(self, Self::Approved)
+    }
+
+    /// Target status after approval: issuing a code moves to `CodeIssued`,
+    /// while a device approval moves directly to `Approved`.
+    pub const fn approved_status(has_code: bool) -> Self {
+        if has_code {
+            Self::CodeIssued
+        } else {
+            Self::Approved
+        }
+    }
+
+    pub const fn after_approval(self, has_code: bool) -> Option<Self> {
+        if self.can_be_approved() {
+            Some(Self::approved_status(has_code))
+        } else {
+            None
+        }
+    }
+
+    pub const fn after_denial(self) -> Option<Self> {
+        if self.can_be_approved() {
+            Some(Self::Denied)
+        } else {
+            None
+        }
+    }
+
+    pub const fn after_consume(self) -> Option<Self> {
+        if self.can_be_consumed() {
+            Some(Self::Consumed)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthRequestRecord {
     pub id: String,
@@ -149,5 +206,51 @@ string_enum! {
     SessionPrincipal {
         Account => "account",
         User => "user",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_request_status_transitions_only_follow_declared_edges() {
+        let all = [
+            OAuthRequestStatus::Pending,
+            OAuthRequestStatus::Approved,
+            OAuthRequestStatus::Denied,
+            OAuthRequestStatus::CodeIssued,
+            OAuthRequestStatus::Consumed,
+        ];
+        for status in all {
+            assert_eq!(OAuthRequestStatus::parse(status.as_str()), Some(status));
+            assert_eq!(
+                status.after_approval(false),
+                (status == OAuthRequestStatus::Pending).then_some(OAuthRequestStatus::Approved)
+            );
+            assert_eq!(
+                status.after_approval(true),
+                (status == OAuthRequestStatus::Pending).then_some(OAuthRequestStatus::CodeIssued)
+            );
+            assert_eq!(
+                status.after_denial(),
+                (status == OAuthRequestStatus::Pending).then_some(OAuthRequestStatus::Denied)
+            );
+            assert_eq!(
+                status.after_consume(),
+                matches!(
+                    status,
+                    OAuthRequestStatus::Approved | OAuthRequestStatus::CodeIssued
+                )
+                .then_some(OAuthRequestStatus::Consumed)
+            );
+            assert_eq!(
+                status.is_terminal(),
+                matches!(
+                    status,
+                    OAuthRequestStatus::Denied | OAuthRequestStatus::Consumed
+                )
+            );
+        }
     }
 }

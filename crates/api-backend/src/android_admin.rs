@@ -12,12 +12,12 @@ use mttx_api::{
     GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICES,
 };
 use mttx_depot::{
-    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome, DeviceFilter,
-    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState, NewAppleCommand,
-    NewDeviceAction,
+    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DeviceFilter, DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState,
+    NewAppleCommand, NewDeviceAction,
 };
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::TenantId;
 use ruse::{Body, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -510,7 +510,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let device_id = req.path.device.clone();
             let action_type = req.payload;
             let kind = action_type.kind();
-            let now = Timestamp::now();
+            let now = state.now();
             let parameters = action_parameters(&action_type);
 
             if let Some(device) = state
@@ -692,7 +692,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     apple.state,
                     AppleDeviceState::Enrolling | AppleDeviceState::Enrolled
                 )
-                && let Some(changed) = state
+                && let AppleDeviceStateUpdate::Updated(changed) = state
                     .depot
                     .apple_device_set_state(&tenant, &apple.id, AppleDeviceState::Unenrolling, now)
                     .await
@@ -778,7 +778,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
             let tenant = req.path.tenant.clone();
             let device_id = req.path.device.clone();
             let action_id = req.path.action.clone();
-            let now = Timestamp::now();
+            let now = state.now();
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
