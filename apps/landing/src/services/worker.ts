@@ -7,8 +7,8 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
-import { Database, VendorStore } from "./store";
-import { renewVendorCertificate } from "./vendor";
+import { dailyCron } from "./cron";
+import { AccountStore, AuditStore, Database, VendorStore } from "./store";
 
 /** Development has no federated credentials, so it signs with a throwaway key. */
 export const IN_MEMORY_VENDOR_KEY = "in-memory";
@@ -39,11 +39,11 @@ export async function handleServicesApi(request: Request): Promise<Response> {
 const vendor =
   env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
 
-/** The daily cron: vendor certificate renewal. */
+/** The daily cron: vendor certificate renewal, the email quota check and cleanup. */
 export function runDailyCron(): Promise<void> {
   return Effect.runPromise(
-    renewVendorCertificate().pipe(
-      Effect.provide(VendorStore.layer),
+    dailyCron().pipe(
+      Effect.provide(Layer.mergeAll(VendorStore.layer, AccountStore.layer, AuditStore.layer)),
       Effect.provide(Layer.mergeAll(shared, vendor)),
     ),
   );

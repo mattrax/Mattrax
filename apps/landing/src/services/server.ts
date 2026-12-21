@@ -3,14 +3,18 @@
  * document at `/services/api/openapi.json` and Scalar docs at
  * `/services/api/docs`, plus the vendor certificate renewal endpoints under
  * `/services/vendor`, which are outside the versioned API.
+ *
+ * Browser POSTs (account login and the vendor upload) must carry an `Origin`
+ * equal to `PUBLIC_URL`; signed server calls are not browser requests.
  */
 import { Clock, Effect, Layer } from "effect";
-import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { API_PREFIX, BadRequest, ServicesApi, type ApiError } from "./api";
 import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
 import { BurstLimit, Mailer, ServicesConfig, VendorTrust } from "./platform";
-import { VendorStore } from "./store";
+import { logout, requireAccount, requireSameOrigin, startEmailLogin, verifyEmailLogin } from "./accounts";
+import { AccountStore, AuditStore, VendorStore } from "./store";
 import { pendingCsrPem, uploadVendorCertificate, vendorHealth } from "./vendor";
 
 /** Requests with larger bodies are rejected before they are read. */
@@ -20,14 +24,19 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const SCALAR_VERSION = "1.88.2";
 const SCALAR_INTEGRITY = "sha384-vKVX4PnhFVREy/cOisjGw8WYNsEQEIeg9rgRioa/oWYHDcL2dwfuvOcr5KPzWbnN";
 
-type RouteServices = VendorStore | ServicesConfig | Mailer | BurstLimit | VendorTrust;
+type RouteServices = VendorStore | AccountStore | AuditStore | ServicesConfig | Mailer | BurstLimit | VendorTrust;
 
 /** Capture the services once, so each request only needs the request itself. */
 const captureServices = Effect.gen(function* () {
   const services = yield* Effect.context<RouteServices>();
   const clock = yield* Clock.Clock;
-  return <A, E>(effect: Effect.Effect<A, E, RouteServices>) =>
-    effect.pipe(Effect.provideContext(services), Effect.provideService(Clock.Clock, clock));
+  // The request itself is left for the router to provide.
+  return <A, E, R extends RouteServices | HttpServerRequest.HttpServerRequest>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.provideContext(services), Effect.provideService(Clock.Clock, clock)) as Effect.Effect<
+      A,
+      E,
+      Exclude<R, RouteServices>
+    >;
 });
 
 const SystemHandlers = HttpApiBuilder.group(
@@ -39,8 +48,31 @@ const SystemHandlers = HttpApiBuilder.group(
   }),
 );
 
+const AuthHandlers = HttpApiBuilder.group(
+  ServicesApi,
+  "auth",
+  Effect.fn(function* (handlers) {
+    const provide = yield* captureServices;
+    return handlers
+      .handle("startEmailLogin", ({ payload }) => provide(requireSameOrigin.pipe(Effect.andThen(startEmailLogin(payload)))))
+      .handle("verifyEmailLogin", ({ payload }) => provide(requireSameOrigin.pipe(Effect.andThen(verifyEmailLogin(payload)))))
+      .handle("getSession", () => provide(requireAccount.pipe(Effect.map(({ id, email }) => ({ id, email })))))
+      .handle("logout", () => provide(requireSameOrigin.pipe(Effect.andThen(logout()))));
+  }),
+);
+
+const AccountHandlers = HttpApiBuilder.group(
+  ServicesApi,
+  "account",
+  Effect.fn(function* (handlers) {
+    const provide = yield* captureServices;
+    return handlers.handle("getAccount", () => provide(requireAccount.pipe(Effect.map(({ id, email }) => ({ id, email })))));
+  }),
+);
+
 const ERROR_STATUS: Record<ApiError["_tag"], number> = {
   BadRequest: 400,
+  Unauthorized: 401,
   Forbidden: 403,
   NotFound: 404,
   PayloadTooLarge: 413,
@@ -55,7 +87,9 @@ const errorResponse = (error: ApiError) =>
 const VendorRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const provide = yield* captureServices;
-    const respond = (effect: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, RouteServices>) =>
+    const respond = <R extends RouteServices | HttpServerRequest.HttpServerRequest>(
+      effect: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, R>,
+    ) =>
       provide(effect).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))));
     return Layer.mergeAll(
       HttpRouter.add(
@@ -75,6 +109,7 @@ const VendorRoutes = Layer.unwrap(
       HttpRouter.add("POST", VENDOR_CERTIFICATE_PATH, (request) =>
         respond(
           Effect.gen(function* () {
+            yield* requireSameOrigin;
             const body = yield* request.text.pipe(
               Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "Could not read the request body." })),
             );
@@ -113,10 +148,15 @@ const DocsRoute = HttpRouter.add(
 
 /** The API and renewal routes. Needs the database, config, mailer, burst limiter and trust store. */
 export const ServicesRoutes = Layer.mergeAll(
-  HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(Layer.provide(SystemHandlers)),
+  HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(
+    Layer.provide([SystemHandlers, AuthHandlers, AccountHandlers]),
+  ),
   VendorRoutes,
   DocsRoute,
-).pipe(Layer.provide(VendorStore.layer), Layer.provide(HttpServer.layerServices));
+).pipe(
+  Layer.provide([VendorStore.layer, AccountStore.layer, AuditStore.layer]),
+  Layer.provide(HttpServer.layerServices),
+);
 
 /**
  * Effect answers requests that fail decoding (400), unknown routes (404) and

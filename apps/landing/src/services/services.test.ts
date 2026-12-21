@@ -24,19 +24,26 @@ import {
   encodeSet,
   encodeUtf8,
 } from "./der";
-import { BurstLimit, Mailer, type Mail, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { BurstLimit, MailError, Mailer, type Mail, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { dailyCron } from "./cron";
+import { servicesNextPath } from "./paths";
+import { EMAIL_DAILY_QUOTA } from "./email";
 import { ServicesRoutes } from "./server";
-import { Database, VendorStore } from "./store";
-import { renewVendorCertificate, signPushCsr } from "./vendor";
+import { AccountStore, AuditStore, Database, VendorStore } from "./store";
+import { signPushCsr } from "./vendor";
 import { issuedBy, parseCertificate } from "./x509";
 
 /** Just enough of D1's API over node:sqlite to run the real migrations and queries. */
-function sqliteD1(): D1Database {
+function migratedDatabase(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("../../migrations/", import.meta.url);
   for (const file of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) {
     db.exec(readFileSync(new URL(file, migrations), "utf8"));
   }
+  return db;
+}
+
+function sqliteD1(db: DatabaseSync): D1Database {
   const statement = (sql: string, args: unknown[]) => ({
     sql,
     args,
@@ -191,12 +198,27 @@ async function makeCsr(bits = 2048) {
 
 // --- Harness -------------------------------------------------------------------
 
+interface RequestOptions {
+  raw?: string;
+  /** Defaults to 192.0.2.1. */
+  ip?: string;
+  /** Defaults to the Services origin; null sends none. */
+  origin?: string | null;
+  cookie?: string;
+}
+
 interface Harness {
   now(): number;
   advance(seconds: number): void;
   mails: Mail[];
   burstAllowed: { value: boolean };
-  request(method: string, path: string, body?: unknown, raw?: string): Promise<{ status: number; body: any; text: string }>;
+  sql: DatabaseSync;
+  request(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: RequestOptions,
+  ): Promise<{ status: number; body: any; text: string; headers: Headers }>;
   cron(): Promise<void>;
   run<A, E>(effect: Effect.Effect<A, E, VendorStore | Vendor | VendorTrust>): Promise<A>;
 }
@@ -205,6 +227,7 @@ function harness(): Harness {
   let now = START * 1000;
   const mails: Mail[] = [];
   const burstAllowed = { value: true };
+  const sql = migratedDatabase();
   const clock: Clock.Clock = {
     currentTimeMillisUnsafe: () => now,
     currentTimeMillis: Effect.sync(() => now),
@@ -215,16 +238,18 @@ function harness(): Harness {
     sleep: () => Effect.void,
   };
   const services = Layer.mergeAll(
-    Layer.succeed(Database, sqliteD1()),
+    Layer.succeed(Database, sqliteD1(sql)),
     Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", appleTeamId: TEAM_ID, operatorEmail: "ops@mattrax.test" }),
-    Layer.succeed(Mailer, { send: (mail) => Effect.sync(() => void mails.push(mail)) }),
+    Layer.succeed(Mailer, { send: (mail) => Effect.sync(() => (mails.push(mail), null)) }),
     Layer.succeed(BurstLimit, { allow: () => Effect.sync(() => burstAllowed.value) }),
     Layer.succeed(VendorTrust, trust),
     Vendor.layerMemory(vendorKey),
     Layer.succeed(Clock.Clock, clock),
   );
   const { handler } = HttpRouter.toWebHandler(ServicesRoutes.pipe(Layer.provide(services)), { disableLogger: true });
-  const cronLayer = VendorStore.layer.pipe(Layer.provideMerge(services));
+  const cronLayer = Layer.mergeAll(VendorStore.layer, AccountStore.layer, AuditStore.layer).pipe(
+    Layer.provideMerge(services),
+  );
   const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
     Effect.runPromise(effect.pipe(Effect.provide(cronLayer), Effect.provideService(Clock.Clock, clock)) as Effect.Effect<A, E>);
   return {
@@ -232,14 +257,19 @@ function harness(): Harness {
     advance: (seconds) => (now += seconds * 1000),
     mails,
     burstAllowed,
-    cron: () => run(renewVendorCertificate()),
+    sql,
+    cron: () => run(dailyCron()),
     run,
-    async request(method, path, body, raw) {
+    async request(method, path, body, options = {}) {
+      const headers = new Headers({ "content-type": "application/json", "cf-connecting-ip": options.ip ?? "192.0.2.1" });
+      const origin = options.origin === undefined ? "https://mattrax.test" : options.origin;
+      if (origin !== null) headers.set("origin", origin);
+      if (options.cookie) headers.set("cookie", options.cookie);
       const response = await handler(
         new Request(`https://mattrax.test${path}`, {
           method,
-          headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
-          body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+          headers,
+          body: options.raw ?? (body === undefined ? undefined : JSON.stringify(body)),
         }),
       );
       const text = await response.text();
@@ -247,7 +277,7 @@ function harness(): Harness {
       try {
         parsed = JSON.parse(text);
       } catch {}
-      return { status: response.status, body: parsed, text };
+      return { status: response.status, body: parsed, text, headers: response.headers };
     },
   };
 }
@@ -331,7 +361,9 @@ describe("vendor certificate renewal", () => {
 
   it("limits the upload's size and bursts", async () => {
     await api.cron();
-    const large = await api.request("POST", "/services/vendor/certificate", undefined, JSON.stringify({ token: latestToken(), certificate: "A".repeat(20_000) }));
+    const large = await api.request("POST", "/services/vendor/certificate", undefined, {
+      raw: JSON.stringify({ token: latestToken(), certificate: "A".repeat(20_000) }),
+    });
     expect(large.status).toBe(413);
     api.burstAllowed.value = false;
     expect((await upload(await vendorCertificate(api.now()))).status).toBe(429);
@@ -425,6 +457,306 @@ describe("KMS vendor key", () => {
   });
 });
 
+// --- Services accounts ---------------------------------------------------------
+
+const AUTH = "/services/api/v1/auth";
+const latestCode = () => /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1]!;
+
+async function startLogin(email: string, options: RequestOptions = {}) {
+  return api.request("POST", `${AUTH}/email/start`, { email }, options);
+}
+
+/** Request a code and return its login ID, asserting it was sent. */
+async function requestCode(email: string, options: RequestOptions = {}) {
+  const response = await startLogin(email, options);
+  expect(response.status).toBe(200);
+  return response.body.login_id as string;
+}
+
+const verify = (login_id: string, code: string, options: RequestOptions = {}) =>
+  api.request("POST", `${AUTH}/email/verify`, { login_id, code }, options);
+
+/** A code that differs from the real one. */
+const wrong = (code: string) => String((Number(code) + 1) % 100_000_000).padStart(8, "0");
+
+async function signIn(email: string) {
+  const loginId = await requestCode(email);
+  const response = await verify(loginId, latestCode());
+  expect(response.status).toBe(200);
+  const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+  return { account: response.body as { id: string; email: string }, cookie };
+}
+
+describe("Services account login", () => {
+  it("signs in with an emailed code and sets a host-only session cookie", async () => {
+    const loginId = await requestCode("  Person@Example.COM ");
+    expect(api.mails.at(-1)!.to).toBe("person@example.com");
+    expect(api.mails.at(-1)!.subject).not.toContain(latestCode());
+
+    const response = await verify(loginId, latestCode());
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ id: expect.stringMatching(/^acc_/), email: "person@example.com" });
+    expect(response.headers.get("set-cookie")).toMatch(
+      /^__Host-mattrax_session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax$/,
+    );
+    const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+
+    expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).body).toEqual(response.body);
+    expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).body).toEqual(response.body);
+
+    // A code works once, and a later login reaches the same account.
+    expect((await verify(loginId, latestCode())).body.code).toBe("code_invalid");
+    expect((await signIn("person@example.com")).account.id).toBe(response.body.id);
+  });
+
+  it("only stores hashes of codes and session tokens", async () => {
+    const loginId = await requestCode("person@example.com");
+    const code = latestCode();
+    const token = (await verify(loginId, code)).headers.get("set-cookie")!.split(";")[0]!.split("=")[1]!;
+    const dump = JSON.stringify([
+      api.sql.prepare("SELECT * FROM account_login_codes").all(),
+      api.sql.prepare("SELECT * FROM account_sessions").all(),
+    ]);
+    expect(dump).not.toContain(code);
+    expect(dump).not.toContain(token);
+  });
+
+  it("expires codes after 10 minutes and sessions after 30 days", async () => {
+    const loginId = await requestCode("person@example.com");
+    api.advance(10 * 60);
+    expect((await verify(loginId, latestCode())).body.code).toBe("code_invalid");
+
+    const { cookie } = await signIn("person@example.com");
+    api.advance(30 * DAY);
+    expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).status).toBe(401);
+  });
+
+  it("logs out by deleting the session", async () => {
+    const { cookie } = await signIn("person@example.com");
+    const response = await api.request("POST", `${AUTH}/logout`, undefined, { cookie });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("set-cookie")).toMatch(/^__Host-mattrax_session=; Path=\/; Max-Age=0;/);
+    expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).status).toBe(401);
+  });
+
+  it("answers 401 unauthenticated without a valid session", async () => {
+    for (const cookie of [undefined, "__Host-mattrax_session=forged", "mattrax_session=forged"]) {
+      const response = await api.request("GET", "/services/api/v1/account", undefined, { cookie });
+      expect(response.status).toBe(401);
+      expect(response.body.code).toBe("unauthenticated");
+    }
+  });
+
+  it("rejects browser POSTs without our Origin", async () => {
+    const { cookie } = await signIn("person@example.com");
+    const loginId = await requestCode("person@example.com");
+    for (const origin of [null, "https://evil.test", "http://mattrax.test"]) {
+      const responses = [
+        await startLogin("person@example.com", { origin }),
+        await verify(loginId, latestCode(), { origin }),
+        await api.request("POST", `${AUTH}/logout`, undefined, { origin, cookie }),
+        await api.request("POST", "/services/vendor/certificate", { token: "x", certificate: "x" }, { origin }),
+      ];
+      expect(responses.map((response) => [response.status, response.body.code])).toEqual(
+        Array(4).fill([403, "forbidden"]),
+      );
+    }
+    // The rejected logout left the session alone.
+    expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).status).toBe(200);
+  });
+
+  it("does not reveal whether an email has an account", async () => {
+    await signIn("member@example.com");
+    const strip = (response: { status: number; body: any; headers: Headers }) => ({
+      status: response.status,
+      keys: Object.keys(response.body ?? {}).sort(),
+      cookie: response.headers.has("set-cookie"),
+    });
+    const member = await startLogin("member@example.com");
+    const stranger = await startLogin("stranger@example.com");
+    expect(strip(member)).toEqual(strip(stranger));
+    expect(strip(await verify(member.body.login_id, "00000000"))).toEqual(
+      strip(await verify(stranger.body.login_id, "00000000")),
+    );
+  });
+
+  it("validates the email and code", async () => {
+    expect((await startLogin("not an email")).body.code).toBe("invalid_request");
+    expect((await verify("lc_x", "1234")).body.code).toBe("invalid_request");
+    expect((await verify("lc_unknown", "12345678")).body.code).toBe("code_invalid");
+  });
+
+  it("absorbs bursts per IP", async () => {
+    api.burstAllowed.value = false;
+    const response = await startLogin("person@example.com");
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("60");
+    expect(api.mails).toHaveLength(0);
+  });
+});
+
+describe("login code caps", () => {
+  const ipFor = (n: number) => `10.${n}.0.1`;
+
+  async function expectCapped(email: string, options: RequestOptions = {}) {
+    const response = await startLogin(email, options);
+    expect(response.status).toBe(429);
+    expect(response.body.code).toBe("rate_limited");
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    return Number(response.headers.get("retry-after"));
+  }
+
+  it("allows 5 an hour and 10 a day per recipient and network", async () => {
+    for (let i = 0; i < 5; i++) await requestCode("person@example.com", { ip: `192.0.2.${i}` });
+    expect(await expectCapped("person@example.com", { ip: "192.0.2.200" })).toBe(60 * 60);
+    // Another /24, or another recipient, is not affected.
+    await requestCode("person@example.com", { ip: "192.0.3.1" });
+    await requestCode("other@example.com");
+
+    api.advance(60 * 60);
+    for (let i = 0; i < 5; i++) await requestCode("person@example.com");
+    expect(await expectCapped("person@example.com")).toBe(DAY - 60 * 60);
+  });
+
+  it("treats an IPv6 /64 as one network", async () => {
+    for (let i = 0; i < 5; i++) await requestCode("person@example.com", { ip: `2001:db8:1:2::${i + 1}` });
+    await expectCapped("person@example.com", { ip: "2001:db8:1:2:ffff:ffff:ffff:ffff" });
+    await requestCode("person@example.com", { ip: "2001:db8:1:3::1" });
+  });
+
+  it("allows 100 a day per recipient from any network", async () => {
+    for (let i = 0; i < 100; i++) await requestCode("person@example.com", { ip: `10.0.${Math.floor(i / 5)}.1` });
+    await expectCapped("person@example.com", { ip: "10.1.0.1" });
+  });
+
+  it("allows 30 a day per network", async () => {
+    for (let i = 0; i < 30; i++) await requestCode(`person${i}@example.com`);
+    await expectCapped("someone@example.com");
+    await requestCode("someone@example.com", { ip: "192.0.3.1" });
+  });
+
+  it("allows 1,000 a day in total", async () => {
+    for (let i = 0; i < 1000; i++) await requestCode(`person${i}@example.com`, { ip: ipFor(Math.floor(i / 20)) });
+    await expectCapped("someone@example.com", { ip: "203.0.113.1" });
+    api.advance(DAY);
+    await requestCode("someone@example.com", { ip: "203.0.113.1" });
+  });
+
+  it("does not count codes that could not be sent", async () => {
+    const failing = Layer.succeed(Mailer, { send: () => Effect.fail(new MailError({ cause: { code: "E_DAILY_LIMIT_EXCEEDED" } })) });
+    const { handler } = HttpRouter.toWebHandler(
+      ServicesRoutes.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(Database, sqliteD1(api.sql)),
+            Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", appleTeamId: TEAM_ID, operatorEmail: "ops@mattrax.test" }),
+            failing,
+            Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
+            Layer.succeed(VendorTrust, trust),
+          ),
+        ),
+      ),
+      { disableLogger: true },
+    );
+    const response = await handler(
+      new Request(`https://mattrax.test${AUTH}/email/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://mattrax.test", "cf-connecting-ip": "192.0.2.1" },
+        body: JSON.stringify({ email: "person@example.com" }),
+      }),
+    );
+    expect(response.status).toBe(503);
+    expect(((await response.json()) as { code: string }).code).toBe("services_unavailable");
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(api.sql.prepare("SELECT count(*) AS n FROM account_login_codes").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("login attempt limits", () => {
+  it("kills a code after 5 wrong attempts", async () => {
+    const loginId = await requestCode("person@example.com");
+    const code = latestCode();
+    for (let i = 0; i < 5; i++) expect((await verify(loginId, wrong(code))).body.code).toBe("code_invalid");
+    expect((await verify(loginId, code)).body.code).toBe("code_invalid");
+  });
+
+  it("allows 20 wrong attempts a day per recipient and network", async () => {
+    for (let i = 0; i < 4; i++) {
+      const loginId = await requestCode("person@example.com", { ip: `192.0.2.${i}` });
+      for (let j = 0; j < 5; j++) await verify(loginId, wrong(latestCode()));
+    }
+    const blocked = await requestCode("person@example.com");
+    const response = await verify(blocked, latestCode());
+    expect(response.status).toBe(429);
+    expect(response.body.code).toBe("rate_limited");
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+
+    // The owner on another network can still sign in.
+    const owner = await requestCode("person@example.com", { ip: "203.0.113.7" });
+    expect((await verify(owner, latestCode(), { ip: "203.0.113.7" })).status).toBe(200);
+  });
+
+  it("allows 200 wrong attempts a day per recipient from any network", async () => {
+    for (let network = 0; network < 10; network++) {
+      for (let i = 0; i < 4; i++) {
+        const ip = `10.0.${network}.1`;
+        const loginId = await requestCode("person@example.com", { ip });
+        for (let j = 0; j < 5; j++) expect((await verify(loginId, wrong(latestCode()), { ip })).status).toBe(403);
+      }
+    }
+    const loginId = await requestCode("person@example.com", { ip: "203.0.113.7" });
+    expect((await verify(loginId, latestCode(), { ip: "203.0.113.7" })).status).toBe(429);
+    // Another recipient is not affected.
+    expect((await signIn("other@example.com")).account.email).toBe("other@example.com");
+  });
+});
+
+describe("daily cron", () => {
+  it("records the Worker's own emails and alerts the operator near the email quota", async () => {
+    await api.cron();
+    expect(api.sql.prepare("SELECT actor, event, recipient, metadata FROM audit_events").all()).toEqual([
+      { actor: "system", event: "email_sent", recipient: "ops@mattrax.test", metadata: '{"template":"vendor_renewal_reminder"}' },
+    ]);
+    expect(api.mails.some((mail) => mail.subject.includes("quota"))).toBe(false);
+
+    // Login codes count too, and stay counted after the cron's cleanup.
+    await requestCode("person@example.com");
+    const insert = api.sql.prepare(
+      "INSERT INTO audit_events (id, occurred_at, actor, event, recipient) VALUES (?, ?, 'server:tl_x', 'email_sent', 'a@example.com')",
+    );
+    const threshold = EMAIL_DAILY_QUOTA * 0.7;
+    // Each cron also sends a renewal reminder while the CSR is pending.
+    for (let i = 0; i < threshold - 3; i++) insert.run(`ae_${i}`, api.now());
+    api.advance(60 * 60);
+    await api.cron();
+    expect(api.mails.some((mail) => mail.subject.includes("quota"))).toBe(false);
+
+    insert.run("ae_last", api.now());
+    api.advance(60 * 60);
+    await api.cron();
+    const alert = api.mails.find((mail) => mail.subject.includes("quota"))!;
+    expect(alert.to).toBe("ops@mattrax.test");
+    expect(alert.text).toContain(`${threshold + 2} emails`);
+  });
+
+  it("deletes expired sessions, and login codes once the caps no longer count them", async () => {
+    await signIn("person@example.com");
+    const count = (table: string) => (api.sql.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    api.advance(DAY / 2);
+    await api.cron();
+    expect([count("account_sessions"), count("account_login_codes")]).toEqual([1, 1]);
+    api.advance(30 * DAY);
+    await api.cron();
+    expect([count("account_sessions"), count("account_login_codes")]).toEqual([0, 0]);
+  });
+});
+it("only sends people back to Services pages on this origin after login", () => {
+  const origin = "https://mattrax.test";
+  expect(servicesNextPath("/services/authorize/tl_x?a=1", origin)).toBe("/services/authorize/tl_x?a=1");
+  for (const next of [null, "", "/", "https://evil.test/services/x", "//evil.test/services/x", "/\\evil.test/services/x", "javascript:alert(1)", "/services/api/v1/auth/logout"]) {
+    expect(servicesNextPath(next, origin)).toBe("/services/account");
+  }
+});
 it("bundles Apple WWDR intermediates that chain to the bundled roots", async () => {
   const { intermediates, roots } = appleTrustStore();
   for (const certificate of intermediates) {

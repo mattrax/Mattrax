@@ -90,6 +90,13 @@ the Solid Start handler to add the daily cron.
   fragment, until the certificate Apple issues is uploaded through
   `POST /services/vendor/certificate`. `GET /services/vendor/csr` serves the
   pending CSR.
+- `/services/login` and `/services/account` are for Services accounts
+  (`src/services/accounts.ts`): sign-in by an 8-digit emailed code, then a
+  30-day session cookie. Login code caps and wrong-attempt limits are counted
+  in D1. Every browser POST must carry an `Origin` equal to `PUBLIC_URL`.
+- The daily cron (`src/services/cron.ts`) also deletes expired sessions and
+  old login codes and audit events, and emails `OPERATOR_EMAIL` when the last
+  24 hours' email passes 70% of `EMAIL_DAILY_QUOTA` in `src/services/email.ts`.
 - `/services/api/openapi.json` is the OpenAPI document and
   `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
   pinned version and SRI hash.

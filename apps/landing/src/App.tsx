@@ -15,6 +15,8 @@ import "~/styles/app.css";
 // Service pages use @mattrax/ui; load them only on /services so the marketing
 // pages do not ship it.
 const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
+const ServicesLoginPage = lazy(() => import("~/routes/services/login"));
+const ServicesAccountPage = lazy(() => import("~/routes/services/account"));
 
 const routes = defineRoutes([
   { path: "/", component: HomePage },
@@ -23,6 +25,8 @@ const routes = defineRoutes([
   { path: "/legal/terms", component: TermsPage },
   { path: "/legal/security", component: SecurityPage },
   { path: "/services/vendor", component: ServicesVendorPage },
+  { path: "/services/login", component: ServicesLoginPage },
+  { path: "/services/account", component: ServicesAccountPage },
   { path: "*404", component: NotFoundPage },
 ]);
 

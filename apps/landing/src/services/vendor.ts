@@ -32,7 +32,8 @@ import {
   vendorCsrInfo,
 } from "./apple";
 import { VENDOR_PAGE_PATH } from "./paths";
-import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { sendWorkerEmail } from "./email";
+import { BurstLimit, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { VendorStore, type LiveVendorCertificate } from "./store";
 import { parseCertificate } from "./x509";
 
@@ -79,7 +80,6 @@ const createPendingCsr = Effect.fn("vendor.createPendingCsr")(function* (now: nu
 const emailUploadLink = Effect.fn("vendor.emailUploadLink")(function* (live: LiveVendorCertificate | null, now: number) {
   const store = yield* VendorStore;
   const config = yield* ServicesConfig;
-  const mailer = yield* Mailer;
   const token = randomToken(32);
   yield* store.tokenCreate(yield* hash(token), now + UPLOAD_TOKEN_TTL_SECONDS);
   // The token is in the fragment, so it never reaches server logs or Referer headers.
@@ -87,23 +87,23 @@ const emailUploadLink = Effect.fn("vendor.emailUploadLink")(function* (live: Liv
   const status = live
     ? `The Apple MDM vendor certificate expires on ${isoDate(live.notAfter)}.`
     : "There is no live Apple MDM vendor certificate, so APNs signing is unavailable.";
-  yield* mailer
-    .send({
-      to: config.operatorEmail,
-      subject: live ? `Renew the Mattrax MDM vendor certificate (expires ${isoDate(live.notAfter)})` : "Upload the Mattrax MDM vendor certificate",
-      text: [
-        status,
-        "",
-        "1. Open this link and download the CSR. The link works for 3 days:",
-        url,
-        "2. Upload the CSR in the Apple Developer portal (Certificates, MDM CSR) and download the certificate Apple returns.",
-        "3. Upload that certificate on the same page.",
-        "",
-        "This email repeats every day until the new certificate is uploaded.",
-        "",
-      ].join("\n"),
-    })
-    .pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the vendor renewal email failed", error.cause)));
+  yield* sendWorkerEmail("vendor_renewal_reminder", {
+    to: config.operatorEmail,
+    subject: live ? `Renew the Mattrax MDM vendor certificate (expires ${isoDate(live.notAfter)})` : "Upload the Mattrax MDM vendor certificate",
+    text: [
+      status,
+      "",
+      "1. Open this link and download the CSR. The link works for 3 days:",
+      url,
+      "2. Upload the CSR in the Apple Developer portal (Certificates, MDM CSR) and download the certificate Apple returns.",
+      "3. Upload that certificate on the same page.",
+      "",
+      "This email repeats every day until the new certificate is uploaded.",
+      "",
+    ].join("\n"),
+  }).pipe(
+    Effect.catchTag("MailError", (error) => Effect.logError("Sending the vendor renewal email failed", error.cause)),
+  );
 });
 
 /**
@@ -158,7 +158,6 @@ export const uploadVendorCertificate = Effect.fn("vendor.upload")(function* (bod
   const limiter = yield* BurstLimit;
   const config = yield* ServicesConfig;
   const trust = yield* VendorTrust;
-  const mailer = yield* Mailer;
   const now = yield* nowSeconds;
 
   if (!(yield* limiter.allow(`vendor-certificate:${remoteIp ?? "unknown"}`))) {
@@ -215,13 +214,13 @@ export const uploadVendorCertificate = Effect.fn("vendor.upload")(function* (bod
   if (!(yield* store.activate(pending.id, der, notAfter, now))) {
     return yield* invalid("No vendor certificate renewal is pending.");
   }
-  yield* mailer
-    .send({
-      to: config.operatorEmail,
-      subject: "Mattrax MDM vendor certificate renewed",
-      text: `The new Apple MDM vendor certificate is live. It expires on ${isoDate(notAfter)}.\n`,
-    })
-    .pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the renewal confirmation failed", error.cause)));
+  yield* sendWorkerEmail("vendor_renewed", {
+    to: config.operatorEmail,
+    subject: "Mattrax MDM vendor certificate renewed",
+    text: `The new Apple MDM vendor certificate is live. It expires on ${isoDate(notAfter)}.\n`,
+  }).pipe(
+    Effect.catchTag("MailError", (error) => Effect.logError("Sending the renewal confirmation failed", error.cause)),
+  );
   return { not_after: notAfter };
 });
 

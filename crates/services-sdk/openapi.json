@@ -38,10 +38,253 @@
         },
         "description": "Fails with 503 when there is no live Apple MDM vendor certificate or it expires within 7 days. Reads only the database."
       }
+    },
+    "/services/api/v1/auth/email/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "startEmailLogin",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "StartEmailLoginResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartEmailLoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Emails an 8-digit sign-in code that expires in 10 minutes. The response is the same whether or not the email has an account; the account is created on first verification. Limited per recipient, network and in total, with `retry-after` on 429. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartEmailLoginRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/auth/email/verify": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "verifyEmailLogin",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "AccountResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Checks the code and sets the session cookie. A code dies after 5 wrong attempts; wrong attempts are also limited per day, with `retry-after` on 429. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyEmailLoginRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/auth/session": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "getSession",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "AccountResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "The signed-in account, or 401 `unauthenticated`."
+      }
+    },
+    "/services/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "logout",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Ends the session, if there is one, and clears the cookie. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+      }
+    },
+    "/services/api/v1/account": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "getAccount",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "AccountResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "The signed-in Services account."
+      }
     }
   },
   "components": {
     "schemas": {
+      "AccountResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email"
+        ]
+      },
       "ApiError": {
         "type": "object",
         "description": "Every error response. `code` is stable; `message` can be shown to people.",
@@ -71,6 +314,47 @@
         "required": [
           "ok"
         ]
+      },
+      "StartEmailLoginRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "StartEmailLoginResponse": {
+        "type": "object",
+        "properties": {
+          "login_id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "login_id",
+          "expires_at"
+        ]
+      },
+      "VerifyEmailLoginRequest": {
+        "type": "object",
+        "properties": {
+          "login_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "login_id",
+          "code"
+        ]
       }
     },
     "securitySchemes": {}
@@ -79,6 +363,12 @@
   "tags": [
     {
       "name": "system"
+    },
+    {
+      "name": "auth"
+    },
+    {
+      "name": "account"
     }
   ]
 }

@@ -13,6 +13,13 @@ pub mod prelude {
 /// Types used as operation parameters and responses.
 #[allow(clippy::all)]
 pub mod types {
+    ///`AccountResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct AccountResponse {
+        pub email: ::std::string::String,
+        pub id: ::std::string::String,
+    }
+
     ///Every error response. `code` is stable; `message` can be shown to
     /// people.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
@@ -30,6 +37,26 @@ pub mod types {
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct HealthResponse {
         pub ok: bool,
+    }
+
+    ///`StartEmailLoginRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct StartEmailLoginRequest {
+        pub email: ::std::string::String,
+    }
+
+    ///`StartEmailLoginResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct StartEmailLoginResponse {
+        pub expires_at: i64,
+        pub login_id: ::std::string::String,
+    }
+
+    ///`VerifyEmailLoginRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct VerifyEmailLoginRequest {
+        pub code: ::std::string::String,
+        pub login_id: ::std::string::String,
     }
 }
 
@@ -134,6 +161,223 @@ impl Client {
         match response.status().as_u16() {
             200u16 => ResponseValue::from_response(response).await,
             503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Emails an 8-digit sign-in code that expires in 10 minutes. The response
+    /// is the same whether or not the email has an account; the account is
+    /// created on first verification. Limited per recipient, network and in
+    /// total, with `retry-after` on 429. A browser endpoint: POSTs must carry
+    /// an `Origin` header equal to the Services origin, or they fail with 403
+    /// `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/auth/email/start`
+    pub async fn start_email_login<'a>(
+        &'a self,
+        body: &'a types::StartEmailLoginRequest,
+    ) -> Result<ResponseValue<types::StartEmailLoginResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/auth/email/start", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "start_email_login",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Checks the code and sets the session cookie. A code dies after 5 wrong
+    /// attempts; wrong attempts are also limited per day, with `retry-after` on
+    /// 429. A browser endpoint: POSTs must carry an `Origin` header equal to
+    /// the Services origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/auth/email/verify`
+    pub async fn verify_email_login<'a>(
+        &'a self,
+        body: &'a types::VerifyEmailLoginRequest,
+    ) -> Result<ResponseValue<types::AccountResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/auth/email/verify", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "verify_email_login",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///The signed-in account, or 401 `unauthenticated`.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/auth/session`
+    pub async fn get_session<'a>(
+        &'a self,
+    ) -> Result<ResponseValue<types::AccountResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/auth/session", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "get_session",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Ends the session, if there is one, and clears the cookie. A browser
+    /// endpoint: POSTs must carry an `Origin` header equal to the Services
+    /// origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/auth/logout`
+    pub async fn logout<'a>(&'a self) -> Result<ResponseValue<()>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/auth/logout", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "logout",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            204u16 => Ok(ResponseValue::empty(response)),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///The signed-in Services account.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/account`
+    pub async fn get_account<'a>(
+        &'a self,
+    ) -> Result<ResponseValue<types::AccountResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/account", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "get_account",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            401u16 => Err(Error::ErrorResponse(
                 ResponseValue::from_response(response).await?,
             )),
             _ => Err(Error::UnexpectedResponse(response)),

@@ -7,7 +7,7 @@ export interface ServicesConfigShape {
   readonly publicUrl: string;
   /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
   readonly appleTeamId: string;
-  /** Who gets vendor certificate renewal reminders. */
+  /** Who gets vendor certificate renewal reminders and email quota alerts. */
   readonly operatorEmail: string;
 }
 
@@ -23,9 +23,11 @@ export interface Mail {
   readonly text: string;
 }
 
-export class Mailer extends Context.Service<Mailer, { readonly send: (mail: Mail) => Effect.Effect<void, MailError> }>()(
-  "mattrax/services/Mailer",
-) {
+export class Mailer extends Context.Service<
+  Mailer,
+  /** Resolves to the provider's message ID, when it gives one. */
+  { readonly send: (mail: Mail) => Effect.Effect<string | null, MailError> }
+>()("mattrax/services/Mailer") {
   /** Send through a Cloudflare Email Service `send_email` binding. */
   static readonly layerCloudflare = (binding: SendEmail, from: string) =>
     Layer.succeed(Mailer, {
@@ -33,7 +35,7 @@ export class Mailer extends Context.Service<Mailer, { readonly send: (mail: Mail
         Effect.tryPromise({
           try: () => binding.send({ from: { name: "Mattrax", email: from }, to, subject, text }),
           catch: (cause) => new MailError({ cause }),
-        }).pipe(Effect.asVoid),
+        }).pipe(Effect.map((result) => result?.messageId ?? null)),
     });
 }
 
