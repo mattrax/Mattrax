@@ -36,8 +36,15 @@
     --edge-bottom-color: var(--color-ink);
   }
 
+  /* The document canvas is what iOS Safari reveals when rubber-banding past
+     the end of the page. Default it to the footer colour so bottom overscroll
+     is dark, then blend from the light page colour at the top to the footer
+     colour at the bottom with a scroll-driven animation. The page content
+     keeps its own opaque surface so the canvas only shows in the overscroll
+     area. */
   html {
     min-height: 100%;
+    background-color: var(--color-ink);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     scroll-padding-top: calc(var(--safe-top) + 1rem);
@@ -54,13 +61,30 @@
     flex-direction: column;
     min-height: 100svh;
     margin: 0;
-    background-color: var(--color-page);
+    background-color: var(--color-ink);
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-size-adjust: from-font;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
+  }
+
+  main {
+    background-color: var(--color-page);
+  }
+
+  @supports (animation-timeline: scroll()) {
+    /* Longhands keep Lightning CSS from folding the timeline into the
+       animation shorthand, which Safari does not support. */
+    html,
+    body {
+      animation-name: matt-canvas-color;
+      animation-duration: auto;
+      animation-timing-function: linear;
+      animation-fill-mode: both;
+      animation-timeline: scroll(root);
+    }
   }
 
   /* The footer owns the bottom safe area (including the home indicator in
@@ -319,6 +343,15 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes matt-canvas-color {
+  from {
+    background-color: var(--color-page);
+  }
+  to {
+    background-color: var(--color-ink);
   }
 }
 

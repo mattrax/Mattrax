@@ -22,7 +22,7 @@ export default function PlatformStrip() {
         </p>
         <ul
           aria-label="Supported platforms"
-          class="flex flex-wrap items-center justify-center gap-x-1 gap-y-1 sm:gap-x-2 md:gap-x-4 lg:gap-x-6"
+          class="grid grid-cols-[auto_auto] justify-center gap-x-2 gap-y-1 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-x-2 md:gap-x-4 lg:gap-x-6"
         >
           <For each={PLATFORMS}>
             {(platform) => (
