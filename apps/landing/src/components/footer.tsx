@@ -7,7 +7,7 @@ import {
   SECURITY_URL,
   TERMS_URL,
 } from "~/lib/links";
-import { GithubIcon } from "./icons";
+import { DiscordIcon, GithubIcon } from "./icons";
 
 const linkClass =
   "footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm text-[15px] leading-none outline-none transition-colors duration-150 ease-out active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white md:text-[13.5px]";
@@ -72,8 +72,9 @@ export default function Footer() {
                     href={DISCORD_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class={mutedLinkClass}
+                    class={`${mutedLinkClass} gap-[7px]`}
                   >
+                    <DiscordIcon class="size-[15px] shrink-0" />
                     <span class="footer-link-label">Discord</span>
                   </a>
                 </li>
