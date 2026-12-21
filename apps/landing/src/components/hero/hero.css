@@ -4,7 +4,8 @@
    stays available for everyone. */
 
 .site-nav {
-  padding-top: max(0.5rem, calc(env(safe-area-inset-top, 0px) + 0.25rem));
+  /* Clear the iOS Safari top edge strip when it is shown, plus a 4px gap. */
+  padding-top: max(0.5rem, calc(var(--edge-top-height) + 0.25rem));
   padding-bottom: 0.5rem;
 }
 
