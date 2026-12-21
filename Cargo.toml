@@ -89,10 +89,9 @@ der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
 # prost v0.14.6 with prost-derive on syn 3.
 prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "6f76bc1769de3022aaa0d3474df4cfea415b6e72" }
-# Upstream main: zeroize_derive, curve25519-dalek-derive and strum_macros on syn 3.
+# Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
 zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
 curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
-strum_macros = { git = "https://github.com/Peternator7/strum", rev = "a078a782bb30d1b13e57494bb08ac0a249acfced" }
 # rusty-s3 v0.12.0 with time instead of jiff for signing timestamps.
 rusty-s3 = { git = "https://github.com/oscartbeaumont/rusty-s3", rev = "2da640a6e3c235de5983a4d0857989a5c50148c1" }
 
