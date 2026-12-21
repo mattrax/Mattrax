@@ -1,6 +1,6 @@
 // Public write-only PostHog project token. Requests are routed through the
 // Worker's /ph_4DkU reverse proxy to avoid ad blockers.
-const POSTHOG_PROJECT_TOKEN = "phc_p4ybAvaYqJojhuZD0dVGExGoCCqbWViGzlxQc0AuWUv";
+const POSTHOG_PROJECT_TOKEN = "phc_km6c3xJE1jZA0IgkhIwUAM9TQwpE1leC170mCehQG6v";
 const POSTHOG_PROXY_PATH = "/ph_4DkU";
 const POSTHOG_UI_HOST = "https://us.posthog.com";
 
