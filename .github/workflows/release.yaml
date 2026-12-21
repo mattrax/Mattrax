@@ -172,21 +172,16 @@ jobs:
           node apps/landing/scripts/stripe-sync.mjs price
           node apps/landing/scripts/stripe-sync.mjs webhook
 
-      - name: Set Worker Stripe secrets
+      # The runtime key is a Cloudflare Worker secret set outside CI, so GitHub
+      # never holds it. Only the webhook secret Stripe returns once is passed on.
+      - name: Set Worker Stripe webhook secret
         env:
-          STRIPE_API_KEY: ${{ secrets.STRIPE_API_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
           STRIPE_WEBHOOK_CREATED: ${{ steps.stripe.outputs.webhook_created }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          if [ -z "$STRIPE_API_KEY" ]; then
-            echo "::warning::STRIPE_API_KEY is not set; the Worker cannot call Stripe yet."
-          else
-            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_API_KEY \
-              --worker mattrax --text "$STRIPE_API_KEY"
-          fi
           if [ "$STRIPE_WEBHOOK_CREATED" = "true" ]; then
             pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
               --worker mattrax --text "$STRIPE_WEBHOOK_SECRET"

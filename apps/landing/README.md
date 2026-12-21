@@ -128,14 +128,16 @@ in `migrations/`), the `EMAIL` Email Service binding sending as
 `hello@mattrax.app`, the `AWS` federated credential and `VENDOR_KEY_ARN` for
 the KMS vendor key (set up in `infra/`, see `infra/README.md`),
 `APPLE_TEAM_ID`, `OPERATOR_EMAIL`, `STRIPE_PRICE_SELF_HOSTED` and the
-`BURST_LIMIT` rate limiter. The only secrets are `STRIPE_API_KEY` (a
-restricted runtime key: Customers, Checkout Sessions, Subscriptions and Billing
-Portal write) and `STRIPE_WEBHOOK_SECRET`; set them in `.dev.vars` for
-development. In CI, `scripts/stripe-sync.mjs` uses the `STRIPE_SETUP_API_KEY`
-repository secret (Products, Prices and Webhook Endpoints write) to ensure the
-self-hosted product, $10/month price and production webhook exist, passes the
-price ID into the build and sets both Worker secrets on deploy. Checkout
-accepts promotion codes created in the Stripe Dashboard for testing. Federated
+`BURST_LIMIT` rate limiter. The Worker's secrets are `STRIPE_API_KEY` (a
+restricted runtime key: Customers, Checkout Sessions, Subscriptions and
+Customer Portal write) and `STRIPE_WEBHOOK_SECRET`. Set `STRIPE_API_KEY`
+directly as a Cloudflare Worker secret, not in GitHub; set both in `.dev.vars`
+for development. In CI, `scripts/stripe-sync.mjs` uses the
+`STRIPE_SETUP_API_KEY` GitHub secret (Products, Prices and Webhook Endpoints
+write) to ensure the self-hosted product, $10/month price and production webhook
+exist and passes the price ID into the build. When it creates the webhook, the
+deploy workflow stores its signing secret on the Worker. Checkout accepts
+promotion codes created in the Stripe Dashboard for testing. Federated
 credentials only work in the deployed Worker, so development signs with a
 throwaway in-memory key. Apply the migrations locally and run the tests:
 
