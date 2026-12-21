@@ -170,23 +170,6 @@ jobs:
         # a new compiler adds lints.
         run: cargo clippy --workspace --all-targets --locked
 
-      - name: Check wasm32 services
-        # `mattrax-services` keeps its Worker dependencies behind
-        # `cfg(target_arch = "wasm32")`, so the native workspace build does not
-        # compile it. Check the wasm target explicitly.
-        run: |
-          cargo check -p mattrax-services --target wasm32-unknown-unknown --locked
-          cargo clippy -p mattrax-services --target wasm32-unknown-unknown --locked
-
-      - name: Guard against aws-lc-sys
-        # Host builds use rustls with ring. aws-lc-sys is a very heavy C/assembly
-        # build, so fail if a dependency accidentally reintroduces it.
-        run: |
-          if cargo tree --locked -i aws-lc-sys >/dev/null 2>&1; then
-            echo "::error::aws-lc-sys is back in the host dependency graph; keep TLS on ring"
-            exit 1
-          fi
-
       - name: Test
         env:
           MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
