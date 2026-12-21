@@ -1,8 +1,8 @@
 name: Infra
 
 # Deploys the Mattrax Services vendor CloudFormation stack (apps/landing/infra)
-# through AWS OIDC. The one-time GitHub Actions role is created from
-# apps/landing/infra/github-oidc.yaml; see apps/landing/infra/README.md.
+# through AWS OIDC. AWS_ROLE_ARN is the existing GitHub Actions role
+# (mattrax-gh-actions); see apps/landing/infra/README.md.
 
 on:
   push:

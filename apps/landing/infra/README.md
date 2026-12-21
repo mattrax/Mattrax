@@ -15,10 +15,11 @@ long-lived secret.
 - a multi-region CloudTrail trail to S3 and the `/mattrax/services/cloudtrail` log group;
 - alarms on `kms:Sign` by anyone but the Worker's role and on `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` for the key, emailing `hello@mattrax.app` through SNS.
 
-`github-oidc.yaml` is the one-time bootstrap stack: it creates the GitHub
-Actions role that deploys `template.yaml` through OIDC, with no long-lived AWS
-keys. `.github/workflows/infra.yml` runs `aws cloudformation deploy` on
-`main` whenever this directory changes. Whoever can merge to `main` controls
+`.github/workflows/infra.yml` runs `aws cloudformation deploy` on
+`main` whenever this directory changes, assuming the existing GitHub Actions
+OIDC role named by the `AWS_ROLE_ARN` repository variable
+(`mattrax-gh-actions` in the Mattrax account). It creates the stack in
+`us-east-1` with no long-lived AWS keys. Whoever can merge to `main` controls
 who can sign with the vendor key, so this directory has a CODEOWNERS entry and
 `main` requires review.
 
@@ -26,24 +27,22 @@ who can sign with the vendor key, so this directory has a CODEOWNERS entry and
 
 Do these in the AWS account that should hold the key, in `us-east-1`.
 
-1. **Create the GitHub Actions deploy role.** In *CloudFormation → Create
-   stack → With new resources (standard)*, upload `github-oidc.yaml` in
-   `us-east-1`, name the stack `mattrax-github-deploy`, and set
-   `CreateOidcProvider` to `false` only if the account already has the
-   GitHub Actions OIDC provider (`token.actions.githubusercontent.com`).
-   Copy the `DeployRoleArn` output.
-2. **Set the repository variable** `AWS_ROLE_ARN` to that role ARN, with
+1. **Point the workflow at the GitHub Actions role.** The account already
+   has the GitHub OIDC provider (`token.actions.githubusercontent.com`) and
+   the `mattrax-gh-actions` role that trusts `repo:mattrax/*`. Set the
+   repository variable `AWS_ROLE_ARN` to its ARN
+   (`arn:aws:iam::101829795063:role/mattrax-gh-actions`) with
    `gh variable set AWS_ROLE_ARN --body <role ARN>` or in *Settings → Secrets
    and variables → Actions → Variables*.
-3. **Run the `Infra` workflow.** It deploys `template.yaml` as the
+2. **Run the `Infra` workflow.** It deploys `template.yaml` as the
    `mattrax-services-vendor` stack in `us-east-1`. The Worker ID it passes
    was found with `pnpm --filter @mattrax/landing exec cf workers get
    mattrax`; changing the Worker's name does not change it, but deleting and
    recreating the Worker does, and the workflow's `WorkerId` must be updated.
-4. **Point the Worker at the stack.** Copy the stack outputs into
+3. **Point the Worker at the stack.** Copy the stack outputs into
    `../cloudflare.config.ts`: `WorkerRoleArn` into the `AWS` binding's
    `roleArn`, and `VendorKeyArn` into `VENDOR_KEY_ARN`. Push to `main`.
-5. **Confirm the SNS subscription** from the email AWS sends to
+4. **Confirm the SNS subscription** from the email AWS sends to
    `hello@mattrax.app`. Alarms are not delivered until it is confirmed.
 
 The Worker's daily cron then builds the first CSR from the KMS key and emails
