@@ -10,7 +10,10 @@ export default defineConfig((ctx) => ({
     compatibilityFlags: ["nodejs_compat"],
     domains: ["mattrax.app"],
     workersDev: false,
-    observability: { enabled: true },
+    observability: {
+      enabled: true,
+      issues: { enabled: true },
+    },
     // The site is prerendered into static assets. Cloudflare serves matching
     // pages and files from its edge cache; the Solid Start handler runs for the
     // PostHog reverse proxy, the hosted services under /services and any
