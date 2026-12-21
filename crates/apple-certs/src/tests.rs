@@ -378,7 +378,9 @@ fn cms_enveloped_encrypt_decrypt() {
 
     let apple_root = Certificate::from_pem(APPLE_ROOT_CA).expect("root");
     assert!(cms_enveloped_decrypt(&encrypted, &apple_root, key).is_err());
-    let mut corrupted = encrypted;
+    // Flip a ciphertext byte using the fixed key and IV so the resulting padding
+    // is deterministic; a random key would only fail padding about 255 times in 256.
+    let mut corrupted = deterministic;
     let last = corrupted.len() - 1;
     corrupted[last] ^= 0xff;
     assert!(cms_enveloped_decrypt(&corrupted, &cert, key).is_err());
