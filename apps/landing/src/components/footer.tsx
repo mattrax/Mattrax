@@ -14,6 +14,8 @@ const linkClass =
 
 const mutedLinkClass = `${linkClass} text-[#a3a3a3] hover:text-white md:text-[#8a8a8a]`;
 
+const discordLinkClass = `${linkClass} gap-[7px] text-[#a3a3a3] hover:text-[#5865F2] md:text-[#8a8a8a]`;
+
 // Column headings label the link groups on small screens, where the groups
 // stack into columns. On wider screens everything sits on one line and the
 // headings stay available to assistive technology only.
@@ -61,7 +63,7 @@ export default function Footer() {
                     href={GITHUB_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class={`${linkClass} gap-[7px] text-white hover:text-[#d4d4d4]`}
+                    class={`${mutedLinkClass} gap-[7px]`}
                   >
                     <GithubIcon class="size-[15px] shrink-0" />
                     <span class="footer-link-label">GitHub</span>
@@ -72,7 +74,7 @@ export default function Footer() {
                     href={DISCORD_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class={`${mutedLinkClass} gap-[7px]`}
+                    class={discordLinkClass}
                   >
                     <DiscordIcon class="size-[15px] shrink-0" />
                     <span class="footer-link-label">Discord</span>
