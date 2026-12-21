@@ -54,8 +54,13 @@ are in `public/`; docs assets are in `docs/public/`.
 
 ## Analytics
 
-PostHog web analytics, web vitals and error tracking initialize in the browser
-from `src/lib/analytics.ts` using a hardcoded public write-only project token.
+PostHog web analytics, web vitals, surveys and error tracking initialize in the
+browser from `src/lib/analytics.ts` using a hardcoded public write-only project
+token. The SDK and those extensions are bundled from `posthog-js` (the
+`no-external` build) into the hashed `/assets` chunks, so nothing is downloaded
+from PostHog at runtime and Dependabot updates them with the rest of the
+dependencies. Using another PostHog feature, such as session replay, needs its
+extension imported there too.
 Requests go through the Worker's `/ph_4DkU/*` reverse proxy
 (`src/middleware.ts`), which forwards static/array traffic to
 `us-assets.i.posthog.com` and ingestion traffic to `us.i.posthog.com`. The

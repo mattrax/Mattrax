@@ -14,12 +14,23 @@ const POSTHOG_UI_HOST = "https://us.posthog.com";
 export function initAnalytics(): void {
   if (typeof window === "undefined") return;
 
-  void import("posthog-js")
-    .then(({ default: posthog }) => {
+  // The no-external build never downloads extension scripts from PostHog at
+  // runtime. The extensions this site uses are bundled into the same hashed
+  // chunk instead, so they are cached with the rest of the build and only
+  // change when Dependabot bumps posthog-js. They register themselves on
+  // import and must load before init.
+  void Promise.all([
+    import("posthog-js/dist/module.no-external"),
+    import("posthog-js/dist/surveys"),
+    import("posthog-js/dist/exception-autocapture"),
+    import("posthog-js/dist/web-vitals-with-attribution"),
+  ])
+    .then(([{ default: posthog }]) => {
       posthog.init(POSTHOG_PROJECT_TOKEN, {
         api_host: POSTHOG_PROXY_PATH,
         ui_host: POSTHOG_UI_HOST,
         defaults: "2026-08-30",
+        disable_external_dependency_loading: true,
         person_profiles: "identified_only",
         capture_exceptions: true,
         capture_performance: { web_vitals: true },

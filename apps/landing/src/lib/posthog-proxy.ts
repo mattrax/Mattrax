@@ -3,14 +3,15 @@
 
 export const POSTHOG_PROXY_PREFIX = "/ph_4DkU";
 
+/** SDK files and remote config, served from PostHog's assets host. */
+export const isPostHogAsset = (rest: string) =>
+  rest.startsWith("static/") || rest.startsWith("array/");
+
 export async function handlePostHog(request: Request, rest: string): Promise<Response> {
   const requestUrl = new URL(request.url);
   // Static assets and the array endpoint live on the assets host. The rest of
   // the ingestion and API traffic goes to the ingestion host.
-  const hostname =
-    rest.startsWith("static/") || rest.startsWith("array/")
-      ? "us-assets.i.posthog.com"
-      : "us.i.posthog.com";
+  const hostname = isPostHogAsset(rest) ? "us-assets.i.posthog.com" : "us.i.posthog.com";
 
   const url = new URL(requestUrl);
   url.protocol = "https:";
