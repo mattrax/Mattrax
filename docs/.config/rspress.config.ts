@@ -76,10 +76,7 @@ export default defineConfig({
       message:
         '<p>Mattrax — device management infrastructure. <a href="https://mattrax.app">mattrax.app</a> · <a href="/docs/llms.txt">llms.txt</a></p>',
     },
-    nav: [
-      { text: "Apple MDM", link: "/apple-mdm" },
-      { text: "Android", link: "/android-dm" },
-    ],
+    nav: [],
     socialLinks: [
       {
         icon: "github",
